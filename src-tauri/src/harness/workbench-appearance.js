@@ -30,6 +30,10 @@
  * `allow-get-shell-theme`）：工作台是 remote origin，漏一条就是真机 ACL 静默拒、
  * `.catch` 吞掉，症状是「标题栏不跟主题」且没有任何线索——由
  * `check-invariants` 第 ⑥ 项与 `ui/test/windowChrome.test.js` 钉住。
+ *
+ * 页面还补一层配色过渡：工作台页面是内核 / MiniMax 自己的，壳改不了它的样式；
+ * `prefers-color-scheme` 一变就给 `<html>` 挂一个短暂属性并注入颜色 transition，
+ * 让背景 / 文字 / 边框淡到新配色。系统开了「减少动态效果」时不加。
  */
 (function () {
   if (window.top !== window.self) {
@@ -39,6 +43,9 @@
   var SOURCE_ATTRIBUTE = 'data-ds-theme-source';
   var DARK_ATTRIBUTE = 'data-ds-dark-theme';
   var POLL_MS = 1000;
+  var FADE_ATTRIBUTE = 'data-dsh-theme-fade';
+  /** 比 CSS 的 200ms 多留一拍，等页面换完色再摘掉属性。 */
+  var FADE_MS = 300;
 
   /** 已下发的值：`undefined` = 还没下发过，`null` = 跟随系统，否则是固定档。 */
   var applied;
@@ -98,6 +105,8 @@
     if (!api) {
       return; // 桥还没就绪：不记 applied，下一拍重试。
     }
+    // 原生调用返回前页面就可能换色，也可能晚一拍；先开过渡，媒体查询那半到了会再续一次。
+    if (applied !== undefined) fadeTheme();
     // 串行下发；原生调用在途时若换主题或迁移，完成后再应用最新状态。
     applying = true;
     applied = target;
@@ -157,6 +166,54 @@
     });
   }
 
+  /**
+   * 主题切换的页面过渡：监听媒体查询而不是 `set_window_appearance` 的返回——后者
+   * 只代表原生侧改完了，页面真正换色发生在 `prefers-color-scheme` 生效时。
+   */
+  var fadeSheet;
+  var fadeTimer;
+
+  function installFadeStyle() {
+    if (typeof document.createElement !== 'function' || !document.documentElement) {
+      return null;
+    }
+    var style = document.createElement('style');
+    style.textContent = 'html[' + FADE_ATTRIBUTE + '],html[' + FADE_ATTRIBUTE + '] *,' +
+      'html[' + FADE_ATTRIBUTE + '] *::before,html[' + FADE_ATTRIBUTE + '] *::after{' +
+      'transition:background-color .2s ease,border-color .2s ease,color .2s ease,' +
+      'fill .2s ease,stroke .2s ease!important}';
+    (document.head || document.documentElement).appendChild(style);
+    return style;
+  }
+
+  function fadeTheme() {
+    var root = document.documentElement;
+    if (!root) return;
+    try {
+      var motion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (motion && motion.matches) return;
+    } catch (_) {
+      // 问不到动态效果偏好时按「可以动画」处理，与页面自身的行为一致。
+    }
+    if (!fadeSheet || fadeSheet.isConnected === false) {
+      fadeSheet = installFadeStyle();
+    }
+    if (!fadeSheet) return;
+    root.setAttribute(FADE_ATTRIBUTE, '');
+    if (fadeTimer) clearTimeout(fadeTimer);
+    fadeTimer = setTimeout(function () {
+      fadeTimer = undefined;
+      root.removeAttribute(FADE_ATTRIBUTE);
+    }, FADE_MS);
+  }
+
+  function watchThemeFade() {
+    var query = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+    if (!query) return;
+    if (typeof query.addEventListener === 'function') query.addEventListener('change', fadeTheme);
+    else if (typeof query.addListener === 'function') query.addListener(fadeTheme);
+  }
+
   /** 注入脚本在 document-start 跑，`documentElement` 可能还没有：观察者尽力挂，挂了就靠定时。 */
   function attach() {
     if (observer || typeof MutationObserver !== 'function' || !document.documentElement) {
@@ -187,6 +244,7 @@
     if (!document.hidden) readShell();
   });
   followShell();
+  watchThemeFade();
   tick();
   setInterval(tick, POLL_MS);
   document.addEventListener('DOMContentLoaded', tick, { once: true });

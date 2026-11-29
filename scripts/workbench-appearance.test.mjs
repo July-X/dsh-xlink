@@ -17,7 +17,7 @@ const source = readShellSource("workbench-appearance.js");
 ///   让原生侧按操作系统外观更新视图，不能继承可能已钉住的宿主外观。
 const settle = () => new Promise(setImmediate);
 
-async function run({ themeSource, darkAttribute = false, shell = { reported: false } } = {}) {
+async function run({ themeSource, darkAttribute = false, reducedMotion = false, shell = { reported: false } } = {}) {
   let nextApply;
   let nextRead;
   let currentShell = shell;
@@ -25,20 +25,37 @@ async function run({ themeSource, darkAttribute = false, shell = { reported: fal
   const listeners = new Map();
   const docListeners = new Map();
   const attributes = new Map();
+  const mediaHandlers = [];
+  const styles = [];
+  const timers = new Map();
+  let timerId = 0;
   if (themeSource) {
     attributes.set("data-ds-theme-source", themeSource);
   }
   const document = {
     documentElement: {
       getAttribute: (name) => (attributes.has(name) ? attributes.get(name) : null),
+      setAttribute: (name, value) => attributes.set(name, value),
+      removeAttribute: (name) => attributes.delete(name),
+      appendChild: (node) => { node.isConnected = true; styles.push(node); return node; },
     },
     body: {
       hasAttribute: (name) => name === "data-ds-dark-theme" && darkAttribute,
     },
+    head: {
+      appendChild: (node) => { node.isConnected = true; styles.push(node); return node; },
+    },
+    createElement: (tag) => ({ tagName: tag, textContent: "", isConnected: false }),
     addEventListener: (name, handler) => docListeners.set(name, handler),
   };
   const window = {
     addEventListener: (name, handler) => listeners.set(name, handler),
+    matchMedia: (query) => ({
+      matches: query.includes("prefers-reduced-motion") && reducedMotion,
+      addEventListener: (name, handler) => {
+        if (query.includes("prefers-color-scheme") && name === "change") mediaHandlers.push(handler);
+      },
+    }),
     __TAURI__: {
       core: {
         invoke: (command, args) => {
@@ -67,6 +84,12 @@ async function run({ themeSource, darkAttribute = false, shell = { reported: fal
       observe() {}
     },
     setInterval: (callback) => { poll = callback; },
+    setTimeout: (callback) => {
+      const id = ++timerId;
+      timers.set(id, callback);
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
   });
 
   // 等当前轮的跨 VM Promise 链全部完成，不猜微任务层数。
@@ -82,6 +105,13 @@ async function run({ themeSource, darkAttribute = false, shell = { reported: fal
     poll: async () => {
       poll();
       await settle();
+    },
+    changeScheme: () => { for (const handler of mediaHandlers) handler({ matches: true }); },
+    rootAttribute: (name) => (attributes.has(name) ? attributes.get(name) : null),
+    styles,
+    runTimers: () => {
+      for (const callback of [...timers.values()]) callback();
+      timers.clear();
     },
     deferApply: () => {
       let resolve;
@@ -203,4 +233,42 @@ test("窗口重新获得焦点或重新可见时立刻重读系统明暗，不�
   visible();
   await settle();
   assert.equal(calls.length, 3, "重新可见同样要补读，避免最小化回来第一眼是旧配色");
+});
+
+test("页面配色跟着媒体查询换档时补一段颜色过渡，到点摘掉属性", async () => {
+  const { changeScheme, rootAttribute, styles, runTimers } = await run({
+    themeSource: "system",
+    shell: { reported: true, theme: "dark" },
+  });
+  assert.equal(rootAttribute("data-dsh-theme-fade"), null, "静止时不许一直接管页面自己的过渡");
+  changeScheme();
+  assert.equal(rootAttribute("data-dsh-theme-fade"), "", "媒体查询一变就开过渡");
+  assert.equal(styles.length, 1, "过渡样式只注入一份");
+  assert.match(styles[0].textContent, /transition:background-color[^}]*color/, "背景与文字都要淡");
+  assert.match(styles[0].textContent, /!important/, "页面自己的 transition 会在同一属性上抢先");
+  runTimers();
+  assert.equal(rootAttribute("data-dsh-theme-fade"), null, "替换动画结束后摘掉属性");
+
+  changeScheme();
+  assert.equal(styles.length, 1, "第二次切换复用同一份样式，不重复注入");
+});
+
+test("系统开了减少动态效果时不补过渡", async () => {
+  const { changeScheme, rootAttribute, styles } = await run({
+    themeSource: "system",
+    shell: { reported: true, theme: "dark" },
+    reducedMotion: true,
+  });
+  changeScheme();
+  assert.equal(rootAttribute("data-dsh-theme-fade"), null);
+  assert.equal(styles.length, 0, "不注入样式才真正不产生任何过渡");
+});
+
+test("壳偏好变化时也开过渡，不押注页面自己监听媒体查询", async () => {
+  const { dispatch, rootAttribute } = await run({ themeSource: "system" });
+  dispatch("dark");
+  assert.equal(rootAttribute("data-dsh-theme-fade"), null, "第一次下发只是在纠正首帧，不做过渡");
+  await settle();
+  dispatch("light");
+  assert.equal(rootAttribute("data-dsh-theme-fade"), "", "后续切档要立刻开过渡");
 });
