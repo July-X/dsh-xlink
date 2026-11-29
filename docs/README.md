@@ -64,6 +64,8 @@
 
 ### `reviews/`
 
+[主题跟随修复与 Windows 复验](reviews/theme-following-fix-2026-11-29.md)记录配置优先级、系统档、官网宿主迁移与并发覆盖修复及实机验收边界。
+
 [Hook 跨重启确认与复审修复验收](reviews/hooks-pause-reconfirmation.md)记录持久化暂停、关闭草稿、Jenkins 用例修复及 UI 测试计数更正。
 
 [记忆与 Hook 复审修复记录](reviews/memory-hooks-review-2026-11-18.md)记录问题、验收准则和验证结果。

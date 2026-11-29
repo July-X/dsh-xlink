@@ -31,6 +31,9 @@ use serde_json::{json, Value};
 
 use crate::shell::process::atomic_write;
 
+/// 壳对实例根 / profile patch 的读改写共用同一把锁，避免主题与插件接线互相覆盖。
+pub(crate) static PATCH_MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 安装树里官方 profile 模板所在文件（`PROFILE_TEMPLATES` 就在这个 bundle
 /// 的入口里，随内核版本发布）。
 const APP_BOOT_ENTRY_REL: &str = "node_modules/@deepseek-ai/dsh-app-boot/lib/index.js";

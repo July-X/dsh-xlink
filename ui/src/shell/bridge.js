@@ -75,17 +75,20 @@ function currentWindow() {
 /// **只改本窗口**：窗口的内容主题与原生 chrome 必须在任何时刻一致，而已开着的
 /// 副窗不会因为主面板切了主题就重绘（它的 `html.dark` 是加载时定下的）。若在这里
 /// 批量改所有窗口，就会反向造出「深色内容 + 浅色标题栏」，把同一个割裂换个方向。
+let appearanceQueue = Promise.resolve();
 export function setWindowTheme(theme) {
   const win = currentWindow();
   if (!win) return Promise.resolve();
-  return invoke('set_window_appearance', { theme });
+  // 保持用户切档顺序；上一档失败也不能阻断后续主题。
+  const update = appearanceQueue.catch(() => {}).then(() => invoke('set_window_appearance', { theme }));
+  appearanceQueue = update;
+  return update;
 }
 
 /// 把主壳当前**偏好**上报给 Rust（`system` 传 `null`），供工作台外观脚本采用。
 ///
-/// 只由主壳调用：工作台在内核 `ui-theme = system` 时跟随壳；内核选了固定
-/// light/dark 时不采用，用户在内核里的明确选择优先。Rust 侧按值去重，
-/// 重复上报不会广播。
+/// 只由主壳调用：DSH 两层 patch 解除旧固定档后跟随面板；MiniMax 的固定档优先。
+/// 固定档重复上报去重，system 仍会推送以响应系统明暗变化。
 export function reportShellTheme(theme) {
   return invoke('report_shell_theme', { theme });
 }

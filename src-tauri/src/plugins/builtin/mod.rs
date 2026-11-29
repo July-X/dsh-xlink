@@ -156,6 +156,7 @@ pub(crate) fn ensure_wired(
         &dsh_home.join("profiles").join(profile),
         &dir.join(spec.entry),
     );
+    let _patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
     let existing = read_patch(dsh_home, profile)?;
     // 已在（id + 当前路径）→ 完全不动；路径变了（指纹切换）才先摘旧行再落新行。
     let next = if wiring::row_present(&existing, spec.row_id, &entry_rel) {
@@ -192,6 +193,7 @@ pub(crate) fn ensure_unwired(
     dsh_home: &Path,
     profile: &str,
 ) -> Result<bool, String> {
+    let _patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
     let existing = read_patch(dsh_home, profile)?;
     let Some(next) = wiring::remove_row(&existing, spec.row_id)? else {
         return Ok(false);

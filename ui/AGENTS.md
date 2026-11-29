@@ -262,7 +262,7 @@
 - `applyTheme()` 同步本窗口的内容和原生外观：传当前 `theme.value`，只改本窗。已打开的副窗通过 `ui-theme-changed` 广播自己跑 `applyTheme()`；`followThemeBroadcast()` 在 `createApp` 前订阅，校验 `THEMES.includes`，不能回调 `setTheme` 或只改原生外观。
   - 工作台不钉建窗主题（见根 `AGENTS.md`），外观由 `src-tauri/src/harness/workbench-appearance.js`
     镜像，但 **DSH 工作台以管理面板当前档为准**：`report_shell_theme` 把默认实例
-    `profiles/web/cordis.patch.yml` 的 `ui-theme.preference` 钉回 `system`（应用启动、每次切档和内核启动前都写、
+    `profiles/web/cordis.patch.yml` 和实例根 `cordis.patch.yml` 两层的 `ui-theme.preference` 钉回 `system`（应用启动、每次切档和内核启动前都写、
     原地写），之后每次切档只走 `set_window_appearance`，页面即时跟随；**不要把解析后的 light/dark 写回配置**，
     否则每次切档都要等内核配置热加载（1–2 秒）。面板切档时 Rust 还把配色直接钉到每个会话视图
     （工作台、官网页签栏、已创建的内容页签），视图重新显示 / 页面加载完成后再补一次——隐藏或被节流的
@@ -279,7 +279,7 @@
   传 null 解除覆盖；侧栏按钮按 `themeOptions` 循环，图标表示当前模式，悬停说明当前模式与
   下一次点击目标。macOS 的 `setTheme` 与建窗 `.theme(Some(...))` 会覆盖整个应用，不能用于
   窗口主题：建窗统一走 `shell::appearance::initial_theme(label)`，原生外观经
-  `set_window_appearance` 只改当前窗口；工作台则单独更新 WebView，仅弹出时再改自己的原生标题栏。Windows 上任一工作台开着时，壳自有窗口仍更新内容配色，跳过窗口主题下发以免改写共享的 WebView2 profile。
+  `set_window_appearance` 只改当前窗口；工作台则单独更新 WebView，仅弹出时再改自己的原生标题栏。Windows 壳自有窗口始终按页面模拟配色、按 HWND 更新标题栏，不能调用会改写共享 WebView2 profile 的窗口主题 API；system 采用后端 OS 读数并由原生系统事件唤醒，建窗也不钉固定主题。
 
 ### 逐屏决定
 

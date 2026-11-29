@@ -133,6 +133,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     let app = builder
         .setup(|app| {
+            shell::appearance::watch_system_theme(app.handle());
             plugins::builtin::runtime::configure(app.handle());
             tauri::async_runtime::spawn_blocking(plugins::prepared::cleanup);
             // **P4 协议 §5**：官网对话「会话目录结构」的真实取数要**开窗**（要复用

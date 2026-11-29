@@ -314,9 +314,9 @@ pub(crate) fn refresh(app: &AppHandle, kind: Kind) {
 /// **必须由壳自己保证**：页面脚本的 DOM 事件在隐藏 / 被节流的 WebView 里不保证
 /// 及时执行，只靠它会出现「切到别的页签再换主题，回来颜色还是旧的」。
 /// MiniMax 不在此列：它的 `webui-theme` 固定档优先，外观由它自己的脚本决定。
-pub(crate) fn sync_surfaces(app: &AppHandle, theme: tauri::Theme) {
+pub(crate) fn sync_surfaces(app: &AppHandle) {
     for label in surface_labels(app) {
-        apply_theme_to_label(app, &label, theme);
+        apply_theme_to_label(app, &label);
     }
 }
 
@@ -333,12 +333,11 @@ pub(crate) fn sync_surface(app: &AppHandle, label: &str) {
             let _ = view
                 .eval("window.dispatchEvent(new Event('dsh-xlink-surface-shown'));".to_string());
         }
-        return;
+        if label == McodeWorkbench.label() {
+            return;
+        }
     }
-    let Some(theme) = current_theme(app) else {
-        return;
-    };
-    apply_theme_to_label(app, label, theme);
+    apply_theme_to_label(app, label);
 }
 
 fn surface_labels(app: &AppHandle) -> Vec<String> {
@@ -361,20 +360,26 @@ fn is_surface_label(label: &str) -> bool {
         || label.starts_with("official-chat-tab-")
 }
 
-fn current_theme(app: &AppHandle) -> Option<tauri::Theme> {
-    match crate::shell::appearance::shell_theme_preference()? {
-        Some(theme) => Some(theme),
-        None => crate::shell::appearance::system_theme_now(app),
-    }
-}
-
-fn apply_theme_to_label(app: &AppHandle, label: &str, theme: tauri::Theme) {
+fn apply_theme_to_label(app: &AppHandle, label: &str) {
     let Some(view) = app.get_webview(label) else {
         return;
     };
     // 日志在异步任务里还要用 label：借用的 &str 出不了这个函数。
     let label = label.to_string();
     tauri::async_runtime::spawn(async move {
+        let _guard = crate::shell::appearance::APPEARANCE_MUTATION.lock().await;
+        // 排队之后再读当前偏好；旧的显示补发任务不能保存并写回旧配色。
+        let theme = match crate::shell::appearance::shell_theme_preference() {
+            Some(Some(theme)) => theme,
+            Some(None) => match crate::shell::appearance::read_system_theme(&view.window()).await {
+                Ok(theme) => theme,
+                Err(error) => {
+                    crate::shell::shell_events::record("workbench-theme", &error);
+                    return;
+                }
+            },
+            None => return,
+        };
         // 隐藏视图偶发失败不打扰用户，但要留痕：真机上「某个页签一直不变色」
         // 只有这条日志能定位是哪个 WebView。
         if let Err(error) = crate::shell::appearance::apply_view_theme(&view, theme).await {
@@ -459,6 +464,7 @@ pub(crate) fn move_surface(app: &AppHandle, kind: Kind, popped_out: bool) -> Res
     let children = views(app, kind);
     for child in &children {
         let _ = child.hide();
+        mark_surface_hidden(child.label());
     }
     for child in &children {
         if let Err(error) = child.reparent(&host) {
@@ -474,6 +480,11 @@ pub(crate) fn move_surface(app: &AppHandle, kind: Kind, popped_out: bool) -> Res
                 format!("移动会话失败：{error}；请从概览重新打开会话，详情见 session-surface 日志");
             shell_events::record("session-surface", &message);
             return Err(message);
+        }
+    }
+    if kind == OfficialChat {
+        for child in &children {
+            sync_surface(app, child.label());
         }
     }
     sync_launcher_visibility(&primary);

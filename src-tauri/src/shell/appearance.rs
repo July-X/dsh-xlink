@@ -13,12 +13,8 @@
 //!    「内核固定档优先」）：主壳把默认实例 `cordis.patch.yml` 的 `ui-theme` 偏好
 //!    **钉回 `system`（只写一次）**；之后页面由 `workbench-appearance.js` 的壳偏好
 //!    分支即时驱动，不再每次切档都等内核配置热加载（那是 1–2 秒延迟的来源）。
-//! 4. **工作台开着时，Windows 上壳自有窗口不下发窗口主题**（2026-11-02 用户报
-//!    「内核界面和 titlebar 切换速度不一致」）：下发原生主题也会写进**共享的
-//!    WebView2 profile**，把工作台页面的 `prefers-color-scheme` 提前改掉，而工作台
-//!    标题栏还在等镜像脚本——两半一前一后。即使工作台已逐页面模拟配色，首帧和
-//!    模拟尚未生效的窗口仍可能被 profile 带着走，保留这个保护。工作台没开时照常
-//!    下发，让 profile 提前对齐。见 [`applies_native_theme`]。
+//! 4. Windows 只按页面模拟配色、按 HWND 更新标题栏，建窗也不钉 profile 主题。
+//!    壳窗口与会话视图共用串行队列，避免共享 profile 污染以及旧配色晚到覆盖新档。
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, Theme, Window};
@@ -56,9 +52,8 @@ pub fn owns_appearance(label: &str) -> bool {
 /// 建窗兜底主题。`label` 是这扇窗自己的 label——[`owns_appearance`] 按它判断，
 /// 所以新增建窗链时必须把窗口 label 传进来，别让壳替内核的页面做决定。
 ///
-/// Windows 的窗口主题 API 有窗口作用域；macOS 建窗阶段不能强制应用主题（那会落到
-/// `NSApplication` 上），所以 macOS 返回 `None`，由页加载时的 [`initialize`] 按窗口
-/// 补一次深色。
+/// macOS 建窗主题会覆盖应用，Windows 建窗主题会写共享 WebView2 profile；
+/// 两者均返回 `None`，页加载时由 [`initialize`] 只给原生装饰补深色。
 ///
 /// **工作台与内核弹窗在两个平台都返回 `None`**：它们不是「先深后纠正」，而是
 /// 从头到尾由页面 / 内核决定。Windows 上这一条尤其要紧——`window.theme()` 会经
@@ -69,7 +64,7 @@ pub fn initial_theme(label: &str) -> Option<Theme> {
     if !owns_appearance(label) {
         return None;
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
         None
     } else {
         Some(Theme::Dark)
@@ -85,7 +80,7 @@ pub fn initialize(window: Window) {
     if !owns_appearance(window.label()) {
         return;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let target = window.clone();
         if let Err(error) = window.run_on_main_thread(move || {
@@ -96,15 +91,29 @@ pub fn initialize(window: Window) {
             eprintln!("dsh-xlink: 无法调度窗口外观初始化：{error}");
         }
     }
-    // 非 macOS 在页加载后没有外观动作：标题栏主题在建窗期就定了（见
-    // [`initial_theme`]，走 Tauri 的窗口主题实现）。**这个显式分支不能删**——
-    // 砍掉它之后函数体在非 macOS 编译时只剩上面那条 `return`，clippy 的
-    // `needless_return` 会建议把它删掉，而照删会让 macOS 失去对工作台 / 内核
-    // 弹窗的豁免（那两扇窗的外观归页面自己决定）。
-    #[cfg(not(target_os = "macos"))]
+    // 其它平台在建窗期设置主题；保留显式分支以覆盖各平台的返回路径。
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = window;
     }
+}
+
+/// 原生 OS 事件不受 WebView2 档案或 CDP 模拟影响；由主窗统一唤醒壳页面。
+pub(crate) fn watch_system_theme(app: &AppHandle) {
+    let Some(main) = app.get_window("main") else {
+        return;
+    };
+    let handle = app.clone();
+    main.on_window_event(move |event| {
+        if !matches!(event, tauri::WindowEvent::ThemeChanged(_)) {
+            return;
+        }
+        for label in ["main", "log-viewer", "usage-viewer", "subscription-viewer"] {
+            if let Some(view) = handle.get_webview(label) {
+                let _ = view.eval("window.dispatchEvent(new Event('dsh-system-theme-changed'));");
+            }
+        }
+    });
 }
 
 /// 主壳当前**偏好**的镜像：外层 `None` = 还没上报过，`Some(None)` = 跟随系统。
@@ -112,6 +121,9 @@ pub fn initialize(window: Window) {
 /// 工作台脚本在拿到第一次上报前不动本窗外观——冷启动时把「还没答案」当成
 /// 「system」会让内核的固定档在页面加载后被壳推翻。
 static SHELL_THEME: Mutex<Option<Option<Theme>>> = Mutex::new(None);
+
+/// 原生操作串行完成；显示补发与面板 / 工作台 IPC 共用，旧任务不能晚到覆盖新颜色。
+pub(crate) static APPEARANCE_MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 壳偏好变化时推给工作台的 DOM 事件名。
 ///
@@ -164,6 +176,7 @@ pub async fn report_shell_theme(app: AppHandle, theme: Option<Theme>) {
         return;
     }
     push_shell_theme(&app, theme);
+    crate::harness::session_surface::sync_surfaces(&app);
     // 写盘放 blocking：这是面板切档的必经路径，主线程上读文件会直接变成切换卡顿。
     // 每次上报都检查（应用启动、切档）：内核必须**在启动前**就看到 system，否则
     // 页面按固定档渲染，壳下发的原生外观对它是无效的（2026-11-29 实机复现）。
@@ -177,24 +190,50 @@ pub async fn report_shell_theme(app: AppHandle, theme: Option<Theme>) {
 /// 写失败不挡主题切换——工作台退回旧行为（固定档听内核），下一次上报再试。
 pub(crate) fn ensure_workbench_theme_follows_shell() {
     let (family, id) = crate::shell::instance::resolve_default();
-    let path = crate::shell::paths::instance_profile_dir(
-        family,
-        id,
-        crate::plugins::center::DEFAULT_PROFILE,
-    )
-    .join("cordis.patch.yml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    if family != crate::shell::instance::KERNEL_FAMILY_DSH {
         return;
+    }
+    let home = crate::shell::paths::instance_dsh_home(family, id);
+    ensure_theme_in_home(&home);
+}
+
+fn ensure_theme_in_home(home: &std::path::Path) {
+    let _patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
+    // 根 patch 后加载，优先级高于 profile；两层都要解除旧的固定主题。
+    for path in [
+        home.join("profiles")
+            .join(crate::plugins::center::DEFAULT_PROFILE)
+            .join("cordis.patch.yml"),
+        home.join("cordis.patch.yml"),
+    ] {
+        ensure_theme_in_patch(&path);
+    }
+}
+
+fn ensure_theme_in_patch(path: &std::path::Path) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => {
+            crate::shell::shell_events::record(
+                "workbench-theme",
+                &format!(
+                    "读取主题配置失败（{}）：{error}；请检查配置文件权限后重试",
+                    path.display()
+                ),
+            );
+            return;
+        }
     };
     let Some(next) = override_theme_preference(&text, "system") else {
         return;
     };
     // 内核把这份 profile 文件保持打开（配置监听读同一个 inode）；原子写换 inode
     // 之后内核看不到新内容，必须原地截断重写。
-    if let Err(error) = std::fs::write(&path, next.as_bytes()) {
+    if let Err(error) = std::fs::write(path, next.as_bytes()) {
         // 原地写失败的窗口里文件可能已被截断：尽力把原文写回去，别把内核配置
         // 留在半截状态（下一次热加载会读它）。
-        let restored = std::fs::write(&path, text.as_bytes()).is_ok();
+        let restored = std::fs::write(path, text.as_bytes()).is_ok();
         crate::shell::shell_events::record(
             "workbench-theme",
             &format!(
@@ -259,22 +298,6 @@ pub async fn get_shell_theme(webview: tauri::Webview) -> Result<ShellThemeView, 
     Ok(view)
 }
 
-/// 这扇窗的窗口级主题是否值得下发。
-///
-/// Windows 的壳自有窗口（主壳 + 日志 / 用量 / 套餐）使用原生标题栏，但修改
-/// 窗口主题也会经 tao 的 `ThemeChanged` → wry 的 `WebView::set_theme` 写进
-/// **共享的 WebView2 profile**（所有窗口共用默认 profile）。
-///
-/// **工作台开着时必须跳过**：那次下发会把内核页面的 `prefers-color-scheme` 提前
-/// 改掉，而工作台标题栏要等外观镜像脚本那一步才变——两半一前一后（2026-11-02
-/// 用户报「切换速度不一致」）。工作台没开时照常下发：让共享 profile 提前对齐
-/// 壳主题，下次开工作台不必先渲染一帧 OS 配色再翻。
-///
-/// 工作台走到这个守卫之前已经单独处理；其他非壳窗口保持原来的路径。
-fn applies_native_theme(label: &str, workbench_open: bool) -> bool {
-    !(cfg!(target_os = "windows") && workbench_open && owns_appearance(label))
-}
-
 /// 工作台页面的窗口 / WebView 底色：浅色页取白，其余取既有深色首帧底。
 ///
 /// 页面给滚动条留了 `scrollbar-gutter: stable`，但槽里不画底色——露出来的就是
@@ -292,54 +315,46 @@ fn workbench_backdrop(theme: Theme) -> tauri::webview::Color {
 pub async fn set_window_appearance(
     webview: tauri::Webview,
     theme: Option<Theme>,
-) -> Result<(), String> {
+) -> Result<Theme, String> {
+    let _guard = APPEARANCE_MUTATION.lock().await;
     let window = webview.window();
+    // DSH 面板优先；旧页面脚本的在途固定档不能覆盖主壳刚选择的新档。
+    let theme = if matches!(webview.label(), WORKBENCH_LABEL | "official-chat-strip") {
+        shell_theme_preference().unwrap_or(theme)
+    } else {
+        theme
+    };
+    let resolved = match theme {
+        Some(theme) => theme,
+        None => read_system_theme(&window).await?,
+    };
+    if webview.label() == "official-chat-strip" {
+        // 页签栏的 system 指跟随面板；内嵌时不可反向改 main 的原生装饰。
+        apply_view_theme(&webview, resolved).await?;
+        return Ok(resolved);
+    }
     if matches!(webview.label(), WORKBENCH_LABEL | MCODE_WORKBENCH_LABEL) {
-        let resolved = match theme {
-            Some(theme) => theme,
-            None => read_system_theme(&window).await?,
-        };
         apply_workbench_view(&webview, resolved).await?;
         webview
             .set_background_color(Some(workbench_backdrop(resolved)))
             .map_err(|error| format!("设置工作台底色失败：{error}"))?;
-        // 主题信号与底色只作用于调用者；绝不改内嵌宿主的装饰。
-        let host = webview.window();
-        if host.label() != "main" {
-            #[cfg(target_os = "macos")]
-            run_on_main(&host, move |window| apply_native(&window, theme)).await?;
-            #[cfg(target_os = "windows")]
-            run_on_main(&host, move |window| {
-                apply_workbench_caption(&window, resolved)
-            })
-            .await?;
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            host.set_theme(theme).map_err(|e| e.to_string())?;
-        }
-        return Ok(());
+        sync_detached_caption(&webview, resolved).await?;
+        return Ok(resolved);
     }
-    // 面板切档时直接把配色下发给所有会话视图：隐藏 / 被节流的工作台与官网页签
-    // 不保证及时执行页面脚本，只靠 DOM 事件会慢一拍甚至卡在旧颜色。**这一步不能
-    // 放在下面的原生主题守卫之后**——Windows 上工作台开着时守卫会提前返回，
-    // 会话视图就再也收不到配色了。
-    if webview.label() == "main" {
-        let resolved = match theme {
-            Some(theme) => theme,
-            None => read_system_theme(&window).await?,
-        };
-        crate::harness::session_surface::sync_surfaces(window.app_handle(), resolved);
-    }
-    let workbench_open = [WORKBENCH_LABEL, MCODE_WORKBENCH_LABEL]
-        .into_iter()
-        .any(|label| window.app_handle().get_webview(label).is_some());
-    if !applies_native_theme(webview.label(), workbench_open) {
-        return Ok(());
+    #[cfg(target_os = "windows")]
+    {
+        // system 也采用 OS 读数：旧版本残留的 profile 固定档不能再次劫持媒体查询。
+        apply_workbench_view(&webview, resolved).await?;
+        run_on_main(&window, move |window| {
+            apply_workbench_caption(&window, resolved)
+        })
+        .await?;
     }
     #[cfg(target_os = "macos")]
     run_on_main(&window, move |window| apply_native(&window, theme)).await?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     window.set_theme(theme).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(resolved)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -357,7 +372,7 @@ async fn run_on_main<T: Send + 'static>(
     rx.await.map_err(|e| format!("窗口外观响应中断：{e}"))?
 }
 
-async fn read_system_theme(window: &Window) -> Result<Theme, String> {
+pub(crate) async fn read_system_theme(window: &Window) -> Result<Theme, String> {
     #[cfg(target_os = "macos")]
     return run_on_main(window, |_| {
         macos_system_theme().ok_or_else(|| "无法读取系统外观".to_string())
@@ -377,23 +392,6 @@ pub(crate) fn shell_theme_preference() -> Option<Option<Theme>> {
     *SHELL_THEME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// 当前系统明暗，**不经过异步命令**：显示 / 页面加载完成这些主线程回调里要
-/// 立刻补一次外观，不能再排一次 IPC。macOS 必须在主线程调用。
-pub(crate) fn system_theme_now(app: &AppHandle) -> Option<Theme> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app;
-        macos_system_theme()
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
-        Some(windows_system_theme())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    app.get_window("main")?.theme().ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -624,7 +622,42 @@ pub(crate) async fn apply_view_theme(view: &tauri::Webview, theme: Theme) -> Res
         view.set_background_color(Some(workbench_backdrop(theme)))
             .map_err(|error| format!("设置工作台底色失败：{error}"))?;
     }
+    sync_detached_caption(view, theme).await?;
     Ok(())
+}
+
+async fn sync_detached_caption(view: &tauri::Webview, theme: Theme) -> Result<(), String> {
+    if !matches!(
+        view.label(),
+        WORKBENCH_LABEL | MCODE_WORKBENCH_LABEL | "official-chat-strip"
+    ) {
+        return Ok(());
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let target = view.clone();
+        run_on_main(&view.window(), move |_| {
+            // 排队期间可能已归位：以执行时的宿主为准，绝不改 main 的标题栏。
+            let host = target.window();
+            if host.label() == "main" {
+                return Ok(());
+            }
+            apply_native(&host, Some(theme))
+        })
+        .await?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if view.window().label() != "main" {
+        view.window()
+            .set_theme(Some(theme))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn apply_native(window: &Window, theme: Option<Theme>) -> Result<(), String> {
+    apply_workbench_caption(window, theme.unwrap_or_else(windows_system_theme))
 }
 
 #[cfg(target_os = "macos")]
@@ -686,36 +719,6 @@ mod tests {
         assert_eq!(value["systemTheme"], "dark", "JS 读 view.systemTheme");
     }
 
-    /// Windows 上工作台开着时，避免壳自有窗口改写共享 WebView2 profile，
-    /// 导致内核页面先于工作台标题栏变色。工作台没开时照常下发（给下次开窗
-    /// 对齐 profile）；非壳窗口不受此守卫约束。
-    #[test]
-    fn windows_shell_windows_skip_the_shared_webview_profile_only_while_workbench_is_open() {
-        let expected = !cfg!(target_os = "windows");
-        assert_eq!(
-            applies_native_theme("main", true),
-            expected,
-            "工作台开着时，Windows 的壳自有窗口不下发窗口主题"
-        );
-        assert_eq!(
-            applies_native_theme("log-viewer", true),
-            expected,
-            "副窗同理"
-        );
-        assert!(
-            applies_native_theme("main", false),
-            "工作台没开时照常下发，给下次开窗把共享 profile 对齐"
-        );
-        assert!(
-            applies_native_theme(WORKBENCH_LABEL, true),
-            "工作台不归壳自有窗口主题策略管理"
-        );
-        assert!(
-            applies_native_theme("workbench-popup-1", true),
-            "内核弹窗不归壳管，但窗口主题动作本身不该被跳过"
-        );
-    }
-
     /// 工作台永远不吃壳的建窗兜底：钉住它 = 把内核的「跟随系统」钉死。
     #[test]
     fn workbench_never_gets_a_forced_theme() {
@@ -746,12 +749,12 @@ mod tests {
         assert_eq!(initial_theme(&label), None);
     }
 
-    /// 壳自有窗口照旧：macOS 靠页加载兜底（建窗返回 `None`），其他平台建窗即深色。
+    /// Windows / macOS 均以独立原生装饰兜底，建窗不覆盖应用或共享 profile。
     /// 两个平台都**不**返回浅色——浅色是页面按用户偏好纠正出来的结果，不是建窗兜底。
     #[test]
     fn shell_windows_keep_the_dark_bootstrap() {
         assert!(owns_appearance("main"));
-        let expected = if cfg!(target_os = "macos") {
+        let expected = if cfg!(any(target_os = "macos", target_os = "windows")) {
             None
         } else {
             Some(Theme::Dark)
@@ -781,5 +784,78 @@ mod tests {
         assert_eq!(override_theme_preference(matching, "system"), None);
         let missing = "- id: locale\n  config:\n    preference: zh\n";
         assert_eq!(override_theme_preference(missing, "dark"), None);
+    }
+
+    #[test]
+    fn panel_theme_clears_both_patch_layers_preserving_wiring_and_open_file() {
+        use std::io::Read;
+        let root = std::env::temp_dir().join(format!(
+            "dsh-theme-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let guard = crate::tests::scoped_xlink_home(&root);
+        let home = root.join("fixture");
+        let profile = home.join("profiles/web");
+        std::fs::create_dir_all(&profile).unwrap();
+        let source =
+            "- id: ui-theme\n  config:\n    preference: dark\n- id: xlink-plugin\n  name: keep\n";
+        for dir in [&home, &profile] {
+            std::fs::write(dir.join("cordis.patch.yml"), source).unwrap();
+        }
+        let mut open = std::fs::File::open(home.join("cordis.patch.yml")).unwrap();
+        ensure_theme_in_home(&home);
+        let expected = source.replace("preference: dark", "preference: system");
+        for dir in [&home, &profile] {
+            assert_eq!(
+                std::fs::read_to_string(dir.join("cordis.patch.yml")).unwrap(),
+                expected
+            );
+        }
+        let mut actual = String::new();
+        open.read_to_string(&mut actual).unwrap();
+        assert_eq!(actual, expected, "热加载持有的文件句柄必须看到新配置");
+        drop(open);
+        ensure_theme_in_home(&home);
+        assert_eq!(
+            std::fs::read_to_string(profile.join("cordis.patch.yml")).unwrap(),
+            expected
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        drop(guard);
+    }
+
+    #[test]
+    fn panel_theme_reads_patch_only_after_the_wiring_transaction_finishes() {
+        let root = std::env::temp_dir().join(format!(
+            "dsh-theme-lock-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let guard = crate::tests::scoped_xlink_home(&root);
+        let home = root.join("fixture");
+        std::fs::create_dir_all(&home).unwrap();
+        let path = home.join("cordis.patch.yml");
+        std::fs::write(&path, "- id: ui-theme\n  config:\n    preference: dark\n").unwrap();
+        let patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
+        let target = home.clone();
+        let task = std::thread::spawn(move || ensure_theme_in_home(&target));
+        // 模拟接线持锁完成一次读改写；主题必须在此后读取整份文件。
+        crate::shell::process::atomic_write(
+            &path,
+            b"- id: ui-theme\n  config:\n    preference: dark\n- id: new-plugin\n  name: keep\n",
+        )
+        .unwrap();
+        drop(patch_guard);
+        task.join().unwrap();
+        let actual = std::fs::read_to_string(path).unwrap();
+        assert!(actual.contains("preference: system"));
+        assert!(actual.contains("- id: new-plugin\n  name: keep"));
+        std::fs::remove_dir_all(&root).unwrap();
+        drop(guard);
     }
 }

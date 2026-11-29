@@ -370,6 +370,7 @@ impl KernelAdapter for DshAdapter {
         const PATCH_YML_LEGACY: &str = "# dsh-xlink managed cordis patch\n[]\n";
         const PATCH_YML_HEADER: &str = "# dsh-xlink managed cordis patch\n";
         let patch_yml = home.join("cordis.patch.yml");
+        let _patch_guard = crate::lock(&profile_manifest::PATCH_MUTATION);
         let existing = match std::fs::read_to_string(&patch_yml) {
             Ok(text) if text == PATCH_YML_BROKEN || text == PATCH_YML_LEGACY => {
                 PATCH_YML_HEADER.to_string()

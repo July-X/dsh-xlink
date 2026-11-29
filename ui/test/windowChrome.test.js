@@ -213,21 +213,13 @@ test('工作台外观镜像：内核固定档优先，内核 system 时才用壳
     /CustomEvent\('\{SHELL_THEME_EVENT\}'/,
     '推送的事件名必须与脚本监听的名字一致',
   );
-  assert.match(
-    rust,
-    /sync_surfaces\(window\.app_handle\(\), resolved\);[\s\S]*?applies_native_theme\(/,
-    '面板切档必须先同步会话视图：放到 Windows 的工作台守卫之后，会话就永远收不到配色',
-  );
-  assert.match(
-    rust,
-    /fn applies_native_theme\(label: &str, workbench_open: bool\)/,
-    'Windows 壳自有窗口的跳过判据',
-  );
-  assert.match(
-    rust,
-    /cfg!\(target_os = "windows"\) && workbench_open && owns_appearance\(label\)/,
-    '跳过条件必须同时限平台、工作台是否开着与窗口族，漏一个就会把工作台或启动时的对齐一起跳过',
-  );
+  assert.match(rust, /push_shell_theme\(&app, theme\);\s*crate::harness::session_surface::sync_surfaces\(&app\);/, '上报偏好后直接同步会话视图');
+  assert.match(rust, /apply_workbench_view\(&webview, resolved\)\.await\?/, 'Windows 面板使用独立页面配色');
+  assert.doesNotMatch(rust, /fn applies_native_theme/, '工作台开着时也必须同步面板与标题栏');
+  const surfaces = read('../../src-tauri/src/harness/session_surface.rs');
+  assert.match(surfaces, /APPEARANCE_MUTATION\.lock\(\)\.await;[\s\S]*shell_theme_preference\(\)/, '补发任务排队后再读偏好');
+  assert.match(surfaces, /child\.hide\(\);\s*mark_surface_hidden\(child\.label\(\)\)/, '迁移必须清除显示记录');
+  assert.match(rust, /sync_detached_caption\(view, theme\)\.await\?/, '官网页签栏补发同时更新独立宿主标题栏');
 });
 
 test('加载态工作台页跟随壳主题：同一个偏好键、同一个切换事件、深色是兜底', () => {

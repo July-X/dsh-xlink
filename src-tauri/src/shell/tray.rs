@@ -222,19 +222,3 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     watch_theme(app);
     Ok(())
 }
-
-/// 把主窗口收进通知区域：隐藏窗口，并从任务栏移除它的按钮。
-///
-/// 动作本体在 [`super::resident::hide_to_shell`]：`set_skip_taskbar(true)` 走的是
-/// `ITaskbarList::DeleteTab`，会把任务栏按钮直接删掉——只 `hide()` 不够：窗口虽然
-/// 不可见，任务栏按钮与 Alt+Tab 条目仍在，点它会得到一个空窗口。恢复时的
-/// `set_skip_taskbar(false)` 与它在同一个函数里成对（见
-/// [`super::resident::show_main_shell`]）：这一对曾经分开放在两个模块里，而补回的
-/// 那一份没有任何调用方，"恢复时补回"成了空话（2026-10-09）。
-pub fn hide_to_tray(app: &AppHandle) {
-    super::resident::hide_to_shell(app);
-    // 最小化是**用户主动**的收起：置位后，本进程第一次恢复时会补发「收进
-    // 后台」提示（登录自启的隐藏不走这里，开机后第一次唤回是静默的——
-    // 见 `resident::consume_restore_hint`）。
-    super::resident::mark_hidden_by_user();
-}

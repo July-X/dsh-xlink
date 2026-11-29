@@ -60,6 +60,13 @@ systemQuery?.addEventListener('change', ({ matches }) => {
   systemChangeHandler?.();
 });
 
+// 原生系统事件不受页面模拟或旧浏览器档案的固定配色影响。
+window.addEventListener('dsh-system-theme-changed', () => {
+  if (theme.value !== 'system') return;
+  applyTheme();
+  systemChangeHandler?.();
+});
+
 /// 这个值是不是一套已知主题。**两份消费方共用**：本地 `setTheme` 校验用户输入，
 /// `themeSync` 的广播回调校验事件负载（事件可被同页脚本构造，非法值会让整窗
 /// 落到既不是 dark 也不是浅色的主题上）。各写一份必然漂。
@@ -81,13 +88,15 @@ export function setThemeValue(next) {
 /// 原生装饰（标题栏）跟着同一个真值走，见 `bridge.setWindowTheme`。这里
 /// **不吞异常**：调用点是挂载前，还没有 toast 能报；失败的后果只是标题栏停
 /// 在旧主题（内容与标题栏短暂不同步），不值得为它把整个应用启动打断。
+let appearanceRequest = 0;
 export function applyTheme() {
+  const request = ++appearanceRequest;
   document.documentElement.classList.toggle('dark', resolvedTheme.value === 'dark');
-  // system 要清除原生外观覆盖，否则媒体查询读到的是应用强制的颜色。
-  void setWindowTheme(theme.value === 'system' ? null : resolvedTheme.value).then(() => {
-    if (theme.value !== 'system') return;
+  // system 传偏好而非解析结果，由后端读取 OS；旧 profile 可能钉住媒体查询。
+  void setWindowTheme(theme.value === 'system' ? null : resolvedTheme.value).then((resolved) => {
+    if (request !== appearanceRequest || theme.value !== 'system') return;
     // 原生调用异步完成后重新取值；切换期间用户已选固定模式则不回写。
-    systemDark.value = !!systemQuery?.matches;
+    systemDark.value = resolved === 'dark' || (resolved !== 'light' && !!systemQuery?.matches);
     document.documentElement.classList.toggle('dark', resolvedTheme.value === 'dark');
   }).catch(() => {});
 }
