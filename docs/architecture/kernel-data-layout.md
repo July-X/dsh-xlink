@@ -81,6 +81,7 @@ MiniMax 实验接入以 `family=mcode` 使用同一实例根：`home/` 传为 `M
 | `workspace/` | 内核进程 `cwd`（可被用户改成外部目录） | 壳建、内核用 | 内核写出的 cwd 派生路径从这里展开 |
 | `runtime/pid` | `pid port mode` 三段的身份记录（实测 `39000 3090 release`） | `start_instance` | 旧格式（两段）仍可读；判活要过 `pid_is_kernel` 身份校验，pid 会被系统复用 |
 | `runtime/status.json` | `InstanceRuntime`：status / pid / port / started_at_ms / failure_reason | start / stop | 给 UI 与 2.5s 状态轮询用，`port` 是"启动时实际绑定的端口"的副本 |
+| `runtime/module-resolve-cache.json` | DSH 只读安装树内的 Node 模块解析缓存 | 壳预加载器 | 实例独立；安装清单、Node 版本或启动参数变化时重建，缺失 / 损坏不阻断启动 |
 | `snapshots/state.json` | 环境回退点（装/卸/更新插件、切版本前打点） | `diagnostics::snapshot` | 按实例存——"上一个能跑的组合"是某一个实例的事实 |
 | `usage/state.json` | 本地 token 账目 | `usage::local` | 跟着实例走，两个壳读同一份 |
 | `diagnostics/runs/` | 启动诊断的每次运行记录 | `diagnostics::run` | 「上一次启动停在哪一步」按实例存 |

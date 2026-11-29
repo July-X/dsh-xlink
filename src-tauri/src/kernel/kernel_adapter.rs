@@ -37,6 +37,27 @@ const ENV_PATH_SEP: &str = ";";
 #[cfg(not(windows))]
 const ENV_PATH_SEP: &str = ":";
 
+fn configure_startup_cache(
+    cmd: &mut std::process::Command,
+    record: &InstanceRecord,
+    kernel: &Path,
+) {
+    if std::env::var_os("DSH_XLINK_DISABLE_STARTUP_CACHE").as_deref() == Some("1".as_ref()) {
+        return;
+    }
+    use base64::Engine;
+    let preload =
+        base64::engine::general_purpose::STANDARD.encode(include_str!("startup-cache.mjs"));
+    cmd.arg("--import")
+        .arg(format!("data:text/javascript;base64,{preload}"))
+        .env("DSH_XLINK_KERNEL_ROOT", kernel)
+        .env(
+            "DSH_XLINK_RESOLVE_CACHE",
+            paths::instance_runtime_dir(&record.kernel_family, &record.id)
+                .join("module-resolve-cache.json"),
+        );
+}
+
 /// 适配器声明的具体能力位。
 ///
 /// 不是所有内核族都支持同一组操作；命令层与 UI 据此决定按钮可见性。
@@ -450,6 +471,7 @@ impl KernelAdapter for DshAdapter {
         }
         let node_dir = node.parent().unwrap_or_else(|| Path::new("."));
         let mut cmd = crate::shell::process::command_with_path_dirs(node, &[node_dir]);
+        configure_startup_cache(&mut cmd, record, install_root);
         let port_arg = record.port.to_string();
         // `current_dir` 设到实例 workspace —— DSH 启动后写入的 cwd 派
         // 生路径会从这里展开。`record.workspace` 默认指向
@@ -1269,6 +1291,44 @@ mod tests {
 
     fn sample_record() -> InstanceRecord {
         InstanceRecord::new("default", KERNEL_FAMILY_DSH, 3090, 1700000000000)
+    }
+
+    #[test]
+    fn startup_cache_preloads_shell_code_and_keeps_state_in_instance_runtime() {
+        use base64::Engine;
+        let home = temp_dir("startup-cache");
+        let guard = scoped_xlink_home(&home);
+        let record = sample_record();
+        let kernel = home.join("readonly-kernel");
+        let mut command = std::process::Command::new("node");
+        configure_startup_cache(&mut command, &record, &kernel);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args[0], "--import");
+        let encoded = args[1]
+            .to_str()
+            .unwrap()
+            .strip_prefix("data:text/javascript;base64,")
+            .unwrap();
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap(),
+            include_bytes!("startup-cache.mjs")
+        );
+        let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env[std::ffi::OsStr::new("DSH_XLINK_KERNEL_ROOT")],
+            Some(kernel.as_os_str())
+        );
+        let cache = paths::instance_runtime_dir(&record.kernel_family, &record.id)
+            .join("module-resolve-cache.json");
+        assert_eq!(
+            env[std::ffi::OsStr::new("DSH_XLINK_RESOLVE_CACHE")],
+            Some(cache.as_os_str())
+        );
+        assert!(!kernel.exists(), "配置缓存不能修改安装树");
+        std::fs::remove_dir_all(&home).unwrap();
+        drop(guard);
     }
 
     /// AdapterCapabilities 必须正确编码与解码。
