@@ -984,6 +984,10 @@ pub(crate) fn start_kernel_blocking(
         let state = app.state::<AppState>();
         let _lifecycle_guard = crate::lock(&state.lifecycle);
         let settings = settings::load_for_shell(settings::current_mode());
+        // 内核启动**前**把 ui-theme 钉成 system：页面只在 system 档才吃壳下发的
+        // 原生外观。启动后再写只能等 HMR 热加载（1–2 秒），首轮切档会明显偏慢，
+        // 热加载没跟上时整轮切档都不生效。
+        crate::shell::appearance::ensure_workbench_theme_follows_shell();
         let (family, instance_id) = shell::instance::resolve_default();
         // 运行记录从**解析实例之后**才开：Node 探测与 pnpm 解析仍在前面，
         // 那两步也要进时间线，所以记录本身要更早开，只是它的 family /
@@ -1879,6 +1883,11 @@ pub(crate) fn refresh_official_chat_surface(app: &AppHandle) {
     });
     if bounds.is_none() {
         let _ = strip.hide();
+        session_surface::mark_surface_hidden(OFFICIAL_CHAT_STRIP_LABEL);
+    } else if session_surface::mark_surface_visible(OFFICIAL_CHAT_STRIP_LABEL) {
+        // 页签栏是本地页、靠媒体查询跟宿主；宿主外观在隐藏期间可能变过，
+        // 显示时由壳补一次，不等它的 matchMedia 自己醒过来。
+        session_surface::sync_surface(app, OFFICIAL_CHAT_STRIP_LABEL);
     }
 
     let active_index = crate::lock(&app.state::<AppState>().official_chat_runtime).active();
@@ -1886,14 +1895,21 @@ pub(crate) fn refresh_official_chat_surface(app: &AppHandle) {
     for view in app.webviews().into_values() {
         if view.label().starts_with("official-chat-tab-") && view.label() != active_label {
             let _ = view.hide();
+            session_surface::mark_surface_hidden(view.label());
         }
     }
     if let Some(view) = app.get_webview(&active_label) {
         if let Some(bounds) = content_bounds {
             let _ = view.set_bounds(bounds.rect());
             let _ = view.show();
+            // 新页签第一次显示 / 从别的页签切回来：内容页是远程站点，没有主题
+            // 脚本，必须由壳把当前配色再钉一次，否则它会停在创建时的外观。
+            if session_surface::mark_surface_visible(&active_label) {
+                session_surface::sync_surface(app, &active_label);
+            }
         } else {
             let _ = view.hide();
+            session_surface::mark_surface_hidden(&active_label);
         }
     }
 }

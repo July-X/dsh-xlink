@@ -272,6 +272,24 @@ fn sync_workbench_focus(app: &AppHandle, event: Option<(&str, bool)>) {
     crate::notify::task::set_mcode_workbench_focused(app, focused(McodeWorkbench));
 }
 
+/// 已经显示出来的会话视图。Tauri 的 `Webview` 没有 `is_visible`，而「从隐藏切
+/// 回来」正是必须补一次配色的时候，所以由壳自己记。
+static VISIBLE_SURFACES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// 标记为已显示；返回 `true` 表示这次是新显示（之前是隐藏的）。
+pub(crate) fn mark_surface_visible(label: &str) -> bool {
+    let mut visible = crate::lock(&VISIBLE_SURFACES);
+    if visible.iter().any(|current| current == label) {
+        return false;
+    }
+    visible.push(label.to_string());
+    true
+}
+
+pub(crate) fn mark_surface_hidden(label: &str) {
+    crate::lock(&VISIBLE_SURFACES).retain(|current| current != label);
+}
+
 pub(crate) fn refresh(app: &AppHandle, kind: Kind) {
     if kind == OfficialChat {
         crate::commands::refresh_official_chat_surface(app);
@@ -279,10 +297,93 @@ pub(crate) fn refresh(app: &AppHandle, kind: Kind) {
         if let Some(bounds) = display_bounds(app, kind) {
             let _ = view.set_bounds(bounds.rect());
             let _ = view.show();
+            // 从隐藏切回来时补一次原生外观：隐藏期间页面脚本可能被节流，
+            // 只靠 DOM 事件会停在旧颜色。
+            if mark_surface_visible(kind.label()) {
+                sync_surface(app, kind.label());
+            }
         } else {
             let _ = view.hide();
+            mark_surface_hidden(kind.label());
         }
     }
+}
+
+/// 把面板当前档直接应用到所有会话视图（DSH 工作台、官网页签栏、已创建的内容页签）。
+///
+/// **必须由壳自己保证**：页面脚本的 DOM 事件在隐藏 / 被节流的 WebView 里不保证
+/// 及时执行，只靠它会出现「切到别的页签再换主题，回来颜色还是旧的」。
+/// MiniMax 不在此列：它的 `webui-theme` 固定档优先，外观由它自己的脚本决定。
+pub(crate) fn sync_surfaces(app: &AppHandle, theme: tauri::Theme) {
+    for label in surface_labels(app) {
+        apply_theme_to_label(app, &label, theme);
+    }
+}
+
+/// 视图重新显示 / 页面加载完成时补一次当前主题；不是会话视图时忽略。
+pub(crate) fn sync_surface(app: &AppHandle, label: &str) {
+    if !is_surface_label(label) {
+        return;
+    }
+    if label == Harness.label() || label == McodeWorkbench.label() {
+        // 工作台的主题由它自己的脚本按内核偏好解析（面板优先只是把内核钉成
+        // system）；这里让它清掉「已下发」缓存再算一次，隐藏期间丢掉的更新
+        // 会在重新显示时补上。
+        if let Some(view) = app.get_webview(label) {
+            let _ = view
+                .eval("window.dispatchEvent(new Event('dsh-xlink-surface-shown'));".to_string());
+        }
+        return;
+    }
+    let Some(theme) = current_theme(app) else {
+        return;
+    };
+    apply_theme_to_label(app, label, theme);
+}
+
+fn surface_labels(app: &AppHandle) -> Vec<String> {
+    let mut labels = vec![
+        Harness.label().to_string(),
+        OfficialChat.label().to_string(),
+    ];
+    for view in app.webviews().into_values() {
+        if view.label().starts_with("official-chat-tab-") {
+            labels.push(view.label().to_string());
+        }
+    }
+    labels
+}
+
+fn is_surface_label(label: &str) -> bool {
+    label == Harness.label()
+        || label == McodeWorkbench.label()
+        || label == OfficialChat.label()
+        || label.starts_with("official-chat-tab-")
+}
+
+fn current_theme(app: &AppHandle) -> Option<tauri::Theme> {
+    match crate::shell::appearance::shell_theme_preference()? {
+        Some(theme) => Some(theme),
+        None => crate::shell::appearance::system_theme_now(app),
+    }
+}
+
+fn apply_theme_to_label(app: &AppHandle, label: &str, theme: tauri::Theme) {
+    let Some(view) = app.get_webview(label) else {
+        return;
+    };
+    // 日志在异步任务里还要用 label：借用的 &str 出不了这个函数。
+    let label = label.to_string();
+    tauri::async_runtime::spawn(async move {
+        // 隐藏视图偶发失败不打扰用户，但要留痕：真机上「某个页签一直不变色」
+        // 只有这条日志能定位是哪个 WebView。
+        if let Err(error) = crate::shell::appearance::apply_view_theme(&view, theme).await {
+            crate::shell::shell_events::record(
+                "workbench-theme",
+                &format!("同步 {label} 外观失败：{error}"),
+            );
+        }
+    });
 }
 
 fn build_host(app: &AppHandle, kind: Kind) -> Result<Window, String> {
@@ -409,6 +510,7 @@ pub(crate) fn close(app: &AppHandle, kind: Kind) -> Result<(), String> {
     let mut result = Ok(());
     let host = detached(app, kind);
     for view in views(app, kind) {
+        mark_surface_hidden(view.label());
         if let Err(error) = view.close() {
             result = Err(error.to_string());
         }
@@ -614,5 +716,19 @@ mod tests {
             .valid(),
             "超出 32768 的尺寸来自脏数据，必须挡在写 SLOT 之前"
         );
+    }
+
+    /// 只有「隐藏 → 显示」这一次要补外观；同一次显示期间的多次 refresh 不重复下发。
+    #[test]
+    fn surface_visibility_only_signals_the_transition() {
+        let label = "unit-test-surface";
+        assert!(mark_surface_visible(label), "第一次显示要触发同步");
+        assert!(!mark_surface_visible(label), "同一次显示不重复触发");
+        mark_surface_hidden(label);
+        assert!(
+            mark_surface_visible(label),
+            "重新显示（页签切回来）要再触发一次"
+        );
+        mark_surface_hidden(label);
     }
 }

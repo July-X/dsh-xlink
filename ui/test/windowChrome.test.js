@@ -215,6 +215,11 @@ test('工作台外观镜像：内核固定档优先，内核 system 时才用壳
   );
   assert.match(
     rust,
+    /sync_surfaces\(window\.app_handle\(\), resolved\);[\s\S]*?applies_native_theme\(/,
+    '面板切档必须先同步会话视图：放到 Windows 的工作台守卫之后，会话就永远收不到配色',
+  );
+  assert.match(
+    rust,
     /fn applies_native_theme\(label: &str, workbench_open: bool\)/,
     'Windows 壳自有窗口的跳过判据',
   );

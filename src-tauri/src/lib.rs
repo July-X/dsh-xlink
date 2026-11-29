@@ -449,6 +449,9 @@ pub fn run() {
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 // 文档重载会清掉宿主标记，按当前窗口状态补回。
                 harness::session_surface::sync_launcher_visibility(webview);
+                // 重载后的页面按创建时的外观渲染；壳把当前配色再钉一次，
+                // 不依赖页面脚本是否已经跑起来。
+                harness::session_surface::sync_surface(webview.app_handle(), webview.label());
             }
         })
         .invoke_handler(tauri::generate_handler![

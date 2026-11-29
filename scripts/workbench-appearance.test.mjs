@@ -100,6 +100,7 @@ async function run({ themeSource, darkAttribute = false, reducedMotion = false, 
     calls,
     dispatch: (detail) => listeners.get("dsh-shell-theme")?.({ detail }),
     hostChanged: () => listeners.get("dsh-xlink-surface-host-changed")?.(),
+    shown: () => listeners.get("dsh-xlink-surface-shown")?.(),
     focus: () => listeners.get("focus")?.(),
     visible: () => docListeners.get("visibilitychange")?.(),
     setShell: (next) => { currentShell = next; },
@@ -243,6 +244,19 @@ test("窗口重新获得焦点或重新可见时立刻重读系统明暗，不�
   visible();
   await settle();
   assert.equal(calls.length, 3, "重新可见同样要补读，避免最小化回来第一眼是旧配色");
+});
+
+test("会话视图重新显示时清掉已下发缓存并重算", async () => {
+  const { calls, shown } = await run({
+    themeSource: "system",
+    shell: { reported: true, theme: "dark" },
+  });
+  assert.deepEqual(calls.map((call) => call.args.theme), ["dark"]);
+  // 同一次显示期间的重复 refresh 不调用它；重新显示时必须真的再下发一次，
+  // 而不是被 applied 缓存当成「已经做过」跳过。
+  shown();
+  await settle();
+  assert.deepEqual(calls.map((call) => call.args.theme), ["dark", "dark"]);
 });
 
 test("壳推 system（null）时按系统明暗重读，系统没变不重复下发", async () => {

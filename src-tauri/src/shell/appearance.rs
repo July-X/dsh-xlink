@@ -165,11 +165,9 @@ pub async fn report_shell_theme(app: AppHandle, theme: Option<Theme>) {
     }
     push_shell_theme(&app, theme);
     // 写盘放 blocking：这是面板切档的必经路径，主线程上读文件会直接变成切换卡顿。
-    // 只有工作台真开着才需要钉；没开时下次建窗（`open_page_locked`）会钉，避免面板
-    // 切档顺手改掉用户在内核里保存的偏好。
-    if app.get_webview(WORKBENCH_LABEL).is_some() {
-        let _ = tauri::async_runtime::spawn_blocking(ensure_workbench_theme_follows_shell).await;
-    }
+    // 每次上报都检查（应用启动、切档）：内核必须**在启动前**就看到 system，否则
+    // 页面按固定档渲染，壳下发的原生外观对它是无效的（2026-11-29 实机复现）。
+    let _ = tauri::async_runtime::spawn_blocking(ensure_workbench_theme_follows_shell).await;
 }
 
 /// 把工作台的 `ui-theme` 偏好钉回 `system`（面板优先）。
@@ -320,6 +318,17 @@ pub async fn set_window_appearance(
         }
         return Ok(());
     }
+    // 面板切档时直接把配色下发给所有会话视图：隐藏 / 被节流的工作台与官网页签
+    // 不保证及时执行页面脚本，只靠 DOM 事件会慢一拍甚至卡在旧颜色。**这一步不能
+    // 放在下面的原生主题守卫之后**——Windows 上工作台开着时守卫会提前返回，
+    // 会话视图就再也收不到配色了。
+    if webview.label() == "main" {
+        let resolved = match theme {
+            Some(theme) => theme,
+            None => read_system_theme(&window).await?,
+        };
+        crate::harness::session_surface::sync_surfaces(window.app_handle(), resolved);
+    }
     let workbench_open = [WORKBENCH_LABEL, MCODE_WORKBENCH_LABEL]
         .into_iter()
         .any(|label| window.app_handle().get_webview(label).is_some());
@@ -351,56 +360,90 @@ async fn run_on_main<T: Send + 'static>(
 async fn read_system_theme(window: &Window) -> Result<Theme, String> {
     #[cfg(target_os = "macos")]
     return run_on_main(window, |_| {
-        use objc2::{class, msg_send, runtime::AnyObject};
-        // SAFETY: 在 AppKit 主线程读取未被强制覆盖的 NSApplication 外观。
-        unsafe {
-            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let appearance: *mut AnyObject = msg_send![app, effectiveAppearance];
-            let name: *mut AnyObject = msg_send![appearance, name];
-            // 外观名有多个深色变体（DarkAqua、AccessibilityHighContrastDarkAqua、
-            // VibrantDark），只认 `DarkAqua` 后缀会把后两者误判成浅色。
-            let dark: objc2::runtime::Bool = msg_send![name, containsString: cocoa_string(c"Dark")];
-            Ok(if dark.as_bool() {
-                Theme::Dark
-            } else {
-                Theme::Light
-            })
-        }
+        macos_system_theme().ok_or_else(|| "无法读取系统外观".to_string())
     })
     .await;
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::System::Registry::{
-            RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
-        };
         let _ = window;
-        let key: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        let name: Vec<u16> = "AppsUseLightTheme".encode_utf16().chain([0]).collect();
-        let mut light = 1u32;
-        let mut size = std::mem::size_of_val(&light) as u32;
-        // SAFETY: 两个 UTF-16 字符串均以 NUL 结尾；输出缓冲区为一个 DWORD。
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                key.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_DWORD,
-                std::ptr::null_mut(),
-                (&mut light as *mut u32).cast(),
-                &mut size,
-            )
-        };
-        Ok(if status == 0 && light == 0 {
+        Ok(windows_system_theme())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    window.theme().map_err(|e| e.to_string())
+}
+
+/// 面板当前偏好：外层 `None` = 还没上报，`Some(None)` = 跟随系统。
+pub(crate) fn shell_theme_preference() -> Option<Option<Theme>> {
+    *SHELL_THEME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 当前系统明暗，**不经过异步命令**：显示 / 页面加载完成这些主线程回调里要
+/// 立刻补一次外观，不能再排一次 IPC。macOS 必须在主线程调用。
+pub(crate) fn system_theme_now(app: &AppHandle) -> Option<Theme> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos_system_theme()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        Some(windows_system_theme())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    app.get_window("main")?.theme().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_system_theme() -> Option<Theme> {
+    use objc2::{class, msg_send, runtime::AnyObject, MainThreadMarker};
+    // AppKit 的外观只能主线程读；不在主线程时宁可不改，下一拍再补。
+    let _main = MainThreadMarker::new()?;
+    // SAFETY: 在主线程读取未被强制覆盖的 NSApplication 外观。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let appearance: *mut AnyObject = msg_send![app, effectiveAppearance];
+        let name: *mut AnyObject = msg_send![appearance, name];
+        // 外观名有多个深色变体（DarkAqua、AccessibilityHighContrastDarkAqua、
+        // VibrantDark），只认 `DarkAqua` 后缀会把后两者误判成浅色。
+        let dark: objc2::runtime::Bool = msg_send![name, containsString: cocoa_string(c"Dark")];
+        Some(if dark.as_bool() {
             Theme::Dark
         } else {
             Theme::Light
         })
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    window.theme().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_system_theme() -> Theme {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let key: Vec<u16> = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let name: Vec<u16> = "AppsUseLightTheme".encode_utf16().chain([0]).collect();
+    let mut light = 1u32;
+    let mut size = std::mem::size_of_val(&light) as u32;
+    // SAFETY: 两个 UTF-16 字符串均以 NUL 结尾；输出缓冲区为一个 DWORD。
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut light as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    if status == 0 && light == 0 {
+        Theme::Dark
+    } else {
+        Theme::Light
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -475,7 +518,9 @@ async fn apply_workbench_view(webview: &tauri::Webview, resolved: Theme) -> Resu
             }
         })
         .map_err(|e| e.to_string())?;
-    tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+    // 1 秒足够 CDP 往返；隐藏视图偶发不回调时不能把调用方卡 3 秒——那会让
+    // 工作台的外观同步队列整轮停住，显示时再补一次即可。
+    tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
         .await
         .map_err(|_| "同步工作台 WebView2 外观超时".to_string())?
         .ok_or_else(|| "工作台 WebView2 外观响应中断".to_string())?
@@ -563,6 +608,22 @@ fn set_workbench_caption(
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 async fn apply_workbench_view(_: &tauri::Webview, _: Theme) -> Result<(), String> {
+    Ok(())
+}
+
+/// 把具体明暗钉到一个会话视图上：工作台页面、官网页签栏、官网内容页签都走它。
+///
+/// **必须由壳自己保证**：页面脚本的 DOM 事件在隐藏 / 被节流的 WebView 里不保证
+/// 及时执行，只靠它会出现「切到别的页签再换主题，回来颜色还是旧的」。
+pub(crate) async fn apply_view_theme(view: &tauri::Webview, theme: Theme) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    apply_workbench_view(view, theme).await?;
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = theme;
+    if matches!(view.label(), WORKBENCH_LABEL | MCODE_WORKBENCH_LABEL) {
+        view.set_background_color(Some(workbench_backdrop(theme)))
+            .map_err(|error| format!("设置工作台底色失败：{error}"))?;
+    }
     Ok(())
 }
 
