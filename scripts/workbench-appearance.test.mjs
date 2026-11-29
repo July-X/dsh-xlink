@@ -21,6 +21,7 @@ async function run({ themeSource, darkAttribute = false, reducedMotion = false, 
   let nextApply;
   let nextRead;
   let currentShell = shell;
+  let reduced = reducedMotion;
   const calls = [];
   const listeners = new Map();
   const docListeners = new Map();
@@ -51,7 +52,7 @@ async function run({ themeSource, darkAttribute = false, reducedMotion = false, 
   const window = {
     addEventListener: (name, handler) => listeners.set(name, handler),
     matchMedia: (query) => ({
-      matches: query.includes("prefers-reduced-motion") && reducedMotion,
+      matches: query.includes("prefers-reduced-motion") && reduced,
       addEventListener: (name, handler) => {
         if (query.includes("prefers-color-scheme") && name === "change") mediaHandlers.push(handler);
       },
@@ -102,6 +103,7 @@ async function run({ themeSource, darkAttribute = false, reducedMotion = false, 
     focus: () => listeners.get("focus")?.(),
     visible: () => docListeners.get("visibilitychange")?.(),
     setShell: (next) => { currentShell = next; },
+    setReducedMotion: (value) => { reduced = value; },
     poll: async () => {
       poll();
       await settle();
@@ -243,6 +245,25 @@ test("窗口重新获得焦点或重新可见时立刻重读系统明暗，不�
   assert.equal(calls.length, 3, "重新可见同样要补读，避免最小化回来第一眼是旧配色");
 });
 
+test("壳推 system（null）时按系统明暗重读，系统没变不重复下发", async () => {
+  const { calls, dispatch, setShell } = await run({
+    themeSource: "system",
+    shell: { reported: true, theme: null, systemTheme: "light" },
+  });
+  assert.deepEqual(calls.map((call) => call.args.theme), [null]);
+  dispatch(null);
+  await settle();
+  assert.equal(calls.length, 1, "系统没变时，推送只触发重读，不再白下发一次外观");
+  setShell({ reported: true, theme: null, systemTheme: "dark" });
+  dispatch(null);
+  await settle();
+  assert.deepEqual(
+    calls.map((call) => call.args.theme),
+    [null, null],
+    "系统明暗变了，推送后要重发一次",
+  );
+});
+
 test("页面配色跟着媒体查询换档时补一段颜色过渡，到点摘掉属性", async () => {
   const { changeScheme, rootAttribute, styles, runTimers } = await run({
     themeSource: "system",
@@ -271,6 +292,23 @@ test("系统开了减少动态效果时不补过渡", async () => {
   changeScheme();
   assert.equal(rootAttribute("data-dsh-theme-fade"), null);
   assert.equal(styles.some((style) => /transition:background-color/.test(style.textContent)), false, "不注入过渡样式才真正不产生任何过渡");
+});
+
+test("页面加载后才打开「减少动态效果」，后续切换也不再补过渡", async () => {
+  const { changeScheme, rootAttribute, runTimers, setReducedMotion } = await run({
+    themeSource: "system",
+    shell: { reported: true, theme: "dark" },
+  });
+  changeScheme();
+  assert.equal(rootAttribute("data-dsh-theme-fade"), "", "允许动画时照常补过渡");
+  runTimers();
+  setReducedMotion(true);
+  changeScheme();
+  assert.equal(
+    rootAttribute("data-dsh-theme-fade"),
+    null,
+    "预注入的样式还在，但每次切换都要重新问「减少动态效果」",
+  );
 });
 
 test("壳偏好变化时也开过渡，不押注页面自己监听媒体查询", async () => {

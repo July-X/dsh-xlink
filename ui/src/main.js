@@ -37,7 +37,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import { homeDir } from './shell/bridge.js';
 import { setDisplayHomeDir } from './shell/labels.js';
 import { disableContextMenu } from './shell/noContextMenu.js';
-import { applyTheme, followThemeBroadcast, reportThemePreference, setThemeValue } from './shell/theme.js';
+import { applyTheme, followSystemThemeChanges, followThemeBroadcast, reportThemePreference, setThemeValue } from './shell/theme.js';
 import 'element-plus/es/components/alert/style/css.mjs';
 import 'element-plus/es/components/button/style/css.mjs';
 import 'element-plus/es/components/checkbox/style/css.mjs';
@@ -123,7 +123,11 @@ if (isChatStrip) setThemeValue('system');
 applyTheme();
 // 工作台在内核 system 档时按壳偏好镜像外观：主壳启动即上报一次，之后
 // `setTheme` 每次切换再报。副窗不报（见上面的 isMainShell）。
-if (isMainShell) reportThemePreference();
+if (isMainShell) {
+  reportThemePreference();
+  // 系统明暗切换时偏好值不变，但工作台必须立刻重读；Rust 对 system 档会强制推送。
+  followSystemThemeChanges(reportThemePreference);
+}
 // 订阅主壳的主题广播：已开着的日志 / 用量 / 套餐窗口不会因为别处改了
 // localStorage 就重绘（`storage` 事件不跨 webview），靠这条广播跟着换。四个副窗与
 // 主壳共用这个入口，所以只调一次、覆盖所有窗口类型。主壳自己发这条事件

@@ -262,9 +262,10 @@
 - `applyTheme()` 同步本窗口的内容和原生外观：传当前 `theme.value`，只改本窗。已打开的副窗通过 `ui-theme-changed` 广播自己跑 `applyTheme()`；`followThemeBroadcast()` 在 `createApp` 前订阅，校验 `THEMES.includes`，不能回调 `setTheme` 或只改原生外观。
   - 工作台不钉建窗主题（见根 `AGENTS.md`），外观由 `src-tauri/src/harness/workbench-appearance.js`
     镜像，但 **DSH 工作台以管理面板当前档为准**：`report_shell_theme` 把默认实例
-    `profiles/web/cordis.patch.yml` 的 `ui-theme.preference` 钉回 `system`（只写一次、原地写），
-    之后每次切档只走 `set_window_appearance`，页面即时跟随；**不要把解析后的 light/dark 写回配置**，
-    否则每次切档都要等内核配置热加载（1–2 秒）。脚本在内核 `system` 且壳也 `system` 时传 `null`，由原生侧按操作系统配色更新调用者的 WebView。
+    `profiles/web/cordis.patch.yml` 的 `ui-theme.preference` 钉回 `system`（工作台开着时才写、
+    原地写），之后每次切档只走 `set_window_appearance`，页面即时跟随；**不要把解析后的 light/dark 写回配置**，
+    否则每次切档都要等内核配置热加载（1–2 秒）。系统明暗切换时偏好值不变，Rust 对 `system` 档仍强制推送一次，
+    工作台立刻重读，不等 1s 轮询。脚本在内核 `system` 且壳也 `system` 时传 `null`，由原生侧按操作系统配色更新调用者的 WebView。
     MiniMax 工作台仍按自己的 `webui-theme`（固定档优先，`system` 时跟壳偏好）；官网页签栏固定 `system`、
     跟随宿主原生外观（嵌入时与内容页同源，不订阅 localStorage 广播）；浅色下页签品牌字读可读 token（`--brand-deepseek-text` /
     `--experimental` / `--text`），深色仍用后端下发的品牌色。

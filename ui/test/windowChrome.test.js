@@ -145,7 +145,17 @@ test('主壳偏好上报：setTheme 每次报、启动由主壳报一次、副�
     '桥必须指到 Rust 里已注册的 report_shell_theme',
   );
   const main = read('../src/main.js');
-  assert.match(main, /if \(isMainShell\) reportThemePreference\(\);/, '主壳启动要上报一次');
+  assert.match(
+    main,
+    /if \(isMainShell\) \{[\s\S]*?reportThemePreference\(\);[\s\S]*?followSystemThemeChanges\(reportThemePreference\)/,
+    '主壳启动要上报一次，并登记系统明暗变化的补报（副窗登记会调未授权命令）',
+  );
+  const theme = read('../src/shell/theme.js');
+  assert.match(
+    theme,
+    /systemQuery\?\.addEventListener\('change'[\s\S]*?theme\.value !== 'system'[\s\S]*?systemChangeHandler\?\.\(\)/,
+    '系统明暗变化时偏好值没变，但主壳仍要补报一次，工作台才能立刻重读',
+  );
   assert.match(
     main,
     /const isMainShell = !isLogViewer && !isChatStrip && !isUsageViewer && !isSubscriptionViewer;/,
@@ -203,7 +213,11 @@ test('工作台外观镜像：内核固定档优先，内核 system 时才用壳
     /CustomEvent\('\{SHELL_THEME_EVENT\}'/,
     '推送的事件名必须与脚本监听的名字一致',
   );
-  assert.match(rust, /fn applies_native_theme\(label: &str, workbench_open: bool\)/, 'Windows 壳自有窗口的跳过判据');
+  assert.match(
+    rust,
+    /fn applies_native_theme\(label: &str, workbench_open: bool\)/,
+    'Windows 壳自有窗口的跳过判据',
+  );
   assert.match(
     rust,
     /cfg!\(target_os = "windows"\) && workbench_open && owns_appearance\(label\)/,

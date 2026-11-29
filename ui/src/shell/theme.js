@@ -42,10 +42,22 @@ export const themeOptions = Object.freeze([
 const systemQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
 const systemDark = ref(!!systemQuery?.matches);
 export const resolvedTheme = computed(() => theme.value === 'system' ? (systemDark.value ? 'dark' : 'light') : theme.value);
+
+/// 系统明暗变化时额外要做的事。只有主壳登记（它要上报给 Rust，工作台才能立刻
+/// 重读系统档）；副窗登记会让它调用没授权的命令。
+let systemChangeHandler = null;
+export function followSystemThemeChanges(handler) {
+  systemChangeHandler = handler;
+}
+
 // 每扇窗口各监听系统配色，生命周期与窗口相同；固定模式不随系统变化。
 systemQuery?.addEventListener('change', ({ matches }) => {
   systemDark.value = matches;
-  if (theme.value === 'system') applyTheme();
+  if (theme.value !== 'system') return;
+  applyTheme();
+  // 偏好还是 system，`report_shell_theme` 的值没变；主壳仍会上报一次，Rust 对
+  // system 档强制推送，工作台立刻重读系统明暗，不用等下一拍轮询。
+  systemChangeHandler?.();
 });
 
 /// 这个值是不是一套已知主题。**两份消费方共用**：本地 `setTheme` 校验用户输入，

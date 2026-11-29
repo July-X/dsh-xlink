@@ -16,8 +16,9 @@
 //! 4. **工作台开着时，Windows 上壳自有窗口不下发窗口主题**（2026-11-02 用户报
 //!    「内核界面和 titlebar 切换速度不一致」）：下发原生主题也会写进**共享的
 //!    WebView2 profile**，把工作台页面的 `prefers-color-scheme` 提前改掉，而工作台
-//!    标题栏还在等镜像脚本——两半一前一后。即使主壳和副窗改用原生标题栏，也保留
-//!    这个保护。工作台没开时照常下发，让 profile 提前对齐。见 [`applies_native_theme`]。
+//!    标题栏还在等镜像脚本——两半一前一后。即使工作台已逐页面模拟配色，首帧和
+//!    模拟尚未生效的窗口仍可能被 profile 带着走，保留这个保护。工作台没开时照常
+//!    下发，让 profile 提前对齐。见 [`applies_native_theme`]。
 use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager, Theme, Window};
@@ -153,13 +154,22 @@ fn shell_theme_view() -> ShellThemeView {
 }
 
 /// 主壳在启动与每次切换后上报自己的偏好（`system` 传 `null`）。
+///
+/// `system` 档在系统明暗切换时值不变，但仍要推一次：工作台的原生外观由壳下发，
+/// 只靠 1s 轮询会让面板先变、内嵌工作台后变（2026-11-29 用户报切换不同步）。
 #[tauri::command]
-pub fn report_shell_theme(app: AppHandle, theme: Option<Theme>) {
-    if !store_shell_theme(theme) {
+pub async fn report_shell_theme(app: AppHandle, theme: Option<Theme>) {
+    let changed = store_shell_theme(theme);
+    if !changed && theme.is_some() {
         return;
     }
-    ensure_workbench_theme_follows_shell();
     push_shell_theme(&app, theme);
+    // 写盘放 blocking：这是面板切档的必经路径，主线程上读文件会直接变成切换卡顿。
+    // 只有工作台真开着才需要钉；没开时下次建窗（`open_page_locked`）会钉，避免面板
+    // 切档顺手改掉用户在内核里保存的偏好。
+    if app.get_webview(WORKBENCH_LABEL).is_some() {
+        let _ = tauri::async_runtime::spawn_blocking(ensure_workbench_theme_follows_shell).await;
+    }
 }
 
 /// 把工作台的 `ui-theme` 偏好钉回 `system`（面板优先）。
@@ -184,9 +194,20 @@ pub(crate) fn ensure_workbench_theme_follows_shell() {
     // 内核把这份 profile 文件保持打开（配置监听读同一个 inode）；原子写换 inode
     // 之后内核看不到新内容，必须原地截断重写。
     if let Err(error) = std::fs::write(&path, next.as_bytes()) {
+        // 原地写失败的窗口里文件可能已被截断：尽力把原文写回去，别把内核配置
+        // 留在半截状态（下一次热加载会读它）。
+        let restored = std::fs::write(&path, text.as_bytes()).is_ok();
         crate::shell::shell_events::record(
             "workbench-theme",
-            &format!("同步工作台主题偏好失败：{error}"),
+            &format!(
+                "同步工作台主题偏好失败：{error}（配置 {}）{}",
+                path.display(),
+                if restored {
+                    ""
+                } else {
+                    "；原文也未能恢复，请检查磁盘权限"
+                }
+            ),
         );
     }
 }

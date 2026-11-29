@@ -161,9 +161,14 @@
     window.addEventListener('dsh-shell-theme', function (event) {
       pendingRead = null; // 不让较旧的轮询结果盖掉推送。
       shell = (event && event.detail) || null;
+      if (shell === null) {
+        // system 档：偏好没变，能变的只有系统明暗。先重读再决定，别先清空
+        // systemTheme——否则每次推送都会多下发一次外观（系统没变也白切一遍）。
+        readShell();
+        return;
+      }
       systemTheme = undefined;
       sync();
-      if (shell === null) readShell();
     });
   }
 
@@ -207,18 +212,31 @@
     return style;
   }
 
-  function fadeTheme() {
-    var root = document.documentElement;
-    if (!root) return;
+  /** 系统开了「减少动态效果」时连样式都不注入；问不到偏好时按可以动画处理。 */
+  function motionAllowed() {
     try {
-      var motion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
-      if (motion && motion.matches) return;
+      var query = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      return !(query && query.matches);
     } catch (_) {
       // 问不到动态效果偏好时按「可以动画」处理，与页面自身的行为一致。
+      return true;
     }
+  }
+
+  /** 预注入：第一次切档不该再付建样式表的钱（那一次恰好最需要顺滑）。 */
+  function ensureFadeStyle() {
+    if (!motionAllowed()) return;
     if (!fadeSheet || fadeSheet.isConnected === false) {
       fadeSheet = installFadeStyle();
     }
+  }
+
+  function fadeTheme() {
+    var root = document.documentElement;
+    // 每次切换都重新问一遍：样式可能是页面加载时预注入的，用户之后才打开
+    // 「减少动态效果」，不能让常驻样式表继续接管过渡。
+    if (!root || !motionAllowed()) return;
+    ensureFadeStyle();
     if (!fadeSheet) return;
     root.setAttribute(FADE_ATTRIBUTE, '');
     if (fadeTimer) clearTimeout(fadeTimer);
@@ -250,6 +268,7 @@
   function tick() {
     attach();
     installComposerCursor();
+    ensureFadeStyle();
     readShell();
     sync();
   }
