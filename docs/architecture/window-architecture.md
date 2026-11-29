@@ -101,7 +101,7 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 
 ### DSH 创建路径
 
-初次打开、启动加载态及自愈 / 手动重建共用 `harness_window::open_at` → `build`。构造 `harness` 子 WebView 的同一 builder 接好授权弹窗路由、标题回调、草稿、右键兜底、外观镜像、诊断与页加载后的全屏同步。修改注入脚本或回调只改这个入口；弹出和归位不会走 builder。
+新建工作台、启动加载态及自愈 / 手动重建共用 `harness_window::build`。构造 `harness` 子 WebView 的同一 builder 接好授权弹窗路由、标题回调、草稿、右键兜底、外观镜像、诊断与页加载后的全屏同步。Windows 加载态切到内核页面时复用已创建的 WebView，这些初始化脚本会随新文档重新运行。弹出和归位沿用现有视图。
 
 ## 生命周期与退出契约
 
@@ -113,7 +113,8 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 - 收起时不广播页内提示，恢复时才发 `shell-restored-from-background`；仅本进程发生过用户收起后的首次恢复可发，登录自启隐藏不算。事件名变更同步 `App.vue` 与本文。
 - 退出由 `shell/quit.rs` 发带 `request_id` 的 `request-quit-confirm`，仅主面板经 `acknowledge_quit_request` 认领，前端等应答成功再弹确认。两秒从发起请求开始计算，包含状态读取和事件发送；发送失败立即进入原生兜底，迟到应答拒绝。MiniMax 退出状态只检查启动锁、运行槽、配置、进程记录和运行占位，不触发 Node 或安装探测；状态无法确认时按需要停止处理。正常路径与兜底都复用 `stop_kernel` / `confirm_close_shell`，停止失败不得继续退出。
 - 通知激活的 Windows 管道交接和 macOS 激活观察都接 `notify::activate::serve`。回到工作台失败时，用 `kernel_running` 判断：内核未跑不提示故障，内核在跑却打不开才广播 `workbench-activate-failed` 给 `App.vue`；不匹配错误文案作判据。
-- 冷启动时 `harness_cmd::harness_open_loading` 先用 `kernel-loading.html` 创建加载态子 WebView。内核就绪后 `commands::open_harness` 关闭占位视图，按内核地址用同一 builder 新建工作台，保留此前的弹出状态。不能用 `navigate()` 替代：此前从 `tauri://localhost` 导航，WKWebView 在 303 重定向后的 `/` 没有发送新下发的 `SameSite=Strict` 会话 cookie，停在 401「dsh web authentication required」；新视图首次加载则正常。启动失败时由启动链清理占位视图；`harness-health.js` 跳过加载页，避免把无内核 DOM 判作白屏。占位替换及显式重建是重新创建 WebView 的路径，与平常的弹出和归位不同。
+- 冷启动时 `harness_cmd::harness_open_loading` 先用 `kernel-loading.html` 创建加载态子 WebView。`commands::open_harness` 仍先校验监听者及本轮入口响应。Windows 用 WebView2 原生导航切入已确认的地址，导航调用失败时由 builder 建新视图；清空隔离档案的 Cookie 后已验证 303 跳转能进入工作台。macOS 继续创建新视图，因为从加载页跨站导航时，WKWebView 曾在 303 重定向后漏发 `SameSite=Strict` 会话 Cookie。两平台均保留此前的弹出状态。启动失败时由启动链清理加载态。`harness-health.js` 跳过加载页。手动刷新和故障重建仍创建全新视图。
+- DSH `0.2.2-rc.5` 的 TCP 监听先于 HTTP 入口可用。Windows 探针观察到 HMR 在配置监听建立后触发首轮 profile 重组与已安装包扫描，这时 HTTP 请求会等待内核事件循环。入口探针继续等待真实响应，保留配置热加载和会话认证。
 - 系统登录项由 `shell/autostart.rs` 管理，启动工作台偏好由 `Settings::autostart_kernel` 管理；两者分开。自动测试只测命令拼装、独立 token 判定、路径归一化和启动条件等纯逻辑，不读写删除真实登录项。系统写路径仅在安装好的机器上人工验证。
 
 相关接线由不变量第 17 / 29 / 36 项覆盖；平台符号按目标系统门控。事故背景见[复盘 §6](../reviews/agent-lessons.md)。

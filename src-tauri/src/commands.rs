@@ -1449,9 +1449,8 @@ pub async fn open_harness(app: AppHandle) -> Result<(), String> {
             return Err(reason);
         }
         // 已经开着的工作台先按「带到台前」处理，判据与导航规则见
-        // `reuse_harness_surface`。加载态不能 navigate，必须换文档实例：从
-        // tauri://localhost 跨站导航时，WKWebView 在 303 后不发送内核的
-        // SameSite=Strict 会话 cookie，因此那个函数会跳过加载态。
+        // `reuse_harness_surface`。它只认已经打开的内核页面。启动加载态由
+        // `open_page_locked` 在验证本轮入口后接管。
         {
             let _surface_guard = crate::lock(&harness_window::SURFACE_MUTATION);
             if shell::shutdown::is_shutting_down() {

@@ -463,8 +463,7 @@ pub fn reset_budget(state: &AppState) {
     page.last_rebuild = None;
 }
 
-/// 在会话区域显示内核启动页。内核就绪后重新挂载工作台 Webview，而不是
-/// 从本地加载页跨站导航，以免丢掉 303 下发的 SameSite=Strict 会话 cookie。
+/// 在会话区域显示内核启动页，内核就绪后由 `open_page_locked` 接管。
 pub fn open_loading(app: &AppHandle) -> Result<(), String> {
     let result = open_page(app, WorkbenchPage::Loading);
     let line = match &result {
@@ -558,25 +557,36 @@ pub(crate) fn open_page_locked(
     // 即时跟随面板，不再每次切档都等内核配置热加载。
     crate::shell::appearance::ensure_workbench_theme_follows_shell();
     let result = (|| {
-        if let Some(view) = existing {
-            // 保留宿主和已确认的区域。换文档不等于关闭会话入口。
-            session_surface::on_ui(app, move || view.close().map_err(|e| e.to_string()))?;
-        }
-        *crate::lock(&HARNESS_TITLE) = None;
-        // WebView2 创建需要事件循环继续派发消息，不能在 on_ui 内同步 add_child。
         let loading = matches!(&page, WorkbenchPage::Loading);
-        if let Err(error) = build(app, &host, page) {
-            // 建窗失败没有文档可等：别把「加载中」留在全局状态里，否则下一轮
-            // `close_loading` 会按加载态判断一扇不存在的窗口。
-            IS_LOADING.store(false, Ordering::Relaxed);
-            let handle = app.clone();
-            let _ = session_surface::on_ui(app, move || {
-                if host.label() == Kind::Harness.host_label() {
-                    let _ = host.destroy();
-                }
-                session_surface::close(&handle, Kind::Harness)
-            });
-            return Err(error);
+        let navigated_loading = match (&existing, &page) {
+            (Some(view), WorkbenchPage::Kernel(url))
+                if cfg!(windows) && reveal && is_loading_window() =>
+            {
+                // WebView2 原生导航能接收认证跳转的 Strict cookie。WKWebView 需建新视图。
+                *crate::lock(&HARNESS_TITLE) = None;
+                view.navigate(url.clone()).is_ok()
+            }
+            _ => false,
+        };
+        if !navigated_loading {
+            if let Some(view) = existing {
+                // 保留宿主和已确认的区域。换文档不等于关闭会话入口。
+                session_surface::on_ui(app, move || view.close().map_err(|e| e.to_string()))?;
+            }
+            *crate::lock(&HARNESS_TITLE) = None;
+            // WebView2 创建需要事件循环继续派发消息，不能在 on_ui 内同步 add_child。
+            if let Err(error) = build(app, &host, page) {
+                // 建窗失败没有文档可等，清掉加载状态再收尾。
+                IS_LOADING.store(false, Ordering::Relaxed);
+                let handle = app.clone();
+                let _ = session_surface::on_ui(app, move || {
+                    if host.label() == Kind::Harness.host_label() {
+                        let _ = host.destroy();
+                    }
+                    session_surface::close(&handle, Kind::Harness)
+                });
+                return Err(error);
+            }
         }
         IS_LOADING.store(loading, Ordering::Relaxed);
         let handle = app.clone();
