@@ -4,8 +4,9 @@
  *
  * 让工作台的原生外观与页面内容同色，规则**先看内核、再问外壳**：
  *
- *   · 内核 `ui-theme = light / dark`（用户在内核设置里明确选了固定档）
- *     ⇒ 钉成同一档，壳主题不参与。用户在内核里的明确选择优先。
+ *   · 内核 `ui-theme = light / dark` ⇒ 钉成同一档。2026-11-29 起壳把内核偏好
+ *     **钉回 `system`（只写一次）**，由下面的壳偏好分支即时驱动；这条固定分支
+ *     只保留给写盘失败 / 旧内核 / 页面先于配置热加载启动的兜底。
  *   · 内核 `ui-theme = system`（工作台设置里选的是「跟随系统」）
  *     ⇒ 跟**外壳**主题走：壳固定浅/深就钉这一档；壳也是「跟随系统」就下发
  *       `null`，由原生侧读取系统明暗而不是读取当前宿主的外观。这样在系统级切换
@@ -78,7 +79,7 @@
   }
 
   /**
-   * 该下发什么：内核固定档优先；内核 system 时用壳偏好；
+   * 该下发什么：内核固定档兜底（壳通常已把偏好钉回 system）；内核 system 时用壳偏好；
    * 任一侧还没答案时返回 `undefined`（保持现状，下一拍再问）。
    */
   function wanted() {
@@ -172,6 +173,26 @@
    */
   var fadeSheet;
   var fadeTimer;
+  var composerCursorSheet;
+
+  /**
+   * 输入框区域的光标：卡片的 padding / 占位层与可编辑区各给一套 cursor，鼠标在
+   * 边界上来回时会 I-beam ↔ 箭头切换。把卡片与编辑器钉成 text，按钮 / 下拉保留
+   * pointer；表单控件区（没有工作区时的整卡选择器）不钉，仍用 pointer。
+   */
+  function installComposerCursor() {
+    if (composerCursorSheet && composerCursorSheet.isConnected !== false) return;
+    if (!document.documentElement || typeof document.createElement !== 'function') return;
+    var style = document.createElement('style');
+    var normalCard = '[data-composer-card]:not(:has([contenteditable][aria-haspopup="menu"]))';
+    style.textContent =
+      normalCard + '{cursor:text!important}' +
+      normalCard + ' [contenteditable="true"],' + normalCard + ' textarea{cursor:text!important}' +
+      '[data-composer-card] button,[data-composer-card] [role="button"],' +
+      '[data-composer-card] select,[data-composer-card] [aria-haspopup="listbox"]{cursor:pointer!important}';
+    (document.head || document.documentElement).appendChild(style);
+    composerCursorSheet = style;
+  }
 
   function installFadeStyle() {
     if (typeof document.createElement !== 'function' || !document.documentElement) {
@@ -228,6 +249,7 @@
 
   function tick() {
     attach();
+    installComposerCursor();
     readShell();
     sync();
   }

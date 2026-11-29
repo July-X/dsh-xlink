@@ -142,11 +142,19 @@ test("内核跟随系统、壳也跟随系统时下发 null（由原生侧读取
   assert.deepEqual(calls.map((call) => call.args.theme), [null]);
 });
 
-test("内核固定档优先：壳主题不覆盖用户在内核里的明确选择", async () => {
+test("脚本层固定档兜底（壳通常已把内核偏好钉回 system）", async () => {
   const dark = await run({ themeSource: "dark", shell: { reported: true, theme: "light" } });
   assert.deepEqual(dark.calls.map((call) => call.args.theme), ["dark"]);
   const light = await run({ themeSource: "light", shell: { reported: true, theme: "dark" } });
   assert.deepEqual(light.calls.map((call) => call.args.theme), ["light"]);
+});
+
+test("输入框区域钉文字光标，按钮与下拉保留指针光标", async () => {
+  const { styles } = await run({ themeSource: "dark" });
+  const css = styles.map((style) => style.textContent).join("\n");
+  assert.match(css, /\[data-composer-card\][^{]*\{[^}]*cursor:text!important/);
+  assert.match(css, /\[data-composer-card\]:not\([^}]*\[contenteditable="true"\][^{]*\{[^}]*cursor:text!important/);
+  assert.match(css, /\[data-composer-card\] button[^{]*\{[^}]*cursor:pointer!important/);
 });
 
 test("读不到内核信号时什么都不做（降级为「没有这个脚本」）", async () => {
@@ -243,14 +251,15 @@ test("页面配色跟着媒体查询换档时补一段颜色过渡，到点摘�
   assert.equal(rootAttribute("data-dsh-theme-fade"), null, "静止时不许一直接管页面自己的过渡");
   changeScheme();
   assert.equal(rootAttribute("data-dsh-theme-fade"), "", "媒体查询一变就开过渡");
-  assert.equal(styles.length, 1, "过渡样式只注入一份");
-  assert.match(styles[0].textContent, /transition:background-color[^}]*color/, "背景与文字都要淡");
-  assert.match(styles[0].textContent, /!important/, "页面自己的 transition 会在同一属性上抢先");
+  const fadeStyles = styles.filter((style) => /transition:background-color/.test(style.textContent));
+  assert.equal(fadeStyles.length, 1, "过渡样式只注入一份");
+  assert.match(fadeStyles[0].textContent, /transition:background-color[^}]*color/, "背景与文字都要淡");
+  assert.match(fadeStyles[0].textContent, /!important/, "页面自己的 transition 会在同一属性上抢先");
   runTimers();
   assert.equal(rootAttribute("data-dsh-theme-fade"), null, "替换动画结束后摘掉属性");
 
   changeScheme();
-  assert.equal(styles.length, 1, "第二次切换复用同一份样式，不重复注入");
+  assert.equal(styles.filter((style) => /transition:background-color/.test(style.textContent)).length, 1, "第二次切换复用同一份样式，不重复注入");
 });
 
 test("系统开了减少动态效果时不补过渡", async () => {
@@ -261,7 +270,7 @@ test("系统开了减少动态效果时不补过渡", async () => {
   });
   changeScheme();
   assert.equal(rootAttribute("data-dsh-theme-fade"), null);
-  assert.equal(styles.length, 0, "不注入样式才真正不产生任何过渡");
+  assert.equal(styles.some((style) => /transition:background-color/.test(style.textContent)), false, "不注入过渡样式才真正不产生任何过渡");
 });
 
 test("壳偏好变化时也开过渡，不押注页面自己监听媒体查询", async () => {

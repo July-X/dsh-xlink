@@ -91,7 +91,11 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="session-content">
-      <div ref="slot" class="session-slot"></div>
+      <div
+        ref="slot"
+        class="session-slot"
+        :class="{ 'session-slot--text': activeSession?.kind === 'harness' && !activeSessionPoppedOut }"
+      ></div>
       <p v-if="!activeSession" class="session-hint">暂无会话，请在概览中打开工作台或官网网页版。</p>
       <p v-else-if="activeSessionPoppedOut" class="session-hint">{{ activeSession.label }}正在独立窗口中运行。</p>
     </div>
@@ -150,6 +154,13 @@ onBeforeUnmount(() => {
 .session-slot {
   position: absolute;
   inset: 0;
+}
+
+/* 工作台是主窗的子 WKWebView；WebKit 的 NSCursor 会与父页面互抢（bug 315425），
+   输入框 I-beam 与父页面箭头来回切。父页面槽位也钉 text，迟到的父级 setCursor
+   与工作台输入框同形；按钮 / 链接仍由子 WebView 自己给 pointer。 */
+.session-slot--text {
+  cursor: text;
 }
 
 .session-hint {

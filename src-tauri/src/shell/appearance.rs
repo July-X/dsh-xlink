@@ -9,10 +9,10 @@
 //!    的是内核 Web UI，`system` 一档由内核在页内用
 //!    `matchMedia('(prefers-color-scheme: dark)')` 解析。建窗钉死会让那个查询恒为
 //!    同一档（实测：系统浅色 + 偏好 system，工作台仍渲染深色）。
-//! 3. **内核 system 档由壳给出答案**（2026-11-02 用户定案）：内核 `ui-theme = system`
-//!    的含义是「跟随外壳」，所以主壳把自己的偏好上报到 [`SHELL_THEME`]；工作台的
-//!    注入脚本在内核偏好为 system 时采用它，内核选了固定 light/dark 时不采用——
-//!    用户在内核里明确选的档优先。
+//! 3. **管理面板主题优先且即时**（2026-11-29 用户定案，改写 2026-11-02 的
+//!    「内核固定档优先」）：主壳把默认实例 `cordis.patch.yml` 的 `ui-theme` 偏好
+//!    **钉回 `system`（只写一次）**；之后页面由 `workbench-appearance.js` 的壳偏好
+//!    分支即时驱动，不再每次切档都等内核配置热加载（那是 1–2 秒延迟的来源）。
 //! 4. **工作台开着时，Windows 上壳自有窗口不下发窗口主题**（2026-11-02 用户报
 //!    「内核界面和 titlebar 切换速度不一致」）：下发原生主题也会写进**共享的
 //!    WebView2 profile**，把工作台页面的 `prefers-color-scheme` 提前改掉，而工作台
@@ -158,7 +158,62 @@ pub fn report_shell_theme(app: AppHandle, theme: Option<Theme>) {
     if !store_shell_theme(theme) {
         return;
     }
+    ensure_workbench_theme_follows_shell();
     push_shell_theme(&app, theme);
+}
+
+/// 把工作台的 `ui-theme` 偏好钉回 `system`（面板优先）。
+///
+/// 只写一次：内核偏好变成 `system` 后，页面由 `workbench-appearance.js` 下发的
+/// 原生外观即时驱动，后续面板切档不再等内核配置热加载（那是 1–2 秒延迟的来源）。
+/// 写失败不挡主题切换——工作台退回旧行为（固定档听内核），下一次上报再试。
+pub(crate) fn ensure_workbench_theme_follows_shell() {
+    let (family, id) = crate::shell::instance::resolve_default();
+    let path = crate::shell::paths::instance_profile_dir(
+        family,
+        id,
+        crate::plugins::center::DEFAULT_PROFILE,
+    )
+    .join("cordis.patch.yml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Some(next) = override_theme_preference(&text, "system") else {
+        return;
+    };
+    // 内核把这份 profile 文件保持打开（配置监听读同一个 inode）；原子写换 inode
+    // 之后内核看不到新内容，必须原地截断重写。
+    if let Err(error) = std::fs::write(&path, next.as_bytes()) {
+        crate::shell::shell_events::record(
+            "workbench-theme",
+            &format!("同步工作台主题偏好失败：{error}"),
+        );
+    }
+}
+
+/// 只改 `- id: ui-theme` 行下的 `preference:`，其余字节原样保留。
+fn override_theme_preference(text: &str, preference: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.split('\n').map(ToOwned::to_owned).collect();
+    let start = lines
+        .iter()
+        .position(|line| line.trim_end() == "- id: ui-theme")?;
+    let end = (start + 1..lines.len())
+        .find(|&index| lines[index].starts_with("- "))
+        .unwrap_or(lines.len());
+    let target = format!("preference: {preference}");
+    for line in &mut lines[start + 1..end] {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("preference:") {
+            continue;
+        }
+        if trimmed == target.as_str() {
+            return None;
+        }
+        let indent = line.len() - trimmed.len();
+        *line = format!("{}{}", " ".repeat(indent), target);
+        return Some(lines.join("\n"));
+    }
+    None
 }
 
 /// 把壳偏好推进工作台页面；窗口没开 / 还在加载态页时 `eval` 可能落空，脚本的
@@ -621,5 +676,28 @@ mod tests {
         };
         assert_eq!(initial_theme("main"), expected);
         assert_eq!(initial_theme("usage-viewer"), expected);
+    }
+
+    /// 面板主题优先只改 `ui-theme` 这一行；同文件里别处同名的 `preference`
+    /// （locale / 其它插件）一个字节都不许动。
+    #[test]
+    fn panel_theme_priority_rewrites_only_the_ui_theme_preference() {
+        let source = "- id: locale\n  config:\n    preference: zh\n- id: ui-theme\n  name: \"@deepseek-ai/dsh-client-ui-theme\"\n  config:\n    preference: dark\n    fontSize: 17\n- id: other\n  config:\n    preference: keep\n";
+        let next = override_theme_preference(source, "light").expect("固定档必须能改成面板档");
+        assert!(next.contains("- id: ui-theme\n  name: \"@deepseek-ai/dsh-client-ui-theme\"\n  config:\n    preference: light\n    fontSize: 17"),
+            "只改 ui-theme 的 preference：{next}");
+        assert!(next.contains("preference: zh"), "locale 不动");
+        assert!(next.contains("preference: keep"), "其它行不动");
+        assert!(next.ends_with('\n'), "保留末尾换行");
+    }
+
+    /// 已经是目标档 / 没有 ui-theme 行时不写盘；写一次多余的文件会触发内核
+    /// 重新加载配置，主题没变就不该有这次动作。
+    #[test]
+    fn panel_theme_priority_skips_matching_or_missing_rows() {
+        let matching = "- id: ui-theme\n  config:\n    preference: system\n";
+        assert_eq!(override_theme_preference(matching, "system"), None);
+        let missing = "- id: locale\n  config:\n    preference: zh\n";
+        assert_eq!(override_theme_preference(missing, "dark"), None);
     }
 }

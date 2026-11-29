@@ -554,6 +554,9 @@ pub(crate) fn open_page_locked(
         Some(view) => view.window(),
         None => session_surface::main(app)?,
     };
+    // 面板优先：工作台打开时把内核偏好钉回 system，页面随后由壳下发的原生外观
+    // 即时跟随面板，不再每次切档都等内核配置热加载。
+    crate::shell::appearance::ensure_workbench_theme_follows_shell();
     let result = (|| {
         if let Some(view) = existing {
             // 保留宿主和已确认的区域。换文档不等于关闭会话入口。
