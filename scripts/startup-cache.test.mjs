@@ -24,9 +24,14 @@ function run(f, extra = {}) {
   for (const name of ['HOME', 'USERPROFILE', 'DSH_HOME', 'DSH_XLINK_HOME', 'TEMP', 'TMP']) env[name] = f.root;
   Object.assign(env, extra);
   const source = `import {installCache} from ${JSON.stringify(preload)};
+    import fs from 'node:fs';
+    const target = ${JSON.stringify(path.join(f.kernel, 'node_modules/demo/one.mjs'))};
+    const existsSync = fs.existsSync;
+    let targetChecks = 0;
+    fs.existsSync = file => { if (file === target) targetChecks++; return existsSync(file); };
     const cache=installCache(${JSON.stringify(f.kernel)},${JSON.stringify(f.cache)});
     const value=(await import(${JSON.stringify(pathToFileURL(path.join(f.kernel, 'entry.mjs')).href)})).default;
-    cache?.flush(); console.log(JSON.stringify({value,stats:cache?.stats()})); cache?.stop();`;
+    cache?.flush(); console.log(JSON.stringify({value,stats:cache?.stats(),targetChecks})); cache?.stop();`;
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', source], { env, cwd: f.root, encoding: 'utf8', windowsHide: true, timeout: 10000 });
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   return JSON.parse(result.stdout.trim());
@@ -131,4 +136,15 @@ test('同目录兄弟模块在首次启动也能复用包解析', t => {
   const cold = run(f);
   assert.equal(cold.value, 84);
   assert.ok(cold.stats.hits > 0);
+});
+
+test('同一只读目标由不同缓存键引用时，每个新进程只检查一次', t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.kernel, 'entry.mjs'), `
+    import a from 'demo'; import b from './node_modules/demo/one.mjs'; export default a+b;`);
+  assert.equal(run(f).value, 84);
+  const warm = run(f);
+  assert.equal(warm.value, 84);
+  assert.ok(warm.stats.hits >= 2);
+  assert.equal(warm.targetChecks, 1);
 });

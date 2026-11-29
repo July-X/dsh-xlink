@@ -138,6 +138,10 @@ pub(crate) fn ensure_wired(
     if let Some(report) = peer_supply::ensure_soft(dsh_home, spec, kernel_root) {
         crate::shell::shell_events::record(&format!("builtin-{}-peer", spec.id), &report);
     }
+    // 解析与复制期间保留这份版本，后台同步可以继续下载下一版。
+    let upstream_guard = spec
+        .upstream
+        .map(|_| crate::lock(&upstream::VERSION_MUTATION));
     materialize::materialize(
         spec,
         plugin_source,
@@ -151,6 +155,7 @@ pub(crate) fn ensure_wired(
         &version,
         &fingerprint,
     )?;
+    drop(upstream_guard);
 
     let entry_rel = materialize::relative_entry(
         &dsh_home.join("profiles").join(profile),

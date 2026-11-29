@@ -1017,6 +1017,10 @@ pub(crate) fn start_kernel_blocking(
             observer: Some(&mut startup_run::WatchObserver::new(&mut recorder)),
         };
         let (mut report, child) = guard::guarded_start(&mut deps, send);
+        let started_dsh = child.is_some()
+            && report.running
+            && report.incident.is_none()
+            && family == shell::instance::KERNEL_FAMILY_DSH;
         if !report.running {
             // 启动失败 / 被取消：回收本轮可能已经起过的桥；仍在运行的内核不会
             // 走到这里（running=true 时保留桥与其凭据）。
@@ -1054,6 +1058,9 @@ pub(crate) fn start_kernel_blocking(
                 instance_id,
                 settings.port,
             );
+        }
+        if started_dsh {
+            crate::plugins::builtin::upstream::schedule_check(family, instance_id);
         }
         Ok(report)
     }
@@ -3262,6 +3269,8 @@ pub async fn delete_instance(app: AppHandle, id: String) -> Result<(), String> {
         if kernel::lifecycle::instance_workbench_running(&record.kernel_family, &id, record.port) {
             return Err(format!("实例 {id} 仍在运行，请先停止后再删除"));
         }
+        // 后台上游更新写实例目录。删除完成后，排队的任务会发现目录已不存在。
+        let _upstream_sync = crate::lock(&crate::plugins::builtin::upstream::SYNC_MUTATION);
         let _memory_lock =
             crate::memory::share::lock_grants().map_err(|error| error.to_string())?;
         shell::instance::delete_instance_dirs(&record)
@@ -3356,6 +3365,9 @@ pub async fn start_instance(
             runtime.last_updated_ms = now_ms;
             runtime.port = Some(settings.port);
             let _ = shell::instance::save_runtime(family, &id, &runtime);
+            if child.is_some() {
+                crate::plugins::builtin::upstream::schedule_check(family, &id);
+            }
             Ok(kernel::lifecycle::InstanceStartReport {
                 instance_id: id,
                 started: child.is_some(),

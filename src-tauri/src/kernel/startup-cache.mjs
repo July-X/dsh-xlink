@@ -28,17 +28,32 @@ export function installCache(root, file) {
   let dirty = false;
   let hits = 0;
   let misses = 0;
+  const parentDirectories = new Map();
+  const checkedTargets = new Set();
   const inside = url => typeof url === 'string' && url.startsWith(prefix) && new URL(url).href === url;
   function usable(cached) {
-    if (!cached || !inside(cached.url) || !formats.has(cached.format)) return false;
-    try { return fs.existsSync(fileURLToPath(cached.url)); } catch { return false; }
+    if (!cached || !formats.has(cached.format)) return false;
+    if (checkedTargets.has(cached.url)) return true;
+    // 同一只读目标可以由多个缓存键引用。每个新进程仍检查一次，缺失时回退原生解析。
+    try {
+      if (!inside(cached.url) || !fs.existsSync(fileURLToPath(cached.url))) return false;
+      checkedTargets.add(cached.url);
+      return true;
+    } catch { return false; }
   }
   const formats = new Set([undefined, null, 'module', 'commonjs', 'json', 'addon', 'wasm', 'module-typescript', 'commonjs-typescript']);
   const hooks = module.registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (!inside(context.parentURL) || specifier.startsWith('node:')) return nextResolve(specifier, context);
+      if (specifier.startsWith('node:')) return nextResolve(specifier, context);
+      const parent = context.parentURL;
+      let directory = parentDirectories.get(parent);
+      if (directory === undefined) {
+        if (!inside(parent)) return nextResolve(specifier, context);
+        directory = new URL('.', parent).href;
+        parentDirectories.set(parent, directory);
+      }
       // 原生文件解析以目录为基准，同目录的兄弟模块在首轮启动就能共用结果。
-      const key = JSON.stringify([new URL('.', context.parentURL).href, specifier, context.conditions, context.importAttributes]);
+      const key = JSON.stringify([directory, specifier, context.conditions, context.importAttributes]);
       const cached = entries.get(key);
       if (usable(cached)) {
         hits++;

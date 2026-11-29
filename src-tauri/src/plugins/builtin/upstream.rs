@@ -14,31 +14,28 @@
 //!   npmmirror，见 [`crate::pkg::registry`]），而 ponytail 正好发在 npm
 //!   （`@dietrichgebert/ponytail`），不必去啃 GitHub。
 //!
-//! # 分层：随包快照是**离线兜底**，数据目录才是日常
+//! # 分层：适配层随包分发，上游内容下载到实例数据目录
 //!
-//! `plugins/<id>/skills|hooks` 随安装包分发（由 `scripts/vendor-ponytail.mjs`
-//! 从上游某一棵不可变的 tree 逐字落盘）。同步**只写数据目录**，永远不改随包产物：
-//! 于是「同步失败 = 继续用随包那一版」，插件不会因为一次网络抖动失效，
-//! 而随包快照永远是应用自洽的那一份（内核版本与它一起被钉住）。
+//! 首次启用先下载并校验内容，再物化到实例。工作台从已下载版本启动，自动
+//! 同步在后台为下次物化准备；更新失败时可以继续使用已下载版本。
 //!
 //! # 24 小时节流，失败不吃额度
 //!
 //! 检查频率由 `upstream.json` 的 `checked_at` 决定。**失败只推进一个短退避**
-//! （[`RETRY_BACKOFF_MINUTES`]），不推进 24 小时窗口——否则一次网络抖动会让
+//! （[`RETRY_BACKOFF`]），不推进 24 小时窗口——否则一次网络抖动会让
 //! 自动更新静默停摆一整天，而用户看不出任何区别（面板上只说「已是最新」）。
-//!
-//! # 同步结果怎么被用上
-//!
-//! 壳启动内核前把解析出的目录写进 env（[`env_var`]），host 适配器优先读它。
-//! 物化目录与接线**完全不变**——所以「用了同步版」不需要重新接线，
-//! 也不会让 openai-oauth 那种既有用户数据被动到。
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use super::builtins::BuiltinSpec;
+
+// 同步共享暂存目录。只有发布阶段需要和物化互斥，下载期间仍能读取已落盘版本。
+pub(crate) static SYNC_MUTATION: Mutex<()> = Mutex::new(());
+pub(super) static VERSION_MUTATION: Mutex<()> = Mutex::new(());
 
 /// 两次自动检查之间的最小间隔。
 pub(crate) const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
@@ -56,7 +53,7 @@ pub(crate) const CONTENT_ENTRIES: &[&str] = &["skills", "hooks"];
 /// 同步状态（落盘在 `<dsh_home>/plugins/builtin/<id>/upstream.json`）。
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(crate) struct UpstreamState {
-    /// 已落盘的上游版本（空 = 从没同步成功过，日常用随包快照）。
+    /// 已落盘的上游版本，空表示尚未同步成功。
     #[serde(default)]
     pub version: String,
     /// 上次**成功**检查的 unix 秒。
@@ -145,7 +142,7 @@ fn version_dir(dsh_home: &Path, spec: &BuiltinSpec, version: &str) -> PathBuf {
     data_dir(dsh_home, spec).join("upstream").join(version)
 }
 
-/// 解析出「当前该用哪一份」：同步过的最新版，没有就用 `None`（调用方回随包快照）。
+/// 解析出已同步的最新版；尚未下载时返回 `None`。
 pub(crate) fn resolve_dir(dsh_home: &Path, spec: &BuiltinSpec) -> Option<PathBuf> {
     let root = data_dir(dsh_home, spec).join("upstream");
     let mut versions: Vec<(Vec<u64>, PathBuf)> = fs::read_dir(&root)
@@ -211,8 +208,55 @@ pub(crate) fn state(dsh_home: &Path, spec: &BuiltinSpec) -> UpstreamState {
     UpstreamState::load(dsh_home, spec)
 }
 
-/// 检查并同步。返回最终状态；**任何失败都不阻断启动**——插件继续用随包快照。
+/// 启动时物化的是已同步的版本，自动更新在后台为下次物化准备。
+pub(crate) fn schedule_check(family: &str, instance_id: &str) {
+    let Some(record) = crate::shell::instance::load_record_from_disk(family, instance_id) else {
+        return;
+    };
+    let dsh_home = crate::shell::paths::instance_dsh_home(family, instance_id);
+    let profile = record.profile;
+    let due = |spec: &BuiltinSpec| {
+        spec.upstream.is_some()
+            && super::requested_enabled(spec, &dsh_home, &profile)
+            && state(&dsh_home, spec).due(UpstreamState::unix_now(), false)
+    };
+    let specs: Vec<_> = super::builtins::BUILTINS
+        .iter()
+        .filter(|spec| due(spec))
+        .collect();
+    if specs.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _sync = crate::lock(&SYNC_MUTATION);
+        if !dsh_home.is_dir() {
+            return;
+        }
+        for spec in specs {
+            if !super::requested_enabled(spec, &dsh_home, &profile) {
+                continue;
+            }
+            let state = sync_locked(&dsh_home, spec, false);
+            if !state.error.is_empty() {
+                crate::shell::shell_events::record(
+                    "builtin-upstream-check",
+                    &format!(
+                        "{}：检查更新失败（继续用 {}）：{}",
+                        spec.display_name, state.version, state.error
+                    ),
+                );
+            }
+        }
+    });
+}
+
+/// 显式检查并同步，返回最终状态。失败时保留已下载版本。
 pub(crate) fn sync(dsh_home: &Path, spec: &BuiltinSpec, force: bool) -> UpstreamState {
+    let _sync = crate::lock(&SYNC_MUTATION);
+    sync_locked(dsh_home, spec, force)
+}
+
+fn sync_locked(dsh_home: &Path, spec: &BuiltinSpec, force: bool) -> UpstreamState {
     let Some(upstream) = spec.upstream else {
         return UpstreamState::load(dsh_home, spec);
     };
@@ -273,6 +317,7 @@ pub(crate) fn sync(dsh_home: &Path, spec: &BuiltinSpec, force: bool) -> Upstream
         return state;
     }
 
+    let _publish = crate::lock(&VERSION_MUTATION);
     let target = version_dir(dsh_home, spec, &version);
     let _ = fs::remove_dir_all(&target);
     if let Err(e) = fs::rename(&staging, &target) {

@@ -519,26 +519,6 @@ impl KernelAdapter for DshAdapter {
                     logs_dir.display()
                 )))
             })?;
-        // 有上游的内置插件：启动工作台时顺手查一次更新（内部按 24 小时节流，
-        // **失败不阻断启动**——用户手上的那一版继续可用）。这是「跟上上游」的
-        // 主路径：启用时拉一次，此后每天一次，用户不用做任何事。
-        for spec in crate::plugins::builtin::builtins::BUILTINS {
-            if spec.upstream.is_none()
-                || !crate::plugins::builtin::requested_enabled(spec, &dsh_home, &record.profile)
-            {
-                continue;
-            }
-            let state = crate::plugins::builtin::upstream::sync(&dsh_home, spec, false);
-            if !state.error.is_empty() {
-                crate::shell::shell_events::record(
-                    "builtin-upstream-check",
-                    &format!(
-                        "{}：检查更新失败（继续用 {}）：{}",
-                        spec.display_name, state.version, state.error
-                    ),
-                );
-            }
-        }
         // 上游 hook 脚本的可写状态目录（`CLAUDE_CONFIG_DIR`）。**必须显式指**：
         // ponytail 的脚本默认写 `<家目录>/.claude`，那是另一个工具的配置目录，
         // 与同机 Claude Code 的那份共用——两边互相覆盖档位而界面毫无异常。
