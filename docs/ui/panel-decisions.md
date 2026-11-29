@@ -248,6 +248,7 @@
   - **只按初值不够**：主壳切主题时那条广播仍会把它拽走，白页签栏照样回来。所以 `followThemeBroadcast()` 也要一起排除——判据两条都钉，且显式禁掉无条件订阅那行。少一条，白切一次主题就复发。
   - **页签栏继续读 Element Plus token，不要写死颜色**：`html.dark` 恒在时 token 恒为暗色，写死后主题广播再也影响不到它，两条路会分叉。判据扫 `OfficialChatTabs.vue` 里的十六进制字面量。
   - 这与「副窗原生 chrome 跟随应用主题」不冲突：那条的前提是**壳自己的页面 + 有 set-theme 授权**，两个条件这扇窗都不满足。
+  - **官网页签栏改回跟随宿主原生外观（2026-11-29）**：会话嵌入面板后，内容页签是宿主窗口的子 WebView，`prefers-color-scheme` 随宿主；面板切浅色时内容页已经变浅，页签栏再钉深色就是「黑条压白页」。所以 `setThemeValue('dark')` 改成 `'system'`，靠 `matchMedia` 跟宿主，**仍然不订阅** `ui-theme-changed`（订阅会把 `system` 覆盖成壳的固定档，反而与内容页脱节）；宿主原生外观由主壳的 `applyTheme` 下发。浅色底上后端下发的深色档品牌字改用 `--brand-deepseek-text` / `--experimental` / `--text`（ChatGPT 的 `#FFFFFF` 在浅底不可见），深色档保持原值。判据在 `windowChrome.test.js` 与 `designAlignment.test.js` 两条。
 - **「刻蚀线」设计标准（2026-10-08 用户定案，已推广到全部页面）**：块头与内容的分隔线一律是「**2px / 两端收细 / `--divider-strong`（明暗各一档，取值见下）**」的一根实线。**几何与颜色分家**：收细是几何，只能用 `clip-path` 六边形——渐变（含 `mask-image`）改的是透明度，两端是「淡到看不见」而不是「细」，1–3px 尺度下几乎分不出来；颜色是 token。原生 border 全部退场（**显式写 `border-*: 0`**，删掉声明会让「已退场」不可测）——border 没法 clip，直线与收细只能二选一。
   - **本体在 theme.css**：`.card-head` / `.card > h2` / `.card-head-toggle` / `.debug-panel header` 四类块头共用一条分组伪元素，六边形只写这一处。`.diag-card--tower .diag-card__title`（概览控制塔）在 diagnostics.css 自成一块、有一份带自有注释的拷贝；概览三格指标线（上边线 + 竖线）是 `OverviewPanel.vue` 的 scoped。**横线六边形因此写了三份，判据逐字比对三处必须一致**——只改一处就会出现同屏两种收细比例。
   - **适用范围是「有线的块头」**：填色工具条（`.logwin` 头 / `.subwin-head` / `.usagewin-head`）、窗口 chrome（`.titlebar`）、表格行、`.section-divider` 那条虚线是别的角色，不跟这条标准；本来就没有线的标题（5 个独立诊断窗口）也不为此加线。
@@ -436,7 +437,7 @@ macOS 的 Tauri `setTheme` 与建窗 `.theme(Some(...))` 会覆盖整个应用�
 
 - **手写体用系统自带字体栈，不引 webfont**：`"Bradley Hand", "Snell Roundhand", "Segoe Script", "Comic Sans MS", cursive`。UI 产物预算的 CSS 只剩 ~11KB 空间，为一个字形引一套 webfont 不划算；而系统字体栈在 macOS 与 Windows 各有各的，跨平台零体积。字号 13px → 15px——手写体比默认无衬线小一号就发糊。
 - **颜色由后端随页签下发**（Rust 侧 `official_chat::OFFICIAL_CHAT_BRAND_COLORS` → `official_chat_tabs` → 页签栏的 `--tab-color`）：页签栏是本地 SPA，不许写死十六进制（判据扫 `OfficialChatTabs.vue`）。前端兜底表带一份同值副本，两处的跨语言比对在判据第 20 项——不同值就是「IPC 一坏页签就变色」。
-- **ChatGPT 取白档**：它的品牌主色是黑，而官网页签栏恒为深色（2026-10-08 用户拍板：页签栏若跟应用主题走，就是一条白条压在黑内容上），黑字在深底上读不出来——与 theme.css 里 `--window-edge` 明暗各一档是同一条纪律。
+- **ChatGPT 取白档**：它的品牌主色是黑，页签栏深色档下黑字读不出来——与 theme.css 里 `--window-edge` 明暗各一档是同一条纪律。2026-11-29 页签栏改回跟随壳主题后，浅色档由前端换 `var(--text)`（见上面的改判条目）。
 - **非激活态淡一档（opacity 0.72）**：三个站都是亮色品牌色，满色并排会互相抢；激活下划线也取该站品牌色，而不是壳自己的蓝——这一行的颜色语义已经是「哪个站」，下划线再走另一个色系会读成两件事。
 - **内容页不再注入 `titlebar-pulse.js`**：那条 3px 品牌线是壳画在**别人的页面**顶端的，本就盖住人家的页头；品牌色改由页签栏文字承担。`titlebar-pulse.js` 只剩工作台用（Gitea 绿渐变）。判据第 34 项因此从「官方内容页必须注入」反转成「**不许**注入」——留着它就是那条线又回来了。
 

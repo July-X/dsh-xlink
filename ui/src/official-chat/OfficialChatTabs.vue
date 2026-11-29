@@ -11,6 +11,7 @@
 // 这里据此转一个小圈——加载期不给任何反馈时，用户读到的是「卡死了」。
 import { onMounted, onUnmounted, ref } from 'vue';
 import { invoke } from '../shell/bridge.js';
+import { resolvedTheme } from '../shell/theme.js';
 import { DEFAULT_OFFICIAL_CHAT_TABS, resolveOfficialChatTabs } from './officialChatTabs.js';
 
 const tabs = ref([...DEFAULT_OFFICIAL_CHAT_TABS]);
@@ -21,6 +22,18 @@ let pollTimer = null;
 const POLL_LIMIT = 60;
 /** 已经轮询的次数。 */
 let pollAttempts = 0;
+
+// 深色档的品牌色由 Rust 下发（ChatGPT 取白档）；浅色底上白字不可见，改用
+// theme.css 已有的可读品牌 token。未知站退回后端色，不猜新色值。
+const LIGHT_TAB_COLORS = {
+  DeepSeek: 'var(--brand-deepseek-text)',
+  MiniMax: 'var(--experimental)',
+  ChatGPT: 'var(--text)',
+};
+
+function tabColor(tab) {
+  return resolvedTheme.value === 'light' ? LIGHT_TAB_COLORS[tab.title] || tab.color : tab.color;
+}
 
 function clearPollTimer() {
   if (pollTimer) {
@@ -98,7 +111,7 @@ async function select(index) {
       type="button"
       class="chat-tab"
       :class="{ active: tab.index === active, loading: tab.loading }"
-      :style="tab.color ? { '--tab-color': tab.color } : null"
+      :style="tab.color ? { '--tab-color': tabColor(tab) } : null"
       :disabled="switching"
       @click="select(tab.index)"
     >

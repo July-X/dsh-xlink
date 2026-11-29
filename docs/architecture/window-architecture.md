@@ -87,7 +87,7 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 
 - 壳自有窗口（`main`、日志、用量、套餐）：建窗和页加载使用外观兜底，挂载和主题切换通过 `applyTheme()` 更新本窗口。原生外观仍由 `shell/appearance.rs` 管理，不得借应用级主题或改变其他窗口的 WebView 配色模拟单窗外观。
 - DSH 和 MiniMax 工作台不钉建窗主题。`workbench-appearance.js` 镜像工作台主题：工作台固定 `light` / `dark` 时以该选择为准，选 `system` 时采用壳偏好；壳也是 `system` 就传 `null`，由原生侧读取操作系统当前配色，而不是继承宿主外观。不得把解析后的明暗保存为固定偏好。
-- 官网页签栏保持自己的深色界面；官网远程内容与独立授权弹窗都不授壳的外观权限。授权弹窗不钉建窗主题。
+- 官网页签栏固定 `system`、跟随宿主窗口的原生外观（嵌入时即面板主题；与内容页同源，不订阅 localStorage 广播）；浅色下页签品牌字改用可读 token，深色仍用后端下发的品牌色。官网远程内容页是宿主窗口的子 WebView，原生外观随宿主（不额外授外观权限）；独立授权弹窗不钉建窗主题。
 
 `shell/appearance.rs::set_window_appearance` 从调用者 WebView 获取当前宿主。工作台只更新调用者的 `prefers-color-scheme` 和底色；只有弹出后才同步自己的原生标题栏。macOS 分别设置 `WKWebView` 和弹出宿主的 `NSWindow` 外观，不改整个应用。Windows 对目标 WebView2 模拟颜色偏好，弹出标题栏单独用 DWM 设置，避免通过 Tauri 主题写入共享 profile。在 Windows 上，任一工作台开着时，壳自有窗口也跳过原生主题下发；壳内容仍照常切换。
 

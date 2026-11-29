@@ -114,20 +114,20 @@ disableContextMenu();
 
 // 主题必须同样早于任何组件挂载：晚一步首帧会先画一帧错误主题再跳色。
 //
-// **官网页签栏例外：这扇窗整体钉死深色，不跟随应用主题**（2026-10-08）。
-// 它下面压着的是 `chat.deepseek.com` / MiniMax 这些**第三方深色页面**，而这扇窗
-// 按设计不给 `set-theme` 授权、原生装饰一直是深色。页签栏若跟着应用主题走，用户
-// 一切浅色主题就得到「一条白页签栏压在黑内容上」——截图报的就是这个。方向反过来
-// 同样割裂（黑页签栏压浅色内容），而内容不是我们的，改不了。工作台窗是同一条纪律。
-if (isChatStrip) setThemeValue('dark');
+// **官网页签栏跟随宿主窗口的原生外观**（2026-11-29 改）：会话嵌入面板后，它下面
+// 压的内容页签同样是主窗的子 WebView，`prefers-color-scheme` 都由宿主窗口决定。
+// 条带固定 `system` 才能和内容页同源——此前钉死深色，浅色面板下就是黑条压白页。
+// 它不订阅 localStorage 广播（那会把 `system` 覆盖成壳的固定档，反而与内容页脱节）；
+// 浅底品牌字改读可读 token（见 `OfficialChatTabs.vue`）。
+if (isChatStrip) setThemeValue('system');
 applyTheme();
 // 工作台在内核 system 档时按壳偏好镜像外观：主壳启动即上报一次，之后
 // `setTheme` 每次切换再报。副窗不报（见上面的 isMainShell）。
 if (isMainShell) reportThemePreference();
 // 订阅主壳的主题广播：已开着的日志 / 用量 / 套餐窗口不会因为别处改了
-// localStorage 就重绘（`storage` 事件不跨 webview），靠这条广播跟着换。三个副窗与
+// localStorage 就重绘（`storage` 事件不跨 webview），靠这条广播跟着换。四个副窗与
 // 主壳共用这个入口，所以只调一次、覆盖所有窗口类型。主壳自己发这条事件
-// （`setTheme`），订阅不构成回环。**官网页签栏不订阅**——它钉死深色。
+// （`setTheme`），订阅不构成回环。**官网页签栏不订阅**——它跟宿主原生外观。
 if (!isChatStrip) followThemeBroadcast();
 
 const root = isLogViewer

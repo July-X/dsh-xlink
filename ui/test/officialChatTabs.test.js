@@ -68,7 +68,7 @@ test('renders the conditional ChatGPT tab appended by the backend', () => {
   );
 });
 
-test('页签文字用手写体，颜色由后端下发（前端不写死色值）', () => {
+test('页签文字用手写体，深色档用后端品牌色、浅色档用可读 token', () => {
   // 2026-10-24 用户拍板：页签文字改手写体、颜色用各站品牌主色调。
   const vue = read('../src/official-chat/OfficialChatTabs.vue');
   const style = vue.slice(vue.indexOf('<style'));
@@ -93,12 +93,17 @@ test('页签文字用手写体，颜色由后端下发（前端不写死色值�
   assert.ok(size, '页签文字必须显式定字号（读字号阶梯 token）');
   assert.ok(Number(size[1]) >= 6, `手写体落在 --fs-${size[1]} 偏小，至少 --fs-6（15px）`);
 
-  // 颜色：后端随页签下发 → 绑进 CSS 变量 → 规则读变量。
+  // 颜色：深色档由后端随页签下发；浅色档改用 theme.css 的可读 token（ChatGPT
+  // 后端色是白，浅底上不可见）。两档都绑进同一个 CSS 变量，规则读变量。
   assert.match(
     vue,
-    /'--tab-color':\s*tab\.color/,
-    '页签颜色必须由后端下发的 tab.color 绑进 --tab-color'
+    /'--tab-color':\s*tabColor\(tab\)/,
+    '页签颜色必须按主题档绑进 --tab-color'
   );
+  assert.match(vue, /resolvedTheme\.value === 'light'/, '浅色档要单独选可读色');
+  for (const token of ['--brand-deepseek-text', '--experimental', '--text']) {
+    assert.ok(vue.includes(`var(${token})`), `浅色档缺少可读 token ${token}`);
+  }
   assert.match(tabRule[1], /var\(--tab-color/, '文字颜色要读 --tab-color');
   assert.doesNotMatch(
     vue,

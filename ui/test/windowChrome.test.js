@@ -339,12 +339,13 @@ test('广播只有主壳发，副窗不调 setTheme（否则两扇副窗互相�
   );
 });
 
-test('官网页签栏独立挂载，首帧使用深色且不订阅壳主题广播', () => {
+test('官网页签栏独立挂载，固定 system 跟随宿主原生外观', () => {
   const main = stripJs(read('../src/main.js'));
   assert.match(main, /const isChatStrip = params\.has\('chatstrip'\);/);
   assert.match(main, /:\s*isChatStrip\s*\?\s*OfficialChatTabs\b/);
-  assert.match(main, /if \(isChatStrip\) setThemeValue\('dark'\);\s*applyTheme\(\);/);
+  assert.match(main, /if \(isChatStrip\) setThemeValue\('system'\);\s*applyTheme\(\);/);
   assert.match(main, /if \(!isChatStrip\) followThemeBroadcast\(\);/);
+  assert.doesNotMatch(main, /setThemeValue\('dark'\)/, '页签栏不再钉死深色');
 });
 
 test('emit 封装存在且不吞调用方的判断（纯浏览器调试下 resolve 空）', () => {

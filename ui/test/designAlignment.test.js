@@ -3049,23 +3049,22 @@ test('生产 CSS / Vue 里不再引用已改名的旧 token', () => {
 // 上一条（官网页签窗）与下面这条（更新行 / 次级按钮）是同一轮的两个截图问题，
 // 放在一起是因为它们都出自「概览页 + 官网页签窗」这一轮实机走查。
 
-test('官网页签窗不跟随应用主题（它下面压的是第三方深色页面）', () => {
+test('官网页签栏跟随宿主原生外观，浅色下品牌字换可读 token', () => {
   const main = readFileSync('ui/src/main.js', 'utf8');
-  // 启动前把真值按成 dark，且**不订阅广播**——只按初值不够：主壳切主题时广播
-  // 仍会把它拽走，白页签栏照样回来。
-  assert.match(main, /if \(isChatStrip\) setThemeValue\('dark'\);/);
+  // 2026-11-29 改：会话嵌入后内容页签是主窗子 WebView，原生外观随面板；条带
+  // 固定 system 才能和内容页同源（订阅 localStorage 广播反而会与内容页脱节）。
+  assert.doesNotMatch(main, /setThemeValue\('dark'\)/, '页签栏不再钉死深色');
+  assert.match(main, /if \(isChatStrip\) setThemeValue\('system'\);/);
   assert.match(main, /if \(!isChatStrip\) followThemeBroadcast\(\);/);
-  assert.doesNotMatch(
-    main,
-    /^\s*followThemeBroadcast\(\);/m,
-    '无条件订阅会把官网页签栏重新拽回应用主题'
-  );
-  // 页签栏继续用 Element Plus token（跟着 `html.dark` 即恒为暗色），不要在这里
-  // 写死颜色——写死后主题广播再也影响不到它，两条路会分叉。
-  assert.doesNotMatch(
-    readFileSync('ui/src/official-chat/OfficialChatTabs.vue', 'utf8'),
-    /#[0-9a-f]{3,8}\b/i,
-  );
+  assert.doesNotMatch(main, /^\s*followThemeBroadcast\(\);/m, '页签栏不订阅 localStorage 广播');
+  const strip = readFileSync('ui/src/official-chat/OfficialChatTabs.vue', 'utf8');
+  // 浅色底上后端下发的深色档品牌色不一定可读（ChatGPT 是白色），换现有 token。
+  assert.match(strip, /resolvedTheme\.value === 'light'/);
+  for (const token of ['--brand-deepseek-text', '--experimental', '--text']) {
+    assert.ok(strip.includes(`var(${token})`), `浅色品牌字缺少 ${token}`);
+  }
+  // 条带自己仍不许写死十六进制——颜色事实源在后端与 theme.css。
+  assert.doesNotMatch(strip, /#[0-9a-f]{3,8}\b/i);
 });
 
 test('更新提示与它的动作同行，三枚次级按钮收小到放得下', () => {

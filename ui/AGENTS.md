@@ -262,8 +262,9 @@
 - `applyTheme()` 同步本窗口的内容和原生外观：传当前 `theme.value`，只改本窗。已打开的副窗通过 `ui-theme-changed` 广播自己跑 `applyTheme()`；`followThemeBroadcast()` 在 `createApp` 前订阅，校验 `THEMES.includes`，不能回调 `setTheme` 或只改原生外观。
   - 工作台不钉建窗主题（见根 `AGENTS.md`），外观由 `src-tauri/src/harness/workbench-appearance.js`
     决定：内核 `ui-theme` 固定档听内核，内核选 `system` 时跟壳上报的偏好（`report_shell_theme`，
-    `system` 传 `null`，由原生侧按操作系统配色更新调用者的 WebView）；官网页签窗装别人的站点，钉死深色，且
-    `if (isChatStrip) setThemeValue('dark')` 与 `followThemeBroadcast()` 一起排除。
+    `system` 传 `null`，由原生侧按操作系统配色更新调用者的 WebView）；官网页签栏固定 `system`、
+    跟随宿主原生外观（嵌入时与内容页同源，不订阅 localStorage 广播）；浅色下页签品牌字读可读 token（`--brand-deepseek-text` /
+    `--experimental` / `--text`），深色仍用后端下发的品牌色。
     给 `official-chat-strip.json` 补授权即转红。
   - 建窗深色是兜底不是最终外观：挂载到纠正之间会闪一下，彻底消掉需 Rust 也读得到主题
     真值，本轮不做。
