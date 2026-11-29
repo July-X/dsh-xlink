@@ -367,7 +367,9 @@ fn apply_theme_to_label(app: &AppHandle, label: &str) {
     // 日志在异步任务里还要用 label：借用的 &str 出不了这个函数。
     let label = label.to_string();
     tauri::async_runtime::spawn(async move {
-        let _guard = crate::shell::appearance::APPEARANCE_MUTATION.lock().await;
+        // 只让同一视图排队：不同页签并发，切档总耗时是最慢一扇窗而不是 N 扇之和。
+        let view_lock = crate::shell::appearance::appearance_lock(&label);
+        let _guard = view_lock.lock().await;
         // 排队之后再读当前偏好；旧的显示补发任务不能保存并写回旧配色。
         let theme = match crate::shell::appearance::shell_theme_preference() {
             Some(Some(theme)) => theme,

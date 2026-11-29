@@ -14,8 +14,9 @@
 //!    **钉回 `system`（只写一次）**；之后页面由 `workbench-appearance.js` 的壳偏好
 //!    分支即时驱动，不再每次切档都等内核配置热加载（那是 1–2 秒延迟的来源）。
 //! 4. Windows 只按页面模拟配色、按 HWND 更新标题栏，建窗也不钉 profile 主题。
-//!    壳窗口与会话视图共用串行队列，避免共享 profile 污染以及旧配色晚到覆盖新档。
-use std::sync::Mutex;
+//!    外观操作按 WebView 各自排队（`appearance_lock`）：同一视图的旧配色不能
+//!    晚到覆盖新档，不同视图之间并发——全局串行会让多开页签时每次切档排 N 次。
+use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, Theme, Window};
 
@@ -122,8 +123,23 @@ pub(crate) fn watch_system_theme(app: &AppHandle) {
 /// 「system」会让内核的固定档在页面加载后被壳推翻。
 static SHELL_THEME: Mutex<Option<Option<Theme>>> = Mutex::new(None);
 
-/// 原生操作串行完成；显示补发与面板 / 工作台 IPC 共用，旧任务不能晚到覆盖新颜色。
-pub(crate) static APPEARANCE_MUTATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// 外观操作按 **WebView label** 排队。
+///
+/// 同一视图仍按调用顺序落地（旧任务不能晚到覆盖新颜色），不同视图并发。曾经全局
+/// 串行：多开工作台 / 官网页签时每次切档排 N 次 CDP 往返（隐藏视图还要等满 1s
+/// 超时），面板自己的标题栏也排在队尾，用户看到的就是「切主题不跟手」。
+static APPEARANCE_LOCKS: Mutex<Vec<(String, Arc<tokio::sync::Mutex<()>>)>> = Mutex::new(Vec::new());
+
+/// 取某扇窗口 / 页签自己的外观锁；数量是窗口加页签，几次线性查找比建映射便宜。
+pub(crate) fn appearance_lock(label: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = crate::lock(&APPEARANCE_LOCKS);
+    if let Some((_, lock)) = locks.iter().find(|(key, _)| key == label) {
+        return Arc::clone(lock);
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.push((label.to_string(), Arc::clone(&lock)));
+    lock
+}
 
 /// 壳偏好变化时推给工作台的 DOM 事件名。
 ///
@@ -316,7 +332,8 @@ pub async fn set_window_appearance(
     webview: tauri::Webview,
     theme: Option<Theme>,
 ) -> Result<Theme, String> {
-    let _guard = APPEARANCE_MUTATION.lock().await;
+    let view_lock = appearance_lock(webview.label());
+    let _guard = view_lock.lock().await;
     let window = webview.window();
     // DSH 面板优先；旧页面脚本的在途固定档不能覆盖主壳刚选择的新档。
     let theme = if matches!(webview.label(), WORKBENCH_LABEL | "official-chat-strip") {
@@ -695,6 +712,26 @@ mod tests {
         assert!(!store_shell_theme(Some(Theme::Dark)));
         assert!(store_shell_theme(Some(Theme::Light)));
         assert_eq!(shell_theme_view().theme, Some(Theme::Light));
+    }
+
+    /// 多开页签时切档不能排队：同一视图必须按顺序落地，不同视图必须并发。
+    #[tokio::test]
+    async fn appearance_locks_serialize_one_view_but_not_across_views() {
+        let harness = appearance_lock("harness");
+        let held = harness.lock().await;
+        assert!(
+            appearance_lock("harness").try_lock().is_err(),
+            "同一视图必须等上一档落地"
+        );
+        assert!(
+            appearance_lock("official-chat-tab-1").try_lock().is_ok(),
+            "不同视图不得互相排队"
+        );
+        drop(held);
+        assert!(
+            appearance_lock("harness").try_lock().is_ok(),
+            "上一档落地后必须放行"
+        );
     }
 
     /// 工作台脚本读的是 `systemTheme`；重命名或改序列化形式都是静默失败
