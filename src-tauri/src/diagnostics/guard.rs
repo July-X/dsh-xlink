@@ -146,8 +146,8 @@ pub struct GuardDeps<'a> {
     pub settings: &'a settings::Settings,
     /// 已校验的 node 可执行文件，用于派生内核子进程。
     pub node_path: &'a Path,
-    /// 解析到的 pnpm 可执行文件，用于在两次尝试之间重新同步 profile。
-    pub pnpm_exe: &'a Path,
+    /// 接线或恢复确实需要安装依赖时才请求 pnpm。
+    pub resolve_pnpm: &'a plugins::center::ResolvePnpm<'a>,
     /// 内核族（dev plan §4 release threshold 多实例日志区分）。
     pub family: &'a str,
     /// 实例 id。
@@ -729,7 +729,14 @@ fn sync_wiring_record_warning(deps: &GuardDeps<'_>, on_progress: &mut dyn FnMut(
     {
         return;
     }
-    match plugins::center::ensure_wiring(deps.data_dir, deps.settings, deps.pnpm_exe, on_progress) {
+    match plugins::center::ensure_wiring_with_pnpm(
+        deps.family,
+        deps.instance_id,
+        deps.data_dir,
+        deps.settings,
+        deps.resolve_pnpm,
+        on_progress,
+    ) {
         Ok(_) => plugins::center::set_store_warning(deps.data_dir, None),
         Err(e) => plugins::center::set_store_warning(deps.data_dir, Some(e.to_string())),
     }
@@ -741,7 +748,14 @@ fn refresh_wiring(
     on_progress: &mut dyn FnMut(&str),
     trail: &mut Vec<String>,
 ) {
-    match plugins::center::ensure_wiring(deps.data_dir, deps.settings, deps.pnpm_exe, on_progress) {
+    match plugins::center::ensure_wiring_with_pnpm(
+        deps.family,
+        deps.instance_id,
+        deps.data_dir,
+        deps.settings,
+        deps.resolve_pnpm,
+        on_progress,
+    ) {
         Ok((count, changed)) => trail.push(format!(
             "已按屏蔽清单重新接线（{count} 个插件接入，清单变更：{changed}）"
         )),
@@ -1132,7 +1146,7 @@ fn rollback_guard_changes(
         if let Err(e) = plugins::center::restore_profile_manifest(
             deps.data_dir,
             deps.settings,
-            deps.pnpm_exe,
+            deps.resolve_pnpm,
             manifest_snapshot,
             on_progress,
         ) {
@@ -1319,7 +1333,7 @@ pub fn diagnose_runtime(
         data_dir,
         settings: &settings::Settings::default(),
         node_path: Path::new(""),
-        pnpm_exe: Path::new(""),
+        resolve_pnpm: &|_| Ok(PathBuf::new()),
         family: crate::shell::instance::KERNEL_FAMILY_DSH,
         instance_id: crate::shell::instance::resolve_default().1,
         observer: None,
@@ -1609,7 +1623,7 @@ mod tests {
             data_dir: &data_dir,
             settings: &settings,
             node_path: Path::new("/nonexistent/node"),
-            pnpm_exe: Path::new("/nonexistent/pnpm"),
+            resolve_pnpm: &|_| Ok(PathBuf::from("/nonexistent/pnpm")),
             family,
             instance_id,
             observer: None,
@@ -1656,7 +1670,7 @@ mod tests {
             data_dir: &data_dir,
             settings: &settings,
             node_path: Path::new("/nonexistent/node"),
-            pnpm_exe: Path::new("/nonexistent/pnpm"),
+            resolve_pnpm: &|_| Ok(PathBuf::from("/nonexistent/pnpm")),
             family,
             instance_id,
             observer: None,
@@ -2625,7 +2639,7 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
             data_dir: &data_dir,
             settings: &settings,
             node_path: &fake_node,
-            pnpm_exe: &fake_pnpm,
+            resolve_pnpm: &|_| Ok(fake_pnpm.clone()),
             family,
             instance_id,
             observer: None,
@@ -2681,7 +2695,7 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
             data_dir: &data_dir,
             settings: &settings,
             node_path: &fake_node,
-            pnpm_exe: Path::new("/nonexistent/pnpm"),
+            resolve_pnpm: &|_| Ok(PathBuf::from("/nonexistent/pnpm")),
             family,
             instance_id,
             observer: None,
@@ -2763,7 +2777,7 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
             data_dir: &data_dir,
             settings: &settings,
             node_path: Path::new("/nonexistent/node"),
-            pnpm_exe: Path::new("/nonexistent/pnpm"),
+            resolve_pnpm: &|_| Ok(PathBuf::from("/nonexistent/pnpm")),
             family,
             instance_id,
             observer: None,

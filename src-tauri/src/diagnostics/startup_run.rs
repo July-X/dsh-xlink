@@ -349,25 +349,6 @@ pub(crate) fn finish_canceled(
     log_timing(recorder, run::status::CANCELED);
 }
 
-/// 解析 pnpm 可执行文件，失败时结束记录并返回原始原因。
-pub(crate) fn resolve_pnpm(
-    send: &mut dyn FnMut(&str),
-    recorder: &mut run::Recorder,
-    data_dir: &Path,
-    node_info: &crate::node::detect::NodeInfo,
-) -> Result<PathBuf, String> {
-    match crate::commands::promise_pnpm(data_dir, node_info, &mut *send) {
-        Ok((_, pnpm_exe)) => {
-            passed(send, recorder, run::stage::RESOLVE_PNPM, "已准备 pnpm");
-            Ok(pnpm_exe)
-        }
-        Err(reason) => {
-            fail_environment(recorder, run::stage::RESOLVE_PNPM, &reason);
-            Err(reason)
-        }
-    }
-}
-
 /// 探测可用的 Node.js，失败时如实结束运行记录并返回原始原因。
 ///
 /// **缓存失效判据**：缓存只在安装内核与托管 Node 时作废，而启动是低频动作，

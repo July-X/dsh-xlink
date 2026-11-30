@@ -2257,14 +2257,12 @@ pub fn ensure_wiring_for_instance(
     pnpm_exe: &Path,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<(usize, bool), AppError> {
-    let blocked = quarantine::ids(data_dir);
-    ensure_wiring_filtered(
+    ensure_wiring_with_pnpm(
         family,
         instance_id,
         data_dir,
         settings,
-        pnpm_exe,
-        &move |item| !blocked.contains(&item.id),
+        &|_| Ok(pnpm_exe.to_path_buf()),
         on_progress,
     )
 }
@@ -2276,7 +2274,7 @@ pub fn ensure_wiring_for_instance(
 fn ensure_store_dependencies(
     data_dir: &Path,
     item: &StoreItem,
-    pnpm_exe: &Path,
+    resolve_pnpm: &ResolvePnpm<'_>,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<(), AppError> {
     if item.mode != "link" {
@@ -2290,8 +2288,9 @@ fn ensure_store_dependencies(
         "检测到插件 {} 的运行时依赖缺失，正在恢复 …",
         item.name
     ));
+    let pnpm_exe = resolve_pnpm(on_progress)?;
     ensure_store_npmrc(data_dir).ok();
-    install_store_deps(data_dir, pnpm_exe, &item.id, on_progress)
+    install_store_deps(data_dir, &pnpm_exe, &item.id, on_progress)
 }
 
 /// 按中央库对活动内核的 profile 清单进行调和：把每个允许条目对应的依赖
@@ -2327,7 +2326,33 @@ pub fn ensure_wiring_filtered(
         settings,
         allow,
         ProfileWiring::Install {
-            pnpm_exe,
+            resolve_pnpm: &|_| Ok(pnpm_exe.to_path_buf()),
+            precheck: false,
+        },
+        on_progress,
+    )
+}
+
+pub(crate) type ResolvePnpm<'a> = dyn Fn(&mut dyn FnMut(&str)) -> Result<PathBuf, AppError> + 'a;
+
+/// 接线使用本地依赖，直到确实需要安装依赖时才请求 pnpm。
+pub(crate) fn ensure_wiring_with_pnpm(
+    family: &str,
+    instance_id: &str,
+    data_dir: &Path,
+    settings: &settings::Settings,
+    resolve_pnpm: &ResolvePnpm<'_>,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<(usize, bool), AppError> {
+    let blocked = quarantine::ids(data_dir);
+    ensure_wiring_filtered_impl(
+        family,
+        instance_id,
+        data_dir,
+        settings,
+        &|item| !blocked.contains(&item.id),
+        ProfileWiring::Install {
+            resolve_pnpm,
             precheck: false,
         },
         on_progress,
@@ -2336,7 +2361,10 @@ pub fn ensure_wiring_filtered(
 
 #[derive(Clone, Copy)]
 enum ProfileWiring<'a> {
-    Install { pnpm_exe: &'a Path, precheck: bool },
+    Install {
+        resolve_pnpm: &'a ResolvePnpm<'a>,
+        precheck: bool,
+    },
     Prepared(&'a Path),
 }
 
@@ -2402,8 +2430,8 @@ fn ensure_wiring_filtered_impl(
                             Ok(())
                         }
                     }
-                    ProfileWiring::Install { pnpm_exe, .. } => {
-                        ensure_store_dependencies(data_dir, item, pnpm_exe, on_progress)
+                    ProfileWiring::Install { resolve_pnpm, .. } => {
+                        ensure_store_dependencies(data_dir, item, resolve_pnpm, on_progress)
                     }
                 };
                 let result = ready
@@ -2483,15 +2511,22 @@ fn ensure_wiring_filtered_impl(
                 write_profile_json(&profile_path, &root)?;
             }
         }
-        ProfileWiring::Install { pnpm_exe, precheck }
-            if changed || node_modules_missing || precheck =>
-        {
+        ProfileWiring::Install {
+            resolve_pnpm,
+            precheck,
+        } if changed || node_modules_missing || precheck => {
+            let pnpm_exe = resolve_pnpm(on_progress)?;
             if changed {
                 write_profile_json(&profile_path, &root)?;
             }
             on_progress("正在同步 profile 依赖（pnpm install）");
-            let status =
-                run_profile_install_mode(data_dir, &profile_path, pnpm_exe, precheck, on_progress)?;
+            let status = run_profile_install_mode(
+                data_dir,
+                &profile_path,
+                &pnpm_exe,
+                precheck,
+                on_progress,
+            )?;
             if !status.success() {
                 if changed {
                     let _ = write_profile_json(&profile_path, &previous);
@@ -2622,7 +2657,7 @@ pub fn snapshot_profile_manifest_text(data_dir: &Path, profile: &str) -> Option<
 pub fn restore_profile_manifest(
     data_dir: &Path,
     settings: &settings::Settings,
-    pnpm_exe: &Path,
+    resolve_pnpm: &ResolvePnpm<'_>,
     previous: Option<&str>,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<(), AppError> {
@@ -2634,8 +2669,9 @@ pub fn restore_profile_manifest(
         }
         atomic_write(&path, text.as_bytes()).map_err(|e| AppError::Io(e.to_string()))?;
     }
+    let pnpm_exe = resolve_pnpm(on_progress)?;
     on_progress("正在恢复 profile 依赖（pnpm install）");
-    let status = run_profile_install(data_dir, &profile_path, pnpm_exe, on_progress)?;
+    let status = run_profile_install(data_dir, &profile_path, &pnpm_exe, on_progress)?;
     if !status.success() {
         return Err(AppError::Plugin(format!(
             "pnpm install 在恢复后的 profile 中失败（退出码 {:?}），详情见日志：{}",
@@ -3164,7 +3200,10 @@ fn install_unlocked(
             data_dir,
             settings,
             &|entry| (precheck && entry.id == item.id) || !blocked.contains(&entry.id),
-            ProfileWiring::Install { pnpm_exe, precheck },
+            ProfileWiring::Install {
+                resolve_pnpm: &|_| Ok(pnpm_exe.to_path_buf()),
+                precheck,
+            },
             on_progress,
         )?;
         Ok(())
@@ -5031,6 +5070,42 @@ mod tests {
             ))
             .is_none());
         }
+    }
+
+    #[test]
+    fn startup_requests_pnpm_only_when_local_wiring_needs_install() {
+        let (home, _guard) = TestHome::new();
+        let data_dir = home.data_dir();
+        let (family, instance_id) = default_instance_key();
+        let settings = settings::Settings::default();
+        let profile = paths::instance_profile_dir(&family, &instance_id, &settings.profile);
+        ensure_profile(&profile, &settings.profile, None).unwrap();
+        let modules = profile.join("node_modules");
+        fs::create_dir(&modules).unwrap();
+        let manifest = fs::read(profile.join("package.json")).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let resolve = |_: &mut dyn FnMut(&str)| {
+            calls.set(calls.get() + 1);
+            Err(AppError::Plugin("模拟 pnpm 不可用".into()))
+        };
+        let wire = || {
+            ensure_wiring_with_pnpm(
+                &family,
+                &instance_id,
+                &data_dir,
+                &settings,
+                &resolve,
+                &mut |_| {},
+            )
+        };
+
+        assert_eq!(wire().unwrap(), (0, false));
+        assert_eq!(calls.get(), 0);
+
+        fs::remove_dir(&modules).unwrap();
+        assert!(wire().unwrap_err().to_string().contains("模拟 pnpm 不可用"));
+        assert_eq!(calls.get(), 1);
+        assert_eq!(fs::read(profile.join("package.json")).unwrap(), manifest);
     }
 
     #[test]

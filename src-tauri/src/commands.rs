@@ -1003,14 +1003,21 @@ pub(crate) fn start_kernel_blocking(
         );
         let node_info = startup_run::resolve_node(send, &mut recorder, &state, &settings)?;
         let node_path = PathBuf::from(node_info.path.clone());
-        // 受防护的重试会通过 pnpm 重新接线插件；预先解析 pnpm，使得工具链
-        // 缺失时能在第一次尝试前就失败，而不是在流程中途才报错。
-        let pnpm_exe = startup_run::resolve_pnpm(send, &mut recorder, data_dir, &node_info)?;
+        let pnpm = std::cell::OnceCell::new();
+        let resolve_pnpm = |progress: &mut dyn FnMut(&str)| {
+            pnpm.get_or_init(|| {
+                let (_, exe) = promise_pnpm(data_dir, &node_info, &mut *progress)?;
+                progress("已准备 pnpm");
+                Ok(exe)
+            })
+            .clone()
+            .map_err(crate::shell::error::AppError::Plugin)
+        };
         let mut deps = guard::GuardDeps {
             data_dir,
             settings: &settings,
             node_path: &node_path,
-            pnpm_exe: &pnpm_exe,
+            resolve_pnpm: &resolve_pnpm,
             family,
             instance_id,
             // 看护把每次尝试的阶段推进写进同一条时间线。
