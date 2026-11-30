@@ -441,6 +441,17 @@ pub fn run() {
             }
             Ok(())
         })
+        // 运行中的窗口图标跟任务栏主题走（只 Windows）：新窗口不继承窗口图标，
+        // 第一次获得焦点时补一次；启动时已存在的窗口由 `tray::setup` 设过，
+        // 之后切主题由 `tray::watch_theme` 统一刷新（见 shell/tray.rs）。
+        .on_window_event(|window, event| {
+            #[cfg(target_os = "windows")]
+            if matches!(event, tauri::WindowEvent::Focused(true)) {
+                crate::shell::tray::apply_window_icon(window);
+            }
+            #[cfg(not(target_os = "windows"))]
+            let _ = (window, event);
+        })
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started
                 && webview.label() == webview.window().label()

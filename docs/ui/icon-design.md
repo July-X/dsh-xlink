@@ -62,6 +62,8 @@ assets/
 - `src-tauri/icons/menubar-{22,44}.png`（macOS 菜单栏模板图，见下节）
 - `assets/whale-icon-512.png`
 - `ui/public/whale-icon.png`（小母版渲染 128px，**明暗两套主题共用这一枚**）
+- `src-tauri/icons/window-{light,dark}.png`（运行期窗口图标，96px）
+- `src-tauri/icons/icon-dark.png`（Dock 深色档，512px）
 
 管理面板的品牌标在两套主题下都是同一枚「红眼黑鲸」，不按主题换图。设计稿暗色那张侧栏画的是品牌蓝剪影且眼窝镂空，2026-10-10 曾据此派生过一张 `ui/public/whale-mark.png` 供 `html.dark .brand img` 换图；用户 12:44 明确否掉——「这里的 logo 应该是我们设计的红眼黑鲸的品牌 logo」。**品牌标认的是我们自己的图形，不是稿子上的配色**，改配色等于把品牌换掉。深色侧栏底（`#142239`）与纯黑鲸身对比度低，那是这个选择的代价，不是另做一张图的理由；要改就改母版后重新渲染。
 
@@ -81,6 +83,20 @@ macOS Dock 不给图标加任何背景或蒙版（圆角是 artwork 自带的约
 2. 把鲸鱼缩到瓦片的 90%（≈画布的 72%）居中叠上（2026-11-30 用户要求放大：Windows 任务栏 / 启动器里比相邻应用小，75 → 90）
 
 三个反面教材：瓦片铺满画布 → 视觉上比其他 Dock 图标大一圈；角落压成白色 → 读作硬白方块；没有瓦片全透明 → 只剩黑色鲸鱼剪影。
+
+## 运行中的窗口 / Dock 图标
+
+bundle 图标（`icon.ico` / `icon.icns`）是**构建期烘焙**的：Windows 的 exe 资源、桌面 / 开始菜单 / 启动器快捷方式、macOS Finder 都只认它，经典 Win32 桌面应用没有「按主题换 bundle 图标」的机制（只有 MSIX / UWP 有）。能跟着系统外观变的是**运行中的窗口**：
+
+| 表面 | 实现 | 主题信号 |
+| --- | --- | --- |
+| Windows 任务栏按钮 / Alt-Tab / 标题栏 | 逐窗口 `Window::set_icon`（`WM_SETICON`） | `SystemUsesLightTheme`（任务栏底色，不是 `AppsUseLightTheme`） |
+| macOS Dock | `NSApplication.setApplicationIconImage:` | tao 监听的 `AppleInterfaceThemeChangedNotification` → `WindowEvent::ThemeChanged` |
+
+- Windows 侧住在 `shell/tray.rs`，与托盘共用同一个注册表监视线程：启动时、主题变化时、**新窗口第一次获得焦点时**各设一次——窗口图标不继承，新建的查看器 / 工作台窗口不设就仍是 exe 那张。窗口图标只收**一张位图**（没有 `.ico` 的多尺寸帧），`window-{light,dark}.png` 取 96px：24 / 32 / 48 都是它的整除数，标题栏 16px 由系统缩放。
+- macOS 侧住在 `shell/appearance.rs`：`Window::set_icon` 在 macOS 上是 no-op（tao 的 `set_window_icon` 明确不实现窗口图标），所以走 AppKit 的 `setApplicationIconImage:`；注入的是 `icon.png`（浅色）与 `icon-dark.png`（深色），两者与 `icon.icns` 同一 824/1024 底板 + 90% 鲸鱼，切档不改几何。
+- 深色档 = 深色底板（`#222b34`）+ 白鲸：把母版里唯一的 `fill="#000"` 换成 `fill="#fff"`（鲸腹 / 嘴斑仍是洞，透出底板），底板颜色由 `plate_rounded` 的第五个参数传入。浅色任务栏用白瓦片、深色任务栏用深色瓦片，两种底色上瓦片都几乎与任务栏同色，读到的就是鲸鱼本身。
+- 限制：**启动器 / 开始菜单 / 资源管理器 / Finder 里的图标不会变**（bundle 图标是静态的）。高对比度主题、任务栏强调色下 `SystemUsesLightTheme` 可能与任务栏真实像素对不上（与上文托盘那节的已知边界同源）。
 
 ## macOS 菜单栏图标
 

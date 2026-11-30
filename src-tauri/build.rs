@@ -44,6 +44,12 @@ fn main() {
         // cargo 不重新编译，菜单栏会一直停在旧图，而磁盘上已经是新设计。
         "icons/menubar-22.png",
         "icons/menubar-44.png",
+        // 运行期窗口图标（Windows 的 set_icon）与 Dock 深色档（macOS 的
+        // setApplicationIconImage）：都由 include_image! / include_bytes! 在编译期
+        // 嵌入。漏声明的后果同上——磁盘换图而二进制里还是旧图。
+        "icons/window-light.png",
+        "icons/window-dark.png",
+        "icons/icon-dark.png",
     ] {
         println!("cargo:rerun-if-changed={icon}");
     }

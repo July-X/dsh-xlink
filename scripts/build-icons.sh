@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # 由三张 SVG 主图重新生成这个独立应用中的全部图标资源：
 #   assets/whale-icon.svg        → 大小 ≥ 128（保留完整眼睛细节：光晕、星光、射线）
-#   assets/whale-icon-small.svg  → 大小 ≤ 64 以及管理面板标志
+#   assets/whale-icon-small.svg  → 大小 ≤ 96（含运行期窗口图标）以及管理面板标志
 #                                 （夸张的眼睛，否则细节将落在亚像素尺度）
 #   assets/whale-head.svg        → Windows 通知区域（托盘）图标
 #                                 （整条鲸鱼 + 放大的红眼，透明底 + 按档栅格白描边）
 #
 # 产物：
 #   src-tauri/icons/{32x32,128x128,128x128@2x,icon}.png, icon.ico, icon.icns
+#   src-tauri/icons/{window-light,window-dark}.png（运行期窗口图标，Windows）
+#   src-tauri/icons/icon-dark.png                 （macOS Dock 深色档）
 #   src-tauri/icons/tray-{dark,light}-{16,20,24,32,40,48}.png
 #   assets/whale-icon-512.png
 #   ui/public/whale-icon.png           （由 SMALL 主图以 128 渲染；明暗两套主题共用）
@@ -15,7 +17,7 @@
 # 眼睛射线一律使用 <polygon> 而非 <path>，因此宽泛的 CSS 路径规则无法
 # 将其漂白。需要 rsvg-convert、ImageMagick (magick) 以及 macOS iconutil。
 #
-# 小尺寸（≤64）先在 16× 超采样画布上渲染 SVG，再用 LanczosSharp 缩放。
+# 小尺寸（≤96）先在 16× 超采样画布上渲染 SVG，再用 LanczosSharp 缩放。
 # rsvg-convert（cairo）在 16/24/32/48/64 直接对 radialGradient 缩放时，
 # 会把亚像素细节（白色高光点、闪光射线）压成一块粉色色斑。超采样能保留
 # 这些边缘，LanczosSharp 则提供接近图标风格的清晰缩放，避免普通 Lanczos
@@ -35,10 +37,11 @@ done
 
 # 小尺寸：在干净画布上以 16× 渲染，再用 LanczosSharp 缩放。
 # 选择 16× 是因为 SVG viewBox 为 50，1024/16 = 64 远低于 rsvg-convert 的
-# 数值上限，同时超采样开销可以忽略（约 1 MP × 5 帧）。
+# 数值上限，同时超采样开销可以忽略（约 1 MP × 6 帧）。
 SUPER=1024
 rsvg-convert -w "$SUPER" -h "$SUPER" assets/whale-icon-small.svg -o "$TMP/small-super.png"
-for s in 16 24 32 48 64; do
+# 96 只给运行期窗口图标（Windows 的 set_icon 只收一张位图）。
+for s in 16 24 32 48 64 96; do
   magick "$TMP/small-super.png" -filter LanczosSharp -resize "${s}x${s}" \
     -define png:color-type=6 "$TMP/small-$s.png"
 done
@@ -63,15 +66,17 @@ done
 # 88% 内缩（鲸鱼墨迹 = 画布的 86%），浅色任务栏那套要传 101 才落回同一比例
 # （1.01 × 0.86 ≈ 0.87，实测逐档与 32x32.png 对齐到 ±1px）。101 > 100 表示
 # 母版画布比底板略大，墨水仍在底板内，多出的透明边在合成时按底板裁掉。
+# 第五个参数是底板颜色（默认白）。运行期深色图标传 '#222b34'：鲸体由 sed 换成
+# 白色、鲸腹/嘴斑仍是洞，透出深色底板。
 # 衬底/画布都显式标 TrueColorAlpha：`xc:white` 是灰度图，灰度会把合成结果整体
 # 拉成灰度，红眼会静默变成灰点。
-plate_white_rounded() {
-  local src="$1" size="$2" dst="$3" inset_pct="${4:-90}"
+plate_rounded() {
+  local src="$1" size="$2" dst="$3" inset_pct="${4:-90}" plate_color="${5:-white}"
   local tile=$(( size * 824 / 1024 ))
   local radius=$(( size * 18 / 100 ))
   local inset=$(( tile * inset_pct / 100 ))
   magick -size "${tile}x${tile}" xc:none \
-    -fill white -draw "roundrectangle 0,0 $((tile - 1)),$((tile - 1)) ${radius},${radius}" \
+    -fill "$plate_color" -draw "roundrectangle 0,0 $((tile - 1)),$((tile - 1)) ${radius},${radius}" \
     \( "$src" -resize "${inset}x${inset}" \) \
     -gravity center -compose Over -composite \
     -background none -gravity center -extent "${size}x${size}" \
@@ -114,7 +119,7 @@ for s in 16 20 24 32 40 48; do
   magick "$TMP/head-super.png" -filter LanczosSharp -resize "${s}x${s}" \
     -define png:color-type=6 "$TMP/head-$s.png"
   tray_frame_dark "$TMP/head-$s.png" "$s" "$TMP/tray-dark-$s.png"
-  plate_white_rounded "$TMP/head-$s.png" "$s" "$TMP/tray-light-$s.png" 101
+  plate_rounded "$TMP/head-$s.png" "$s" "$TMP/tray-light-$s.png" 101
 done
 
 # ui/public/whale-icon.png 仍由 SMALL 主图以 128 渲染：面板把它绘制在
@@ -125,10 +130,10 @@ magick "$TMP/small-super.png" -filter LanczosSharp -resize 128x128 \
 
 # 为桌面打包版本盖上白色圆角底板。
 for s in 16 24 32 48 64; do
-  plate_white_rounded "$TMP/small-$s.png" "$s" "$TMP/small-$s-plate.png"
+  plate_rounded "$TMP/small-$s.png" "$s" "$TMP/small-$s-plate.png"
 done
 for s in 128 256 512 1024; do
-  plate_white_rounded "$TMP/master-$s.png" "$s" "$TMP/master-$s-plate.png"
+  plate_rounded "$TMP/master-$s.png" "$s" "$TMP/master-$s-plate.png"
 done
 
 # 桌面位图 —— 剪影下方放置圆角白底板。
@@ -138,6 +143,20 @@ cp "$TMP/master-256-plate.png" "$ICONS/128x128@2x.png"
 cp "$TMP/master-512-plate.png" "$ICONS/icon.png"
 cp "$TMP/master-512-plate.png" assets/whale-icon-512.png
 cp "$TMP/small-128.png" ui/public/whale-icon.png
+
+# 运行期窗口 / Dock 图标：浅色档沿用白瓦片，深色档换成深色底板 + 白鲸。
+# 鲸体是母版里唯一的 fill="#000"，换成白色后鲸腹/嘴斑仍是洞（透出底板）。
+# 窗口图标 96px：24/32/48 都是它的整除数，100–200% 缩放下由系统缩放；
+# Dock 那枚与 icon.png 同用 512 底板，切档时几何不变。
+sed 's/fill="#000"/fill="#fff"/' assets/whale-icon-small.svg > "$TMP/whale-dark-small.svg"
+sed 's/fill="#000"/fill="#fff"/' assets/whale-icon.svg > "$TMP/whale-dark.svg"
+rsvg-convert -w "$SUPER" -h "$SUPER" "$TMP/whale-dark-small.svg" -o "$TMP/dark-small-super.png"
+rsvg-convert -w 512 -h 512 "$TMP/whale-dark.svg" -o "$TMP/dark-master-512.png"
+magick "$TMP/dark-small-super.png" -filter LanczosSharp -resize 96x96 \
+  -define png:color-type=6 "$TMP/dark-small-96.png"
+plate_rounded "$TMP/small-96.png" 96 "$ICONS/window-light.png"
+plate_rounded "$TMP/dark-small-96.png" 96 "$ICONS/window-dark.png" 90 '#222b34'
+plate_rounded "$TMP/dark-master-512.png" 512 "$ICONS/icon-dark.png" 90 '#222b34'
 
 # 这里曾经还出一张 ui/public/whale-mark.png（同一张 128 渲染，黑色鲸身染成
 # #4a91ff、眼窝抠成透明），供 theme.css 的 `html.dark .brand img` 换图用——设计稿

@@ -13,6 +13,10 @@
 //! 它一度单独放在本模块的 `show_main_shell` 中，而没有任何调用方走它
 //! （2026-10-09）。macOS 对端见 [`crate::shell::menu_bar`]。
 //!
+//! 任务栏主题也是**窗口图标**的唯一来源（任务栏按钮 / Alt-Tab / 标题栏）：
+//! 本模块是 Windows 上唯一读 `SystemUsesLightTheme` 的地方，窗口图标的切换就
+//! 挂在这条监听上，见 [`apply_window_icons`]。
+//!
 //! 整个模块按 `cfg(windows)` 编译。
 
 use tauri::tray::TrayIconBuilder;
@@ -54,6 +58,15 @@ const TRAY_FRAMES_LIGHT: [(i32, tauri::image::Image<'static>); 6] = [
     (40, tauri::include_image!("icons/tray-light-40.png")),
     (48, tauri::include_image!("icons/tray-light-48.png")),
 ];
+
+/// 运行中的窗口图标（任务栏按钮 / Alt-Tab / 标题栏）：`Window::set_icon` 只收
+/// **一张位图**，没有多尺寸帧可用；96px 在 100–200% 缩放下由系统缩放，
+/// 24/32/48 都是它的整除数。浅色任务栏用白瓦片，深色任务栏换成深色底板 +
+/// 白鲸（与浅色版同一几何，只是明暗相反）。
+const WINDOW_ICON_LIGHT: tauri::image::Image<'static> =
+    tauri::include_image!("icons/window-light.png");
+const WINDOW_ICON_DARK: tauri::image::Image<'static> =
+    tauri::include_image!("icons/window-dark.png");
 
 /// `SystemUsesLightTheme` 所在子键与值名：通知区域的底色跟着它走。
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -168,6 +181,42 @@ fn tray_icon(app: &AppHandle) -> tauri::image::Image<'static> {
     frame_for(frames, small_icon_size(app))
 }
 
+/// 当前任务栏主题该用的窗口图标。
+fn window_icon(light: bool) -> tauri::image::Image<'static> {
+    if light {
+        WINDOW_ICON_LIGHT.clone()
+    } else {
+        WINDOW_ICON_DARK.clone()
+    }
+}
+
+/// 给**一扇**窗口换当前任务栏主题的图标。
+///
+/// 窗口图标是逐窗口的：新建的查看器 / 工作台窗口不会继承主窗的图标，所以它们
+/// 第一次获得焦点时要补一次（见 `lib.rs` 的全局 `on_window_event`）。
+pub fn apply_window_icon(window: &tauri::Window) {
+    if let Err(error) = window.set_icon(window_icon(taskbar_is_light())) {
+        eprintln!(
+            "dsh-xlink: 无法按任务栏主题更新窗口「{}」的图标（{error}）；\
+             该窗口会沿用旧图标，切一次浅/深色或重启应用即可恢复。",
+            window.label()
+        );
+    }
+}
+
+/// 给**所有**已存在的窗口换图标：启动时一次，任务栏主题变化时一次。
+pub fn apply_window_icons(app: &AppHandle) {
+    let icon = window_icon(taskbar_is_light());
+    for (label, window) in app.webview_windows() {
+        if let Err(error) = window.set_icon(icon.clone()) {
+            eprintln!(
+                "dsh-xlink: 无法按任务栏主题更新窗口「{label}」的图标（{error}）；\
+                 该窗口会沿用旧图标，切一次浅/深色或重启应用即可恢复。"
+            );
+        }
+    }
+}
+
 /// 主题切换后换一套帧。用一个后台线程等注册表变化，而不是轮询：切换浅/深色后
 /// 图标立刻跟上，空闲时不占 CPU。线程与进程同生命周期，退出时随进程结束。
 pub fn watch_theme(app: &AppHandle) {
@@ -184,9 +233,12 @@ pub fn watch_theme(app: &AppHandle) {
                 continue;
             }
             last = now;
-            // 托盘图标只能在主线程上改（tray-icon 把更新发给自己的窗口）。
             let handle = app.clone();
-            let _ = app.run_on_main_thread(move || refresh_icon(&handle));
+            // 托盘与窗口图标都只能在主线程上改（窗口图标走 WM_SETICON）。
+            let _ = app.run_on_main_thread(move || {
+                refresh_icon(&handle);
+                apply_window_icons(&handle);
+            });
         }
     });
 }
@@ -220,5 +272,36 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     super::resident::build_background_menu(builder, app, "显示主界面", "退出 dsh-xlink")?;
     // 托盘项建好之后再起主题监听：用户切浅/深色模式时换另一套帧（见 [`watch_theme`]）。
     watch_theme(app);
+    // 启动时先按当前任务栏主题设一遍窗口图标；之后新建的窗口由 `lib.rs` 的
+    // 全局 `on_window_event` 在第一次获得焦点时补上。
+    apply_window_icons(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 两套窗口图标必须真的不同（否则切主题等于没切），底板颜色也要对得上：
+    /// 96px 档瓦片从 (9, 9) 开始、鲸鱼顶边约在 y=20，所以 (48, 12) 是瓦片本身。
+    #[test]
+    fn window_icon_variants_are_square_and_theme_distinct() {
+        for icon in [WINDOW_ICON_LIGHT.clone(), WINDOW_ICON_DARK.clone()] {
+            assert_eq!((icon.width(), icon.height()), (96, 96));
+            assert_eq!(icon.rgba().len(), 96 * 96 * 4);
+        }
+        assert_ne!(WINDOW_ICON_LIGHT.rgba(), WINDOW_ICON_DARK.rgba());
+        let plate_pixel = |icon: &tauri::image::Image<'static>| {
+            let offset = (12 * 96 + 48) * 4;
+            let rgba = icon.rgba();
+            [
+                rgba[offset],
+                rgba[offset + 1],
+                rgba[offset + 2],
+                rgba[offset + 3],
+            ]
+        };
+        assert_eq!(plate_pixel(&WINDOW_ICON_LIGHT), [255, 255, 255, 255]);
+        assert_eq!(plate_pixel(&WINDOW_ICON_DARK), [0x22, 0x2b, 0x34, 255]);
+    }
 }

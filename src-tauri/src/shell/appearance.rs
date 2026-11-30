@@ -100,15 +100,22 @@ pub fn initialize(window: Window) {
 }
 
 /// 原生 OS 事件不受 WebView2 档案或 CDP 模拟影响；由主窗统一唤醒壳页面。
+/// 系统外观变化时顺带换 Dock 图标（macOS，见 `refresh_dock_icon`）。
 pub(crate) fn watch_system_theme(app: &AppHandle) {
     let Some(main) = app.get_window("main") else {
         return;
     };
+    // macOS 没有窗口图标可设：启动时先按当前系统外观把 Dock 图标设一次。
+    #[cfg(target_os = "macos")]
+    refresh_dock_icon();
     let handle = app.clone();
     main.on_window_event(move |event| {
         if !matches!(event, tauri::WindowEvent::ThemeChanged(_)) {
             return;
         }
+        // 系统外观换了：Dock 图标与页面里的「系统主题变了」通知一起跟上。
+        #[cfg(target_os = "macos")]
+        refresh_dock_icon();
         for label in ["main", "log-viewer", "usage-viewer", "subscription-viewer"] {
             if let Some(view) = handle.get_webview(label) {
                 let _ = view.eval("window.dispatchEvent(new Event('dsh-system-theme-changed'));");
@@ -429,6 +436,43 @@ fn macos_system_theme() -> Option<Theme> {
         } else {
             Theme::Light
         })
+    }
+}
+
+/// 把 Dock 图标换成当前系统外观对应的一枚（macOS）。
+///
+/// `Window::set_icon` 在 macOS 上是 no-op——tao 的 `set_window_icon` 明确不实现
+/// 窗口图标（"macOS doesn't have window icons"），Dock 图标只能走
+/// `NSApplication.setApplicationIconImage:`。切换时机来自 tao 对
+/// `AppleInterfaceThemeChangedNotification` 的监听经 `WindowEvent::ThemeChanged`
+/// 送到 [`watch_system_theme`]，与系统外观同拍。
+///
+/// 浅色档就是 bundle 那张 512 底板（`icon.png`），深色档是深色底板 + 白鲸；
+/// 两者与 `icon.icns` 同一几何，切档时不变形。
+#[cfg(target_os = "macos")]
+pub(crate) fn refresh_dock_icon() {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    // 系统外观与 AppKit 都只能在主线程碰；不在主线程时留给下一次 ThemeChanged。
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let Some(theme) = macos_system_theme() else {
+        return;
+    };
+    let png: &[u8] = if theme == Theme::Dark {
+        include_bytes!("../../icons/icon-dark.png")
+    } else {
+        include_bytes!("../../icons/icon.png")
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)) else {
+        return;
+    };
+    // SAFETY: 主线程上持有 NSApplication；该方法会把传入的图像保留在应用上。
+    unsafe {
+        NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image));
     }
 }
 

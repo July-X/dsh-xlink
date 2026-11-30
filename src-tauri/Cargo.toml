@@ -173,6 +173,10 @@ libc = "0.2"
 #
 # 原生窗口及通知回执复用 Tauri 已有的 objc2 依赖树。
 objc2 = "0.6"
+# Dock 图标要 NSImage + NSApplication（tao 已把 objc2-app-kit 0.3.2 编进
+# macOS 依赖图，这里只补直连边，不新增 crate）；`NSImage::initWithData:` 是 +1 的
+# init 方法，所有权交给绑定层，避免手写 msg_send 时多持有一份。
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSApplication", "NSResponder"] }
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 block2 = "0.6"
