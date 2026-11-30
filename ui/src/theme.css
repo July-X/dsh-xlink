@@ -828,6 +828,12 @@ body.platform-windows .brand__name__sub { font-size: 13px; }
   font-size: var(--fs-8);
 }
 
+/* 收起态只剩图标认项，48px 内容盒里 17px 仍显小：2026-11-30 用户要求再放大一档
+   （行盒随图标从 34 撑到 36px，8px 上下内边距不变）。 */
+.sidebar.is-collapsed .nav-item > .el-icon {
+  font-size: var(--fs-10);
+}
+
 .nav-item:hover {
   background: var(--overlay-faint);
   color: var(--text);

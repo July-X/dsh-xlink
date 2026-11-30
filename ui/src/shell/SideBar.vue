@@ -203,7 +203,7 @@ watch(collapsed, (value) => {
           <el-icon><Refresh /></el-icon>
         </button>
         <button type="button" class="sidebar__theme-btn sidebar__icon-btn" :title="themeTip" :aria-label="themeTip" @click="setTheme(nextTheme.value)">
-          <component :is="themeIcons[theme]" :size="16" />
+          <component :is="themeIcons[theme]" size="1em" />
         </button>
       </div>
       <!-- 第二行：只有版本号（「桌面端」文字标签 2026-11-12 用户要求删除）。
@@ -228,6 +228,8 @@ watch(collapsed, (value) => {
    26×22 且不参与收缩（flex: 0 0 auto）——它们是动作。版本号不与控件同行
    （拆行前 dev 构建的版本号被截成「0.5.8-r…」，dev 后缀整段看不见），省略号
    只作极端长度的兜底，规则在 theme.css 的 `.sidebar__footer .version-badge`。
+   图标 2026-11-30 用户要求放大：三枚方钮统一 17px（--fs-8），主题按钮的
+   Lucide 图标用 size="1em" 跟同一档字号，不再写死第二个尺寸。
    `.brand__toggle`（原品牌行右端那个无边框轻按钮）已于 2026-10-07 删除：
    收起开关改挂在底部后，它既没有调用方，也不再需要 `position: absolute`
    把主名让出来——品牌行现在只有 logo 与文字。 */
@@ -242,7 +244,7 @@ watch(collapsed, (value) => {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: var(--fs-5);
+  font-size: var(--fs-8);
 }
 .sidebar__icon-btn:hover:not(:disabled) {
   background: var(--surface-raised);

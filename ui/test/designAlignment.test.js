@@ -861,6 +861,10 @@ test('侧栏主题单按钮循环切换三种模式，保留当前图标与切�
 test('底部控件行固定三个方形控件：收起 / 刷新 26×22', () => {
   assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'width'), '26px');
   assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'height'), '22px');
+  // 2026-11-30 用户要求「任务栏 icon 也扩大」：方钮图标 14 → 17px。主题按钮是
+  // Lucide，size="1em" 跟同一档字号，不写第二个尺寸。
+  assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'font-size'), 'var(--fs-8)');
+  assert.match(sidebar, /<component :is="themeIcons\[theme\]" size="1em" \/>/);
   // 三个控件：收起开关（2026-10-07 从品牌行挪来）+ 刷新 + 主题拨杆。
   assert.equal((sidebar.match(/class="sidebar__icon-btn"/g) || []).length, 2, '收起与刷新共用 26×22 方钮');
   assert.equal((sidebar.match(/class="sidebar__theme-btn sidebar__icon-btn"/g) || []).length, 1);
@@ -2769,6 +2773,10 @@ test('侧栏菜单：展开与收起都用图标认项，两套主题共用 11.5
   const icon = css.match(/\.nav-item > \.el-icon \{([^}]*)\}/);
   assert.ok(icon, '找不到 `.nav-item > .el-icon` 规则：图标会退回继承字号，等于没被单独放大');
   assert.match(icon[1], /font-size: var\(--fs-8\)/);
+  // 收起态只剩图标认项，2026-11-30 用户要求再放大一档（17 → 20px）。
+  const collapsedIcon = css.match(/\.sidebar\.is-collapsed \.nav-item > \.el-icon \{([^}]*)\}/);
+  assert.ok(collapsedIcon, '找不到收起态图标规则：收起后仍要靠图标认项');
+  assert.match(collapsedIcon[1], /font-size: var\(--fs-10\)/);
   assert.doesNotMatch(icon[1], /display:\s*none/, '图标在展开态就要显示，不能只留给收起态');
   assert.doesNotMatch(icon[1], /inherit/, '必须是显式像素值，写 inherit 等于没放大');
 });
