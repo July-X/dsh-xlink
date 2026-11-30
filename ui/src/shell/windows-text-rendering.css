@@ -1,0 +1,17 @@
+/* Windows opt-in readability profile for owned shell documents.
+   Leave DOM layout, selection, input and the native WebView renderer in place. */
+html[data-windows-text-rendering] {
+  --fs-1: 11px;
+  --fs-2: 12px;
+  --fs-3: 13px;
+}
+
+/* Keep the fade without animating the text through fractional screen positions. */
+html[data-windows-text-rendering] :is(.panel-enter-from, .panel-leave-to) {
+  transform: none;
+}
+
+/* Logs use the regular body size. Improve contrast without changing wrapping. */
+html[data-windows-text-rendering] :is(.log-content, .incident-body pre) {
+  color: var(--text);
+}
