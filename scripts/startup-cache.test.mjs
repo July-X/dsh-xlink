@@ -25,7 +25,7 @@ function run(f, extra = {}) {
   Object.assign(env, extra);
   const source = `import {installCache} from ${JSON.stringify(preload)};
     import fs from 'node:fs';
-    const target = ${JSON.stringify(path.join(f.kernel, 'node_modules/demo/one.mjs'))};
+    const target = ${JSON.stringify(path.join(fs.realpathSync(f.kernel), 'node_modules/demo/one.mjs'))};
     const existsSync = fs.existsSync;
     let targetChecks = 0;
     fs.existsSync = file => { if (file === target) targetChecks++; return existsSync(file); };
@@ -142,8 +142,11 @@ test('同一只读目标由不同缓存键引用时，每个新进程只检查�
   const f = fixture(t);
   fs.writeFileSync(path.join(f.kernel, 'entry.mjs'), `
     import a from 'demo'; import b from './node_modules/demo/one.mjs'; export default a+b;`);
-  assert.equal(run(f).value, 84);
-  const warm = run(f);
+  const alias = path.join(f.root, 'kernel-alias');
+  fs.symlinkSync(f.kernel, alias, 'junction');
+  const aliased = { ...f, kernel: alias };
+  assert.equal(run(aliased).value, 84);
+  const warm = run(aliased);
   assert.equal(warm.value, 84);
   assert.ok(warm.stats.hits >= 2);
   assert.equal(warm.targetChecks, 1);
