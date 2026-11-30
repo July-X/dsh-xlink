@@ -51,18 +51,22 @@ done
 # 底板遵循 Apple 的 macOS 图标网格：可见的圆角矩形占据画布的
 # 824/1024（≈80%），居中放置，周围留白透明 —— 铺满整张画布的底板
 # 会比其他 Dock 图标显著偏大。圆角半径为画布的 18%（约为底板的 22.4%，
-# 即 Big Sur squircle 的比例）；鲸鱼默认占底板的 75%（约为画布的 60%），
-# 与相邻应用图标的字形粗细匹配。面板品牌标志（`ui/public/whale-icon.png`）
+# 即 Big Sur squircle 的比例）；鲸鱼默认占底板的 90%（约为画布的 72%）。
+# 2026-11-30 用户要求从 75 放大：Windows 任务栏 / 启动器里鲸鱼比相邻应用
+# 小将近一半，底板网格与圆角不动，只把鲸鱼在底板里放大。
+# 面板品牌标志（`ui/public/whale-icon.png`）
 # 保持完全透明，便于叠在深色管理表面上。输出保持 RGBA
 # （png:color-type=6）：tauri::generate_context! 在编译期拒绝 RGB PNG。
 #
-# `inset_pct` 是鲸鱼相对**底板**的百分比：桌面母版里鲸鱼本身就是画布的 97.6%，
-# 所以 75 就是"鲸鱼占底板 75%"。托盘母版自带 88% 内缩（鲸鱼 = 画布的 86%），
-# 浅色任务栏那套要传 85 才落回同一比例（0.85 × 0.86 ≈ 0.75，实测逐档对齐到 ±1px）。
+# `inset_pct` 是鲸鱼相对**底板**的百分比（母版自身的留白也算在里面）：桌面
+# 母版里鲸鱼墨迹是画布的 97.6%，所以 90 落成"鲸鱼占底板 ≈88%"。托盘母版自带
+# 88% 内缩（鲸鱼墨迹 = 画布的 86%），浅色任务栏那套要传 101 才落回同一比例
+# （1.01 × 0.86 ≈ 0.87，实测逐档与 32x32.png 对齐到 ±1px）。101 > 100 表示
+# 母版画布比底板略大，墨水仍在底板内，多出的透明边在合成时按底板裁掉。
 # 衬底/画布都显式标 TrueColorAlpha：`xc:white` 是灰度图，灰度会把合成结果整体
 # 拉成灰度，红眼会静默变成灰点。
 plate_white_rounded() {
-  local src="$1" size="$2" dst="$3" inset_pct="${4:-75}"
+  local src="$1" size="$2" dst="$3" inset_pct="${4:-90}"
   local tile=$(( size * 824 / 1024 ))
   local radius=$(( size * 18 / 100 ))
   local inset=$(( tile * inset_pct / 100 ))
@@ -110,7 +114,7 @@ for s in 16 20 24 32 40 48; do
   magick "$TMP/head-super.png" -filter LanczosSharp -resize "${s}x${s}" \
     -define png:color-type=6 "$TMP/head-$s.png"
   tray_frame_dark "$TMP/head-$s.png" "$s" "$TMP/tray-dark-$s.png"
-  plate_white_rounded "$TMP/head-$s.png" "$s" "$TMP/tray-light-$s.png" 85
+  plate_white_rounded "$TMP/head-$s.png" "$s" "$TMP/tray-light-$s.png" 101
 done
 
 # ui/public/whale-icon.png 仍由 SMALL 主图以 128 渲染：面板把它绘制在
