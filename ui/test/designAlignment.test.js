@@ -2153,7 +2153,11 @@ test('设置页判据拒绝把工作台卡整卡分叉或破坏默认诊断布�
       '<div v-if="isMcode" class="card">\n      <h2 class="card-title-with-tip">',
       /工作台卡必须两个内核共用/,
     ],
-    ['v-if="isWindowsPlatform"', 'v-if="isWindowsPlatform && !isMcode"', /Windows 时诊断卡/],
+    [
+      '<EnvironmentDiagnosticsCard v-if="isWindowsPlatform" />',
+      '<EnvironmentDiagnosticsCard v-if="isWindowsPlatform && !isMcode" />',
+      /Windows 时诊断卡/,
+    ],
   ]) {
     const changed = settingsPanel.replace(before, after);
     assert.notEqual(changed, settingsPanel, '反向验证必须改到被测模板');

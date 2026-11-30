@@ -71,6 +71,8 @@ import 'element-plus/es/components/tag/style/css.mjs';
 import 'element-plus/es/components/tooltip/style/css.mjs';
 import 'element-plus/theme-chalk/dark/css-vars.css';
 import './theme.css';
+import { initWindowsTextRendering } from './shell/windowsTextRendering.js';
+import './shell/windows-text-rendering.css';
 // 诊断层样式独立于 theme.css：后者是反棘轮文件（只许越来越小）。
 import './diagnostics/diagnostics.css';
 // 记忆页的列表行样式同理独立成文件：面板与 `MemoryRow.vue` 写着同一族类名，样式留在
@@ -99,6 +101,7 @@ const isWindows = /Windows NT/.test(navigator.userAgent);
 if (isWindows) {
   document.body.classList.add('platform-windows');
 }
+if (!isChatStrip) initWindowsTextRendering(isWindows, !isMainShell);
 // 控制台通道在**任何组件挂载之前**装好：它要接住的第一批日志恰恰是最早的
 // 那批（主题类缺失、bridge 未注入、URL 参数解析）。壳自己的所有窗口共用
 // 这个入口，因此装一次全覆盖；官网页签栏也装——多一份诊断通道没有坏处。

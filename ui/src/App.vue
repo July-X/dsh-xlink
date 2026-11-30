@@ -43,6 +43,7 @@ import SnapshotRestoreDialog from './diagnostics/SnapshotRestoreDialog.vue';
 import DiagnosisShell from './diagnostics/DiagnosisShell.vue';
 import DebugPanel from './shell/DebugPanel.vue';
 import SessionSurfacePanel from './shell/SessionSurfacePanel.vue';
+import { applyWindowsTextRendering, windowsTextRendering } from './shell/windowsTextRendering.js';
 import { applySessionPlacement, closeSessionSurface, openSessionSurface, visibleSessions } from './shell/sessionSurfaces.js';
 
 // MiniMax 的可见性只有一份判据（kernel/experience.js）：构建包含这些能力，且
@@ -238,6 +239,11 @@ function refreshActivePanelData() {
 }
 
 watch(() => store.activePanel, refreshActivePanelData);
+watch(
+  [windowsTextRendering, () => store.activePanel],
+  ([, panel]) => applyWindowsTextRendering(panel !== 'sessions'),
+  { immediate: true, flush: 'sync' },
+);
 watch(visibleSessions, (sessions) => {
   if (!sessions.length && store.activePanel === 'sessions') store.activePanel = 'overview';
 });
