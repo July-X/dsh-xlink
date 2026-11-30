@@ -19,6 +19,7 @@ import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
 import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor, QuestionFilled } from '@element-plus/icons-vue';
 import { theme, themeOptions, setTheme } from './theme.js';
+import { setWindowsTextRendering, windowsTextRendering } from './windowsTextRendering.js';
 import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon } from '@lucide/vue';
 import { store, saveSettings } from '../store.js';
 import EnvironmentDiagnosticsCard from './EnvironmentDiagnosticsCard.vue';
@@ -53,6 +54,7 @@ watch(() => [store.activePanel, mcodeExperience.value], ([panel, experience]) =>
 // main.js 同步打在 body 上的平台类决定「环境回退与诊断」落哪栏——不用异步的
 // avTrustStore.supported，免得首帧先画在一栏、状态回来后整张卡跳到另一栏。
 const isWindowsPlatform = document.body.classList.contains('platform-windows');
+const WINDOWS_RENDERING_LABEL = 'Windows 渲染优化（实验性）';
 const port = ref(undefined);
 // 固定值（默认 web）：保存时仍要原样回传，否则 Rust 侧的合并会把 profile 覆盖。
 const profile = ref('');
@@ -534,6 +536,17 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
           <span>{{ option.label }}</span>
         </button>
       </div>
+      <div v-if="isWindowsPlatform" class="windows-rendering-option">
+        <div>
+          <div>{{ WINDOWS_RENDERING_LABEL }}</div>
+          <p>改善应用自有界面的小字显示，不影响会话和工作台。</p>
+        </div>
+        <el-switch
+          :model-value="windowsTextRendering"
+          :aria-label="WINDOWS_RENDERING_LABEL"
+          @change="setWindowsTextRendering"
+        />
+      </div>
     </div>
     <div class="card">
       <h2 class="card-title-with-tip">
@@ -667,6 +680,14 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
 
 <style scoped>
 .appearance-options { display: flex; gap: 8px; }
+.windows-rendering-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 12px;
+  margin-top: 12px;
+}
+.windows-rendering-option p { margin: 4px 0 0; color: var(--text-secondary); font-size: var(--fs-4); }
 /* 账页语言（2026-11-02 两套主题统一）：方角、透明底；选中态用 accent 下划线
    而不是填色块。 */
 .appearance-options button { flex: 1; display: grid; justify-items: center; gap: 8px; min-height: 76px; padding: 14px 0; border: 1px solid var(--border); border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
