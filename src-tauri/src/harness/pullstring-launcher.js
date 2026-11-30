@@ -123,6 +123,7 @@
 
   var ROOT_ID = "dsh-shell-launcher";
   var STYLE_ID = "dsh-shell-launcher-style";
+  var POPOUT_ATTR = "data-dsh-xlink-popped-out";
   // 两套 SVG —— 由 variant 决定挂载哪一套。
   // .dsh-launcher-shade / .dsh-launcher-stem 只在 desk 出现，
   // .dsh-launcher-filament 只在 pull-string 出现；下面的 buildCss
@@ -163,7 +164,7 @@
     var rules = [
       // 原生壳在迁移成功或页面加载完成后同步标记；没有标记时默认隐藏。
       // 保留几何，绳色仍能按视口顶部的实际锚点采样。
-      ":root:not([data-dsh-xlink-popped-out]) #" + ROOT_ID + " {",
+      ":root:not([" + POPOUT_ATTR + "]) #" + ROOT_ID + " {",
       "  visibility: hidden;",
       "}",
       "#" + ROOT_ID + " {",
@@ -494,9 +495,23 @@
     window.addEventListener("resize", tintCord);
   }
 
+  function mountWhenPoppedOut() {
+    var documentRoot = document.documentElement;
+    if (documentRoot.hasAttribute(POPOUT_ATTR)) {
+      inject();
+      return;
+    }
+    var observer = new MutationObserver(function () {
+      if (!documentRoot.hasAttribute(POPOUT_ATTR)) return;
+      observer.disconnect();
+      inject();
+    });
+    observer.observe(documentRoot, { attributes: true, attributeFilter: [POPOUT_ATTR] });
+  }
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", inject);
+    document.addEventListener("DOMContentLoaded", mountWhenPoppedOut, { once: true });
   } else {
-    inject();
+    mountWhenPoppedOut();
   }
 })();

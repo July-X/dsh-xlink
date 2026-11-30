@@ -28,6 +28,7 @@ function makeEl(tag, map = elements) {
     style: { _props: {}, setProperty(name, value) { this._props[name] = value; } },
     _handlers: {},
     getBoundingClientRect: () => ({ left: 200 }),
+    hasAttribute(k) { return Object.hasOwn(el.attrs, k); },
     setAttribute(k, v) { el.attrs[k] = v; },
     appendChild(c) { el.children.push(c); return c; },
     addEventListener(type, fn) { (el._handlers[type] ??= []).push(fn); },
@@ -60,6 +61,7 @@ function makeEl(tag, map = elements) {
 
 const document = {
   readyState: "complete",
+  documentElement: makeEl("html"),
   head: makeEl("head"),
   body: makeEl("body"),
   createElement: makeEl,
@@ -87,8 +89,26 @@ const sandbox = {
 // （真实建窗链里它排在拉绳之前），把同一份渐变的取色函数挂到 window 上。
 const pulseFn = new Function("window", "document", "console", "setTimeout", "clearTimeout", pulseSrc);
 pulseFn(window, document, console, sandbox.setTimeout, sandbox.clearTimeout);
-const fn = new Function("window", "document", "console", "setTimeout", "clearTimeout", src);
+const popout = "data-dsh-xlink-popped-out";
+let hostObserver;
+class MutationObserver {
+  constructor(callback) { this.callback = callback; }
+  observe(target, options) {
+    assert.equal(target, document.documentElement);
+    assert.deepEqual(options, { attributes: true, attributeFilter: [popout] });
+    hostObserver = this;
+  }
+  disconnect() { hostObserver = null; }
+}
+const runLauncher = new Function("window", "document", "console", "setTimeout", "clearTimeout", "MutationObserver", src);
+const fn = (...args) => runLauncher(...args, MutationObserver);
 fn(window, document, console, sandbox.setTimeout, sandbox.clearTimeout);
+assert.ok(hostObserver);
+assert.equal(document.getElementById("dsh-shell-launcher"), null);
+assert.equal(document.getElementById("dsh-shell-launcher-style"), null);
+document.documentElement.setAttribute(popout, "");
+hostObserver.callback();
+assert.equal(hostObserver, null);
 
 const root = elements["dsh-shell-launcher"];
 if (!root) throw new Error("widget root was not injected");
@@ -157,6 +177,7 @@ const elements2 = {};
 const shellHost = makeEl("div", elements2);
 const doc2 = {
   readyState: "complete",
+  documentElement: document.documentElement,
   head: makeEl("head", elements2),
   body: makeEl("body", elements2),
   createElement: (tag) => makeEl(tag, elements2),
