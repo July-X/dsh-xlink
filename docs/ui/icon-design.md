@@ -94,6 +94,7 @@ bundle 图标（`icon.ico` / `icon.icns`）是**构建期烘焙**的：Windows �
 | macOS Dock | `NSApplication.setApplicationIconImage:` | tao 监听的 `AppleInterfaceThemeChangedNotification` → `WindowEvent::ThemeChanged` |
 
 - Windows 侧住在 `shell/tray.rs`，与托盘共用同一个注册表监视线程：启动时、主题变化时、**新窗口第一次获得焦点时**各设一次——窗口图标不继承，新建的查看器 / 工作台窗口不设就仍是 exe 那张。窗口图标只收**一张位图**（没有 `.ico` 的多尺寸帧），`window-{light,dark}.png` 取 96px：24 / 32 / 48 都是它的整除数，标题栏 16px 由系统缩放。
+- Tauri 的 `Window::set_icon` 只写 `ICON_SMALL`（标题栏），任务栏按钮读的是 `ICON_BIG`；同一段代码再用 `CreateIcon` 建一枚大图标补上（两套各缓存一枚、进程内不销毁），不补这一下按钮会退回系统默认的空白页图标。
 - macOS 侧住在 `shell/appearance.rs`：`Window::set_icon` 在 macOS 上是 no-op（tao 的 `set_window_icon` 明确不实现窗口图标），所以走 AppKit 的 `setApplicationIconImage:`；注入的是 `icon.png`（浅色）与 `icon-dark.png`（深色），两者与 `icon.icns` 同一 824/1024 底板 + 90% 鲸鱼，切档不改几何。
 - 深色档 = 深色底板（`#222b34`）+ 白鲸：把母版里唯一的 `fill="#000"` 换成 `fill="#fff"`（鲸腹 / 嘴斑仍是洞，透出底板），底板颜色由 `plate_rounded` 的第五个参数传入。浅色任务栏用白瓦片、深色任务栏用深色瓦片，两种底色上瓦片都几乎与任务栏同色，读到的就是鲸鱼本身。
 - 限制：**启动器 / 开始菜单 / 资源管理器 / Finder 里的图标不会变**（bundle 图标是静态的）。高对比度主题、任务栏强调色下 `SystemUsesLightTheme` 可能与任务栏真实像素对不上（与上文托盘那节的已知边界同源）。

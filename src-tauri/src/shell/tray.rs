@@ -190,29 +190,90 @@ fn window_icon(light: bool) -> tauri::image::Image<'static> {
     }
 }
 
+/// 任务栏按钮读的是 ICON_BIG；Tauri 的 `set_icon` 只写 ICON_SMALL（标题栏），
+/// 不补这一下按钮会退回系统默认的空白页图标。
+fn set_taskbar_icon(hwnd: windows_sys::Win32::Foundation::HWND, light: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, ICON_BIG, WM_SETICON};
+
+    let hicon = taskbar_hicon(light);
+    if hicon == 0 {
+        return;
+    }
+    unsafe {
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, hicon);
+    }
+}
+
+/// 进程内缓存两枚大图标（浅 / 深各一）：窗口存活期间一直引用，不能销毁。
+fn taskbar_hicon(light: bool) -> isize {
+    static ICONS: std::sync::Mutex<[isize; 2]> = std::sync::Mutex::new([0, 0]);
+    let mut icons = ICONS.lock().unwrap_or_else(|error| error.into_inner());
+    let slot = usize::from(!light);
+    if icons[slot] == 0 {
+        icons[slot] = create_hicon(&window_icon(light));
+    }
+    icons[slot]
+}
+
+/// RGBA → HICON：与 tao 给窗口小图标用的转换同一套（alpha 取反作 AND 掩码 + BGRA）。
+fn create_hicon(icon: &tauri::image::Image<'_>) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CreateIcon;
+
+    let (width, height) = (icon.width() as i32, icon.height() as i32);
+    let rgba = icon.rgba();
+    let mut bgra = Vec::with_capacity(rgba.len());
+    let mut mask = Vec::with_capacity((width * height) as usize);
+    let (pixels, _) = rgba.as_chunks::<4>();
+    for pixel in pixels {
+        mask.push(pixel[3].wrapping_sub(u8::MAX));
+        bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+    unsafe {
+        CreateIcon(
+            std::ptr::null_mut(),
+            width,
+            height,
+            1,
+            32,
+            mask.as_ptr(),
+            bgra.as_ptr(),
+        ) as isize
+    }
+}
+
 /// 给**一扇**窗口换当前任务栏主题的图标。
 ///
 /// 窗口图标是逐窗口的：新建的查看器 / 工作台窗口不会继承主窗的图标，所以它们
 /// 第一次获得焦点时要补一次（见 `lib.rs` 的全局 `on_window_event`）。
 pub fn apply_window_icon(window: &tauri::Window) {
-    if let Err(error) = window.set_icon(window_icon(taskbar_is_light())) {
+    let light = taskbar_is_light();
+    if let Err(error) = window.set_icon(window_icon(light)) {
         eprintln!(
             "dsh-xlink: 无法按任务栏主题更新窗口「{}」的图标（{error}）；\
              该窗口会沿用旧图标，切一次浅/深色或重启应用即可恢复。",
             window.label()
         );
+        return;
+    }
+    if let Ok(hwnd) = window.hwnd() {
+        set_taskbar_icon(hwnd.0, light);
     }
 }
 
 /// 给**所有**已存在的窗口换图标：启动时一次，任务栏主题变化时一次。
 pub fn apply_window_icons(app: &AppHandle) {
-    let icon = window_icon(taskbar_is_light());
+    let light = taskbar_is_light();
+    let icon = window_icon(light);
     for (label, window) in app.webview_windows() {
         if let Err(error) = window.set_icon(icon.clone()) {
             eprintln!(
                 "dsh-xlink: 无法按任务栏主题更新窗口「{label}」的图标（{error}）；\
                  该窗口会沿用旧图标，切一次浅/深色或重启应用即可恢复。"
             );
+            continue;
+        }
+        if let Ok(hwnd) = window.hwnd() {
+            set_taskbar_icon(hwnd.0, light);
         }
     }
 }
@@ -303,5 +364,16 @@ mod tests {
         };
         assert_eq!(plate_pixel(&WINDOW_ICON_LIGHT), [255, 255, 255, 255]);
         assert_eq!(plate_pixel(&WINDOW_ICON_DARK), [0x22, 0x2b, 0x34, 255]);
+    }
+
+    /// 任务栏按钮要的大图标：两套都能建出 HICON，同一档只建一次（窗口引用它）。
+    #[test]
+    fn taskbar_icons_are_built_once_per_variant() {
+        let light = taskbar_hicon(true);
+        let dark = taskbar_hicon(false);
+        assert_ne!(light, 0);
+        assert_ne!(dark, 0);
+        assert_ne!(light, dark);
+        assert_eq!(taskbar_hicon(true), light);
     }
 }
