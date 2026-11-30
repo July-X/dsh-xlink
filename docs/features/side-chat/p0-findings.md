@@ -1,0 +1,66 @@
+# 侧聊 P0 能力核对（DSH 0.2.3-alpha.3）
+
+状态：**P0 已执行，未通过**。按 [设计文档 §4](design.md) 的闸门，不开始发布实现。
+核对日期：2026-11-30。对象：本机 `~/.dsh-xlink/dsh/desktop/kernels/0.2.3-alpha.3`（`@deepseek-ai/dsh@0.2.3-alpha.3`，当前已发布的最新版本）。
+
+## 1. 探针与方法
+
+[`scripts/side-chat-p0-probe.mjs`](../../../scripts/side-chat-p0-probe.mjs)（`npm run probe:side-chat`）在临时 `DSH_HOME`、临时 profile 和两个同名假模型端点上真跑内核：
+
+- 两个假端点 `fake-a` / `fake-b` 都声明同一个模型 `same-model`，各自记录收到的请求体；
+- 内核按真实 `web` profile 启动，探针只用内核自己的公开 Remote 接口（`session/create`、`session/selectModel`、`session/prompt`、`session/list`、`session/fork`、`session/rename`、`session/events`）与 `client-request` 信封；
+- 只读已安装内核目录，所有写入落在 `mkdtemp` 的临时 home，结束后删除；
+- 退出码：0 通过、2 闸门未通过、1 环境失败；`--report <file>` 会连同两个端点收到的实际请求体一起落盘。
+
+## 2. 探针读数
+
+| 条目 | 断言 | 结果 | 实际读数 |
+| --- | --- | --- | --- |
+| P0-1 | 打开侧聊与选模型不发请求 | ✓ | 两个假端点各 0 次请求 |
+| P0-1 | 首问不启用工具 | ✗ | 请求体 `tools` 数组 32 项 |
+| P0-1 | 首问不带主会话内容 | ✓ | 主会话标记未出现在请求体 |
+| P0-2 | 两个同名模型按提供方独立路由 | ✓ | 侧聊请求到达 `fake-b` |
+| P0-2 | 侧聊选模型不改 profile 默认 | ✗ | 默认值被改写为 `fake-b/same-model` |
+| P0-2 | 「跟随默认」的会话不被改道 | ✗ | 新建会话被路由到 `fake-b` |
+| P0-3 | 转正不调用模型生成标题 | ✗ | 同一问题触发 2 次模型请求（第二次为标题生成） |
+| P0-3 | 临时会话不进正式列表 | ✗ | 列表行 `blank=false`、`origin` 缺省，会显示为正式会话 |
+| P0-3 | 能创建空白 side 会话 | ✗ | 空白会话 fork 被拒：`session/fork-unavailable` |
+| P0-3 | side 会话可从正式列表隐藏 | ✓ | fork 子会话 `origin=side`，工作台按此隐藏 |
+| P0-3 | side 会话不复制父历史 | ✗ | fork 子会话带父会话已完成前缀 |
+| P0-3 | 同 ID 转正 | ✗ | 改名后 `origin` 仍为 `side` |
+| P0-3 | 重启后可找回临时会话 | ✓ | 重启后仍能从原生列表取回该会话 |
+
+## 3. 结论：三个阻断项
+
+| # | 设计条款 | 缺口 | 证据 |
+| --- | --- | --- | --- |
+| 1 | §3.2 会话级模型路由只写侧聊自己 | `session/selectModel` 同时后台保存 profile 默认值（`dsh-api-session-controller/lib/types/commands.js` `selectModel()` → `agentDefaultModel.saveSelection()`），全量 `session/*` 端点没有“只写会话”的变体 | 探针 P0-2 两项 |
+| 2 | §3.2 侧聊不启用工具 | `session/create` 只能指定 `agentPreset`，不能按会话关闭工具；部署默认 preset 带 32 个工具 | 探针 P0-1 `tools` |
+| 3 | §3.1/§3.3 空白临时会话 + 同 ID 转正 | `origin: 'side'` 只能由 `session/fork` 写入且不可清除；`session/create` 无 `origin`；`Session.header` 只读；归档可隐藏但 `agent/pre-step` 会拒绝归档会话的步骤 | 探针 P0-3 六项 |
+
+补充：右栏 tab 与选区交互两个接入点可用（`ctx.sidebarRightTabs.register()`、`ctx.uiConversation.interactions.register()`），**UI 接入不是瓶颈**。
+
+## 4. 为什么不能绕
+
+- 靠 DOM/CSS 隐藏临时行：设计 §4 明确禁止“仅在 UI 隐藏”。
+- 先改 profile 默认、发完再改回：设计 §3.2 明确禁止，并发窗口会读到瞬时错误值。
+- 改内核文件、直接写会话库：AGENTS.md 与设计 §4 均禁止。
+- 用归档隐藏：归档会拒绝该会话的所有步骤，侧聊无法继续。
+
+## 5. 可选方案（需产品决策）
+
+| 方案 | 内容 | 代价 |
+| --- | --- | --- |
+| A. 等内核 | 向上游登记三项需求：会话级模型路由不写默认、可按会话禁用工具、可创建并转正空白 side 会话。本仓暂不实现。 | 功能不落地 |
+| B. 降级实现“右栏会话” | 右栏面板承载真实会话：选区引用、模型菜单、发送/追问照做；放弃“临时/正式”区分与默认隔离。 | 与设计 §3.1/§3.2 冲突，需改设计合同 |
+| C. 保持关闭 | 只保留探针与本文，内核升级后重跑。 | 无用户可见功能 |
+
+## 6. 内核升级后怎么重跑
+
+```sh
+npm run probe:side-chat                 # 自动选已安装的最高版本内核
+npm run probe:side-chat -- --kernel ~/.dsh-xlink/dsh/desktop/kernels/<版本> --report /tmp/p0.json --keep
+```
+
+任一条目转为通过时，同步更新本文与 [design.md](design.md) 的状态；三项全过才进入 P1。探针只读安装目录，不碰真实 home、凭据与浏览器 profile。
+
