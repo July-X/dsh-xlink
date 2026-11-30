@@ -217,7 +217,11 @@ test('工作台外观镜像：内核固定档优先，内核 system 时才用壳
   assert.match(rust, /apply_workbench_view\(&webview, resolved\)\.await\?/, 'Windows 面板使用独立页面配色');
   assert.doesNotMatch(rust, /fn applies_native_theme/, '工作台开着时也必须同步面板与标题栏');
   const surfaces = read('../../src-tauri/src/harness/session_surface.rs');
-  assert.match(surfaces, /APPEARANCE_MUTATION\.lock\(\)\.await;[\s\S]*shell_theme_preference\(\)/, '补发任务排队后再读偏好');
+  assert.match(
+    surfaces,
+    /appearance_lock\(&label\);\s*let _guard = view_lock\.lock\(\)\.await;[\s\S]*?let theme = match crate::shell::appearance::shell_theme_preference\(\)/,
+    '补发任务按 WebView 加锁后再读最新偏好',
+  );
   assert.match(surfaces, /child\.hide\(\);\s*mark_surface_hidden\(child\.label\(\)\)/, '迁移必须清除显示记录');
   assert.match(rust, /sync_detached_caption\(view, theme\)\.await\?/, '官网页签栏补发同时更新独立宿主标题栏');
 });
