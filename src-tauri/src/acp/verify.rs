@@ -40,6 +40,30 @@ pub(crate) fn check_program(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// 先查官方安装器的默认目录，再查 GUI 壳的 PATH。这里只找文件，确认前不执行。
+pub(super) fn discover_program() -> Option<PathBuf> {
+    let (root, install_dir) = if cfg!(windows) {
+        ("LOCALAPPDATA", "agy")
+    } else {
+        ("HOME", ".local")
+    };
+    let default =
+        std::env::var_os(root).map(|dir| PathBuf::from(dir).join(install_dir).join("bin"));
+    find_program_in(
+        default
+            .into_iter()
+            .chain(std::env::split_paths(crate::shell::env::merged_path())),
+    )
+}
+
+fn find_program_in(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "agy.exe" } else { "agy" };
+    dirs.filter(|dir| dir.is_absolute()).find_map(|dir| {
+        let path = dir.join(name);
+        check_program(path.to_str()?).ok()
+    })
+}
+
 /// `--version` 首行，截断到 120 字符。取不到就返回 `None`——版本号只是显示信息，
 /// 不能拿来判断来源，也不该因为探测失败把可用路径判死。
 pub(crate) fn version(program: &Path) -> Option<String> {
@@ -195,6 +219,30 @@ mod tests {
         assert!(check_program("/definitely/not/here").is_err());
         #[cfg(unix)]
         assert!(check_program("/bin/sh").is_ok());
+    }
+
+    #[test]
+    fn discovery_uses_the_first_executable_in_absolute_directories() {
+        let root = std::env::temp_dir().join(format!("acp-discovery-{}", rand::random::<u64>()));
+        let bin = root.join("CLI 安装目录");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = if cfg!(windows) { "agy.exe" } else { "agy" };
+        let program = bin.join(name);
+        std::fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(find_program_in([bin.clone()].into_iter()).is_none());
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let fallback = root.join(name);
+        std::fs::copy(&program, &fallback).unwrap();
+        let dirs = || [PathBuf::from("."), bin.clone(), root.clone()].into_iter();
+        assert_eq!(find_program_in(dirs()), Some(program.clone()));
+        std::fs::remove_file(program).unwrap();
+        assert_eq!(find_program_in(dirs()), Some(fallback));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

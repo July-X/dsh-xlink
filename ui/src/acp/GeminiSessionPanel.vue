@@ -179,13 +179,20 @@ onMounted(() => {
             @change="setEnabled"
           />
           <span class="gemini-status__state">{{ acpStateLabel(state) }}</span>
-          <span v-if="status?.cliVersion" class="gemini-status__version">{{ status.cliVersion }}</span>
+          <span v-if="status?.cliVersion && !status.candidatePath" class="gemini-status__version">{{ status.cliVersion }}</span>
         </div>
         <div class="gemini-status__row">
-          <span class="gemini-status__label">CLI 路径</span>
-          <span class="gemini-status__path" :title="status?.cliPath || ''">
-            {{ status?.cliPath ? tildePath(status.cliPath) : '未选择' }}
+          <span class="gemini-status__label">{{ status?.candidatePath ? '检测到的 CLI' : 'CLI 路径' }}</span>
+          <span class="gemini-status__path" :title="status?.candidatePath || status?.cliPath || ''">
+            {{ status?.candidatePath || tildePath(status?.cliPath) || '未选择' }}
           </span>
+          <el-button
+            v-if="status?.candidatePath"
+            size="small"
+            type="primary"
+            :loading="isLoading('acpCheck')"
+            @click="check(status.candidatePath)"
+          >确认并检测</el-button>
           <el-button
             size="small"
             :loading="isLoading('acpChooseCli')"
@@ -193,6 +200,7 @@ onMounted(() => {
             @click="chooseCliPath"
           >选择</el-button>
           <el-button
+            v-if="!status?.candidatePath"
             size="small"
             :loading="isLoading('acpClearCli')"
             :disabled="!status?.cliPath"
@@ -202,7 +210,7 @@ onMounted(() => {
         <p v-if="statusDetail" class="gemini-status__detail">{{ statusDetail }}</p>
         <p v-if="acpStore.statusError" class="gemini-status__detail gemini-status__detail--error">{{ acpStore.statusError }}</p>
         <div class="gemini-status__actions">
-          <el-button size="small" :loading="isLoading('acpCheck')" @click="check">重新检测</el-button>
+          <el-button size="small" :disabled="!status?.enabled" :loading="isLoading('acpCheck')" @click="check()">重新检测</el-button>
           <el-button size="small" text @click="openExternalLink(ACP_DOC_URL, ACP_DOC_LABEL)">{{ ACP_DOC_LABEL }}</el-button>
           <el-tooltip placement="bottom-start" :show-after="80">
             <template #content><div class="card-info-tooltip">{{ CLI_NOTE }}</div></template>
@@ -212,7 +220,7 @@ onMounted(() => {
       </template>
       <div v-else class="gemini-status__compact" :title="status?.cliPath ? tildePath(status.cliPath) : ''">
         <span class="gemini-chip gemini-chip--ready">{{ status?.cliVersion ? `可用 · ${status.cliVersion}` : '可用' }}</span>
-        <el-button size="small" text :loading="isLoading('acpCheck')" @click="check">重新检测</el-button>
+        <el-button size="small" text :loading="isLoading('acpCheck')" @click="check()">重新检测</el-button>
       </div>
     </div>
 

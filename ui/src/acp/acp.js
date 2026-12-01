@@ -9,6 +9,7 @@ import { formatActionError, toastActionError } from '../shell/notify.js';
 const STATE_LABELS = {
   disabled: '已关闭',
   missing: '未检测到 CLI',
+  detected: '已找到 CLI，待确认',
   unchecked: '未检测',
   ready: '可用',
   needs_login: '需登录',
@@ -238,10 +239,10 @@ export function clearCliPath() {
   });
 }
 
-export function check() {
+export function check(confirmedPath = null) {
   return withLoading('acpCheck', async () => {
     try {
-      applyStatus(await invoke('acp_check'));
+      applyStatus(await invoke('acp_check', { confirmedPath }));
       acpStore.statusError = '';
       return true;
     } catch (error) {

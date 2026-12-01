@@ -46,11 +46,24 @@ struct Inner {
     probe: Option<Probe>,
 }
 
-#[derive(Clone)]
+impl Inner {
+    fn accepts_check(&self, confirmed_path: Option<&str>) -> bool {
+        self.config.enabled
+            && confirmed_path.is_none_or(|path| {
+                self.probe
+                    .as_ref()
+                    .and_then(|p| p.candidate_path.as_deref())
+                    == Some(path)
+            })
+    }
+}
+
+#[derive(Clone, Default)]
 struct Probe {
     state: String,
     detail: Option<String>,
     handshake: Option<verify::AgentHandshake>,
+    candidate_path: Option<String>,
 }
 
 struct Live {
@@ -165,6 +178,7 @@ pub(crate) struct StatusView {
     enabled: bool,
     cli_path: Option<String>,
     cli_version: Option<String>,
+    candidate_path: Option<String>,
     state: String,
     detail: Option<String>,
     agent: Option<AgentInfoView>,
@@ -386,6 +400,7 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             enabled: inner.config.enabled,
             cli_path: inner.config.cli_path.clone(),
             cli_version: inner.config.cli_version.clone(),
+            candidate_path: inner.probe.as_ref().and_then(|p| p.candidate_path.clone()),
             state: state_name,
             detail,
             agent,
@@ -420,14 +435,15 @@ fn probe_state(inner: &Inner) -> (String, Option<String>, Option<AgentInfoView>)
     if !inner.config.enabled {
         return ("disabled".to_string(), None, None);
     }
-    if inner.config.cli_path.is_none() {
-        return (
-            "missing".to_string(),
-            Some("请选择从 Google 官方渠道安装的 Antigravity CLI（agy）绝对路径".to_string()),
-            None,
-        );
-    }
     match &inner.probe {
+        None if inner.config.cli_path.is_none() => (
+            "missing".to_string(),
+            Some(
+                "点「重新检测」查找本机的 agy，或手动选择从 Google 官方渠道安装的 CLI。"
+                    .to_string(),
+            ),
+            None,
+        ),
         None => ("unchecked".to_string(), None, None),
         Some(probe) => (
             probe.state.clone(),
@@ -506,31 +522,39 @@ pub(crate) fn set_cli_path(app: &AppHandle, path: Option<String>) -> Result<Stat
     Ok(status(app))
 }
 
-/// 重新检测：路径校验 + --version + 一次真实 initialize。耗时可到十几秒，
-/// 调用方必须放进 spawn_blocking。
-pub(crate) fn check(app: &AppHandle) -> StatusView {
+pub(crate) fn check(app: &AppHandle, confirmed_path: Option<String>) -> Result<StatusView, String> {
     let state = state_of(app);
-    let (enabled, path) = with_inner(&state, |inner| {
+    check_cli(&state, confirmed_path.as_deref(), verify::discover_program)?;
+    Ok(status(app))
+}
+
+/// 扫描只公布候选路径。确认必须匹配后端上一次给出的候选，才能运行或保存它。
+fn check_cli(
+    state: &AcpState,
+    confirmed_path: Option<&str>,
+    discover: impl FnOnce() -> Option<PathBuf>,
+) -> Result<(), String> {
+    let (allowed, saved) = with_inner(state, |inner| {
         ensure_loaded(inner);
-        (inner.config.enabled, inner.config.cli_path.clone())
+        (
+            inner.accepts_check(confirmed_path),
+            inner.config.cli_path.clone(),
+        )
     });
-    let Some(raw) = path.filter(|_| enabled) else {
-        return status(app);
-    };
-    let probe = match verify::check_program(&raw) {
-        Err(error) => Probe {
-            state: "missing".to_string(),
-            detail: Some(error),
-            handshake: None,
-        },
+    if !allowed {
+        return Ok(());
+    }
+    let selected = confirmed_path.or(saved.as_deref()).unwrap_or_default();
+    let mut checked = None;
+    let probe = match verify::check_program(selected) {
         Ok(program) => {
             let version = verify::version(&program);
-            let cwd = std::env::temp_dir();
-            match verify::handshake(&program, &cwd) {
+            checked = Some((program.to_string_lossy().into_owned(), version.clone()));
+            match verify::handshake(&program, &std::env::temp_dir()) {
                 Err(error) => Probe {
                     state: "incompatible".to_string(),
                     detail: Some(format!("无法完成 ACP 握手：{error}")),
-                    handshake: None,
+                    ..Probe::default()
                 },
                 Ok(handshake) if !handshake.compatible => Probe {
                     state: "incompatible".to_string(),
@@ -539,19 +563,47 @@ pub(crate) fn check(app: &AppHandle) -> StatusView {
                         handshake.protocol_version
                     )),
                     handshake: Some(handshake),
+                    ..Probe::default()
                 },
                 Ok(handshake) => Probe {
                     state: "ready".to_string(),
                     detail: version,
                     handshake: Some(handshake),
+                    ..Probe::default()
                 },
             }
         }
+        Err(reason) => match discover() {
+            Some(path) => Probe {
+                state: "detected".to_string(),
+                detail: Some("请核对检测到的路径，确认这是你从 Google 官方渠道安装的 CLI。".to_string()),
+                candidate_path: Some(path.to_string_lossy().into_owned()),
+                ..Probe::default()
+            },
+            None => Probe {
+                state: "missing".to_string(),
+                detail: Some(format!("{reason}。在默认安装目录和 PATH 中均未找到 agy。请手动选择 CLI，或安装后重新检测。")),
+                ..Probe::default()
+            },
+        },
     };
-    with_inner(&state, |inner| {
+    with_inner(state, |inner| {
+        if !inner.accepts_check(confirmed_path) || inner.config.cli_path != saved {
+            return Ok(());
+        }
+        if let Some((path, version)) = checked {
+            if inner.config.cli_path.as_ref() != Some(&path) || inner.config.cli_version != version
+            {
+                let mut config = inner.config.clone();
+                config.cli_path = Some(path);
+                config.cli_version = version;
+                store::save_config(&config)?;
+                inner.config = config;
+            }
+        }
         inner.probe = Some(probe);
-    });
-    status(app)
+        Ok(())
+    })
 }
 struct Opened {
     program: PathBuf,
@@ -914,6 +966,7 @@ fn connect(
                                 .to_string(),
                         ),
                         handshake: Some(handshake.clone()),
+                        ..Probe::default()
                     });
                 });
                 set_failure(
@@ -1909,6 +1962,55 @@ mod tests {
         let long = "x".repeat(2000);
         let detail = describe_tool_input(Some(&json!({ "command": long }))).expect("detail");
         assert_eq!(detail.chars().count(), 400);
+    }
+
+    #[test]
+    fn rescan_requires_confirmation_before_using_a_discovered_cli() {
+        let home = std::env::temp_dir().join(format!("acp-rescan-{}", rand::random::<u64>()));
+        std::fs::create_dir(&home).unwrap();
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let state = AcpState::default();
+        let no_scan = || panic!("已关闭、确认已失效或路径有效时不应搜索");
+        check_cli(&state, None, no_scan).unwrap();
+        with_inner(&state, |inner| inner.config.enabled = true);
+        let path = home.join("agy-test");
+        std::fs::write(&path, "invalid binary").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let raw = path.to_str().unwrap();
+        check_cli(&state, None, || Some(path.clone())).unwrap();
+        with_inner(&state, |inner| {
+            assert_eq!(probe_state(inner).0, "detected");
+            assert!(inner.accepts_check(Some(raw)));
+            assert!(inner.config.cli_path.is_none());
+        });
+        assert!(store::load_config().cli_path.is_none());
+        check_cli(&state, Some("other"), no_scan).unwrap();
+        // 确认前文件消失：重扫并报告缺失，不记住失效路径。
+        let moved = home.join("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        check_cli(&state, Some(raw), || None).unwrap();
+        assert_eq!(with_inner(&state, |inner| probe_state(inner).0), "missing");
+        check_cli(&state, Some(raw), no_scan).unwrap();
+
+        let stale = home.join("removed").to_string_lossy().into_owned();
+        with_inner(&state, |inner| inner.config.cli_path = Some(stale.clone()));
+        std::fs::rename(moved, &path).unwrap();
+        check_cli(&state, None, || Some(path.clone())).unwrap();
+        with_inner(&state, |inner| {
+            assert_eq!(inner.config.cli_path.as_ref(), Some(&stale))
+        });
+        check_cli(&state, Some(raw), no_scan).unwrap();
+        assert_eq!(store::load_config().cli_path.as_deref(), Some(raw));
+        assert_eq!(
+            with_inner(&state, |inner| probe_state(inner).0),
+            "incompatible"
+        );
+        check_cli(&state, None, no_scan).unwrap();
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     /// 「重新连接」必须真的重连：失败 / 中断的会话若被原样复用，按钮就是空操作。

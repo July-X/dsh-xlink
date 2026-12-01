@@ -32,8 +32,8 @@ pub async fn acp_status(app: AppHandle) -> Result<Value, String> {
 /// 重新检测 CLI（路径 + 版本 + 真实 initialize）。与「打开会话」分开：
 /// 用户要先看见状态，再决定是否开一个会话。
 #[tauri::command]
-pub async fn acp_check(app: AppHandle) -> Result<Value, String> {
-    blocking(move || to_value(broker::check(&app))).await
+pub async fn acp_check(app: AppHandle, confirmed_path: Option<String>) -> Result<Value, String> {
+    blocking(move || broker::check(&app, confirmed_path).and_then(to_value)).await
 }
 
 #[tauri::command]
