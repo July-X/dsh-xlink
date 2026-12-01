@@ -304,7 +304,7 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         // host 零 `@deepseek-ai/*` 静态依赖，全部经 Cordis `ctx` 服务访问。
         peers: &[],
         entry: "host/index.js",
-        display_name: "侧边提问与会话转正",
+        display_name: "侧边对话",
         summary: "在主会话右侧用其他模型临时提问与追问，确认有价值后再通过原生 fork 转为正式会话",
         note: "默认关闭，仅适配 DSH 工作台（0.2.3-alpha.3 及已验证版本）。启用后可在工作台右侧临时提问：\
                不带工具、不注入本地记忆、不改 profile 默认模型；转正通过原生 fork 生成新正式会话并归档源侧聊，\
