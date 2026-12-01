@@ -1,6 +1,6 @@
 # 侧聊 P0 能力核对（DSH 0.2.3-alpha.3）
 
-状态：**P0 已执行，未通过**。按 [设计文档 §4](design.md) 的闸门，不开始发布实现。
+状态：**P0 已执行，未通过**。按 [设计文档 §4](design.md) 的闸门，不开始发布实现。2026-12-01 复核后设计已改为第 2 版合同，下一步是 P0′ 补充探针，见 §7。
 核对日期：2026-11-30。对象：本机 `~/.dsh-xlink/dsh/desktop/kernels/0.2.3-alpha.3`（`@deepseek-ai/dsh@0.2.3-alpha.3`，当前已发布的最新版本）。
 
 ## 1. 探针与方法
@@ -62,5 +62,17 @@ npm run probe:side-chat                 # 自动选已安装的最高版本内�
 npm run probe:side-chat -- --kernel ~/.dsh-xlink/dsh/desktop/kernels/<版本> --report /tmp/p0.json --keep
 ```
 
-任一条目转为通过时，同步更新本文与 [design.md](design.md) 的状态；三项全过才进入 P1。探针只读安装目录，不碰真实 home、凭据与浏览器 profile。
+任一条目转为通过时，同步更新本文与 [design.md](design.md) 的状态。第 2 版合同下以 P0′ 全过为进入 P1 的条件。探针只读安装目录，不碰真实 home、凭据与浏览器 profile。
+
+## 7. 复核（2026-12-01，源码核对，未实跑）
+
+首轮探针只用 Remote `session/*` 接口，未装壳内置插件。按 0.2.3-alpha.3 源码复核三个阻断项：
+
+| # | 复核结论 | 依据 |
+| --- | --- | --- |
+| 1 | Remote 路径成立；受管内置插件可能绕开 | `selectModel()` 先 `agent.model.select()`（只追加会话 `model/selection` 事件，`dsh-agent/lib/types/model-selection.js`），再后台 `saveSelection()`；插件进程内只调前者即可不写默认 |
+| 2 | 结论过强 | `dsh-agent-preset` 支持 `plugins: []`，`session/create` 接受 `agentPreset`；首轮只用了默认 preset。preset 外的 MCP/hook 工具来源待测 |
+| 3 | 成立 | `origin: side` 仅 fork 可写且不可清除，fork 还沿用源会话 preset。第 2 版合同改为原生 fork 转正（新 ID），不再要求同 ID |
+
+另：「转正触发标题请求」一条归因不准，那次请求来自侧聊首问后的自动标题；标题服务对已有标题与 fork 出的会话不自动生成，可用首问前改名规避。首轮未覆盖壳内置 `memory` 插件的 `UserPromptSubmit` 注入。以上均为待验证假设，P0′ 的断言见 [design.md §4](design.md)。
 
