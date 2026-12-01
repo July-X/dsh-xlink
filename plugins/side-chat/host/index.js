@@ -7,7 +7,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
+import { MAX_QUOTE_BYTES, MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
 import { createFetchRouteHandler } from './rpc.js';
 
 export const name = 'xlink-side-chat';
@@ -82,7 +82,7 @@ function normalizeModelPayload(modelObj) {
 
 function hasValidPromptContent(content) {
   if (!Array.isArray(content) || content.length === 0) return false;
-  // 侧聊只接受纯文本：附件、图片和未知 part 一律拒绝，避免绕过“只带显式引用与本次输入”的上下文边界。
+  // 侧聊只接受纯文本，包括用户输入和侧聊中可见的引用快照。
   return content.every(
     (part) =>
       part !== null &&
@@ -93,10 +93,10 @@ function hasValidPromptContent(content) {
   );
 }
 
-async function readObservedEvents(sessionQuery, sessionId) {
-  const observed = await sessionQuery.observeSession(sessionId);
+async function readObservedEvents(sessionQuery, sessionId, options) {
+  const observed = await sessionQuery.observeSession(sessionId, options);
   try {
-    return [...(observed?.events ?? [])];
+    return observed?.events ?? [];
   } finally {
     if (typeof observed?.[Symbol.asyncDispose] === 'function') {
       await observed[Symbol.asyncDispose]();
@@ -358,6 +358,48 @@ function findLastTurnEnd(events) {
     if (events[idx]?.type === 'turn/end') return events[idx];
   }
   return null;
+}
+
+function latestParentExchange(events) {
+  let complete = false;
+  let reply = '';
+  for (let idx = events.length - 1; idx >= 0; idx--) {
+    const event = events[idx];
+    if (event.type === 'turn/end') {
+      const reason = event.data?.reason?.kind;
+      complete = reason !== 'error' && reason !== 'aborted';
+      reply = '';
+      continue;
+    }
+    if (event.type === 'turn/start') {
+      complete = false;
+      continue;
+    }
+    if (!complete || event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') continue;
+    if (event.type === 'assistant/message' && !reply) {
+      reply = (event.data?.message?.content ?? [])
+        .filter((part) => (part.kind ?? part.type) === 'text' && typeof part.text === 'string')
+        .map((part) => part.text).join('\n').trim();
+    }
+    if (event.type !== 'user/message' || event.data?.source?.kind !== 'user') continue;
+    if (!reply) continue;
+    const question = (event.data.content ?? [])
+      .filter((part) => part.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text).join('\n').trim();
+    if (!question) return trimContext(reply, MAX_QUOTE_BYTES);
+    const heading = `主会话提问：\n${trimContext(question, MAX_QUOTE_BYTES / 4)}\n\n主会话回复：\n`;
+    return heading + trimContext(reply, MAX_QUOTE_BYTES - Buffer.byteLength(heading));
+  }
+  return '';
+}
+
+function trimContext(text, byteLimit) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= byteLimit) return text;
+  const suffix = '\n（内容已截断）';
+  let end = byteLimit - Buffer.byteLength(suffix);
+  while ((bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.toString('utf8', 0, end) + suffix;
 }
 
 /**
@@ -1297,6 +1339,12 @@ export function apply(ctx) {
         return await handleSelectModel(payload);
       case 'send':
         return await handleSend(payload);
+      case 'getParentContext': {
+        const { parentSessionId } = payload;
+        if (typeof parentSessionId !== 'string' || !parentSessionId.trim()) return badRequest('parentSessionId 必须是非空字符串');
+        const events = await readObservedEvents(ctx.get('sessionQuery'), parentSessionId, { projectionMode: 'none' });
+        return { ok: true, value: { text: latestParentExchange(events) } };
+      }
       case 'getForParent':
         return await handleGetForParent(payload);
       case 'listForParent':

@@ -110,6 +110,46 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
   return { registeredRoutes, callRoute, cleanup };
 }
 
+test('主会话上下文只截取最近完成的可见问答，并按 UTF-8 裁切长回复', async () => {
+  const user = (text, kind = 'user') => ({
+    type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text }] },
+  });
+  const assistant = (text) => ({
+    type: 'assistant/message', data: { message: { content: [{ kind: 'reasoning', text: '内部推理' }, { kind: 'text', text }] } },
+  });
+  const start = { type: 'turn/start' };
+  const end = (kind) => ({ type: 'turn/end', data: { reason: { kind } } });
+  let disposed = false;
+  const harness = createHarness({ extraServices: {
+    sessionQuery: {
+      async observeSession(id, options) {
+        assert.equal(id, 'parent');
+        assert.equal(options.projectionMode, 'none');
+        return { events: [
+          start, user('旧问题'), assistant('旧回复'), end('completed'),
+          start, user('对比两个方案'), user('隐藏提示', 'system'),
+          { type: 'tool/result', data: { text: '工具输出' } },
+          assistant('A 方案：调整资源。' + '中文🙂'.repeat(2000)), end('completed'),
+          start, user('中止的问题'), assistant('中止的回复'), end('aborted'),
+          start, user('生成中的问题'), assistant('生成中的回复'),
+        ], [Symbol.dispose]() { disposed = true; } };
+      },
+    },
+  } });
+  try {
+    const result = await harness.callRoute('getParentContext', { parentSessionId: 'parent' });
+    assert.equal(result.ok, true);
+    assert.equal(disposed, true);
+    const { text } = result.value;
+    assert.match(text, /主会话提问：\n对比两个方案\n\n主会话回复：\nA 方案/u);
+    assert.match(text, /内容已截断/u);
+    assert.doesNotMatch(text, /旧问题|旧回复|隐藏提示|工具输出|内部推理|中止的|生成中的|�/u);
+    assert.ok(Buffer.byteLength(text) <= 8 * 1024);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test('resolveRegistryPath 严格依赖 DSH_HOME 或显式覆盖，缺失时返回 null', () => {
   assert.equal(resolveRegistryPath({}), null);
   assert.equal(resolveRegistryPath({ DSH_HOME: '   ' }), null);
