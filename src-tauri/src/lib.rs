@@ -46,6 +46,7 @@
 // 就是生产那套白名单与拷贝逻辑，不是「另写一份差不多的」。
 pub mod cold_profile;
 
+mod acp;
 mod commands;
 mod diagnostics;
 mod diskusage;
@@ -118,6 +119,7 @@ pub fn run() {
     ));
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build());
     // 内嵌 WebDriver 服务端，只在 `wdio` feature 打开时注册。
     //
@@ -300,6 +302,9 @@ pub fn run() {
                     harness::official_chat::OfficialChatRuntime::new(0),
                 ),
             });
+            // Gemini · Antigravity 的 ACP 连接表：壳级状态，不进 AppState
+            // （内核状态仍只有 AppState 一处）。
+            app.manage(acp::broker::AcpState::default());
             // setup 期只做孤儿内核回收（`reap_orphans`）与日志目录的轻量
             // 修复。历史插件中央库搬迁由 `store_relocate` 在实际读取中央库时
             // 自动完成；数据迁移向导已在 v0.6.0 之后整体移除（OPT-11）。
@@ -680,6 +685,23 @@ pub fn run() {
             usage::subscription::get_subscription_usage,
             usage::subscription_codex::set_codex_usage_enabled,
             usage::subscription::open_subscription_window,
+            // Gemini · Antigravity（ACP，实验、默认关）。命令面在
+            // acp/cmd.rs；连接与进程回收在 acp/broker.rs。
+            acp::cmd::acp_status,
+            acp::cmd::acp_check,
+            acp::cmd::acp_set_enabled,
+            acp::cmd::acp_set_cli_path,
+            acp::cmd::acp_pick_project,
+            acp::cmd::acp_pick_cli,
+            acp::cmd::acp_list_sessions,
+            acp::cmd::acp_session,
+            acp::cmd::acp_open_session,
+            acp::cmd::acp_prompt,
+            acp::cmd::acp_stop,
+            acp::cmd::acp_answer_permission,
+            acp::cmd::acp_set_config_option,
+            acp::cmd::acp_close_session,
+            acp::cmd::acp_delete_session,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| {
@@ -785,6 +807,9 @@ pub fn run() {
             let _spawn_gate = shell::shutdown::spawn_gate();
             // Hook 接收器先停：退出后不应再接受任何外部事件。
             crate::hooks::service::stop();
+            // ACP 自有子进程（用户选的项目根下运行的 agy acp）随壳退出回收；
+            // 只收本壳派生的连接，不动用户自己启动的 CLI。
+            acp::broker::shutdown(handle);
             if let Err(error) = kernel::mcode_service::stop() {
                 shell::shell_events::record("shell-quit", &format!("停止 MiniMax 失败：{error}"));
             }

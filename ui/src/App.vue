@@ -22,6 +22,7 @@ import { refreshMemory } from './memory/memory.js';
 import { refreshMcodeMemory } from './kernel/mcodeMemory.js';
 import { refreshMemoryShares } from './memory/share.js';
 import { loadUsageSummary } from './usage/usage.js';
+import { acpStore, loadAcpStatus } from './acp/acp.js';
 import { applyNotificationStatus } from './incidents/notifications.js';
 import { diagnosticStore } from './diagnostics/diagnostics.js';
 import SideBar from './shell/SideBar.vue';
@@ -244,8 +245,9 @@ watch(
   ([, panel]) => applyWindowsTextRendering(panel !== 'sessions'),
   { immediate: true, flush: 'sync' },
 );
-watch(visibleSessions, (sessions) => {
-  if (!sessions.length && store.activePanel === 'sessions') store.activePanel = 'overview';
+watch([visibleSessions, () => acpStore.status?.enabled === true], ([sessions, acpEnabled]) => {
+  // Gemini 会话由这一页的空态新建：ACP 关闭且没有 surface 时才退回概览。
+  if (!sessions.length && !acpEnabled && store.activePanel === 'sessions') store.activePanel = 'overview';
 });
 watch(globalBusy, (busy, previous) => {
   if (previous && !busy) refreshActivePanelData();
@@ -283,6 +285,9 @@ onMounted(() => {
   // 实例注册表：插件页「所有实例」tab 与概览页的当前实例上下文都消费这份
   // 列表，在根组件保证它启动即加载。
   loadInstances().catch(() => {});
+
+  // Gemini 的「会话」入口按开关显示，启动就取一次状态（只读本地配置，不派生进程）。
+  loadAcpStatus();
 
   // 内核发布列表：启动静默拉一次，用户进内核版本页时列表已经就位，不必先点
   // 一下「检查更新」。静默路径的失败处理见 store.js 的 checkUpdates 注释

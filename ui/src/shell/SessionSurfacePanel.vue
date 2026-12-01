@@ -4,8 +4,9 @@ import { AppWindow as AppWindowIcon, ArrowUpRight as ArrowUpRightIcon } from '@l
 import { isLoading } from './loading.js';
 import {
   activeSession, activeSessionPoppedOut, visibleSessions,
-  hideSessionSlot, selectSessionSurface, syncSessionSlot, toggleSessionPlacement, SESSION_PLACEMENT_LOADING,
+  hideSessionSlot, openGeminiSession, selectSessionSurface, syncSessionSlot, toggleSessionPlacement, SESSION_PLACEMENT_LOADING,
 } from './sessionSurfaces.js';
+import GeminiSessionPanel from '../acp/GeminiSessionPanel.vue';
 
 const placementLabel = computed(() => activeSessionPoppedOut.value ? '归位到面板' : '弹出独立窗口');
 const slot = ref(null);
@@ -14,6 +15,8 @@ let overlayObserver;
 let frame = 0;
 
 function syncSlot() {
+  // Gemini 在 Vue 里画，没有原生子 WebView；必须显式收起，别让上一个 surface 留在上面。
+  if (activeSession.value?.kind === 'gemini') return hideSessionSlot();
   syncSessionSlot(slot.value);
 }
 
@@ -76,9 +79,10 @@ onBeforeUnmount(() => {
         </button>
         <span v-if="!activeSession" class="session-toolbar__label">会话</span>
       </div>
-      <!-- 用原生 title 提示动作，避免 DOM 浮层遮挡并隐藏会话子 WebView。 -->
+      <!-- 用原生 title 提示动作，避免 DOM 浮层遮挡并隐藏会话子 WebView。
+           Gemini 是面板内 Vue 视图，没有可迁移的原生子 WebView，因此不给弹出按钮。 -->
       <el-button
-        v-if="activeSession"
+        v-if="activeSession && activeSession.kind !== 'gemini'"
         class="icon-btn"
         :title="placementLabel"
         :aria-label="placementLabel"
@@ -92,7 +96,11 @@ onBeforeUnmount(() => {
 
     <div class="session-content">
       <div ref="slot" class="session-slot"></div>
-      <p v-if="!activeSession" class="session-hint">暂无会话，请在概览中打开工作台或官网网页版。</p>
+      <GeminiSessionPanel v-if="activeSession?.kind === 'gemini'" />
+      <div v-if="!activeSession" class="session-hint session-hint--empty">
+        <p>暂无会话，请在概览中打开工作台或官网网页版。</p>
+        <el-button size="small" @click="openGeminiSession">Gemini · Antigravity（实验）</el-button>
+      </div>
       <p v-else-if="activeSessionPoppedOut" class="session-hint">{{ activeSession.label }}正在独立窗口中运行。</p>
     </div>
   </section>
@@ -181,5 +189,14 @@ onBeforeUnmount(() => {
   text-align: center;
   color: var(--text-secondary);
   font-size: var(--fs-5);
+}
+
+.session-hint--empty {
+  align-content: center;
+  gap: 10px;
+}
+
+.session-hint--empty p {
+  margin: 0;
 }
 </style>

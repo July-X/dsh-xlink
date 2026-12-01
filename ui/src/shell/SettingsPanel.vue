@@ -14,6 +14,7 @@
 import PageHeadIcon from './PageHeadIcon.vue';
 import { mcode, refreshMcodeStatus, saveMcodePorts } from '../kernel/mcode.js';
 import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
+import { acpStore, acpStateLabel, loadAcpStatus, setEnabled as setAcpEnabled } from '../acp/acp.js';
 import { invoke } from './bridge.js';
 import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -125,6 +126,12 @@ function onSavePorts() {
 
 // 开关的语义只写在 ⓘ 里，面板上常驻的只有名称、状态词与开关。
 const EXPERIENCE_NOTE = '只控制 MiniMax 相关入口的显示，不自动安装、启动或停止内核，也不修改授权。';
+const ACP_NOTE = '只启动你从 Google 官方渠道安装的 Antigravity CLI，默认关闭；不接管 Google 登录，也不读取或保存凭据。启用后到「会话」页新建 Gemini 会话。';
+const acpStateWord = computed(() => {
+  if (acpStore.statusError) return '状态未知';
+  if (!acpStore.status) return '读取中…';
+  return acpStateLabel(acpStore.status.state);
+});
 
 // 关闭入口本身没有副作用，但「什么都不会发生」只在工作台没跑、也没有共享授权时
 // 成立：任一项读出来为真就说明仍可能生效；读不出来时按同一方向提示「无法确认」，
@@ -181,6 +188,7 @@ watch(
       refreshNotificationStatus();
       refreshAutostartStatus();
       refreshAvTrustStatus();
+      loadAcpStatus();
     }
   },
   { immediate: true }
@@ -339,6 +347,38 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
               :disabled="globalBusy"
               aria-label="MiniMax 内核体验"
               @change="onToggleExperience"
+            />
+          </span>
+        </div>
+        <!-- Gemini · Antigravity（实验）：本壳的 ACP 客户端，与会话页共用一个开关；
+             只启停官方 CLI 客户端，不改内核、不接管登录。状态短词原地显示，
+             CLI 路径与重新检测在会话页的状态区。 -->
+        <div class="settings-experience settings-acp">
+          <span class="settings-experience__name">
+            Gemini · Antigravity
+            <span class="origin-chip settings-experience-chip">实验</span>
+            <el-tooltip placement="bottom-start" :show-after="80">
+              <template #content>
+                <div class="card-info-tooltip">{{ ACP_NOTE }}</div>
+              </template>
+              <el-icon class="card-info-icon" tabindex="0" :aria-label="ACP_NOTE"><QuestionFilled /></el-icon>
+            </el-tooltip>
+          </span>
+          <span class="settings-experience__action">
+            <span class="settings-acp-state">{{ acpStateWord }}</span>
+            <el-button
+              v-if="acpStore.statusError"
+              text
+              size="small"
+              :loading="isLoading('acpStatus')"
+              @click="loadAcpStatus"
+            >重试</el-button>
+            <el-switch
+              :model-value="acpStore.status?.enabled === true"
+              :loading="isLoading('acpEnabled')"
+              :disabled="!acpStore.status || isLoading('acpEnabled')"
+              aria-label="Gemini · Antigravity 实验开关"
+              @change="setAcpEnabled"
             />
           </span>
         </div>
@@ -705,6 +745,9 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
 .settings-experience { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-experience__name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-5); }
 .settings-experience__action { display: inline-flex; align-items: center; gap: 8px; }
+/* Gemini 与会话页共用同一份开关；横线把它与上面的 MiniMax 体验分开。 */
+.settings-acp { padding-top: 8px; border-top: 1px solid var(--border-soft); }
+.settings-acp-state { color: var(--text-secondary); font-size: var(--fs-5); }
 /* 「实验」chip 复用来源 chip 的形状，颜色换成实验档（与端口分组的粉色同一语义）。 */
 .settings-experience-chip {
   padding: 1px 6px;

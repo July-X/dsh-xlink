@@ -16,6 +16,7 @@ src-tauri/src/
 ├── harness/        # 工作台窗口：建窗 / 自愈 / 草稿与附件 / 官方对话页签 + 注入脚本
 ├── official_chat/  # 官网对话数据：账号、会话结构、页面脚本求值
 ├── openai/         # OpenAI 接入：OAuth、模型目录、本地推理桥
+├── acp/            # Gemini · Antigravity ACP 客户端：进程托管、会话状态机、缓存（实验、默认关）
 ├── memory/         # 跨内核记忆：库、检索、候选审核、注入与导出
 ├── plugins/        # 插件中央库、补丁、安装预检、沙盒
 ├── skills/         # 技能中央库、物化、同名冲突
