@@ -18,6 +18,7 @@ pub(crate) fn configure(app: &tauri::AppHandle) {
         .chain(std::iter::once(&super::builtins::SHELL_NAVIGATION))
         .chain(std::iter::once(&super::builtins::HOOK_ANALYSIS))
         .chain(std::iter::once(&super::builtins::SIDE_CHAT_PRESET))
+        .chain(std::iter::once(&super::builtins::ANTIGRAVITY_NATIVE))
         .filter_map(|spec| super::cmd::resolve_plugin_source(app, spec).map(|path| (spec.id, path)))
         .collect();
     let _ = SOURCES.set(map);
@@ -117,6 +118,24 @@ fn refresh_with_sources(
         kernel,
     )?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
+    let native = &super::builtins::ANTIGRAVITY_NATIVE;
+    if crate::acp::native::enabled()
+        && std::fs::read(kernel.join("node_modules/@deepseek-ai/dsh/package.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|package| package["version"] == "0.2.3-alpha.3")
+    {
+        wire_internal(
+            native,
+            &["dsh-agent-preset-registry", "dsh-llm"],
+            sources,
+            home,
+            profile,
+            kernel,
+        )?;
+    } else if home.join(native.instance_base_segment()).exists() {
+        super::ensure_unwired(native, home, profile)?;
+    }
     for spec in super::builtins::BUILTINS {
         let started = std::time::Instant::now();
         // 稳态每次启动也做两遍全树摘要 + 接线读取，此前只有真变更才落一行，这

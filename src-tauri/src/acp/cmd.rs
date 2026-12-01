@@ -8,6 +8,13 @@ use tauri_plugin_dialog::DialogExt;
 
 use super::broker;
 
+fn panel_session(id: &str) -> Result<(), String> {
+    if broker::is_native(id) {
+        return Err("此会话只由 DSH 工作台管理".into());
+    }
+    Ok(())
+}
+
 fn to_value<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| format!("序列化 ACP 响应失败：{error}"))
 }
@@ -77,6 +84,7 @@ pub async fn acp_list_sessions(app: AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn acp_session(app: AppHandle, session_id: String) -> Result<Value, String> {
+    panel_session(&session_id)?;
     blocking(move || broker::session(&app, &session_id).and_then(to_value)).await
 }
 
@@ -92,11 +100,13 @@ pub async fn acp_open_session(
 
 #[tauri::command]
 pub async fn acp_prompt(app: AppHandle, session_id: String, text: String) -> Result<(), String> {
+    panel_session(&session_id)?;
     blocking(move || broker::prompt(&app, &session_id, &text)).await
 }
 
 #[tauri::command]
 pub async fn acp_stop(app: AppHandle, session_id: String) -> Result<(), String> {
+    panel_session(&session_id)?;
     blocking(move || broker::stop(&app, &session_id)).await
 }
 
@@ -107,6 +117,7 @@ pub async fn acp_answer_permission(
     request_id: String,
     decision: String,
 ) -> Result<(), String> {
+    panel_session(&session_id)?;
     blocking(move || broker::answer(&app, &session_id, &request_id, &decision)).await
 }
 
@@ -117,17 +128,20 @@ pub async fn acp_set_config_option(
     config_id: String,
     value: String,
 ) -> Result<Value, String> {
+    panel_session(&session_id)?;
     blocking(move || broker::set_config(&app, &session_id, &config_id, &value).and_then(to_value))
         .await
 }
 
 #[tauri::command]
 pub async fn acp_close_session(app: AppHandle, session_id: String) -> Result<(), String> {
+    panel_session(&session_id)?;
     blocking(move || broker::close_session(&app, &session_id)).await
 }
 
 /// 只删本壳的可见缓存与本地记录，不删官方 CLI 里的会话。
 #[tauri::command]
 pub async fn acp_delete_session(app: AppHandle, session_id: String) -> Result<(), String> {
+    panel_session(&session_id)?;
     blocking(move || broker::delete_session(&app, &session_id)).await
 }

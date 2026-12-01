@@ -340,6 +340,10 @@ fn serve(
         );
         return;
     }
+    if request.method == "POST" && request.path == crate::acp::native::ROUTE {
+        crate::acp::native::serve(stream, &request, scope_key, shutdown);
+        return;
+    }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/v1/ping") => {
             let _ = crate::openai::http::write_response(

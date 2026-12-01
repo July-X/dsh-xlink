@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { connect, freePort, startKernel } from "./side-chat-p0-probe.mjs";
+
+assert.ok(process.argv[2], "用法: node scripts/antigravity-native.probe.mjs <已安装的 DSH 内核目录>");
+const kernelDir = await realpath(process.argv[2]);
+const home = await mkdtemp(join(tmpdir(), "xlink-antigravity-probe-"));
+const profile = join(home, "profiles/web");
+const workspace = join(home, "workspace");
+const plugin = join(home, "plugin");
+const preset = "xlink-antigravity-native";
+const token = randomUUID();
+const requests = [];
+let kernel, cancelled = false;
+const bridge = createServer(async (req, res) => {
+  if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const turn = JSON.parse(Buffer.concat(chunks));
+  requests.push(turn);
+  res.writeHead(200, { "content-type": "application/x-ndjson" });
+  const write = event => res.write(JSON.stringify(event) + String.fromCharCode(10));
+  write({ text: "原生" });
+  if (turn.text === "cancel this turn") {
+    res.on("close", () => { cancelled = true; });
+    return;
+  }
+  await delay(80);
+  write({ text: "回复" });
+  write({ stop: "end_turn" });
+  res.end();
+});
+
+async function until(check, label) {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return;
+    await delay(75);
+  }
+  assert.fail(label);
+}
+
+try {
+  await mkdir(workspace);
+  await mkdir(profile, { recursive: true });
+  await cp(new URL("../plugins/antigravity-native/", import.meta.url), plugin, { recursive: true });
+  await mkdir(join(plugin, "node_modules/@deepseek-ai"), { recursive: true });
+  await symlink(join(kernelDir, "node_modules/@deepseek-ai/dsh-llm"), join(plugin, "node_modules/@deepseek-ai/dsh-llm"), "junction");
+  await writeFile(join(profile, "package.json"), JSON.stringify({
+    private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+  }));
+  await writeFile(join(profile, "cordis.patch.yml"), [
+    "- insert:", `    - id: ${preset}`, `      name: ${JSON.stringify(join(plugin, "host/index.js"))}`, "",
+  ].join(String.fromCharCode(10)));
+  bridge.listen(0, "127.0.0.1");
+  await once(bridge, "listening");
+  async function start() {
+    kernel = await startKernel({ kernelDir, home, workspace, port: await freePort(),
+      bridge: { token, url: `http://127.0.0.1:${bridge.address().port}` },
+      extraEnv: { DSH_XLINK_ACP_NATIVE: "1", CFFIXED_USER_HOME: home },
+    });
+    return connect(kernel.url, kernel.output);
+  }
+  let api = await start();
+  const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
+  const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
+  const send = text => api.call("session/prompt", { request: { sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }] } });
+  const completed = count => until(async () => {
+    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId } } });
+    const replies = (page.records ?? page.events ?? page.items).map(entry => entry.event ?? entry)
+      .filter(event => event.type === "assistant/message");
+    return replies.length === count && JSON.stringify(replies.at(-1)).includes("原生回复");
+  }, `第 ${count} 条回复未写入 DSH 会话`);
+  await send("first only");
+  await completed(1);
+  await kernel.stop();
+  api = await start();
+  await send("second only");
+  await completed(2);
+  await send("cancel this turn");
+  await until(() => requests.length === 3, "未收到第三轮");
+  await api.call("session/cancel", { request: { sessionId } });
+  await until(() => cancelled, "停止没有关闭请求");
+  assert.deepEqual(requests, ["first only", "second only", "cancel this turn"].map((text, i) => ({
+    sessionId, cwd: requests[0].cwd, text, resume: i > 0,
+  })));
+  console.log("通过：原生 DSH 两轮文本、重启续接、取消关闭请求，未发送历史或后台调用。");
+} finally {
+  await kernel?.stop();
+  bridge.closeAllConnections();
+  if (bridge.listening) bridge.close();
+  await rm(home, { recursive: true });
+}
