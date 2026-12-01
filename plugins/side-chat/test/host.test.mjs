@@ -110,6 +110,46 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
   return { registeredRoutes, callRoute, cleanup };
 }
 
+test('主会话上下文只截取最近完成的可见问答，并按 UTF-8 裁切长回复', async () => {
+  const user = (text, kind = 'user') => ({
+    type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text }] },
+  });
+  const assistant = (text) => ({
+    type: 'assistant/message', data: { message: { content: [{ kind: 'reasoning', text: '内部推理' }, { kind: 'text', text }] } },
+  });
+  const start = { type: 'turn/start' };
+  const end = (kind) => ({ type: 'turn/end', data: { reason: { kind } } });
+  let disposed = false;
+  const harness = createHarness({ extraServices: {
+    sessionQuery: {
+      async observeSession(id, options) {
+        assert.equal(id, 'parent');
+        assert.equal(options.projectionMode, 'none');
+        return { events: [
+          start, user('旧问题'), assistant('旧回复'), end('completed'),
+          start, user('对比两个方案'), user('隐藏提示', 'system'),
+          { type: 'tool/result', data: { text: '工具输出' } },
+          assistant('A 方案：调整资源。' + '中文🙂'.repeat(2000)), end('completed'),
+          start, user('中止的问题'), assistant('中止的回复'), end('aborted'),
+          start, user('生成中的问题'), assistant('生成中的回复'),
+        ], [Symbol.dispose]() { disposed = true; } };
+      },
+    },
+  } });
+  try {
+    const result = await harness.callRoute('getParentContext', { parentSessionId: 'parent' });
+    assert.equal(result.ok, true);
+    assert.equal(disposed, true);
+    const { text } = result.value;
+    assert.match(text, /主会话提问：\n对比两个方案\n\n主会话回复：\nA 方案/u);
+    assert.match(text, /内容已截断/u);
+    assert.doesNotMatch(text, /旧问题|旧回复|隐藏提示|工具输出|内部推理|中止的|生成中的|�/u);
+    assert.ok(Buffer.byteLength(text) <= 8 * 1024);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test('resolveRegistryPath 严格依赖 DSH_HOME 或显式覆盖，缺失时返回 null', () => {
   assert.equal(resolveRegistryPath({}), null);
   assert.equal(resolveRegistryPath({ DSH_HOME: '   ' }), null);
@@ -510,6 +550,8 @@ test('selectModel 只调 agent.model.select，不写 profile 默认，并在无�
 
 test('仅加载内部预设时仍可注册无工具预设，普通会话不受影响', () => {
   const restrictCalls = [];
+  const sections = [];
+  let suppressed = 0;
   let definition;
   let onCreated;
   applyPreset({
@@ -525,18 +567,25 @@ test('仅加载内部预设时仍可注册无工具预设，普通会话不受�
   });
   assert.equal(definition.id, SIDE_CHAT_PRESET_ID);
   assert.deepEqual(definition.plugins, []);
-  for (const agentPreset of [SIDE_CHAT_PRESET_ID, 'standard']) {
+  for (const [agentPreset, origin] of [[SIDE_CHAT_PRESET_ID, 'side'], [SIDE_CHAT_PRESET_ID, undefined], ['standard', undefined]]) {
     onCreated({
       agent: {
-        session: { header: { agentPreset } },
+        session: { header: { agentPreset, origin } },
         ctx: {
           __preset: agentPreset,
           tools: { restrict(filter) { restrictCalls.push({ agentPreset, filter }); } },
+          systemPrompt: {
+            section(section) { sections.push(section); },
+            suppressRuntimeContext() { suppressed += 1; },
+          },
         },
       },
     });
   }
-  assert.deepEqual(restrictCalls, [{ agentPreset: SIDE_CHAT_PRESET_ID, filter: { allow: [] } }]);
+  assert.deepEqual(restrictCalls, Array.from({ length: 2 }, () => ({ agentPreset: SIDE_CHAT_PRESET_ID, filter: { allow: [] } })));
+  assert.equal(sections.length, 2);
+  assert.match(sections[0].text, /You have no tools/u);
+  assert.equal(suppressed, 1);
 });
 
 test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运行中）、重复调用幂等，以及严格谱系/前缀回查', async () => {
@@ -919,6 +968,59 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       const recovered = await h.callRoute('getForParent', { parentSessionId: 'parent-1' });
       assert.equal(recovered.ok, true);
       assert.equal(recovered.value.active?.sideSessionId, sideId);
+
+      const firstThread = '58d08cbe-43c9-4aa7-9a19-9f09e97f15c1';
+      const secondThread = '58d08cbe-43c9-4aa7-9a19-9f09e97f15c2';
+      const scope = (threadId) => ({ parentSessionId: 'parent-1', threadId });
+      const sendThread = (threadId, requestId, text) => h.callRoute('send', {
+        ...scope(threadId),
+        requestId,
+        content: [{ type: 'text', text }],
+        title: text,
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      await h.callRoute('saveDraft', { ...scope(firstThread), draft: '第一条草稿' });
+      await h.callRoute('saveDraft', {
+        ...scope(secondThread), draft: '第二条草稿', quotes: [{ id: 'second', text: '第二条引用' }],
+      });
+      const [first, firstRetry] = await Promise.all([
+        sendThread(firstThread, 'multi-1', '第一条侧聊'),
+        sendThread(firstThread, 'multi-1', '第一条侧聊'),
+      ]);
+      assert.ok(first.ok && firstRetry.ok);
+      assert.equal(first.value.sideSessionId, firstRetry.value.sideSessionId);
+      assert.equal([first, firstRetry].filter((result) => result.value.alreadyAdmitted).length, 1);
+      const secondDraft = await h.callRoute('getForParent', scope(secondThread));
+      assert.equal(secondDraft.value.active, null);
+      assert.equal(secondDraft.value.parentState.draft, '第二条草稿');
+      assert.equal(secondDraft.value.parentState.quotes[0].text, '第二条引用');
+
+      const second = await sendThread(secondThread, 'multi-2', '第二条侧聊');
+      assert.ok(second.ok);
+      const firstId = first.value.sideSessionId;
+      const secondId = second.value.sideSessionId;
+      assert.equal(new Set([sideId, firstId, secondId]).size, 3);
+      assert.equal(sessions.get(secondId).header.parentSession, 'parent-1');
+      assert.deepEqual(prompts.slice(-2).map((req) => [req.sessionId, req.content[0].text]), [
+        [firstId, '第一条侧聊'], [secondId, '第二条侧聊'],
+      ]);
+      const denied = await h.callRoute('send', {
+        ...scope(secondThread), sideSessionId: firstId, requestId: 'wrong-thread',
+        content: [{ type: 'text', text: '不应发送' }], model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(denied.ok, false);
+      const beforeLoss = await h.callRoute('listForParent', { parentSessionId: 'parent-1' });
+      assert.deepEqual(new Set(beforeLoss.value.threads.map((item) => item.threadId)), new Set([null, firstThread, secondThread]));
+
+      await h.callRoute('registry', { action: 'clear' });
+      const afterLoss = await h.callRoute('listForParent', { parentSessionId: 'parent-1' });
+      assert.deepEqual(new Set(afterLoss.value.threads.map((item) => item.threadId)), new Set([null, firstThread, secondThread]));
+      const [foundFirst, foundSecond] = await Promise.all([
+        h.callRoute('getForParent', scope(firstThread)),
+        h.callRoute('getForParent', scope(secondThread)),
+      ]);
+      assert.equal(foundFirst.value.active.sideSessionId, firstId);
+      assert.equal(foundSecond.value.active.sideSessionId, secondId);
     } finally {
       h.cleanup();
     }

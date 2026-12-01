@@ -118,7 +118,7 @@ Antigravity / Gemini
 
 **实机验收（2026-12-01，macOS，agy 1.5.21，`agy acp --sandbox`）**：本仓客户端完成真实握手（ACP v1，agent「Antigravity ACP Server」1.5.21，`loadSession`/`resume`/`close` 全支持）；在「中文 + 空格」的临时目录跑通 `session/new`、两轮不同文本的 `session/prompt`（均 `end_turn`）、流式分块、工具进度、`session/request_permission` 的「拒绝」与「允许一次」、在途 `session/cancel`（界面显示「已停止」），以及关闭和进程异常退出后的进程组回收（`pgrep` 无残留 `agy acp`）。壳内实跑用独立 `DSH_XLINK_HOME` + `CFFIXED_USER_HOME`，模型与命令只在临时项目上跑。只读探针：`DSH_ACP_CLI=<agy 绝对路径> cargo test --lib acp::live_tests -- --ignored --nocapture`。
 
-**实机发现的边界（A6 未达成）**：该 CLI 在工作区内创建文件时**没有**发 `session/request_permission`，直接写盘成功；`echo hi` 这类命令才会发。也就是说「用户没点允许就不会写」只在 CLI 自己决定询问时成立（与 §6「官方权限规则可能免提示」一致）。首版**不能**宣称文件写入受壳内授权保护：要么按官方文档收紧 CLI 自身权限配置后复验，要么把这一点写进界面提示，只把命令审批当补充。
+**实机发现的边界（A6 未达成）**：该 CLI 在工作区内创建文件时**没有**发 `session/request_permission`，直接写盘成功；`echo hi` 这类命令才会发。本机 CLI 的 `settings.json` 里有 `trustedWorkspaces`（用户主目录），与 §6「官方权限规则可能免提示」一致——这是 CLI 自己的策略，不是壳的授权。结论：首版**不能**宣称文件写入受壳内授权保护；A6 要在干净 CLI 配置（无 `trustedWorkspaces`）下用临时 Git 仓库重跑，或按官方文档收紧 CLI 权限配置，否则把限制写进界面提示，只把命令审批当补充。
 
 **按 A1–A7 对照**：
 

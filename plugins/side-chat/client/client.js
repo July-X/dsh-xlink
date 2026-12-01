@@ -10,13 +10,21 @@ window.__ModuleLoader__.load({
   id: 'xlink-side-chat',
   factory: (require) => {
     const React = require('react');
-    const { MarkdownText, UserMessageBubble, useClipboardCopy } = require('@deepseek-ai/dsh-client-ui-primitives/client');
+    const {
+      Button, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconStopFillRegular,
+      MarkdownText, Menu, Tooltip, UserMessageBubble, useClipboardCopy,
+    } = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const e = React.createElement;
+    const SideComposer = React.createContext(null);
     const MARKDOWN_LABELS = { footnotes: '脚注', code: { copyLabel: '复制代码', copiedLabel: '已复制' } };
 
     const TAB_ID = 'xlink-side-chat';
     const TAB_KIND = 'xlink-side-chat';
+    const TAB_PAGE_PREFIX = `sidebar://${TAB_KIND}/`;
+    const TAB_RESOURCE_PREFIX = `dsh-resource://${TAB_KIND}/`;
+    const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
     const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
+    const PARENT_CONTEXT_QUOTE_ID = 'xlink-side-chat:parent-context';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
     const ROUTE_PATH = '/api/xlink-side-chat';
     const STYLE_ID = 'xlink-side-chat-style';
@@ -26,6 +34,7 @@ window.__ModuleLoader__.load({
     const MAX_QUOTE_COUNT = 50;
     const MAX_QUOTE_WRAPPER_BYTES = 2 * 1024;
     const MAX_PROMPT_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES + MAX_QUOTE_WRAPPER_BYTES;
+    const SIDE_TEXT_ONLY = '侧聊命令仅接收文本。请先移除附件，或从侧聊输入问题。';
     const KNOWN_PROMOTE_FAILURES = new Set([
       'side-chat/session-running',
       'session/fork-unavailable',
@@ -52,12 +61,6 @@ window.__ModuleLoader__.load({
         white-space: nowrap;
       }
       .xsc-open-btn:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
-      .xsc-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: var(--dsw-accent, #2563eb);
-      }
       .xsc-sel-btn {
         display: inline-flex;
         align-items: center;
@@ -65,14 +68,15 @@ window.__ModuleLoader__.load({
         padding: 6px 11px;
         border-radius: 8px;
         border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, #ffffff));
-        color: var(--dsw-text-primary, inherit);
+        background: var(--dsw-alias-button-floating-fill, Canvas);
+        color: var(--dsw-alias-label-primary, CanvasText);
         font-size: 12px;
         font-weight: 500;
         cursor: pointer;
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
       }
-      .xsc-sel-btn:hover { filter: brightness(0.97); }
+      .xsc-sel-btn:hover, .xsc-sel-btn:focus-visible { background: var(--dsw-alias-button-floating-hover, ButtonFace); }
+      .xsc-selection-actions { display: flex; flex-wrap: wrap; gap: 4px; }
       .xsc-root {
         display: flex;
         flex-direction: column;
@@ -92,6 +96,7 @@ window.__ModuleLoader__.load({
         flex-shrink: 0;
       }
       .xsc-badge {
+        margin-inline-end: auto;
         font-size: 11px;
         font-weight: 600;
         padding: 2px 7px;
@@ -99,101 +104,60 @@ window.__ModuleLoader__.load({
         background: color-mix(in srgb, currentColor 9%, transparent);
         white-space: nowrap;
       }
+      .xsc-parent-status {
+        padding: 4px 12px;
+        color: var(--dsw-text-secondary, inherit);
+        font-size: 12px;
+      }
       .xsc-model-wrap {
-        position: relative;
-        flex: 1;
+        margin-inline-start: auto;
         min-width: 0;
       }
       .xsc-model-trigger {
-        width: 100%;
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 6px;
-        padding: 4px 8px;
-        border-radius: 7px;
-        border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+        max-width: 100%;
+        gap: 4px;
+        height: 28px;
+        padding: 0 4px 0 8px;
+        border: none;
+        border-radius: var(--dsw-radius-sm);
         background: transparent;
-        color: inherit;
-        font-size: 12px;
+        color: var(--dsw-alias-label-secondary);
+        font: 400 13px/20px var(--dsw-font-family);
         cursor: pointer;
-        text-align: left;
       }
-      .xsc-model-trigger:disabled { opacity: 0.55; cursor: not-allowed; }
-      .xsc-model-label {
+      .xsc-model-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+      .xsc-model-trigger:focus-visible {
+        outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+      }
+      .xsc-model-trigger:disabled { color: var(--dsw-alias-label-dimmed); cursor: default; }
+      .xsc-model-label, .xsc-model-effort, .xsc-model-menu-value {
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .xsc-popover {
-        position: absolute;
-        top: calc(100% + 4px);
-        left: 0;
-        right: 0;
-        z-index: 30;
-        max-height: 280px;
-        display: flex;
-        flex-direction: column;
-        border-radius: 9px;
-        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
-        color: inherit;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-        overflow: hidden;
+      .xsc-model-effort { color: var(--dsw-alias-label-caption); flex-shrink: 1000; }
+      .xsc-model-trigger svg, .xsc-model-menu-line svg {
+        flex-shrink: 0;
+        color: var(--dsw-alias-label-caption);
       }
-      .xsc-search {
-        padding: 7px 9px;
-        border: none;
-        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-        background: transparent;
-        color: inherit;
-        font-size: 12px;
-        outline: none;
+      .xsc-model-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+      div.xsc-model-menu[data-anchor-side="top"] {
+        min-width: min(240px, calc(100vw - 24px));
+        max-width: min(420px, calc(100vw - 24px));
+        max-height: min(360px, calc(100dvh - 96px));
       }
-      .xsc-effort {
+      .xsc-model-menu-line {
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-        padding: 6px 8px;
-        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-        font-size: 12px;
       }
-      .xsc-effort > span { flex: none; }
-      .xsc-effort select {
-        min-width: 0;
-        padding: 3px 6px;
-        border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-        border-radius: 6px;
-        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
-        color: inherit;
-        font: inherit;
+      .xsc-model-menu-value {
+        margin-inline-start: auto;
+        color: var(--dsw-alias-label-caption);
       }
-      .xsc-model-list { overflow-y: auto; padding: 4px; }
-      .xsc-group-title {
-        font-size: 11px;
-        opacity: 0.65;
-        padding: 5px 7px 2px;
-        font-weight: 600;
-      }
-      .xsc-model-item {
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        padding: 5px 8px;
-        border: none;
-        border-radius: 6px;
-        background: transparent;
-        color: inherit;
-        font-size: 12px;
-        cursor: pointer;
-        text-align: left;
-      }
-      .xsc-model-item:hover, .xsc-model-item[data-active="true"] {
-        background: color-mix(in srgb, currentColor 10%, transparent);
-      }
-      .xsc-model-sub { font-size: 11px; opacity: 0.65; }
       .xsc-icon-btn {
         padding: 4px 8px;
         border-radius: 7px;
@@ -245,7 +209,7 @@ window.__ModuleLoader__.load({
       .xsc-body-native > :is(.xsc-banner, .xsc-error, .xsc-modal-box) { margin: 0 16px; }
       .xsc-body-native > :first-child:is(.xsc-banner, .xsc-error, .xsc-modal-box) { margin-top: 16px; }
       [data-xsc-native-transcript] { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-      [data-xsc-native-transcript] [data-composer-seat],
+      [data-xsc-native-transcript] [data-composer-card],
       [data-xsc-native-transcript] [data-chat-flow-kind="context"],
       [data-xsc-native-transcript] [data-chat-flow-kind="request-prompt"] { display: none; }
       .xsc-empty {
@@ -311,47 +275,69 @@ window.__ModuleLoader__.load({
       .xsc-quote-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
       .xsc-quote-body { margin-top: 5px; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; opacity: 0.88; }
       .xsc-footer {
-        padding: 8px 12px 12px;
+        padding: 8px 8px 30px;
         display: flex;
         flex-direction: column;
         gap: 6px;
         flex-shrink: 0;
       }
+      [data-xsc-native-transcript] .xsc-footer { padding-bottom: 0; }
       .xsc-composer {
-        padding: 8px 10px 7px;
-        border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-        border-radius: 16px;
-        background: color-mix(in srgb, currentColor 8%, transparent);
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 912px;
+        margin-inline: auto;
+        padding-top: 8px;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+        border-radius: var(--dsw-radius-panel);
+        background: var(--dsw-specific-input-major);
+        box-shadow: var(--dsw-elevation-soft);
+        font-size: var(--dsh-content-font-size, 14px);
+        line-height: calc(24px + var(--dsh-content-font-delta, 0px));
       }
-      .xsc-composer:focus-within { border-color: color-mix(in srgb, var(--dsw-accent, #2563eb) 55%, transparent); }
       .xsc-textarea {
         width: 100%;
         box-sizing: border-box;
         display: block;
         field-sizing: content;
-        min-height: 50px;
-        max-height: min(180px, 32vh);
+        min-height: 36px;
+        max-height: min(336px, 32vh);
         resize: none;
-        padding: 3px 2px 6px;
+        padding: 4px 8px 0 14px;
         border: 0;
         background: transparent;
-        color: inherit;
+        color: var(--dsw-alias-label-primary);
+        caret-color: var(--dsw-alias-state-business-primary);
         font: inherit;
         outline: none;
       }
       .xsc-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-      .xsc-composer .xsc-icon-btn { border-color: transparent; }
+      .xsc-textarea::placeholder { color: var(--dsw-alias-label-caption); }
+      .xsc-composer-actions { display: flex; align-items: center; gap: 8px; padding: 4px 8px 8px; }
+      @media (max-width: 440px) {
+        .xsc-composer-actions { gap: 4px; }
+      }
       .xsc-send {
+        corner-shape: round;
         flex: none;
-        width: 30px;
-        height: 30px;
+        width: 32px;
+        height: 32px;
         display: grid;
         place-items: center;
         padding: 0;
-        border-radius: 50%;
-        font-size: 16px;
-        line-height: 1;
+        border-radius: 999px;
+        border: none;
+        background: var(--dsw-alias-button-info-fill);
+        color: var(--dsw-alias-label-on-color);
+        cursor: pointer;
       }
+      .xsc-send:hover:not(:disabled) { background: var(--dsw-alias-button-info-hover); }
+      .xsc-send:disabled { opacity: 0.4; cursor: default; }
+      .xsc-send[aria-busy="true"] { opacity: 1; cursor: progress; }
       .xsc-primary-btn {
         padding: 5px 12px;
         border-radius: 7px;
@@ -486,12 +472,10 @@ window.__ModuleLoader__.load({
       return level ? `默认（${level.name}）` : '提供方默认';
     }
 
-    function modelLabel(catalog, selection, model) {
-      if (!selection) return '选择模型';
-      const group = catalog?.groups?.find((g) => g.id === selection.provider);
-      const providerName = group?.name ?? selection.provider;
-      const modelName = model?.name ?? selection.model;
-      return [modelName, providerName, effortLabel(model?.reasoning, selection.reasoningEffort)].filter(Boolean).join(' · ');
+    function modelMenuLine(label, value) {
+      return e('span', { className: 'xsc-model-menu-line' },
+        label, e('span', { className: 'xsc-model-menu-value' }, value), e(IconChevronRightOutlineRegular, { size: 12 }),
+      );
     }
 
     function assistantText(blocks, kind) {
@@ -519,6 +503,10 @@ window.__ModuleLoader__.load({
       return renderSlot('conversation.session', { view: 'chat' });
     }
 
+    function NativeComposerDock() {
+      return React.useContext(SideComposer);
+    }
+
     function NativeTranscript({ renderFactorySlot, t }) {
       // The Side Chat composer and promotion flow own sending and branching for this session.
       const branch = globalThis.CSS.escape(t('message.branch'));
@@ -536,7 +524,6 @@ window.__ModuleLoader__.load({
       const out = baseline ? [...baseline.messages] : [];
       let lastHeaderModel = baseline?.lastHeaderModel ?? null;
       let selectedModel = baseline?.selectedModel ?? null;
-      let turnError = baseline?.turnError ?? '';
       for (const ev of list) {
         if (!ev || typeof ev !== 'object') continue;
         if (ev.type === 'model/selection') {
@@ -594,13 +581,14 @@ window.__ModuleLoader__.load({
         if (ev.type === 'turn/end') {
           const reason = ev.data?.reason;
           if (reason?.kind === 'error') {
-            turnError = String(reason.error?.message ?? reason.error?.code ?? '模型请求失败');
+            const text = reason.error?.code === 'AUTH' ? '模型鉴权失败' : reason.error?.message ?? reason.error?.code ?? '模型请求失败';
+            out.push({ id: `error-${ev.seq}`, role: 'notice', text: String(text) });
           } else if (reason?.kind === 'aborted') {
             out.push({ id: `stop-${ev.seq}`, role: 'notice', text: '本轮已停止。' });
           }
         }
       }
-      return { messages: out, lastHeaderModel, selectedModel, turnError };
+      return { messages: out, lastHeaderModel, selectedModel };
     }
 
     function nextId() {
@@ -608,6 +596,17 @@ window.__ModuleLoader__.load({
         return globalThis.crypto.randomUUID();
       }
       return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
+
+    function threadIdForTab(tab) {
+      const address = tab?.contentId ?? '';
+      const prefix = [TAB_PAGE_PREFIX, TAB_RESOURCE_PREFIX].find((value) => address.startsWith(value));
+      const id = prefix && address.slice(prefix.length);
+      return id && THREAD_ID.test(id) ? id : undefined;
+    }
+
+    function stateKeyFor(parentId, threadId) {
+      return parentId && (threadId ? JSON.stringify([parentId, threadId]) : parentId);
     }
 
     function createRpcClient(customFetch) {
@@ -657,7 +656,7 @@ window.__ModuleLoader__.load({
       return pending.length ? [...parsedMessages, ...pending] : parsedMessages;
     }
 
-    async function readSideExecution(rpc, sessionId, previous) {
+    async function readSideExecution(rpc, sessionId, previous, deferHistoryWhileRunning = false) {
       // 先取会话状态，再按同一个日志截点读取事件：不能拿较旧的事件页搭配
       // 较新的「已空闲」状态，否则轮询可能在看到最终回复前就停止。
       const state = await rpc.remote('session/state', { request: { sessionId } });
@@ -666,6 +665,9 @@ window.__ModuleLoader__.load({
       const baseline = previous?.sessionId === sessionId && Number.isSafeInteger(previous.cursor)
         && Number.isSafeInteger(cursor) && previous.cursor <= cursor ? previous : null;
       if (baseline && baseline.cursor === cursor) return { ...baseline, running };
+      // The native transcript already follows the live stream. Leave the history cursor
+      // at the last read cut so the next idle read can catch up in one pass.
+      if (deferHistoryWhileRunning && running && baseline) return { ...baseline, running };
 
       const eventSeq = (record) => (record?.event ?? record)?.seq;
       const pages = [];
@@ -701,6 +703,7 @@ window.__ModuleLoader__.load({
 
       const emptyState = () => ({
         sideSessionId: null,
+        title: '',
         status: 'empty',
         quotes: [],
         draft: '',
@@ -712,6 +715,7 @@ window.__ModuleLoader__.load({
         error: '',
         saveWarning: '',
         hydrateError: '',
+        contextStatus: '',
         promotedFormalId: null,
         promotedTitle: '',
         hasRenamed: false,
@@ -732,6 +736,7 @@ window.__ModuleLoader__.load({
         if (!parentId) return emptyState();
         const prev = get(parentId);
         const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+        if (next === prev) return prev;
         states.set(parentId, next);
         for (const fn of listeners) fn(parentId, next);
         return next;
@@ -760,45 +765,47 @@ window.__ModuleLoader__.load({
       const catalogCache = { value: null };
       const draftTimers = new Map();
 
-      const persistParentState = async (targetParentId, patch, { throwOnError = false } = {}) => {
-        if (!targetParentId) return;
+      const persistThreadState = async (parentSessionId, threadId, patch, { throwOnError = false } = {}) => {
+        if (!parentSessionId) return;
+        const key = stateKeyFor(parentSessionId, threadId);
         try {
-          await rpc.sideChat('saveDraft', { parentSessionId: targetParentId, ...patch });
-          store.update(targetParentId, (prev) => (prev.saveWarning ? { ...prev, saveWarning: '' } : prev));
+          await rpc.sideChat('saveDraft', { parentSessionId, threadId, ...patch });
+          store.update(key, (prev) => (prev.saveWarning ? { ...prev, saveWarning: '' } : prev));
         } catch (error) {
           const msg = `保存侧聊草稿失败（刷新后可能丢失）：${String(error?.message ?? error)}`;
-          store.update(targetParentId, (prev) => ({ ...prev, saveWarning: msg }));
+          store.update(key, (prev) => ({ ...prev, saveWarning: msg }));
           if (throwOnError) throw error;
         }
       };
 
-      const scheduleDraftPersist = (targetParentId, draftText) => {
-        if (!targetParentId) return;
-        const prevTimer = draftTimers.get(targetParentId);
-        if (prevTimer) globalThis.clearTimeout(prevTimer);
-        const timer = globalThis.setTimeout(() => {
-          draftTimers.delete(targetParentId);
-          void persistParentState(targetParentId, { draft: draftText });
-        }, 300);
-        draftTimers.set(targetParentId, timer);
+      const scheduleDraftPersist = (parentId, threadId, draftText) => {
+        if (!parentId) return;
+        const key = stateKeyFor(parentId, threadId);
+        cancelScheduledDraft(key);
+        const save = () => {
+          draftTimers.delete(key);
+          void persistThreadState(parentId, threadId, { draft: draftText });
+        };
+        draftTimers.set(key, { timer: globalThis.setTimeout(save, 300), save });
       };
 
-      const cancelScheduledDraft = (targetParentId) => {
-        const timer = draftTimers.get(targetParentId);
-        if (timer) {
-          globalThis.clearTimeout(timer);
-          draftTimers.delete(targetParentId);
+      const cancelScheduledDraft = (key, flush = false) => {
+        const pending = draftTimers.get(key);
+        if (pending) {
+          globalThis.clearTimeout(pending.timer);
+          draftTimers.delete(key);
+          if (flush) pending.save();
         }
       };
 
-      const useParentState = (parentSessionId) => {
+      const useThreadState = (key) => {
         const [, setTick] = React.useState(0);
         React.useEffect(() => {
           return store.subscribe((changedId) => {
-            if (changedId === parentSessionId) setTick((n) => n + 1);
+            if (changedId === key) setTick((n) => n + 1);
           });
-        }, [parentSessionId]);
-        return store.get(parentSessionId);
+        }, [key]);
+        return store.get(key);
       };
 
       const hasPendingOrActive = (s) =>
@@ -808,71 +815,202 @@ window.__ModuleLoader__.load({
 
       function OpenSideChatButton(props) {
         const sessionId = props?.sessionId;
-        const s = useParentState(sessionId);
         if (!sessionId) return null;
         return e(
           'button',
           {
             type: 'button',
             className: 'xsc-open-btn',
-            title: '在右侧打开临时侧聊',
-            onClick: () => ctx.sidebarRight?.openTab?.(TAB_KIND),
+            title: '在右侧新建临时侧聊',
+            onClick: () => {
+              const tab = openNewSideTab(sessionId);
+              if (tab) void captureParentContext(sessionId, threadIdForTab(tab));
+            },
           },
-          hasPendingOrActive(s) ? e('span', { className: 'xsc-dot', 'aria-hidden': 'true' }) : null,
           '侧边提问',
         );
       }
 
+      function openSavedThread(parentId, threadId) {
+        const existing = ctx.sidebarRight.tabsIn?.(parentId)?.find(
+          (tab) => tab.kind === TAB_KIND && threadIdForTab(tab) === threadId,
+        );
+        if (existing) {
+          if (ctx.sidebarRight.isExpanded?.() === false) ctx.sidebarRight.toggleExpanded();
+          ctx.sidebarRight.focus(existing.id);
+          return;
+        }
+        ctx.sidebarRight.openResource(`${TAB_RESOURCE_PREFIX}${threadId ?? 'legacy'}`, { kind: TAB_KIND });
+      }
+
+      function currentSideTab(parentId) {
+        const tab = ctx.sidebarRight?.active?.();
+        return isActiveThread(parentId, tab) ? tab : null;
+      }
+
+      function isActiveThread(parentId, tab) {
+        if (tab?.kind !== TAB_KIND) return false;
+        const state = store.get(stateKeyFor(parentId, threadIdForTab(tab)));
+        return state.status !== 'closed' && state.status !== 'formal';
+      }
+
+      function isCurrentParent(parentId) {
+        return Boolean(parentId && ctx.sidebarRight?.mounted?.getSnapshot() === parentId && !store.isSideSession(parentId));
+      }
+
+      const sessionInput = (scope) => scope?.get?.('conversation')?.input.for(scope);
+
+      function openNewSideTab(parentId) {
+        if (!isCurrentParent(parentId)) return null;
+        ctx.sidebarRight.openTab(TAB_KIND);
+        return currentSideTab(parentId);
+      }
+
+      async function captureParentContext(parentId, threadId) {
+        const key = stateKeyFor(parentId, threadId);
+        store.update(key, { contextStatus: 'loading' });
+        try {
+          const { text } = await rpc.sideChat('getParentContext', { parentSessionId: parentId });
+          const next = store.update(key, (prev) => {
+            if (prev.contextStatus !== 'loading') return prev;
+            if (!text) return { ...prev, contextStatus: '' };
+            const result = validateQuoteAddition(prev.quotes, text);
+            if (!result.ok) return { ...prev, contextStatus: 'failed' };
+            const quote = { id: PARENT_CONTEXT_QUOTE_ID, text, bytes: result.bytes, expanded: false };
+            return { ...prev, status: 'draft', quotes: [quote, ...prev.quotes] };
+          });
+          if (next.contextStatus === 'loading') {
+            await persistThreadState(parentId, threadId, { quotes: next.quotes });
+            store.update(key, { contextStatus: '' });
+          }
+        } catch {
+          store.update(key, (prev) => prev.contextStatus === 'loading' ? { ...prev, contextStatus: 'failed' } : prev);
+        }
+      }
+
+      async function openSideEntry(parentId) {
+        if (!isCurrentParent(parentId)) return false;
+        const open = currentSideTab(parentId)
+          ?? ctx.sidebarRight.tabsIn?.(parentId)?.findLast((tab) => isActiveThread(parentId, tab));
+        if (open) {
+          openSavedThread(parentId, threadIdForTab(open));
+          return true;
+        }
+        const saved = await rpc.sideChat('listForParent', { parentSessionId: parentId }).catch(() => null);
+        if (!isCurrentParent(parentId)) return false;
+        const nowOpen = currentSideTab(parentId);
+        if (nowOpen || saved?.threads?.length) {
+          openSavedThread(parentId, nowOpen ? threadIdForTab(nowOpen) : saved.threads[0].threadId ?? undefined);
+          return true;
+        }
+        return Boolean(openNewSideTab(parentId));
+      }
+
+      const sideClaim = (parentId) => ({
+        claim: {
+          name: 'side',
+          token: '/side ',
+          hint: '可输入问题，也可直接打开侧聊',
+          async submit(args, scope) {
+            if (sessionInput(scope)?.state.getSnapshot()?.attachmentIds?.length) {
+              return { kind: 'error', text: SIDE_TEXT_ONLY };
+            }
+            const draft = args.trim();
+            if (!draft) {
+              return await openSideEntry(parentId) ? { kind: 'success' } : { kind: 'error', text: '当前主会话已切换，保留原草稿。' };
+            }
+            if (utf8Bytes(draft) > MAX_DRAFT_BYTES) {
+              return { kind: 'error', text: `侧聊草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限。` };
+            }
+            const tab = openNewSideTab(parentId);
+            if (!tab) return { kind: 'error', text: '当前主会话已切换，保留原草稿。' };
+            const threadId = threadIdForTab(tab);
+            store.update(stateKeyFor(parentId, threadId), (prev) => ({ ...prev, status: 'draft', draft }));
+            void persistThreadState(parentId, threadId, { draft });
+            return { kind: 'success' };
+          },
+        },
+      });
+
+      function addSelectedQuote(props, useCurrent) {
+        const parentId = props.sessionId;
+        const text = props.readText?.();
+        if (!isCurrentParent(parentId) || typeof text !== 'string') {
+          props.dismiss?.();
+          return;
+        }
+        const tab = (useCurrent ? currentSideTab(parentId) : null) ?? openNewSideTab(parentId);
+        if (!tab) return;
+        const threadId = threadIdForTab(tab);
+        const key = stateKeyFor(parentId, threadId);
+        const check = validateQuoteAddition(store.get(key).quotes, text);
+        if (!check.ok) {
+          store.update(key, (prev) => ({ ...prev, error: check.error }));
+        } else {
+          const quote = { id: nextId(), text, bytes: check.bytes, expanded: false };
+          const updated = store.update(key, (prev) => ({
+            ...prev,
+            status: prev.sideSessionId ? prev.status : 'draft',
+            quotes: [...prev.quotes, quote],
+            error: '',
+          }));
+          void persistThreadState(parentId, threadId, { quotes: updated.quotes });
+        }
+        props.clearSelection?.();
+        props.dismiss?.();
+        if (useCurrent) openSavedThread(parentId, threadId);
+      }
+
       function SelectionAction(props) {
-        const sessionId = props?.sessionId;
-        const s = useParentState(sessionId);
-        const label = hasPendingOrActive(s) ? '引用到侧聊' : '侧边提问';
-        return e(
-          'button',
-          {
-            type: 'button',
-            className: 'xsc-sel-btn',
+        const enabled = props.useSession?.((session) => !session?.removed
+          && (!session?.subagent || session.subagent.address.mode === 'continuable')) ?? true;
+        const sideEnabled = isCurrentParent(props.sessionId);
+        React.useEffect(() => {
+          if (!enabled) props.dismiss?.();
+        }, [enabled, props.dismiss]);
+        if (!enabled) return null;
+        const keepSelection = (event) => event.preventDefault();
+        return e('div', { className: 'xsc-selection-actions' },
+          props.inputActions ? e('button', {
+            type: 'button', className: 'xsc-sel-btn', onPointerDown: keepSelection,
             onClick: () => {
               const text = props.readText?.();
-              if (!sessionId || typeof text !== 'string') {
-                props.dismiss?.();
-                return;
-              }
-              const current = store.get(sessionId);
-              const check = validateQuoteAddition(current.quotes, text);
-              if (!check.ok) {
-                store.update(sessionId, (prev) => ({ ...prev, error: check.error }));
-              } else {
-                const nextQuote = { id: nextId(), text, bytes: check.bytes, expanded: false };
-                const updated = store.update(sessionId, (prev) => ({
-                  ...prev,
-                  status: prev.sideSessionId ? prev.status : 'draft',
-                  quotes: [...prev.quotes, nextQuote],
-                  error: '',
-                }));
-                void persistParentState(sessionId, { quotes: updated.quotes });
-              }
+              if (text && !props.inputActions.insertQuote(text)) return;
               props.clearSelection?.();
               props.dismiss?.();
-              ctx.sidebarRight?.openTab?.(TAB_KIND);
             },
-          },
-          label,
+          }, props.t?.('quote.add') ?? '引用文本') : null,
+          sideEnabled
+            ? e('button', { type: 'button', className: 'xsc-sel-btn', onPointerDown: keepSelection, onClick: () => addSelectedQuote(props, false) }, '在新侧聊中提问')
+            : null,
+          sideEnabled && currentSideTab(props.sessionId)
+            ? e('button', { type: 'button', className: 'xsc-sel-btn', onPointerDown: keepSelection, onClick: () => addSelectedQuote(props, true) }, '引用到当前侧聊')
+            : null,
         );
+      }
+
+      function SideChatTabTitle({ sessionId, useTabInfo }) {
+        const tab = useTabInfo().tab;
+        return useThreadState(stateKeyFor(sessionId, threadIdForTab(tab))).title || tab.title || '临时侧聊';
       }
 
       function SideChatTabBody(props) {
         const parentId = props?.sessionId;
+        const parentRunning = props.useSession?.((session) => session?.running === true);
         const tabInfo = typeof props?.useTabInfo === 'function'
           ? props.useTabInfo()
           : typeof props?.hooks?.tabInfo === 'function'
             ? props.hooks.tabInfo()
             : null;
-        const s = useParentState(parentId);
+        const threadId = threadIdForTab(tabInfo?.tab);
+        const stateKey = stateKeyFor(parentId, threadId);
+        const s = useThreadState(stateKey);
+        const persistState = (patch, options) => persistThreadState(parentId, threadId, patch, options);
         const [catalog, setCatalog] = React.useState(catalogCache.value);
-        const [modelMenuOpen, setModelMenuOpen] = React.useState(false);
+        const [modelPane, setModelPane] = React.useState(null);
         const [modelSearch, setModelSearch] = React.useState('');
         const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [savedThreads, setSavedThreads] = React.useState(null);
         const [discardConfirm, setDiscardConfirm] = React.useState(false);
         const [promoteConfirm, setPromoteConfirm] = React.useState(false);
         const [promoteTitle, setPromoteTitle] = React.useState('');
@@ -899,18 +1037,18 @@ window.__ModuleLoader__.load({
             setCatalog(nextCatalog);
             return nextCatalog;
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: prev.error || `读取模型目录失败：${String(error?.message ?? error)}`,
             }));
             return null;
           }
-        }, [parentId]);
+        }, [stateKey]);
 
-        const syncSideEvents = React.useCallback(async (sideSessionId) => {
+        const syncSideEvents = React.useCallback(async (sideSessionId, deferHistoryWhileRunning = false) => {
           if (!sideSessionId) return;
           const seq = ++syncSeqRef.current;
-          const parsed = await readSideExecution(rpc, sideSessionId, sideHistoryRef.current);
+          const parsed = await readSideExecution(rpc, sideSessionId, sideHistoryRef.current, deferHistoryWhileRunning);
           if (syncSeqRef.current !== seq) return;
           sideHistoryRef.current = parsed;
           const row = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
@@ -918,33 +1056,37 @@ window.__ModuleLoader__.load({
             ?? row?.projections?.values?.modelSelection?.next
             ?? row?.projections?.values?.modelSelection?.lastUsed
             ?? null;
-          store.update(parentId, (prev) => {
+          store.update(stateKey, (prev) => {
             if (prev.sideSessionId !== sideSessionId) return prev;
+            const messages = mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running);
+            const selectedModel = prev.selectedModel ?? rowSelection;
+            const hasRenamed = prev.hasRenamed || Boolean(row?.projections?.values?.title);
+            if (prev.messages === messages && prev.running === parsed.running
+              && prev.selectedModel === selectedModel && prev.hasRenamed === hasRenamed) return prev;
             return {
               ...prev,
-              messages: mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running),
+              messages,
               running: parsed.running,
-              selectedModel: prev.selectedModel ?? rowSelection,
-              error: parsed.turnError || prev.error,
-              hasRenamed: prev.hasRenamed || Boolean(row?.projections?.values?.title),
+              selectedModel,
+              hasRenamed,
             };
           });
           return parsed.running;
-        }, [parentId]);
+        }, [stateKey]);
 
         const hydrateForParent = React.useCallback(async (force = false) => {
           if (!parentId) return;
           const seq = ++hydrateSeqRef.current;
-          store.update(parentId, (prev) => ({ ...prev, hydrateError: '' }));
+          store.update(stateKey, (prev) => ({ ...prev, hydrateError: '' }));
           const cat = await refreshCatalog();
           if (hydrateSeqRef.current !== seq) return;
-          const current = store.get(parentId);
+          const current = store.get(stateKey);
           if (!force && current.hydrated && current.sideSessionId) {
             await syncSideEvents(current.sideSessionId).catch(() => {});
             return;
           }
           try {
-            const info = await rpc.sideChat('getForParent', { parentSessionId: parentId });
+            const info = await rpc.sideChat('getForParent', { parentSessionId: parentId, threadId });
             if (hydrateSeqRef.current !== seq) return;
             const active = info?.active ?? null;
             const lastModel = info?.lastModel ?? null;
@@ -958,12 +1100,13 @@ window.__ModuleLoader__.load({
 
             if (active?.sideSessionId) {
               const realStatus = active.status === 'promoting' ? 'promoting' : 'active';
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 ...(prev.sideSessionId === active.sideSessionId ? {} : {
                   messages: [], running: false, hasRenamed: false, selectedModel: null,
                 }),
                 sideSessionId: active.sideSessionId,
+                title: active.title?.replace(/^临时侧聊：/u, '') || prev.title,
                 status: realStatus,
                 draft: force ? restoredDraft : (prev.draft || restoredDraft),
                 quotes: force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes),
@@ -975,10 +1118,10 @@ window.__ModuleLoader__.load({
               }));
               await syncSideEvents(active.sideSessionId).catch(() => {});
               if (hydrateSeqRef.current !== seq) return;
-              const afterSync = store.get(parentId);
+              const afterSync = store.get(stateKey);
               const chosen = afterSync.selectedModel ?? lastModel;
               const invalid = Boolean(chosen && cat && !catalogModel(cat, chosen));
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 selectedModel: invalid ? null : chosen,
                 modelInvalid: invalid,
@@ -986,14 +1129,14 @@ window.__ModuleLoader__.load({
               }));
             } else {
               const canPreselect = Boolean(draftModel && (!cat || catalogModel(cat, draftModel)));
-              store.update(parentId, (prev) => {
+              store.update(stateKey, (prev) => {
                 const draft = force ? restoredDraft : (prev.draft || restoredDraft);
                 const quotes = force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes);
                 const hasLocalDraft = draft.trim() !== '' || quotes.length > 0;
                 return {
                   ...prev,
                   sideSessionId: null,
-                  status: hasLocalDraft ? 'draft' : prev.status === 'formal' || restoredFormalId ? 'formal' : 'empty',
+                  status: restoredFormalId || prev.status === 'formal' ? 'formal' : info?.closed ? 'closed' : hasLocalDraft ? 'draft' : 'empty',
                   ...(force ? { messages: [], running: false, hasRenamed: false } : {}),
                   draft,
                   quotes,
@@ -1008,21 +1151,22 @@ window.__ModuleLoader__.load({
             }
           } catch (error) {
             if (hydrateSeqRef.current !== seq) return;
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               hydrated: false,
               hydrateError: `读取侧聊状态失败：${String(error?.message ?? error)}`,
             }));
           }
-        }, [parentId, refreshCatalog, syncSideEvents]);
+        }, [parentId, threadId, stateKey, refreshCatalog, syncSideEvents]);
 
         React.useEffect(() => {
           void hydrateForParent();
           return () => {
             hydrateSeqRef.current += 1;
-            cancelScheduledDraft(parentId);
+            syncSeqRef.current += 1;
+            cancelScheduledDraft(stateKey, true);
           };
-        }, [parentId, hydrateForParent]);
+        }, [hydrateForParent, stateKey]);
 
         React.useEffect(() => {
           const recomputeVisible = () => {
@@ -1030,10 +1174,6 @@ window.__ModuleLoader__.load({
             const mountedSnap = ctx.sidebarRight?.mounted?.getSnapshot?.();
             const nextVisible = docVisible && (mountedSnap === undefined || mountedSnap === parentId);
             setPanelVisible(nextVisible);
-            if (nextVisible) {
-              const curSideId = store.get(parentId).sideSessionId;
-              if (curSideId) void syncSideEvents(curSideId).catch(() => {});
-            }
           };
           recomputeVisible();
           const offMounted = typeof ctx.sidebarRight?.mounted?.subscribe === 'function'
@@ -1049,9 +1189,13 @@ window.__ModuleLoader__.load({
               doc.removeEventListener('visibilitychange', recomputeVisible);
             }
           };
-        }, [parentId, syncSideEvents]);
+        }, [parentId]);
 
         const transcriptVisible = panelVisible && (tabInfo?.tab?.visible ?? true);
+        React.useEffect(() => {
+          if (transcriptVisible && s.sideSessionId) void syncSideEvents(s.sideSessionId).catch(() => {});
+        }, [transcriptVisible, s.sideSessionId, syncSideEvents]);
+
         const hasNativeTranscript = typeof props.SessionProvider === 'function'
           && typeof props.renderSlot === 'function'
           && (ctx.slots.snapshot?.('factory:conversation.content')?.length ?? 0) > 0;
@@ -1061,7 +1205,13 @@ window.__ModuleLoader__.load({
           if (transcriptVisible && s.hydrated && !busyAction && s.status !== 'promoting') {
             composerRef.current?.focus();
           }
-        }, [transcriptVisible, parentId, s.hydrated, busyAction, s.status]);
+        }, [transcriptVisible, showNativeTranscript, parentId, s.hydrated, busyAction, s.status]);
+
+        React.useEffect(() => {
+          if (transcriptVisible) return;
+          setModelPane(null);
+          setModelSearch('');
+        }, [transcriptVisible]);
 
         React.useEffect(() => {
           if (!hasNativeTranscript || !transcriptVisible || !s.sideSessionId || !ctx.sessions?.retain) return undefined;
@@ -1094,10 +1244,10 @@ window.__ModuleLoader__.load({
           const timer = globalThis.setInterval(() => {
             if (reading) return;
             reading = true;
-            void syncSideEvents(s.sideSessionId).catch(() => {}).finally(() => { reading = false; });
+            void syncSideEvents(s.sideSessionId, showNativeTranscript).catch(() => {}).finally(() => { reading = false; });
           }, 800);
           return () => globalThis.clearInterval(timer);
-        }, [parentId, s.sideSessionId, s.running, transcriptVisible, syncSideEvents]);
+        }, [parentId, s.sideSessionId, s.running, transcriptVisible, showNativeTranscript, syncSideEvents]);
 
         const availableGroups = React.useMemo(() => {
           const groups = catalog?.groups ?? [];
@@ -1121,24 +1271,48 @@ window.__ModuleLoader__.load({
         const selectedEntry = catalogModel(catalog, s.selectedModel);
         const reasoning = selectedEntry?.reasoning;
         const selectedEffort = s.selectedModel?.reasoningEffort;
-        const currentModelLabel = modelLabel(catalog, s.selectedModel, selectedEntry);
-        const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting';
+        const modelName = selectedEntry?.name ?? s.selectedModel?.model ?? '选择模型';
+        const currentEffort = effortLabel(reasoning, selectedEffort ?? reasoning?.defaultEffort);
+        const providerName = catalog?.groups?.find((group) => group.id === s.selectedModel?.provider)?.name
+          ?? s.selectedModel?.provider;
+        const finished = s.status === 'closed' || Boolean(threadId && s.status === 'formal');
+        const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting' || finished;
+        const hasQuestion = s.draft.trim() !== '' || s.quotes.some((quote) => quote.id !== PARENT_CONTEXT_QUOTE_ID);
+        const sendDisabled = modelLocked || Boolean(s.contextStatus) || !hasQuestion;
+
+        const openMoreMenu = () => {
+          setMoreMenuOpen(!moreMenuOpen);
+          if (moreMenuOpen) return;
+          setSavedThreads(null);
+          void rpc.sideChat('listForParent', { parentSessionId: parentId }).then((result) => {
+            setSavedThreads(result.threads.filter((saved) => (saved.threadId ?? undefined) !== threadId));
+          }).catch(() => setSavedThreads('读取已保存的侧聊失败'));
+        };
+
+        const openNewThread = () => {
+          if (tabInfo?.tab?.actions?.openTab) tabInfo.tab.actions.openTab(TAB_KIND);
+          else ctx.sidebarRight?.openTab?.(TAB_KIND);
+        };
+
+        const closeModelMenu = () => {
+          setModelPane(null);
+          setModelSearch('');
+        };
 
         const handlePickModel = async (selection) => {
           if (modelLocked) return;
-          setModelMenuOpen(false);
-          setModelSearch('');
+          closeModelMenu();
           if (sameRoute(s.selectedModel, selection) && selectedEffort === selection.reasoningEffort) return;
           setSelectingModel(true);
           try {
             if (s.sideSessionId) {
               await rpc.sideChat('selectModel', { sessionId: s.sideSessionId, ...selection });
             } else {
-              await persistParentState(parentId, { selectedModel: selection });
+              await persistState({ selectedModel: selection });
             }
-            store.update(parentId, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
+            store.update(stateKey, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `保存侧聊模型设置失败：${String(error?.message ?? error)}`,
             }));
@@ -1156,40 +1330,40 @@ window.__ModuleLoader__.load({
         };
 
         const handleSend = async () => {
-          if (!parentId || modelLocked) return;
+          if (!parentId || sendDisabled) return;
           const promptText = composePromptText(s.quotes, s.draft);
           if (!promptText) return;
           if (utf8Bytes(s.draft) > MAX_DRAFT_BYTES) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`,
             }));
             return;
           }
           if (utf8Bytes(promptText) > MAX_PROMPT_BYTES) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `发送内容超过 ${MAX_PROMPT_BYTES} 字节 UTF-8 上限，请缩短引用或草稿后再发送。`,
             }));
             return;
           }
           if (!s.selectedModel) {
-            store.update(parentId, (prev) => ({ ...prev, error: '请先在顶部选择一个可用模型。' }));
+            store.update(stateKey, (prev) => ({ ...prev, error: '请先选择一个可用模型。' }));
             return;
           }
-          cancelScheduledDraft(parentId);
+          cancelScheduledDraft(stateKey);
           followBottom.current = true;
           setBusyAction(true);
           const reqId = s.pendingRequest?.text === promptText && s.pendingRequest?.requestId
             ? s.pendingRequest.requestId
             : nextId();
           const pendingRequest = { requestId: reqId, text: promptText, createdAt: Date.now() };
-          store.update(parentId, (prev) => ({ ...prev, pendingRequest, error: '' }));
+          store.update(stateKey, (prev) => ({ ...prev, pendingRequest, error: '' }));
           try {
             const latestCat = await refreshCatalog();
             const latestModel = catalogModel(latestCat, s.selectedModel);
             if (latestCat && !latestModel) {
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 selectedModel: null,
                 modelInvalid: true,
@@ -1198,7 +1372,7 @@ window.__ModuleLoader__.load({
               return;
             }
             if (latestCat && !supportsEffort(latestModel, selectedEffort)) {
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 error: '所选思考强度已不可用，已保留草稿，请在模型菜单中重新选择。',
               }));
@@ -1206,8 +1380,7 @@ window.__ModuleLoader__.load({
             }
             const loc = resolveParentLocation();
             const titleText = extractTitle(s.draft.trim() || s.quotes[0]?.text || '');
-            await persistParentState(
-              parentId,
+            await persistState(
               {
                 draft: s.draft,
                 quotes: s.quotes,
@@ -1217,6 +1390,7 @@ window.__ModuleLoader__.load({
             );
             const res = await rpc.sideChat('send', {
               parentSessionId: parentId,
+              threadId,
               ...(s.sideSessionId ? { sideSessionId: s.sideSessionId } : {}),
               ...loc,
               requestId: reqId,
@@ -1224,12 +1398,13 @@ window.__ModuleLoader__.load({
               title: titleText,
               model: s.selectedModel,
             });
-            store.update(parentId, (prev) => {
+            store.update(stateKey, (prev) => {
               const localId = `local-${reqId}`;
               const hasLocal = prev.messages.some((m) => m.id === localId);
               return {
                 ...prev,
                 sideSessionId: res.sideSessionId,
+                title: prev.title || titleText,
                 status: 'active',
                 draft: '',
                 quotes: [],
@@ -1245,7 +1420,7 @@ window.__ModuleLoader__.load({
             });
             await syncSideEvents(res.sideSessionId).catch(() => {});
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `发送失败：${String(error?.message ?? error)}（点击发送将按原请求 ID 先查后发，不会重复提交）`,
             }));
@@ -1260,7 +1435,7 @@ window.__ModuleLoader__.load({
             await rpc.remote('session/cancel', { request: { sessionId: s.sideSessionId } });
             await syncSideEvents(s.sideSessionId).catch(() => {});
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `停止失败：${String(error?.message ?? error)}`,
             }));
@@ -1271,9 +1446,9 @@ window.__ModuleLoader__.load({
           if (selectingModel) return;
           setDiscardConfirm(false);
           setMoreMenuOpen(false);
-          cancelScheduledDraft(parentId);
+          cancelScheduledDraft(stateKey);
           if (!s.sideSessionId) {
-            await persistParentState(parentId, {
+            await persistState({
               draft: '',
               quotes: [],
               pendingRequest: null,
@@ -1281,15 +1456,19 @@ window.__ModuleLoader__.load({
               promotedFormalId: null,
               promotedTitle: '',
             });
-            store.update(parentId, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            store.update(stateKey, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            if (threadId) tabInfo?.tab?.actions?.close();
             return;
           }
           setBusyAction(true);
           try {
             await rpc.sideChat('discard', { sideSessionId: s.sideSessionId });
-            store.update(parentId, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            store.update(stateKey, () => ({
+              ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel, status: threadId ? 'closed' : 'empty',
+            }));
+            if (threadId) tabInfo?.tab?.actions?.close();
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `丢弃侧聊失败：${String(error?.message ?? error)}`,
             }));
@@ -1307,7 +1486,7 @@ window.__ModuleLoader__.load({
         const handlePromote = async (explicitTitle) => {
           if (!s.sideSessionId || busyAction || selectingModel) return;
           if (s.running) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: '生成中请先等待本轮完成或停止后再转为正式会话。',
             }));
@@ -1315,7 +1494,7 @@ window.__ModuleLoader__.load({
           }
           setBusyAction(true);
           const nextTitle = (typeof explicitTitle === 'string' ? explicitTitle : promoteTitle).trim() || '正式会话';
-          store.update(parentId, (prev) => ({ ...prev, status: 'promoting', error: '' }));
+          store.update(stateKey, (prev) => ({ ...prev, status: 'promoting', error: '' }));
           try {
             const res = await rpc.sideChat('promote', {
               sideSessionId: s.sideSessionId,
@@ -1326,7 +1505,7 @@ window.__ModuleLoader__.load({
               await hydrateForParent(true);
               return;
             }
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               sideSessionId: null,
               status: 'formal',
@@ -1341,7 +1520,7 @@ window.__ModuleLoader__.load({
             }));
           } catch (error) {
             const known = isKnownPromoteFailure(error?.code);
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               ...(known ? { status: 'active' } : {}),
               error: `转为正式会话失败：${String(error?.message ?? error)}`,
@@ -1373,7 +1552,7 @@ window.__ModuleLoader__.load({
             // 回退到打开宿主配置文件文档
           }
           void rpc.remote('settings/openSettingsDocument', {}).catch((error) => {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `无法打开模型设置：${String(error?.message ?? error)}`,
             }));
@@ -1382,9 +1561,8 @@ window.__ModuleLoader__.load({
 
         const handleRootKeyDown = (ev) => {
           if (ev.key !== 'Escape') return;
-          if (modelMenuOpen || moreMenuOpen || discardConfirm || promoteConfirm) {
+          if (moreMenuOpen || discardConfirm || promoteConfirm) {
             ev.stopPropagation();
-            setModelMenuOpen(false);
             setMoreMenuOpen(false);
             setDiscardConfirm(false);
             setPromoteConfirm(false);
@@ -1394,6 +1572,181 @@ window.__ModuleLoader__.load({
         if (!parentId) {
           return e('div', { className: 'xsc-root' }, e('div', { className: 'xsc-empty' }, '请先打开一个主会话。'));
         }
+
+        let modelItems = [];
+        if (modelPane === 'model') {
+          modelItems = availableGroups.flatMap((group) => [
+            { type: 'label', id: 'provider:' + group.id, text: group.name ?? group.id },
+            ...group.models.map((model) => {
+              const route = { provider: group.id, model: model.id };
+              const active = sameRoute(s.selectedModel, route);
+              const preserve = active && supportsEffort(model, selectedEffort);
+              return {
+                id: JSON.stringify([group.id, model.id]), label: model.name ?? model.id, active,
+                disabled: modelLocked, pick: () => void handlePickModel(preserve ? s.selectedModel : route),
+              };
+            }),
+          ]);
+        } else if (modelPane === 'effort' && reasoning?.efforts?.length) {
+          const { provider, model } = s.selectedModel;
+          modelItems = [{ name: effortLabel(reasoning, undefined) }, ...reasoning.efforts].map((level) => ({
+            id: level.id === undefined ? 'default' : 'effort:' + level.id,
+            label: level.name, active: level.id === selectedEffort, disabled: modelLocked,
+            pick: () => void handlePickModel({ provider, model, ...(level.id === undefined ? {} : { reasoningEffort: level.id }) }),
+          }));
+        } else if (modelPane === 'root') {
+          modelItems = [{
+            id: 'model', label: modelMenuLine('模型', modelName), pick: () => setModelPane('model'),
+          }];
+          if (reasoning?.efforts?.length) modelItems.push({
+            id: 'effort', label: modelMenuLine('思考强度', currentEffort), pick: () => setModelPane('effort'),
+          });
+        }
+        const modelMenuOpen = transcriptVisible && modelPane !== null;
+        const modelPicker = e(Menu, {
+          className: 'xsc-model-wrap', listClassName: 'xsc-model-menu',
+          side: 'top', align: 'end', portal: true, autoFocus: true,
+          open: modelMenuOpen,
+          items: modelItems,
+          selectedId: modelItems.find((item) => item.active)?.id,
+          search: modelPane === 'model' ? {
+            label: '搜索模型…', clearLabel: '清除搜索', emptyMessage: '无匹配模型', value: modelSearch, onChange: setModelSearch,
+          } : undefined,
+          onClose: closeModelMenu,
+          onSelect: (id) => modelItems.find((item) => item.id === id)?.pick?.(),
+          anchor: e('button', {
+            type: 'button', className: 'xsc-model-trigger', 'aria-haspopup': 'menu', 'aria-expanded': modelMenuOpen,
+            disabled: modelLocked || totalModelsCount === 0,
+            'aria-label': s.selectedModel ? `选择模型，当前 ${[modelName, providerName, currentEffort].filter(Boolean).join('，')}` : '选择模型',
+            title: [modelName, providerName, currentEffort].filter(Boolean).join(' · '),
+            onClick: () => modelMenuOpen ? closeModelMenu() : setModelPane(selectedEntry ? 'root' : 'model'),
+          }, e('span', { className: 'xsc-model-label' }, modelName),
+          currentEffort ? e('span', { className: 'xsc-model-effort' }, currentEffort) : null,
+          e(IconChevronDownOutlineRegular, { size: 12 })),
+        });
+        const sendLabel = s.running ? '停止生成' : '发送';
+        const primaryDisabled = !s.running && (sendDisabled || totalModelsCount === 0 || !s.selectedModel);
+        const composer = e('div', { className: 'xsc-footer' },
+          s.quotes.length > 0
+            ? e(
+                'div',
+                { className: 'xsc-quotes' },
+                s.quotes.map((q, index) =>
+                  e(
+                    'div',
+                    { key: q.id, className: 'xsc-quote-card' },
+                    e(
+                      'div',
+                      { className: 'xsc-quote-head' },
+                      e(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'xsc-icon-btn',
+                          'aria-expanded': Boolean(q.expanded),
+                          onClick: () =>
+                            store.update(stateKey, (prev) => ({
+                              ...prev,
+                              quotes: prev.quotes.map((item) =>
+                                item.id === q.id ? { ...item, expanded: !item.expanded } : item,
+                              ),
+                            })),
+                        },
+                        `${q.id === PARENT_CONTEXT_QUOTE_ID ? '主会话上下文' : `引用 ${index + 1}`}（${q.bytes} B）${q.expanded ? '收起' : '展开'}`,
+                      ),
+                      e(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'xsc-icon-btn',
+                          disabled: busyAction || s.contextStatus === 'loading' || s.status === 'promoting',
+                          onClick: () => {
+                            const updated = store.update(stateKey, (prev) => ({
+                              ...prev,
+                              quotes: prev.quotes.filter((item) => item.id !== q.id),
+                            }));
+                            void persistState({ quotes: updated.quotes });
+                          },
+                        },
+                        '移除',
+                      ),
+                    ),
+                    q.expanded ? e('div', { className: 'xsc-quote-body' }, q.text) : null,
+                  ),
+                ),
+              )
+            : null,
+
+          e(
+            'div',
+            { className: 'xsc-composer' },
+            e('textarea', {
+              className: 'xsc-textarea',
+              ref: composerRef,
+              'aria-label': '侧聊问题',
+              value: s.draft,
+              disabled: busyAction || finished || s.status === 'promoting' || !s.hydrated,
+              placeholder: '输入侧聊问题…',
+              onCompositionStart: () => { composingRef.current = true; },
+              onCompositionEnd: () => { composingRef.current = false; },
+              onChange: (ev) => {
+                const nextDraft = ev.target.value;
+                const tooLarge = utf8Bytes(nextDraft) > MAX_DRAFT_BYTES;
+                store.update(stateKey, (prev) => {
+                  const draftError = tooLarge
+                    ? `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`
+                    : prev.error.startsWith('草稿超过 ') ? '' : prev.error;
+                  return { ...prev, draft: nextDraft, error: draftError };
+                });
+                if (tooLarge) cancelScheduledDraft(stateKey);
+                else scheduleDraftPersist(parentId, threadId, nextDraft);
+              },
+              onKeyDown: (ev) => {
+                if (
+                  ev.key === 'Enter' &&
+                  !ev.shiftKey &&
+                  !ev.ctrlKey &&
+                  !ev.metaKey &&
+                  !ev.altKey &&
+                  !composingRef.current &&
+                  !ev.nativeEvent?.isComposing
+                ) {
+                  ev.preventDefault();
+                  void handleSend();
+                }
+              },
+            }),
+            e('div', { className: 'xsc-composer-actions' },
+              hasCompletedReply
+                ? e(
+                    Button,
+                    {
+                      type: 'button',
+                      size: 'sm',
+                      disabled: s.running || busyAction || selectingModel,
+                      title: s.running ? '生成中请先等待回复或停止' : '将本段侧聊转为左侧正式会话',
+                      onClick: openPromoteConfirm,
+                    },
+                    '转为正式会话',
+                  )
+                : null,
+              modelPicker,
+              e(Tooltip, {
+                label: sendLabel, side: 'top', delayMs: 500, portal: true, disabled: primaryDisabled,
+              }, e('button', {
+                type: 'button', className: 'xsc-send', 'aria-label': sendLabel,
+                'aria-busy': !s.running && busyAction,
+                disabled: primaryDisabled,
+                onMouseDown: (event) => event.preventDefault(),
+                onClick: () => s.running ? void handleStop() : void handleSend(),
+              }, s.running ? e(IconStopFillRegular, { size: 16 }) : busyAction ? '…' :
+                e('svg', { width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true },
+                  e('path', { d: 'M8 14V2.5M2.5 8 8 2.5 13.5 8', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                ),
+              )),
+            ),
+          ),
+        );
 
         return e(
           'div',
@@ -1405,92 +1758,6 @@ window.__ModuleLoader__.load({
             e('span', { className: 'xsc-badge' }, '临时侧聊'),
             e(
               'div',
-              { className: 'xsc-model-wrap' },
-              e(
-                'button',
-                {
-                  type: 'button',
-                  className: 'xsc-model-trigger',
-                  disabled: modelLocked || totalModelsCount === 0,
-                  'aria-expanded': modelMenuOpen,
-                  title: currentModelLabel,
-                  onClick: () => setModelMenuOpen((v) => !v),
-                },
-                e('span', { className: 'xsc-model-label' }, currentModelLabel),
-                e('span', { 'aria-hidden': 'true' }, '▾'),
-              ),
-              modelMenuOpen
-                ? e(
-                    'div',
-                    { className: 'xsc-popover', role: 'group', 'aria-label': '侧聊模型设置' },
-                    e('input', {
-                      type: 'text',
-                      className: 'xsc-search',
-                      placeholder: '搜索模型或服务商…',
-                      value: modelSearch,
-                      autoFocus: true,
-                      onChange: (ev) => setModelSearch(ev.target.value),
-                    }),
-                    reasoning?.efforts?.length
-                      ? e(
-                          'label',
-                          { className: 'xsc-effort' },
-                          e('span', null, '思考强度'),
-                          e(
-                            'select',
-                            {
-                              value: selectedEffort ?? '',
-                              disabled: modelLocked,
-                              onChange: (ev) => {
-                                const { provider, model } = s.selectedModel;
-                                const effort = ev.target.value;
-                                void handlePickModel({ provider, model, ...(effort ? { reasoningEffort: effort } : {}) });
-                              },
-                            },
-                            e('option', { value: '' }, effortLabel(reasoning, undefined)),
-                            supportsEffort(selectedEntry, selectedEffort) ? null
-                              : e('option', { value: selectedEffort, disabled: true }, '当前档位不可用'),
-                            reasoning.efforts.map((level) => e('option', { key: level.id, value: level.id }, level.name)),
-                          ),
-                        )
-                      : null,
-                    e(
-                      'div',
-                      { className: 'xsc-model-list' },
-                      availableGroups.length === 0
-                        ? e('div', { className: 'xsc-empty' }, '无匹配模型')
-                        : availableGroups.map((group) =>
-                            e(
-                              'div',
-                              { key: group.id },
-                              e('div', { className: 'xsc-group-title' }, group.name ?? group.id),
-                              group.models.map((model) =>
-                                e(
-                                  'button',
-                                  {
-                                    key: `${group.id}:${model.id}`,
-                                    type: 'button',
-                                    className: 'xsc-model-item',
-                                    disabled: modelLocked,
-                                    'data-active': sameRoute(s.selectedModel, { provider: group.id, model: model.id }),
-                                    onClick: () => {
-                                      const route = { provider: group.id, model: model.id };
-                                      const preserve = sameRoute(s.selectedModel, route) && supportsEffort(model, selectedEffort);
-                                      void handlePickModel(preserve ? s.selectedModel : route);
-                                    },
-                                  },
-                                  e('span', null, model.name ?? model.id),
-                                  e('span', { className: 'xsc-model-sub' }, `${group.id} / ${model.id}`),
-                                ),
-                              ),
-                            ),
-                          ),
-                    ),
-                  )
-                : null,
-            ),
-            e(
-              'div',
               { className: 'xsc-menu-wrap' },
               e(
                 'button',
@@ -1498,7 +1765,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'xsc-icon-btn',
                   'aria-label': '更多操作',
-                  onClick: () => setMoreMenuOpen((v) => !v),
+                  onClick: openMoreMenu,
                 },
                 '⋯',
               ),
@@ -1511,7 +1778,7 @@ window.__ModuleLoader__.load({
                       {
                         type: 'button',
                         className: 'xsc-menu-item',
-                        disabled: !hasPendingOrActive(s) && s.messages.length === 0,
+                        disabled: s.contextStatus === 'loading' || (!hasPendingOrActive(s) && s.messages.length === 0),
                         onClick: () => {
                           setMoreMenuOpen(false);
                           if (s.sideSessionId || s.messages.length > 0 || s.quotes.length > 0 || s.draft.trim() !== '') {
@@ -1523,21 +1790,40 @@ window.__ModuleLoader__.load({
                       },
                       '丢弃侧聊',
                     ),
+                    Array.isArray(savedThreads)
+                      ? savedThreads.map((saved) => e('button', {
+                        key: saved.threadId ?? 'legacy',
+                        type: 'button',
+                        className: 'xsc-menu-item',
+                        onClick: () => {
+                          setMoreMenuOpen(false);
+                          openSavedThread(parentId, saved.threadId ?? undefined);
+                        },
+                      }, `恢复侧聊 · ${saved.title}`))
+                      : e('div', { className: 'xsc-menu-item', role: 'status' }, savedThreads ?? '正在读取侧聊…'),
                   )
                 : null,
             ),
+            e('button', {
+              type: 'button', className: 'xsc-icon-btn', 'aria-label': '新建侧聊', title: '新建侧聊', onClick: openNewThread,
+            }, '+'),
             e(
               'button',
               {
                 type: 'button',
                 className: 'xsc-icon-btn',
+                'aria-label': '返回主会话',
                 onClick: () => {
                   const id = tabInfo?.tab?.id ?? ctx.sidebarRight?.active?.()?.id;
                   if (id) ctx.sidebarRight?.hide?.(id);
+                  sessionInput(ctx.sessions?.scope?.(parentId))?.focus();
                 },
               },
-              '收起',
+              '回主会话',
             ),
+          ),
+          e('div', { className: parentRunning ? 'xsc-parent-status' : undefined, role: 'status' },
+            parentRunning ? '主会话仍在运行' : null,
           ),
 
           // 对话主体
@@ -1551,6 +1837,12 @@ window.__ModuleLoader__.load({
                 followBottom.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 36;
               },
             },
+            s.contextStatus ? e('div', { className: 'xsc-banner', role: 'status' },
+              s.contextStatus === 'loading' ? '正在读取主会话上下文…' : '读取主会话上下文失败。',
+              s.contextStatus === 'failed' ? e(Button, {
+                type: 'button', size: 'sm', onClick: () => void captureParentContext(parentId, threadId),
+              }, '重试') : null,
+            ) : null,
             s.hydrateError
               ? e(
                   'div',
@@ -1610,8 +1902,8 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'xsc-icon-btn',
                         onClick: () => {
-                          store.update(parentId, (prev) => ({ ...prev, promotedFormalId: null, promotedTitle: '' }));
-                          void persistParentState(parentId, { clearPromotedBanner: true });
+                          store.update(stateKey, (prev) => ({ ...prev, promotedFormalId: null, promotedTitle: '' }));
+                          void persistState({ clearPromotedBanner: true });
                         },
                       },
                       '关闭',
@@ -1645,7 +1937,7 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'xsc-icon-btn',
-                      onClick: () => store.update(parentId, (prev) => ({ ...prev, saveWarning: '' })),
+                      onClick: () => store.update(stateKey, (prev) => ({ ...prev, saveWarning: '' })),
                     },
                     '关闭',
                   ),
@@ -1661,7 +1953,7 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'xsc-icon-btn',
-                      onClick: () => store.update(parentId, (prev) => ({ ...prev, error: '' })),
+                      onClick: () => store.update(stateKey, (prev) => ({ ...prev, error: '' })),
                     },
                     '关闭',
                   ),
@@ -1674,7 +1966,8 @@ window.__ModuleLoader__.load({
             }),
             showNativeTranscript ? null : s.running
               ? e('div', { className: 'xsc-turn-status', role: 'status' }, '正在生成回复…')
-              : s.messages.length === 0 ? e('div', { className: 'xsc-empty' }, '输入问题，或从主会话添加引用。') : null,
+              : s.messages.length === 0 && !s.promotedFormalId
+                ? e('div', { className: 'xsc-empty' }, finished ? '这个侧聊已结束。' : '输入问题，或从主会话添加引用。') : null,
             discardConfirm
               ? e(
                   'div',
@@ -1713,171 +2006,88 @@ window.__ModuleLoader__.load({
                 )
               : null,
             showNativeTranscript
-              ? e(props.SessionProvider, { key: s.sideSessionId, session: nativeReference }, props.renderSlot(TRANSCRIPT_SLOT, {}))
+              ? e(props.SessionProvider, { key: s.sideSessionId, session: nativeReference },
+                  e(SideComposer.Provider, { value: composer }, props.renderSlot(TRANSCRIPT_SLOT, {})))
               : null,
           ),
-
-          // 未发送引用卡
-          s.quotes.length > 0
-            ? e(
-                'div',
-                { className: 'xsc-quotes' },
-                s.quotes.map((q, index) =>
-                  e(
-                    'div',
-                    { key: q.id, className: 'xsc-quote-card' },
-                    e(
-                      'div',
-                      { className: 'xsc-quote-head' },
-                      e(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'xsc-icon-btn',
-                          'aria-expanded': Boolean(q.expanded),
-                          onClick: () =>
-                            store.update(parentId, (prev) => ({
-                              ...prev,
-                              quotes: prev.quotes.map((item) =>
-                                item.id === q.id ? { ...item, expanded: !item.expanded } : item,
-                              ),
-                            })),
-                        },
-                        `引用 ${index + 1}（${q.bytes} B）${q.expanded ? '收起' : '展开'}`,
-                      ),
-                      e(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'xsc-icon-btn',
-                          disabled: busyAction || s.status === 'promoting',
-                          onClick: () => {
-                            const updated = store.update(parentId, (prev) => ({
-                              ...prev,
-                              quotes: prev.quotes.filter((item) => item.id !== q.id),
-                            }));
-                            void persistParentState(parentId, { quotes: updated.quotes });
-                          },
-                        },
-                        '移除',
-                      ),
-                    ),
-                    q.expanded ? e('div', { className: 'xsc-quote-body' }, q.text) : null,
-                  ),
-                ),
-              )
-            : null,
-
-          // 底部输入框与动作区
-          e(
-            'div',
-            { className: 'xsc-footer' },
-            e(
-              'div',
-              { className: 'xsc-composer' },
-              e('textarea', {
-              className: 'xsc-textarea',
-              ref: composerRef,
-              'aria-label': '侧聊问题',
-              value: s.draft,
-              disabled: busyAction || s.status === 'promoting' || !s.hydrated,
-              placeholder: '输入侧聊问题…',
-              onCompositionStart: () => { composingRef.current = true; },
-              onCompositionEnd: () => { composingRef.current = false; },
-              onChange: (ev) => {
-                const nextDraft = ev.target.value;
-                const tooLarge = utf8Bytes(nextDraft) > MAX_DRAFT_BYTES;
-                store.update(parentId, (prev) => {
-                  const draftError = tooLarge
-                    ? `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`
-                    : prev.error.startsWith('草稿超过 ') ? '' : prev.error;
-                  return { ...prev, draft: nextDraft, error: draftError };
-                });
-                if (!tooLarge) scheduleDraftPersist(parentId, nextDraft);
-              },
-              onKeyDown: (ev) => {
-                if (
-                  ev.key === 'Enter' &&
-                  !ev.shiftKey &&
-                  !ev.ctrlKey &&
-                  !ev.metaKey &&
-                  !ev.altKey &&
-                  !composingRef.current &&
-                  !ev.nativeEvent?.isComposing
-                ) {
-                  ev.preventDefault();
-                  void handleSend();
-                }
-              },
-              }),
-              e(
-              'div',
-              { className: 'xsc-actions' },
-              hasCompletedReply
-                ? e(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'xsc-icon-btn',
-                      disabled: s.running || busyAction || selectingModel,
-                      title: s.running ? '生成中请先等待回复或停止' : '将本段侧聊转为左侧正式会话',
-                      onClick: openPromoteConfirm,
-                    },
-                    '转为正式会话',
-                  )
-                : e('span', null),
-              s.running
-                ? e(
-                    'button',
-                    { type: 'button', className: 'xsc-icon-btn xsc-send', 'aria-label': '停止生成', title: '停止生成', onClick: () => void handleStop() },
-                    '■',
-                  )
-                : e(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'xsc-primary-btn xsc-send',
-                      'aria-label': '发送',
-                      title: '发送 · Enter',
-                      disabled:
-                        busyAction ||
-                        selectingModel ||
-                        !s.hydrated ||
-                        s.status === 'promoting' ||
-                        totalModelsCount === 0 ||
-                        !s.selectedModel ||
-                        (!s.draft.trim() && s.quotes.length === 0),
-                      onClick: () => void handleSend(),
-                    },
-                    busyAction ? '…' : '↑',
-                  ),
-              ),
-            ),
-          ),
+          showNativeTranscript ? null : composer,
         );
       }
+
+      ctx.effect(() => ctx.slots.inject('conversation.input.dock', () =>
+        ctx.slots.register({ name: 'conversation.input.dock', id: 'xlink-side-chat-composer' }, NativeComposerDock),
+      ), 'xlink-side-chat: composer dock');
+
 
       ctx.effect(() => ctx.slots.inject('conversation.session.header.utilities', () =>
         ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'xlink-side-chat-open', order: 20 }, OpenSideChatButton),
       ), 'xlink-side-chat: header button');
 
-      ctx.effect(() => ctx.uiConversation.interactions.register({
-        id: TAB_ID,
-        onInteraction(req) {
-          if (req?.trigger === 'selection' && req?.hasSelection && !store.isSideSession(req.sessionId)) {
-            req.open();
-          }
+      ctx.effect(() => ctx.inputTriggers.registerSource({
+        trigger: '/',
+        name: 'xlink-side-chat',
+        showGroupTitle: false,
+        async candidates({ sessionId }, { query, position }) {
+          return position === 'leading' && isCurrentParent(sessionId) && 'side'.startsWith(query.trim().toLowerCase())
+            ? [{ name: 'side', label: '侧边对话', description: '打开侧聊或带上一个新问题' }] : [];
         },
-      }), 'xlink-side-chat: text interaction');
+        onPick({ session: { sessionId } }) {
+          if (!isCurrentParent(sessionId)) return undefined;
+          const scope = ctx.sessions?.scope?.(sessionId);
+          const input = sessionInput(scope);
+          if (input?.state.getSnapshot()?.attachmentIds?.length) {
+            input.notify('error', SIDE_TEXT_ONLY);
+            return 'handled';
+          }
+          // The native slash menu handles Enter before submission adjudication.
+          if (scope?.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token: '/side' } })) {
+            void openSideEntry(sessionId).catch(() => {});
+            return 'handled';
+          }
+          return sideClaim(sessionId);
+        },
+        matchSpace: ({ sessionId }, token) => token === '/side' && isCurrentParent(sessionId) ? sideClaim(sessionId) : undefined,
+        async matchClaim({ sessionId }, token) {
+          return token === '/side' && isCurrentParent(sessionId) ? sideClaim(sessionId).claim : undefined;
+        },
+        async matchEnter({ sessionId }, line, _signal, { attachments }) {
+          if (!/^\/side(?:\s|$)/u.test(line) || !isCurrentParent(sessionId)) return undefined;
+          if (attachments > 0) throw new Error(SIDE_TEXT_ONLY);
+          return sideClaim(sessionId);
+        },
+      }), 'xlink-side-chat: slash command');
+
+      const sideShortcut = { code: 'KeyS', modifiers: ['primary', 'alt'] };
+      ctx.effect(() => ctx.shortcuts.register({
+        id: 'xlink-side-chat.open',
+        label: () => '打开侧边对话',
+        aliases: ['side'],
+        defaults: {
+          'web:windows': sideShortcut, 'web:macos': sideShortcut,
+          'desktop:windows': sideShortcut, 'desktop:macos': sideShortcut,
+        },
+        regions: ['page', 'editable'],
+        modals: [],
+        resolve() {
+          const parentId = ctx.sidebarRight.mounted?.getSnapshot();
+          return isCurrentParent(parentId)
+            ? { status: 'handled', run: () => void openSideEntry(parentId).catch(() => {}) }
+            : { status: 'pass' };
+        },
+      }), 'xlink-side-chat: shortcut');
 
       ctx.effect(() => ctx.slots.inject('conversation.chat.text-interaction', () =>
-        ctx.slots.register({ name: 'conversation.chat.text-interaction', key: TAB_ID }, SelectionAction),
+        // DSH's quote interaction claims the selection before later handlers are consulted.
+        ctx.slots.register({ name: 'conversation.chat.text-interaction', key: 'quote', priority: -100, locale: 'messageQuotes' }, SelectionAction),
       ), 'xlink-side-chat: text interaction slot');
 
       ctx.effect(() => ctx.sidebarRightTabs.register({
         id: TAB_ID,
         kind: TAB_KIND,
+        multiple: true,
         keepMounted: true,
+        patterns: [`${TAB_RESOURCE_PREFIX}*`],
+        canOpen: (address) => address === `${TAB_RESOURCE_PREFIX}legacy` || THREAD_ID.test(address.slice(TAB_RESOURCE_PREFIX.length)),
         title: () => '临时侧聊',
         guide: [
           {
@@ -1896,6 +2106,9 @@ window.__ModuleLoader__.load({
           children: { [TRANSCRIPT_SLOT]: { kind: 'single', scope: 'session' } },
         }, SideChatTabBody),
       ), 'xlink-side-chat: right tab body');
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+        ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID }, SideChatTabTitle),
+      ), 'xlink-side-chat: right tab title');
       ctx.effect(() => ctx.slots.inject(TRANSCRIPT_SLOT, () =>
         ctx.slots.register({ name: TRANSCRIPT_SLOT, locale: 'chat' }, NativeTranscript),
       ), 'xlink-side-chat: native transcript');
@@ -1915,7 +2128,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'uiConversation', 'sessions', 'workspaces'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts'],
       apply,
       _test: {
         AssistantReply,
