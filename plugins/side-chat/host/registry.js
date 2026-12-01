@@ -52,7 +52,7 @@ function utf8Bytes(value) {
 }
 
 function emptyStore() {
-  return { version: 1, lastModel: null, entries: {}, parentStates: {} };
+  return { version: 1, lastModel: null, entries: {}, parentStates: {}, threadStates: {} };
 }
 
 function normalizeDraft(value) {
@@ -215,6 +215,7 @@ export function createSideChatRegistry({ filePath }) {
         parsed.parentStates !== null && typeof parsed.parentStates === 'object' && !Array.isArray(parsed.parentStates)
           ? { ...parsed.parentStates }
           : {},
+      threadStates: { ...parsed.threadStates },
     };
   };
 
@@ -233,6 +234,7 @@ export function createSideChatRegistry({ filePath }) {
         (entry) =>
           entry &&
           entry.parentSessionId === parentSessionId &&
+          !entry.threadId &&
           (entry.status === 'active' || entry.status === 'promoting'),
       )
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
@@ -244,19 +246,24 @@ export function createSideChatRegistry({ filePath }) {
     return list().find((entry) => entry && entry.formalSessionId === formalSessionId) ?? null;
   };
 
-  const getParentState = (parentSessionId) => {
+  const getParentState = (parentSessionId, threadId) => {
     if (typeof parentSessionId !== 'string' || parentSessionId === '') return null;
-    return normalizeParentState(load().parentStates[parentSessionId] ?? null);
+    const store = load();
+    return normalizeParentState(threadId
+      ? store.threadStates[parentSessionId]?.[threadId]
+      : store.parentStates[parentSessionId]);
   };
 
-  const updateParentState = (store, parentSessionId, patch) => {
+  const updateParentState = (store, parentSessionId, patch, threadId) => {
     if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
       throw new Error('parentSessionId 必须是非空字符串');
     }
     if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
       throw new Error('parentState patch 必须是普通对象');
     }
-    const existing = normalizeParentState(store.parentStates[parentSessionId] ?? null) ?? {
+    const states = threadId ? { ...store.threadStates[parentSessionId] } : store.parentStates;
+    const stateId = threadId ?? parentSessionId;
+    const existing = normalizeParentState(states[stateId]) ?? {
       draft: '',
       quotes: [],
       pendingRequest: null,
@@ -293,13 +300,17 @@ export function createSideChatRegistry({ filePath }) {
       next.promotedTitle = patch.promotedTitle;
     }
     next.updatedAt = Date.now();
-    store.parentStates[parentSessionId] = next;
+    if (threadId) {
+      store.threadStates = { ...store.threadStates, [parentSessionId]: { ...states, [stateId]: next } };
+    } else {
+      store.parentStates = { ...states, [stateId]: next };
+    }
     return next;
   };
 
-  const setParentState = (parentSessionId, patch) => {
+  const setParentState = (parentSessionId, patch, threadId) => {
     const store = load();
-    const next = updateParentState(store, parentSessionId, patch);
+    const next = updateParentState(store, parentSessionId, patch, threadId);
     writeAtomicJson(filePath, store);
     return next;
   };
@@ -343,7 +354,7 @@ export function createSideChatRegistry({ filePath }) {
       updatedAt: now,
     };
     store.entries[sideSessionId] = next;
-    if (parentState) updateParentState(store, next.parentSessionId, parentState);
+    if (parentState) updateParentState(store, next.parentSessionId, parentState, next.threadId);
     writeAtomicJson(filePath, store);
     return next;
   };

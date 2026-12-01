@@ -16,6 +16,9 @@ window.__ModuleLoader__.load({
 
     const TAB_ID = 'xlink-side-chat';
     const TAB_KIND = 'xlink-side-chat';
+    const TAB_PAGE_PREFIX = `sidebar://${TAB_KIND}/`;
+    const TAB_RESOURCE_PREFIX = `dsh-resource://${TAB_KIND}/`;
+    const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
     const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
     const ROUTE_PATH = '/api/xlink-side-chat';
@@ -52,12 +55,6 @@ window.__ModuleLoader__.load({
         white-space: nowrap;
       }
       .xsc-open-btn:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
-      .xsc-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 999px;
-        background: var(--dsw-accent, #2563eb);
-      }
       .xsc-sel-btn {
         display: inline-flex;
         align-items: center;
@@ -610,6 +607,17 @@ window.__ModuleLoader__.load({
       return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     }
 
+    function threadIdForTab(tab) {
+      const address = tab?.contentId ?? '';
+      const prefix = [TAB_PAGE_PREFIX, TAB_RESOURCE_PREFIX].find((value) => address.startsWith(value));
+      const id = prefix && address.slice(prefix.length);
+      return id && THREAD_ID.test(id) ? id : undefined;
+    }
+
+    function stateKeyFor(parentId, threadId) {
+      return parentId && (threadId ? JSON.stringify([parentId, threadId]) : parentId);
+    }
+
     function createRpcClient(customFetch) {
       const doFetch = customFetch ?? globalThis.fetch?.bind(globalThis);
       const post = async (urlPath, method, payload) => {
@@ -701,6 +709,7 @@ window.__ModuleLoader__.load({
 
       const emptyState = () => ({
         sideSessionId: null,
+        title: '',
         status: 'empty',
         quotes: [],
         draft: '',
@@ -760,45 +769,47 @@ window.__ModuleLoader__.load({
       const catalogCache = { value: null };
       const draftTimers = new Map();
 
-      const persistParentState = async (targetParentId, patch, { throwOnError = false } = {}) => {
-        if (!targetParentId) return;
+      const persistThreadState = async (parentSessionId, threadId, patch, { throwOnError = false } = {}) => {
+        if (!parentSessionId) return;
+        const key = stateKeyFor(parentSessionId, threadId);
         try {
-          await rpc.sideChat('saveDraft', { parentSessionId: targetParentId, ...patch });
-          store.update(targetParentId, (prev) => (prev.saveWarning ? { ...prev, saveWarning: '' } : prev));
+          await rpc.sideChat('saveDraft', { parentSessionId, threadId, ...patch });
+          store.update(key, (prev) => (prev.saveWarning ? { ...prev, saveWarning: '' } : prev));
         } catch (error) {
           const msg = `保存侧聊草稿失败（刷新后可能丢失）：${String(error?.message ?? error)}`;
-          store.update(targetParentId, (prev) => ({ ...prev, saveWarning: msg }));
+          store.update(key, (prev) => ({ ...prev, saveWarning: msg }));
           if (throwOnError) throw error;
         }
       };
 
-      const scheduleDraftPersist = (targetParentId, draftText) => {
-        if (!targetParentId) return;
-        const prevTimer = draftTimers.get(targetParentId);
-        if (prevTimer) globalThis.clearTimeout(prevTimer);
-        const timer = globalThis.setTimeout(() => {
-          draftTimers.delete(targetParentId);
-          void persistParentState(targetParentId, { draft: draftText });
-        }, 300);
-        draftTimers.set(targetParentId, timer);
+      const scheduleDraftPersist = (parentId, threadId, draftText) => {
+        if (!parentId) return;
+        const key = stateKeyFor(parentId, threadId);
+        cancelScheduledDraft(key);
+        const save = () => {
+          draftTimers.delete(key);
+          void persistThreadState(parentId, threadId, { draft: draftText });
+        };
+        draftTimers.set(key, { timer: globalThis.setTimeout(save, 300), save });
       };
 
-      const cancelScheduledDraft = (targetParentId) => {
-        const timer = draftTimers.get(targetParentId);
-        if (timer) {
-          globalThis.clearTimeout(timer);
-          draftTimers.delete(targetParentId);
+      const cancelScheduledDraft = (key, flush = false) => {
+        const pending = draftTimers.get(key);
+        if (pending) {
+          globalThis.clearTimeout(pending.timer);
+          draftTimers.delete(key);
+          if (flush) pending.save();
         }
       };
 
-      const useParentState = (parentSessionId) => {
+      const useThreadState = (key) => {
         const [, setTick] = React.useState(0);
         React.useEffect(() => {
           return store.subscribe((changedId) => {
-            if (changedId === parentSessionId) setTick((n) => n + 1);
+            if (changedId === key) setTick((n) => n + 1);
           });
-        }, [parentSessionId]);
-        return store.get(parentSessionId);
+        }, [key]);
+        return store.get(key);
       };
 
       const hasPendingOrActive = (s) =>
@@ -808,25 +819,41 @@ window.__ModuleLoader__.load({
 
       function OpenSideChatButton(props) {
         const sessionId = props?.sessionId;
-        const s = useParentState(sessionId);
         if (!sessionId) return null;
         return e(
           'button',
           {
             type: 'button',
             className: 'xsc-open-btn',
-            title: '在右侧打开临时侧聊',
+            title: '在右侧新建临时侧聊',
             onClick: () => ctx.sidebarRight?.openTab?.(TAB_KIND),
           },
-          hasPendingOrActive(s) ? e('span', { className: 'xsc-dot', 'aria-hidden': 'true' }) : null,
           '侧边提问',
         );
       }
 
+      function openSavedThread(parentId, threadId) {
+        const existing = ctx.sidebarRight.tabsIn?.(parentId)?.find(
+          (tab) => tab.kind === TAB_KIND && threadIdForTab(tab) === threadId,
+        );
+        if (existing) {
+          if (ctx.sidebarRight.isExpanded?.() === false) ctx.sidebarRight.toggleExpanded();
+          ctx.sidebarRight.focus(existing.id);
+          return;
+        }
+        ctx.sidebarRight.openResource(`${TAB_RESOURCE_PREFIX}${threadId ?? 'legacy'}`, { kind: TAB_KIND });
+      }
+
+      function currentSideTab(parentId) {
+        const tab = ctx.sidebarRight?.active?.();
+        if (tab?.kind !== TAB_KIND) return null;
+        const state = store.get(stateKeyFor(parentId, threadIdForTab(tab)));
+        return state.status === 'closed' || state.status === 'formal' ? null : tab;
+      }
+
       function SelectionAction(props) {
         const sessionId = props?.sessionId;
-        const s = useParentState(sessionId);
-        const label = hasPendingOrActive(s) ? '引用到侧聊' : '侧边提问';
+        const label = currentSideTab(sessionId) ? '引用到侧聊' : '侧边提问';
         return e(
           'button',
           {
@@ -838,27 +865,40 @@ window.__ModuleLoader__.load({
                 props.dismiss?.();
                 return;
               }
-              const current = store.get(sessionId);
+              let active = currentSideTab(sessionId);
+              if (!active) {
+                ctx.sidebarRight.openTab(TAB_KIND);
+                active = currentSideTab(sessionId);
+              }
+              if (!active) return;
+              const threadId = threadIdForTab(active);
+              const key = stateKeyFor(sessionId, threadId);
+              const current = store.get(key);
               const check = validateQuoteAddition(current.quotes, text);
               if (!check.ok) {
-                store.update(sessionId, (prev) => ({ ...prev, error: check.error }));
+                store.update(key, (prev) => ({ ...prev, error: check.error }));
               } else {
                 const nextQuote = { id: nextId(), text, bytes: check.bytes, expanded: false };
-                const updated = store.update(sessionId, (prev) => ({
+                const updated = store.update(key, (prev) => ({
                   ...prev,
                   status: prev.sideSessionId ? prev.status : 'draft',
                   quotes: [...prev.quotes, nextQuote],
                   error: '',
                 }));
-                void persistParentState(sessionId, { quotes: updated.quotes });
+                void persistThreadState(sessionId, threadId, { quotes: updated.quotes });
               }
               props.clearSelection?.();
               props.dismiss?.();
-              ctx.sidebarRight?.openTab?.(TAB_KIND);
+              openSavedThread(sessionId, threadId);
             },
           },
           label,
         );
+      }
+
+      function SideChatTabTitle({ sessionId, useTabInfo }) {
+        const tab = useTabInfo().tab;
+        return useThreadState(stateKeyFor(sessionId, threadIdForTab(tab))).title || tab.title || '临时侧聊';
       }
 
       function SideChatTabBody(props) {
@@ -868,11 +908,15 @@ window.__ModuleLoader__.load({
           : typeof props?.hooks?.tabInfo === 'function'
             ? props.hooks.tabInfo()
             : null;
-        const s = useParentState(parentId);
+        const threadId = threadIdForTab(tabInfo?.tab);
+        const stateKey = stateKeyFor(parentId, threadId);
+        const s = useThreadState(stateKey);
+        const persistState = (patch, options) => persistThreadState(parentId, threadId, patch, options);
         const [catalog, setCatalog] = React.useState(catalogCache.value);
         const [modelMenuOpen, setModelMenuOpen] = React.useState(false);
         const [modelSearch, setModelSearch] = React.useState('');
         const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [savedThreads, setSavedThreads] = React.useState(null);
         const [discardConfirm, setDiscardConfirm] = React.useState(false);
         const [promoteConfirm, setPromoteConfirm] = React.useState(false);
         const [promoteTitle, setPromoteTitle] = React.useState('');
@@ -899,13 +943,13 @@ window.__ModuleLoader__.load({
             setCatalog(nextCatalog);
             return nextCatalog;
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: prev.error || `读取模型目录失败：${String(error?.message ?? error)}`,
             }));
             return null;
           }
-        }, [parentId]);
+        }, [stateKey]);
 
         const syncSideEvents = React.useCallback(async (sideSessionId) => {
           if (!sideSessionId) return;
@@ -918,7 +962,7 @@ window.__ModuleLoader__.load({
             ?? row?.projections?.values?.modelSelection?.next
             ?? row?.projections?.values?.modelSelection?.lastUsed
             ?? null;
-          store.update(parentId, (prev) => {
+          store.update(stateKey, (prev) => {
             if (prev.sideSessionId !== sideSessionId) return prev;
             return {
               ...prev,
@@ -930,21 +974,21 @@ window.__ModuleLoader__.load({
             };
           });
           return parsed.running;
-        }, [parentId]);
+        }, [stateKey]);
 
         const hydrateForParent = React.useCallback(async (force = false) => {
           if (!parentId) return;
           const seq = ++hydrateSeqRef.current;
-          store.update(parentId, (prev) => ({ ...prev, hydrateError: '' }));
+          store.update(stateKey, (prev) => ({ ...prev, hydrateError: '' }));
           const cat = await refreshCatalog();
           if (hydrateSeqRef.current !== seq) return;
-          const current = store.get(parentId);
+          const current = store.get(stateKey);
           if (!force && current.hydrated && current.sideSessionId) {
             await syncSideEvents(current.sideSessionId).catch(() => {});
             return;
           }
           try {
-            const info = await rpc.sideChat('getForParent', { parentSessionId: parentId });
+            const info = await rpc.sideChat('getForParent', { parentSessionId: parentId, threadId });
             if (hydrateSeqRef.current !== seq) return;
             const active = info?.active ?? null;
             const lastModel = info?.lastModel ?? null;
@@ -958,12 +1002,13 @@ window.__ModuleLoader__.load({
 
             if (active?.sideSessionId) {
               const realStatus = active.status === 'promoting' ? 'promoting' : 'active';
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 ...(prev.sideSessionId === active.sideSessionId ? {} : {
                   messages: [], running: false, hasRenamed: false, selectedModel: null,
                 }),
                 sideSessionId: active.sideSessionId,
+                title: active.title?.replace(/^临时侧聊：/u, '') || prev.title,
                 status: realStatus,
                 draft: force ? restoredDraft : (prev.draft || restoredDraft),
                 quotes: force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes),
@@ -975,10 +1020,10 @@ window.__ModuleLoader__.load({
               }));
               await syncSideEvents(active.sideSessionId).catch(() => {});
               if (hydrateSeqRef.current !== seq) return;
-              const afterSync = store.get(parentId);
+              const afterSync = store.get(stateKey);
               const chosen = afterSync.selectedModel ?? lastModel;
               const invalid = Boolean(chosen && cat && !catalogModel(cat, chosen));
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 selectedModel: invalid ? null : chosen,
                 modelInvalid: invalid,
@@ -986,14 +1031,14 @@ window.__ModuleLoader__.load({
               }));
             } else {
               const canPreselect = Boolean(draftModel && (!cat || catalogModel(cat, draftModel)));
-              store.update(parentId, (prev) => {
+              store.update(stateKey, (prev) => {
                 const draft = force ? restoredDraft : (prev.draft || restoredDraft);
                 const quotes = force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes);
                 const hasLocalDraft = draft.trim() !== '' || quotes.length > 0;
                 return {
                   ...prev,
                   sideSessionId: null,
-                  status: hasLocalDraft ? 'draft' : prev.status === 'formal' || restoredFormalId ? 'formal' : 'empty',
+                  status: restoredFormalId || prev.status === 'formal' ? 'formal' : info?.closed ? 'closed' : hasLocalDraft ? 'draft' : 'empty',
                   ...(force ? { messages: [], running: false, hasRenamed: false } : {}),
                   draft,
                   quotes,
@@ -1008,21 +1053,22 @@ window.__ModuleLoader__.load({
             }
           } catch (error) {
             if (hydrateSeqRef.current !== seq) return;
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               hydrated: false,
               hydrateError: `读取侧聊状态失败：${String(error?.message ?? error)}`,
             }));
           }
-        }, [parentId, refreshCatalog, syncSideEvents]);
+        }, [parentId, threadId, stateKey, refreshCatalog, syncSideEvents]);
 
         React.useEffect(() => {
           void hydrateForParent();
           return () => {
             hydrateSeqRef.current += 1;
-            cancelScheduledDraft(parentId);
+            syncSeqRef.current += 1;
+            cancelScheduledDraft(stateKey, true);
           };
-        }, [parentId, hydrateForParent]);
+        }, [hydrateForParent, stateKey]);
 
         React.useEffect(() => {
           const recomputeVisible = () => {
@@ -1030,10 +1076,6 @@ window.__ModuleLoader__.load({
             const mountedSnap = ctx.sidebarRight?.mounted?.getSnapshot?.();
             const nextVisible = docVisible && (mountedSnap === undefined || mountedSnap === parentId);
             setPanelVisible(nextVisible);
-            if (nextVisible) {
-              const curSideId = store.get(parentId).sideSessionId;
-              if (curSideId) void syncSideEvents(curSideId).catch(() => {});
-            }
           };
           recomputeVisible();
           const offMounted = typeof ctx.sidebarRight?.mounted?.subscribe === 'function'
@@ -1049,9 +1091,13 @@ window.__ModuleLoader__.load({
               doc.removeEventListener('visibilitychange', recomputeVisible);
             }
           };
-        }, [parentId, syncSideEvents]);
+        }, [parentId]);
 
         const transcriptVisible = panelVisible && (tabInfo?.tab?.visible ?? true);
+        React.useEffect(() => {
+          if (transcriptVisible && s.sideSessionId) void syncSideEvents(s.sideSessionId).catch(() => {});
+        }, [transcriptVisible, s.sideSessionId, syncSideEvents]);
+
         const hasNativeTranscript = typeof props.SessionProvider === 'function'
           && typeof props.renderSlot === 'function'
           && (ctx.slots.snapshot?.('factory:conversation.content')?.length ?? 0) > 0;
@@ -1122,7 +1168,22 @@ window.__ModuleLoader__.load({
         const reasoning = selectedEntry?.reasoning;
         const selectedEffort = s.selectedModel?.reasoningEffort;
         const currentModelLabel = modelLabel(catalog, s.selectedModel, selectedEntry);
-        const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting';
+        const finished = s.status === 'closed' || Boolean(threadId && s.status === 'formal');
+        const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting' || finished;
+
+        const openMoreMenu = () => {
+          setMoreMenuOpen(!moreMenuOpen);
+          if (moreMenuOpen) return;
+          setSavedThreads(null);
+          void rpc.sideChat('listForParent', { parentSessionId: parentId }).then((result) => {
+            setSavedThreads(result.threads.filter((saved) => (saved.threadId ?? undefined) !== threadId));
+          }).catch(() => setSavedThreads('读取已保存的侧聊失败'));
+        };
+
+        const openNewThread = () => {
+          if (tabInfo?.tab?.actions?.openTab) tabInfo.tab.actions.openTab(TAB_KIND);
+          else ctx.sidebarRight?.openTab?.(TAB_KIND);
+        };
 
         const handlePickModel = async (selection) => {
           if (modelLocked) return;
@@ -1134,11 +1195,11 @@ window.__ModuleLoader__.load({
             if (s.sideSessionId) {
               await rpc.sideChat('selectModel', { sessionId: s.sideSessionId, ...selection });
             } else {
-              await persistParentState(parentId, { selectedModel: selection });
+              await persistState({ selectedModel: selection });
             }
-            store.update(parentId, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
+            store.update(stateKey, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `保存侧聊模型设置失败：${String(error?.message ?? error)}`,
             }));
@@ -1160,36 +1221,36 @@ window.__ModuleLoader__.load({
           const promptText = composePromptText(s.quotes, s.draft);
           if (!promptText) return;
           if (utf8Bytes(s.draft) > MAX_DRAFT_BYTES) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`,
             }));
             return;
           }
           if (utf8Bytes(promptText) > MAX_PROMPT_BYTES) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `发送内容超过 ${MAX_PROMPT_BYTES} 字节 UTF-8 上限，请缩短引用或草稿后再发送。`,
             }));
             return;
           }
           if (!s.selectedModel) {
-            store.update(parentId, (prev) => ({ ...prev, error: '请先在顶部选择一个可用模型。' }));
+            store.update(stateKey, (prev) => ({ ...prev, error: '请先在顶部选择一个可用模型。' }));
             return;
           }
-          cancelScheduledDraft(parentId);
+          cancelScheduledDraft(stateKey);
           followBottom.current = true;
           setBusyAction(true);
           const reqId = s.pendingRequest?.text === promptText && s.pendingRequest?.requestId
             ? s.pendingRequest.requestId
             : nextId();
           const pendingRequest = { requestId: reqId, text: promptText, createdAt: Date.now() };
-          store.update(parentId, (prev) => ({ ...prev, pendingRequest, error: '' }));
+          store.update(stateKey, (prev) => ({ ...prev, pendingRequest, error: '' }));
           try {
             const latestCat = await refreshCatalog();
             const latestModel = catalogModel(latestCat, s.selectedModel);
             if (latestCat && !latestModel) {
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 selectedModel: null,
                 modelInvalid: true,
@@ -1198,7 +1259,7 @@ window.__ModuleLoader__.load({
               return;
             }
             if (latestCat && !supportsEffort(latestModel, selectedEffort)) {
-              store.update(parentId, (prev) => ({
+              store.update(stateKey, (prev) => ({
                 ...prev,
                 error: '所选思考强度已不可用，已保留草稿，请在模型菜单中重新选择。',
               }));
@@ -1206,8 +1267,7 @@ window.__ModuleLoader__.load({
             }
             const loc = resolveParentLocation();
             const titleText = extractTitle(s.draft.trim() || s.quotes[0]?.text || '');
-            await persistParentState(
-              parentId,
+            await persistState(
               {
                 draft: s.draft,
                 quotes: s.quotes,
@@ -1217,6 +1277,7 @@ window.__ModuleLoader__.load({
             );
             const res = await rpc.sideChat('send', {
               parentSessionId: parentId,
+              threadId,
               ...(s.sideSessionId ? { sideSessionId: s.sideSessionId } : {}),
               ...loc,
               requestId: reqId,
@@ -1224,12 +1285,13 @@ window.__ModuleLoader__.load({
               title: titleText,
               model: s.selectedModel,
             });
-            store.update(parentId, (prev) => {
+            store.update(stateKey, (prev) => {
               const localId = `local-${reqId}`;
               const hasLocal = prev.messages.some((m) => m.id === localId);
               return {
                 ...prev,
                 sideSessionId: res.sideSessionId,
+                title: prev.title || titleText,
                 status: 'active',
                 draft: '',
                 quotes: [],
@@ -1245,7 +1307,7 @@ window.__ModuleLoader__.load({
             });
             await syncSideEvents(res.sideSessionId).catch(() => {});
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `发送失败：${String(error?.message ?? error)}（点击发送将按原请求 ID 先查后发，不会重复提交）`,
             }));
@@ -1260,7 +1322,7 @@ window.__ModuleLoader__.load({
             await rpc.remote('session/cancel', { request: { sessionId: s.sideSessionId } });
             await syncSideEvents(s.sideSessionId).catch(() => {});
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `停止失败：${String(error?.message ?? error)}`,
             }));
@@ -1271,9 +1333,9 @@ window.__ModuleLoader__.load({
           if (selectingModel) return;
           setDiscardConfirm(false);
           setMoreMenuOpen(false);
-          cancelScheduledDraft(parentId);
+          cancelScheduledDraft(stateKey);
           if (!s.sideSessionId) {
-            await persistParentState(parentId, {
+            await persistState({
               draft: '',
               quotes: [],
               pendingRequest: null,
@@ -1281,15 +1343,19 @@ window.__ModuleLoader__.load({
               promotedFormalId: null,
               promotedTitle: '',
             });
-            store.update(parentId, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            store.update(stateKey, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            if (threadId) tabInfo?.tab?.actions?.close();
             return;
           }
           setBusyAction(true);
           try {
             await rpc.sideChat('discard', { sideSessionId: s.sideSessionId });
-            store.update(parentId, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            store.update(stateKey, () => ({
+              ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel, status: threadId ? 'closed' : 'empty',
+            }));
+            if (threadId) tabInfo?.tab?.actions?.close();
           } catch (error) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `丢弃侧聊失败：${String(error?.message ?? error)}`,
             }));
@@ -1307,7 +1373,7 @@ window.__ModuleLoader__.load({
         const handlePromote = async (explicitTitle) => {
           if (!s.sideSessionId || busyAction || selectingModel) return;
           if (s.running) {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: '生成中请先等待本轮完成或停止后再转为正式会话。',
             }));
@@ -1315,7 +1381,7 @@ window.__ModuleLoader__.load({
           }
           setBusyAction(true);
           const nextTitle = (typeof explicitTitle === 'string' ? explicitTitle : promoteTitle).trim() || '正式会话';
-          store.update(parentId, (prev) => ({ ...prev, status: 'promoting', error: '' }));
+          store.update(stateKey, (prev) => ({ ...prev, status: 'promoting', error: '' }));
           try {
             const res = await rpc.sideChat('promote', {
               sideSessionId: s.sideSessionId,
@@ -1326,7 +1392,7 @@ window.__ModuleLoader__.load({
               await hydrateForParent(true);
               return;
             }
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               sideSessionId: null,
               status: 'formal',
@@ -1341,7 +1407,7 @@ window.__ModuleLoader__.load({
             }));
           } catch (error) {
             const known = isKnownPromoteFailure(error?.code);
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               ...(known ? { status: 'active' } : {}),
               error: `转为正式会话失败：${String(error?.message ?? error)}`,
@@ -1373,7 +1439,7 @@ window.__ModuleLoader__.load({
             // 回退到打开宿主配置文件文档
           }
           void rpc.remote('settings/openSettingsDocument', {}).catch((error) => {
-            store.update(parentId, (prev) => ({
+            store.update(stateKey, (prev) => ({
               ...prev,
               error: `无法打开模型设置：${String(error?.message ?? error)}`,
             }));
@@ -1498,7 +1564,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'xsc-icon-btn',
                   'aria-label': '更多操作',
-                  onClick: () => setMoreMenuOpen((v) => !v),
+                  onClick: openMoreMenu,
                 },
                 '⋯',
               ),
@@ -1523,9 +1589,23 @@ window.__ModuleLoader__.load({
                       },
                       '丢弃侧聊',
                     ),
+                    Array.isArray(savedThreads)
+                      ? savedThreads.map((saved) => e('button', {
+                        key: saved.threadId ?? 'legacy',
+                        type: 'button',
+                        className: 'xsc-menu-item',
+                        onClick: () => {
+                          setMoreMenuOpen(false);
+                          openSavedThread(parentId, saved.threadId ?? undefined);
+                        },
+                      }, `恢复侧聊 · ${saved.title}`))
+                      : e('div', { className: 'xsc-menu-item', role: 'status' }, savedThreads ?? '正在读取侧聊…'),
                   )
                 : null,
             ),
+            e('button', {
+              type: 'button', className: 'xsc-icon-btn', 'aria-label': '新建侧聊', title: '新建侧聊', onClick: openNewThread,
+            }, '+'),
             e(
               'button',
               {
@@ -1610,8 +1690,8 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'xsc-icon-btn',
                         onClick: () => {
-                          store.update(parentId, (prev) => ({ ...prev, promotedFormalId: null, promotedTitle: '' }));
-                          void persistParentState(parentId, { clearPromotedBanner: true });
+                          store.update(stateKey, (prev) => ({ ...prev, promotedFormalId: null, promotedTitle: '' }));
+                          void persistState({ clearPromotedBanner: true });
                         },
                       },
                       '关闭',
@@ -1645,7 +1725,7 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'xsc-icon-btn',
-                      onClick: () => store.update(parentId, (prev) => ({ ...prev, saveWarning: '' })),
+                      onClick: () => store.update(stateKey, (prev) => ({ ...prev, saveWarning: '' })),
                     },
                     '关闭',
                   ),
@@ -1661,7 +1741,7 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'xsc-icon-btn',
-                      onClick: () => store.update(parentId, (prev) => ({ ...prev, error: '' })),
+                      onClick: () => store.update(stateKey, (prev) => ({ ...prev, error: '' })),
                     },
                     '关闭',
                   ),
@@ -1674,7 +1754,8 @@ window.__ModuleLoader__.load({
             }),
             showNativeTranscript ? null : s.running
               ? e('div', { className: 'xsc-turn-status', role: 'status' }, '正在生成回复…')
-              : s.messages.length === 0 ? e('div', { className: 'xsc-empty' }, '输入问题，或从主会话添加引用。') : null,
+              : s.messages.length === 0 && !s.promotedFormalId
+                ? e('div', { className: 'xsc-empty' }, finished ? '这个侧聊已结束。' : '输入问题，或从主会话添加引用。') : null,
             discardConfirm
               ? e(
                   'div',
@@ -1736,7 +1817,7 @@ window.__ModuleLoader__.load({
                           className: 'xsc-icon-btn',
                           'aria-expanded': Boolean(q.expanded),
                           onClick: () =>
-                            store.update(parentId, (prev) => ({
+                            store.update(stateKey, (prev) => ({
                               ...prev,
                               quotes: prev.quotes.map((item) =>
                                 item.id === q.id ? { ...item, expanded: !item.expanded } : item,
@@ -1752,11 +1833,11 @@ window.__ModuleLoader__.load({
                           className: 'xsc-icon-btn',
                           disabled: busyAction || s.status === 'promoting',
                           onClick: () => {
-                            const updated = store.update(parentId, (prev) => ({
+                            const updated = store.update(stateKey, (prev) => ({
                               ...prev,
                               quotes: prev.quotes.filter((item) => item.id !== q.id),
                             }));
-                            void persistParentState(parentId, { quotes: updated.quotes });
+                            void persistState({ quotes: updated.quotes });
                           },
                         },
                         '移除',
@@ -1780,20 +1861,21 @@ window.__ModuleLoader__.load({
               ref: composerRef,
               'aria-label': '侧聊问题',
               value: s.draft,
-              disabled: busyAction || s.status === 'promoting' || !s.hydrated,
+              disabled: busyAction || finished || s.status === 'promoting' || !s.hydrated,
               placeholder: '输入侧聊问题…',
               onCompositionStart: () => { composingRef.current = true; },
               onCompositionEnd: () => { composingRef.current = false; },
               onChange: (ev) => {
                 const nextDraft = ev.target.value;
                 const tooLarge = utf8Bytes(nextDraft) > MAX_DRAFT_BYTES;
-                store.update(parentId, (prev) => {
+                store.update(stateKey, (prev) => {
                   const draftError = tooLarge
                     ? `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`
                     : prev.error.startsWith('草稿超过 ') ? '' : prev.error;
                   return { ...prev, draft: nextDraft, error: draftError };
                 });
-                if (!tooLarge) scheduleDraftPersist(parentId, nextDraft);
+                if (tooLarge) cancelScheduledDraft(stateKey);
+                else scheduleDraftPersist(parentId, threadId, nextDraft);
               },
               onKeyDown: (ev) => {
                 if (
@@ -1842,6 +1924,7 @@ window.__ModuleLoader__.load({
                       disabled:
                         busyAction ||
                         selectingModel ||
+                        finished ||
                         !s.hydrated ||
                         s.status === 'promoting' ||
                         totalModelsCount === 0 ||
@@ -1877,7 +1960,10 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.sidebarRightTabs.register({
         id: TAB_ID,
         kind: TAB_KIND,
+        multiple: true,
         keepMounted: true,
+        patterns: [`${TAB_RESOURCE_PREFIX}*`],
+        canOpen: (address) => address === `${TAB_RESOURCE_PREFIX}legacy` || THREAD_ID.test(address.slice(TAB_RESOURCE_PREFIX.length)),
         title: () => '临时侧聊',
         guide: [
           {
@@ -1896,6 +1982,9 @@ window.__ModuleLoader__.load({
           children: { [TRANSCRIPT_SLOT]: { kind: 'single', scope: 'session' } },
         }, SideChatTabBody),
       ), 'xlink-side-chat: right tab body');
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () =>
+        ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: TAB_ID }, SideChatTabTitle),
+      ), 'xlink-side-chat: right tab title');
       ctx.effect(() => ctx.slots.inject(TRANSCRIPT_SLOT, () =>
         ctx.slots.register({ name: TRANSCRIPT_SLOT, locale: 'chat' }, NativeTranscript),
       ), 'xlink-side-chat: native transcript');

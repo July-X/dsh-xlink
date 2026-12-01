@@ -225,23 +225,34 @@ async function hasPromptRequest(ctx, sessionId, requestId) {
   return false;
 }
 
-function isOrphanSideSessionRow(row, archivedSet, registry) {
+const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const THREAD_SESSION_PREFIX = 'session-xlink-side-';
+
+function threadIdForSession(sessionId) {
+  return sessionId.startsWith(THREAD_SESSION_PREFIX) ? sessionId.slice(THREAD_SESSION_PREFIX.length) : undefined;
+}
+
+function isLiveSideSessionRow(row, archivedSet) {
   const h = row?.header;
   if (!h?.id) return false;
   if (h.isSeeded === true) return false;
   if (h.origin !== 'side' || h.agentPreset !== SIDE_CHAT_PRESET_ID) return false;
   if (archivedSet.has(h.id)) return false;
-  const reg = registry.get(h.id);
-  if (reg && (reg.status === 'formal' || reg.status === 'discarded')) return false;
   return true;
 }
 
-async function findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions) {
+async function findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions, expectedSideId) {
   const workspaceRegistry = ctx.get('workspaceRegistry');
   const archivedSet = new Set(workspaceRegistry?.archivedSessionIds ?? []);
   const sessions = allSessions ?? (await ctx.get('sessionQuery')?.listSessions?.()) ?? [];
   const matches = sessions
-    .filter((row) => row?.header?.parentSession === parentSessionId && isOrphanSideSessionRow(row, archivedSet, registry))
+    .filter((row) => {
+      if (row?.header?.parentSession !== parentSessionId || !isLiveSideSessionRow(row, archivedSet)) return false;
+      const id = row.header.id;
+      if (expectedSideId ? id !== expectedSideId : threadIdForSession(id)) return false;
+      const status = registry.get(id)?.status;
+      return status !== 'formal' && status !== 'discarded';
+    })
     .sort((a, b) => (b.header.createdAt ?? 0) - (a.header.createdAt ?? 0));
   return matches[0]?.header ?? null;
 }
@@ -286,7 +297,7 @@ async function resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd }) {
   return processed;
 }
 
-async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, model }) {
+async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, model, sideSessionId = `session-${randomUUID()}` }) {
   const parentHeader = await inspectSessionHeader(ctx, parentSessionId);
   if (parentHeader?.origin === 'side') {
     const err = new Error('side-chat session cannot be the parent of another side-chat');
@@ -312,7 +323,6 @@ async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, m
     await agentPresets.resolve(SIDE_CHAT_PRESET_ID);
   }
   const canonicalCwd = await resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd });
-  const sideSessionId = `session-${randomUUID()}`;
   const defaultModelSvc = ctx.get('agentDefaultModel');
   const agentOptions = model
     ? {
@@ -454,50 +464,69 @@ export function apply(ctx) {
   };
 
   const handleGetForParent = async (payload) => {
-    const parentSessionId = payload?.parentSessionId;
+    const { parentSessionId, threadId } = payload ?? {};
     if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
       return badRequest('parentSessionId must be a non-empty string');
+    }
+    if (threadId !== undefined && (typeof threadId !== 'string' || !THREAD_ID.test(threadId))) {
+      return badRequest('invalid threadId');
     }
     const registry = registryInstance();
     if (!registry) return registryUnavailable();
 
-    const lastModel = registry.getLastModel();
-    const parentState = registry.getParentState(parentSessionId);
     const sessionQuery = ctx.get('sessionQuery');
     const workspaceRegistry = ctx.get('workspaceRegistry');
 
-    try {
-      const allSessions = sessionQuery ? await sessionQuery.listSessions() : null;
-      let entry = registry.findActiveByParent(parentSessionId);
-      // 转正中优先保留恢复入口；即使侧聊已归档/暂时不可列出，也不能在这里降级成 archived/missing。
-      if (entry && entry.status !== 'promoting') {
-        if (workspaceRegistry?.archivedSessionIds?.includes(entry.sideSessionId)) {
-          registry.upsert(entry.sideSessionId, { status: 'archived' });
-          entry = null;
-        } else if (allSessions && !allSessions.some((row) => row?.header?.id === entry.sideSessionId)) {
-          registry.upsert(entry.sideSessionId, { status: 'missing' });
-          entry = null;
+    const expectedSideId = threadId ? `${THREAD_SESSION_PREFIX}${threadId}` : undefined;
+    return serialize(parentChains, expectedSideId ?? parentSessionId, async () => {
+      try {
+        const allSessions = sessionQuery ? await sessionQuery.listSessions() : null;
+        const stored = expectedSideId ? registry.get(expectedSideId) : registry.findActiveByParent(parentSessionId);
+        if (stored && stored.parentSessionId !== parentSessionId) return badRequest('side chat belongs to a different parent');
+        const archived = new Set(workspaceRegistry?.archivedSessionIds ?? []);
+        const expectedRow = expectedSideId && allSessions?.find((row) => row?.header?.id === expectedSideId);
+        let closed = Boolean((threadId && stored && !['active', 'promoting'].includes(stored.status))
+          || (!stored && expectedRow && !isLiveSideSessionRow(expectedRow, archived)));
+        if (expectedRow && expectedRow.header.parentSession !== parentSessionId) return badRequest('side chat belongs to a different parent');
+        let entry = closed ? null : stored;
+        // 转正中优先保留恢复入口；即使侧聊已归档/暂时不可列出，也不能在这里降级成 archived/missing。
+        if (entry && entry.status !== 'promoting') {
+          if (archived.has(entry.sideSessionId)) {
+            registry.upsert(entry.sideSessionId, { status: 'archived' });
+            entry = null;
+            closed = Boolean(threadId);
+          } else if (allSessions && !allSessions.some((row) => row?.header?.id === entry.sideSessionId)) {
+            registry.upsert(entry.sideSessionId, { status: 'missing' });
+            entry = null;
+            closed = Boolean(threadId);
+          }
         }
-      }
-      if (!entry && allSessions) {
-        const orphan = await findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions);
-        if (orphan) {
-          entry = registry.upsert(orphan.id, {
-            parentSessionId,
-            status: 'active',
-          });
+        if (!closed && !entry && allSessions) {
+          const orphan = await findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions, expectedSideId);
+          if (orphan) {
+            entry = registry.upsert(orphan.id, {
+              parentSessionId,
+              status: 'active',
+              ...(threadId ? { threadId } : {}),
+            });
+          }
         }
+        return { ok: true, value: {
+          active: entry, closed, lastModel: registry.getLastModel(), parentState: registry.getParentState(parentSessionId, threadId),
+        } };
+      } catch (error) {
+        return toRpcFailure(error, 'gateway/internal');
       }
-      return { ok: true, value: { active: entry, lastModel, parentState } };
-    } catch (error) {
-      return toRpcFailure(error, 'gateway/internal');
-    }
+    });
   };
 
   const handleSaveDraft = (payload) => {
-    const parentSessionId = payload?.parentSessionId;
+    const { parentSessionId, threadId } = payload ?? {};
     if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
       return badRequest('parentSessionId must be a non-empty string');
+    }
+    if (threadId !== undefined && (typeof threadId !== 'string' || !THREAD_ID.test(threadId))) {
+      return badRequest('invalid threadId');
     }
     const registry = registryInstance();
     if (!registry) return registryUnavailable();
@@ -522,10 +551,54 @@ export function apply(ctx) {
       patch.selectedModel = selection;
     }
     try {
-      const parentState = registry.setParentState(parentSessionId, patch);
+      const parentState = registry.setParentState(parentSessionId, patch, threadId);
       return { ok: true, value: { parentState } };
     } catch (error) {
       return badRequest(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleListForParent = async (payload) => {
+    const parentSessionId = payload?.parentSessionId;
+    if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
+      return badRequest('parentSessionId must be a non-empty string');
+    }
+    const registry = registryInstance();
+    if (!registry) return registryUnavailable();
+    try {
+      const sessions = await ctx.get('sessionQuery')?.listSessions?.();
+      const archived = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? []);
+      const data = registry.load();
+      const live = new Set(sessions?.filter((row) => isLiveSideSessionRow(row, archived)).map((row) => row.header.id));
+      const threads = new Map();
+      const add = (threadId, title, updatedAt) => {
+        if (!threadId || THREAD_ID.test(threadId)) {
+          threads.set(threadId ?? null, { threadId: threadId ?? null, title, updatedAt });
+        }
+      };
+      const drafts = [[undefined, data.parentStates[parentSessionId]], ...Object.entries(data.threadStates[parentSessionId] ?? {})];
+      for (const [threadId, draft] of drafts) {
+        if (draft?.draft || draft?.quotes?.length || draft?.pendingRequest || draft?.selectedModel) {
+          add(threadId, String(draft.draft ?? '').trim().split(/\r?\n/u)[0].slice(0, 48) || '未发送的侧聊', draft.updatedAt);
+        }
+      }
+      for (const row of sessions ?? []) {
+        const id = row?.header?.id;
+        if (!live.has(id) || row.header.parentSession !== parentSessionId || data.entries[id]) continue;
+        const threadId = threadIdForSession(id);
+        if (!threads.has(threadId ?? null)) add(threadId, '临时侧聊', row.header.createdAt);
+      }
+      for (const entry of Object.values(data.entries)) {
+        if (!entry || entry.parentSessionId !== parentSessionId) continue;
+        if (entry.status === 'promoting' || (entry.status === 'active' && (!sessions || live.has(entry.sideSessionId)))) {
+          add(entry.threadId, entry.title?.replace(/^临时侧聊：/u, '') || '临时侧聊', entry.updatedAt);
+        } else if (entry.threadId) {
+          threads.delete(entry.threadId);
+        }
+      }
+      return { ok: true, value: { threads: [...threads.values()].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)) } };
+    } catch (error) {
+      return toRpcFailure(error, 'gateway/internal');
     }
   };
 
@@ -541,6 +614,7 @@ export function apply(ctx) {
     if (parentSessionId === sideSessionId) {
       return badRequest('parentSessionId and sideSessionId cannot be equal');
     }
+    if (threadIdForSession(sideSessionId)) return badRequest('this side chat is bound to its own thread');
 
     return serialize(parentChains, parentSessionId, async () => {
       const registry = registryInstance();
@@ -629,6 +703,7 @@ export function apply(ctx) {
 
   const handleSend = async (payload) => {
     const parentSessionId = payload?.parentSessionId;
+    const threadId = payload?.threadId;
     const requestedSideId = payload?.sideSessionId;
     const requestId = payload?.requestId;
     const workspaceId = typeof payload?.workspaceId === 'string' ? payload.workspaceId : undefined;
@@ -639,11 +714,17 @@ export function apply(ctx) {
     if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
       return badRequest('parentSessionId must be a non-empty string');
     }
+    if (threadId !== undefined && (typeof threadId !== 'string' || !THREAD_ID.test(threadId))) {
+      return badRequest('invalid threadId');
+    }
     if (requestedSideId !== undefined && (typeof requestedSideId !== 'string' || requestedSideId.trim() === '')) {
       return badRequest('sideSessionId must be a non-empty string');
     }
     if (requestedSideId === parentSessionId) {
       return badRequest('parentSessionId and sideSessionId cannot be equal');
+    }
+    if (requestedSideId && threadIdForSession(requestedSideId) !== threadId) {
+      return badRequest('sideSessionId does not belong to this thread');
     }
     if (typeof requestId !== 'string' || requestId.trim() === '') {
       return badRequest('requestId must be a non-empty string');
@@ -700,10 +781,11 @@ export function apply(ctx) {
 
     const sideTitle = rawTitle ? (rawTitle.startsWith('临时侧聊：') ? rawTitle : `临时侧聊：${rawTitle}`) : '临时侧聊';
 
-    // 先在 parentChains 下决定或创建唯一活跃侧聊 ID。
+    // UUID 先于首发确定，两个窗口重试可以找回同一条侧聊。
+    const expectedSideId = threadId ? `${THREAD_SESSION_PREFIX}${threadId}` : undefined;
     let resolvedSideId;
     try {
-      const prepResult = await serialize(parentChains, parentSessionId, async () => {
+      const prepResult = await serialize(parentChains, expectedSideId ?? parentSessionId, async () => {
         if (requestedSideId) {
           const existingReg = registry.get(requestedSideId);
           if (existingReg?.status === 'promoting') {
@@ -722,19 +804,28 @@ export function apply(ctx) {
         const workspaceRegistry = ctx.get('workspaceRegistry');
         const archivedSet = new Set(workspaceRegistry?.archivedSessionIds ?? []);
         const allSessions = await ctx.get('sessionQuery')?.listSessions?.();
-        let activeEntry = registry.findActiveByParent(parentSessionId);
+        let activeEntry = expectedSideId ? registry.get(expectedSideId) : registry.findActiveByParent(parentSessionId);
+        const expectedRow = expectedSideId && allSessions?.find((row) => row?.header?.id === expectedSideId);
+        if (expectedSideId) {
+          if ((activeEntry && activeEntry.parentSessionId !== parentSessionId)
+            || (expectedRow && (expectedRow.header.parentSession !== parentSessionId || !isLiveSideSessionRow(expectedRow, archivedSet)))) {
+            return badRequest('side chat is closed or belongs to a different parent');
+          }
+          if (activeEntry && !['active', 'promoting'].includes(activeEntry.status)) return badRequest('side chat is closed');
+        }
         if (activeEntry && activeEntry.status !== 'promoting') {
           const isArchived = archivedSet.has(activeEntry.sideSessionId);
           const existsInList = !allSessions || allSessions.some((row) => row?.header?.id === activeEntry.sideSessionId);
           if (isArchived || !existsInList) {
             registry.upsert(activeEntry.sideSessionId, { status: isArchived ? 'archived' : 'missing' });
+            if (threadId) return badRequest('side chat is closed');
             activeEntry = null;
           }
         }
         if (!activeEntry && allSessions) {
-          const orphan = await findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions);
+          const orphan = await findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions, expectedSideId);
           if (orphan) {
-            activeEntry = registry.upsert(orphan.id, { parentSessionId, status: 'active' });
+            activeEntry = registry.upsert(orphan.id, { parentSessionId, status: 'active', ...(threadId ? { threadId } : {}) });
           }
         }
         if (activeEntry) {
@@ -751,10 +842,13 @@ export function apply(ctx) {
           return { ok: true, sideSessionId: activeEntry.sideSessionId };
         }
 
-        const created = await createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, model: selected });
+        const created = await createSideChatSession(ctx, {
+          parentSessionId, workspaceId, cwd, model: selected, sideSessionId: expectedSideId,
+        });
         await sessionController.rename({ sessionId: created.sideSessionId, title: sideTitle });
         registry.upsert(created.sideSessionId, {
           parentSessionId,
+          ...(threadId ? { threadId } : {}),
           status: 'active',
           hasRenamed: true,
           ...(workspaceId ? { workspaceId } : {}),
@@ -805,7 +899,7 @@ export function apply(ctx) {
             selectedModel: null,
             promotedFormalId: null,
             promotedTitle: '',
-          });
+          }, threadId);
           return {
             ok: true,
             value: {
@@ -841,18 +935,20 @@ export function apply(ctx) {
 
         registry.upsert(resolvedSideId, {
           parentSessionId,
+          ...(threadId ? { threadId } : {}),
           status: 'active',
           hasRenamed: true,
           ...(workspaceId ? { workspaceId } : {}),
           ...(!regEntry?.title ? { title: sideTitle } : {}),
-        });
-        registry.setParentState(parentSessionId, {
-          draft: '',
-          quotes: [],
-          pendingRequest: null,
-          selectedModel: null,
-          promotedFormalId: null,
-          promotedTitle: '',
+        }, {
+          parentState: {
+            draft: '',
+            quotes: [],
+            pendingRequest: null,
+            selectedModel: null,
+            promotedFormalId: null,
+            promotedTitle: '',
+          },
         });
 
         return {
@@ -916,7 +1012,7 @@ export function apply(ctx) {
             selectedModel: null,
             promotedFormalId: null,
             promotedTitle: '',
-          });
+          }, existing.threadId);
         }
         return { ok: true, value: { discarded: true } };
       } catch (error) {
@@ -967,6 +1063,7 @@ export function apply(ctx) {
           };
         }
         const parentId = existing?.parentSessionId ?? sideHeader.parentSession;
+        const threadId = existing?.threadId ?? threadIdForSession(sideSessionId);
         const allSessions = await sessionQuery.listSessions();
         const sourceArchived = () => workspaceRegistry.archivedSessionIds?.includes(sideSessionId) === true;
 
@@ -984,6 +1081,7 @@ export function apply(ctx) {
           }
           registry.upsert(sideSessionId, {
             ...(parentId ? { parentSessionId: parentId } : {}),
+            ...(threadId ? { threadId } : {}),
             formalSessionId,
             status: 'formal',
             ...(title !== '' ? { title } : {}),
@@ -1003,10 +1101,10 @@ export function apply(ctx) {
         const reuseFork = async (formalSessionId) => {
           if (sourceArchived()) {
             // 登记表丢失时，归档说明改名和选模已完成。恢复映射即可。
-            registry.upsert(sideSessionId, { parentSessionId: parentId, formalSessionId, status: 'formal' });
+            registry.upsert(sideSessionId, { parentSessionId: parentId, formalSessionId, status: 'formal', ...(threadId ? { threadId } : {}) });
             return { ok: true, value: { formalSessionId, reused: true, alreadyFormal: true } };
           }
-          registry.upsert(sideSessionId, { parentSessionId: parentId, formalSessionId, status: 'promoting' });
+          registry.upsert(sideSessionId, { parentSessionId: parentId, formalSessionId, status: 'promoting', ...(threadId ? { threadId } : {}) });
           return await finishFormal(formalSessionId, true);
         };
 
@@ -1201,6 +1299,8 @@ export function apply(ctx) {
         return await handleSend(payload);
       case 'getForParent':
         return await handleGetForParent(payload);
+      case 'listForParent':
+        return await handleListForParent(payload);
       case 'saveDraft':
         return handleSaveDraft(payload);
       case 'bindParent':

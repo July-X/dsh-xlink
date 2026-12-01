@@ -919,6 +919,59 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       const recovered = await h.callRoute('getForParent', { parentSessionId: 'parent-1' });
       assert.equal(recovered.ok, true);
       assert.equal(recovered.value.active?.sideSessionId, sideId);
+
+      const firstThread = '58d08cbe-43c9-4aa7-9a19-9f09e97f15c1';
+      const secondThread = '58d08cbe-43c9-4aa7-9a19-9f09e97f15c2';
+      const scope = (threadId) => ({ parentSessionId: 'parent-1', threadId });
+      const sendThread = (threadId, requestId, text) => h.callRoute('send', {
+        ...scope(threadId),
+        requestId,
+        content: [{ type: 'text', text }],
+        title: text,
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      await h.callRoute('saveDraft', { ...scope(firstThread), draft: '第一条草稿' });
+      await h.callRoute('saveDraft', {
+        ...scope(secondThread), draft: '第二条草稿', quotes: [{ id: 'second', text: '第二条引用' }],
+      });
+      const [first, firstRetry] = await Promise.all([
+        sendThread(firstThread, 'multi-1', '第一条侧聊'),
+        sendThread(firstThread, 'multi-1', '第一条侧聊'),
+      ]);
+      assert.ok(first.ok && firstRetry.ok);
+      assert.equal(first.value.sideSessionId, firstRetry.value.sideSessionId);
+      assert.equal([first, firstRetry].filter((result) => result.value.alreadyAdmitted).length, 1);
+      const secondDraft = await h.callRoute('getForParent', scope(secondThread));
+      assert.equal(secondDraft.value.active, null);
+      assert.equal(secondDraft.value.parentState.draft, '第二条草稿');
+      assert.equal(secondDraft.value.parentState.quotes[0].text, '第二条引用');
+
+      const second = await sendThread(secondThread, 'multi-2', '第二条侧聊');
+      assert.ok(second.ok);
+      const firstId = first.value.sideSessionId;
+      const secondId = second.value.sideSessionId;
+      assert.equal(new Set([sideId, firstId, secondId]).size, 3);
+      assert.equal(sessions.get(secondId).header.parentSession, 'parent-1');
+      assert.deepEqual(prompts.slice(-2).map((req) => [req.sessionId, req.content[0].text]), [
+        [firstId, '第一条侧聊'], [secondId, '第二条侧聊'],
+      ]);
+      const denied = await h.callRoute('send', {
+        ...scope(secondThread), sideSessionId: firstId, requestId: 'wrong-thread',
+        content: [{ type: 'text', text: '不应发送' }], model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(denied.ok, false);
+      const beforeLoss = await h.callRoute('listForParent', { parentSessionId: 'parent-1' });
+      assert.deepEqual(new Set(beforeLoss.value.threads.map((item) => item.threadId)), new Set([null, firstThread, secondThread]));
+
+      await h.callRoute('registry', { action: 'clear' });
+      const afterLoss = await h.callRoute('listForParent', { parentSessionId: 'parent-1' });
+      assert.deepEqual(new Set(afterLoss.value.threads.map((item) => item.threadId)), new Set([null, firstThread, secondThread]));
+      const [foundFirst, foundSecond] = await Promise.all([
+        h.callRoute('getForParent', scope(firstThread)),
+        h.callRoute('getForParent', scope(secondThread)),
+      ]);
+      assert.equal(foundFirst.value.active.sideSessionId, firstId);
+      assert.equal(foundSecond.value.active.sideSessionId, secondId);
     } finally {
       h.cleanup();
     }

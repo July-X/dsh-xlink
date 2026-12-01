@@ -125,6 +125,8 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
   assert.equal(rightTabs.length, 1);
   assert.equal(rightTabs[0].id, 'xlink-side-chat');
   assert.equal(rightTabs[0].kind, 'xlink-side-chat');
+  assert.equal(rightTabs[0].multiple, true);
+  assert.equal(rightTabs[0].canOpen('dsh-resource://xlink-side-chat/legacy'), true);
   assert.equal(rightTabs[0].keepMounted, true);
 
   assert.equal(interactions.length, 1);
@@ -140,6 +142,7 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
   assert.deepEqual(slotNames, [
     'conversation.chat.text-interaction:xlink-side-chat',
     'conversation.session.header.utilities:xlink-side-chat-open',
+    'sidebar.right.pane.tab.title:xlink-side-chat',
     'sidebar.right.pane.tab:xlink-side-chat',
     'xlink.side-chat.transcript:undefined',
   ]);
