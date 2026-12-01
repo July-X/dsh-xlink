@@ -1060,14 +1060,16 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
 
 .kernel-panel {
   height: 100%;
+  row-gap: 8px;
 }
 
-/* 版本区和磁盘区按 2∶3 分配高度。极矮窗口由外层滚动，保留两区的最小可用高度。 */
-.kernel-card {
+/* 先给默认窗口留出两行磁盘卡的高度，宽裕时按 2∶3 分配。 */
+.kernel-panel .kernel-card {
   flex: 1;
-  min-height: 540px;
+  min-height: 590px;
+  padding-top: 0;
   display: grid;
-  grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-rows: minmax(0, 2fr) minmax(390px, 3fr);
   row-gap: 12px;
 }
 
