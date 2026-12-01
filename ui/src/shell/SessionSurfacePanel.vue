@@ -68,7 +68,7 @@ onBeforeUnmount(() => {
           v-for="session in visibleSessions"
           :key="session.kind"
           type="button"
-          class="btn btn--ghost"
+          class="plugin-tab"
           :aria-pressed="session.kind === activeSession?.kind"
           @click="selectSessionSurface(session.kind)"
         >
@@ -130,28 +130,27 @@ onBeforeUnmount(() => {
 .session-picker {
   display: flex;
   align-items: stretch;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
   gap: 0 4px;
   min-width: 0;
-}
-
-/* 会话页签跟内核页签同一套读法：透明底、无边框，激活态只在底部画 2px 色条，
-   并向下压 1px 盖住工具条那条线，和下方会话页面共用同一条水平线。 */
-.session-picker .btn {
-  min-height: 0;
   margin-bottom: -1px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
 }
 
-.session-picker .btn:hover {
-  background: transparent;
+/* 会话页签跟内核页签同一套读法：复用 .plugin-tab 的透明底、无边框与 2px 底线，
+   工具区容器向下压 1px 盖住工具条底线，和下方会话页面共用同一条水平线。 */
+.session-picker .plugin-tab {
+  flex: none;
+  white-space: nowrap;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.session-picker .plugin-tab:not([aria-pressed="true"]):hover {
   color: var(--text);
+}
+
+.session-picker .plugin-tab:focus-visible {
+  outline-offset: -2px;
 }
 
 .session-toolbar__label {
@@ -160,9 +159,7 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
-.session-picker [aria-pressed="true"] {
-  background: transparent;
-  border-color: transparent;
+.session-picker .plugin-tab[aria-pressed="true"] {
   border-bottom-color: var(--accent);
   color: var(--accent-strong);
 }
