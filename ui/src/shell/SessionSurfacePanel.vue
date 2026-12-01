@@ -114,34 +114,56 @@ onBeforeUnmount(() => {
 .session-toolbar {
   display: flex;
   flex: none;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
   gap: 8px;
   min-height: 40px;
-  padding: 5px 12px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
 }
 
 .session-toolbar > .icon-btn {
   flex: none;
+  align-self: center;
 }
 
 .session-picker {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 0 4px;
   min-width: 0;
 }
 
+/* 会话页签跟内核页签同一套读法：透明底、无边框，激活态只在底部画 2px 色条，
+   并向下压 1px 盖住工具条那条线，和下方会话页面共用同一条水平线。 */
+.session-picker .btn {
+  min-height: 0;
+  margin-bottom: -1px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-5);
+}
+
+.session-picker .btn:hover {
+  background: transparent;
+  color: var(--text);
+}
+
 .session-toolbar__label {
+  align-self: center;
   font-size: var(--fs-5);
   font-weight: 600;
 }
 
 .session-picker [aria-pressed="true"] {
-  background: var(--accent-fill);
-  border-color: var(--accent-line);
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: var(--accent);
   color: var(--accent-strong);
 }
 

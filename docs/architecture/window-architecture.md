@@ -101,7 +101,7 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 
 ### 标题：同一份原生标题
 
-`main` 的原生标题由 `tauri.conf.json` 的 `title` 提供，与 `shell/window.rs` 的 `APP_TITLE` 一致。副窗初始标题由 `window::window_title(窗口名)` 拼出「功能名 — Dsh-Xlink」，分隔符是**两侧带空格的破折号**，不是 `-`。日志查看器保留 Rust 构造的初始标题 `日志 — Dsh-Xlink` 或 `日志 · <日志名> — Dsh-Xlink`；自动选中或切换日志后，活动日志名同步到该窗原生标题。副窗在内容区保留自己的功能页头，但不再另画一份浏览器内标题栏。
+`main` 的原生标题由 `tauri.conf.json` 的 `title` 提供（首帧兜底），setup 时由 `shell/window.rs::main_title` 写成 `Dsh-Xlink v<壳版本>`（2026-12-01 用户要求，格式与工作台标题一致）；配置里的基础标题与 `APP_TITLE` 相同。副窗初始标题由 `window::window_title(窗口名)` 拼出「功能名 — Dsh-Xlink」，分隔符是**两侧带空格的破折号**，不是 `-`。日志查看器保留 Rust 构造的初始标题 `日志 — Dsh-Xlink` 或 `日志 · <日志名> — Dsh-Xlink`；自动选中或切换日志后，活动日志名同步到该窗原生标题。副窗在内容区保留自己的功能页头，但不再另画一份浏览器内标题栏。
 
 工作台通过 `on_document_title_changed` 按 WebView 缓存页面标题；内嵌时不修改 `main` 的原生标题，弹出时把缓存标题写到工作台自己的宿主。
 

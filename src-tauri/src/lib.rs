@@ -133,6 +133,10 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     let app = builder
         .setup(|app| {
+            // 主窗标题挂壳版本号：报版本 / 对版本不用回面板翻（2026-12-01 用户要求）。
+            if let Some(main) = app.get_window("main") {
+                let _ = main.set_title(&shell::window::main_title());
+            }
             shell::appearance::watch_system_theme(app.handle());
             plugins::builtin::runtime::configure(app.handle());
             tauri::async_runtime::spawn_blocking(plugins::prepared::cleanup);

@@ -54,6 +54,9 @@ pub fn window_title(name: &str) -> String {
     format!("{name} — {APP_TITLE}")
 }
 
+/// 壳版本号：编译期 crate 版本，与三处版本文件同步，不另存一份。
+const SHELL_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// 工作台窗口标题：`… — Dsh-Xlink v<壳版本>`。
 ///
 /// 2026-11-06 用户要求：工作台是日常盯着的窗口，壳版本号挂在应用名后面，
@@ -61,7 +64,15 @@ pub fn window_title(name: &str) -> String {
 /// [`window_title`] 的「窗口名 — 应用名」——它们本来就要显示功能名，
 /// 再挂一段版本会把功能名挤出标题栏。
 pub fn workbench_title(name: &str) -> String {
-    format!("{} v{}", window_title(name), env!("CARGO_PKG_VERSION"))
+    format!("{} v{SHELL_VERSION}", window_title(name))
+}
+
+/// 主窗标题：`Dsh-Xlink v<壳版本>`（2026-12-01 用户要求，格式与工作台一致）。
+///
+/// 由 `lib.rs` 的 setup 在建窗后写入；`tauri.conf.json` 里的 `title` 只负责
+/// 首帧，版本号随 crate 版本走，不写死在配置里。
+pub fn main_title() -> String {
+    format!("{APP_TITLE} v{SHELL_VERSION}")
 }
 
 /// 窗口/WebView 在首帧文档绘制之前使用的底色。
@@ -661,6 +672,15 @@ mod tests {
                 "会话 — DeepSeek Harness — {APP_TITLE} v{}",
                 env!("CARGO_PKG_VERSION")
             )
+        );
+    }
+
+    /// 主窗标题同样挂壳版本号（用户 2026-12-01 要求）。
+    #[test]
+    fn main_title_appends_the_shell_version() {
+        assert_eq!(
+            main_title(),
+            format!("{APP_TITLE} v{}", env!("CARGO_PKG_VERSION"))
         );
     }
 }
