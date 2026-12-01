@@ -166,6 +166,11 @@ test('createSideChatRegistry 原子读写并拒绝静默吞掉损坏 JSON', () =
     assert.equal(reg.getParentState('p1')?.pendingRequest?.requestId, 'req-1');
     assert.throws(() => reg.setParentState('p1', { draft: 'a'.repeat(32 * 1024 + 1) }));
     assert.throws(() => reg.setParentState('p1', { quotes: [{ id: 'q2', text: 'b'.repeat(8 * 1024 + 1) }] }));
+    assert.throws(() =>
+      reg.setParentState('p1', {
+        quotes: Array.from({ length: 51 }, (_, index) => ({ id: `q-${index}`, text: 'x' })),
+      }),
+    );
     reg.clearParentState('p1');
     assert.equal(reg.getParentState('p1'), null);
 
@@ -875,15 +880,15 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       assert.equal(missingWs.ok, false);
       assert.equal(missingWs.error.code, 'side-chat/workspace-missing');
 
-      // 无 workspace 且父会话本身缺少 cwd 时，不得创建 cwd: undefined 的会话
+      // 无 workspace 且父会话本身缺少 cwd 时，按 design 保留未归类：创建不带 cwd 的侧聊
       const noCwdParent = await h.callRoute('send', {
         parentSessionId: 'parent-nocwd',
         requestId: 'req-nocwd-parent',
         content: [{ type: 'text', text: '缺 cwd 父会话' }],
         model: { provider: 'fake-b', model: 'same-model' },
       });
-      assert.equal(noCwdParent.ok, false);
-      assert.equal(noCwdParent.error.code, 'side-chat/workspace-missing');
+      assert.equal(noCwdParent.ok, true);
+      assert.equal(sessions.get(noCwdParent.value.sideSessionId)?.header?.cwd, undefined);
 
       const attachment = await h.callRoute('send', {
         parentSessionId: 'parent-1',
@@ -894,7 +899,7 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       });
       assert.equal(attachment.ok, false);
       assert.equal(attachment.error.code, 'gateway/bad-request');
-      assert.equal(prompts.length, 2);
+      assert.equal(prompts.length, 3);
 
       // 相同 requestId 重发必须走“先查后不重发”幂等返回
       const retrySame = await h.callRoute('send', {
@@ -906,7 +911,7 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       });
       assert.equal(retrySame.ok, true);
       assert.equal(retrySame.value.alreadyAdmitted, true);
-      assert.equal(prompts.length, 2, '已接收的 requestId 禁止重复投递 prompt');
+      assert.equal(prompts.length, 3, '已接收的 requestId 禁止重复投递 prompt');
 
       // 登记表丢失后，getForParent 应按 origin==='side' && parentSession 自动恢复孤儿侧聊
       const cleared = await h.callRoute('registry', { action: 'clear' });

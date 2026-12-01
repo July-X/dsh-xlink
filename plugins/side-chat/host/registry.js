@@ -40,6 +40,8 @@ export function resolveRegistryPath(env = process.env) {
 export const MAX_DRAFT_BYTES = 32 * 1024;
 export const MAX_QUOTE_BYTES = 8 * 1024;
 export const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
+/** 引用条数上限：让 2 KiB 包装余量对“很多小引用”也成立。 */
+export const MAX_QUOTE_COUNT = 50;
 /** 引用卡片格式包装（`[引用材料 N]\n...\n[/引用材料]\n\n`）的固定开销余量，避免满额引用+满额草稿被误拒。 */
 export const MAX_QUOTE_WRAPPER_BYTES = 2 * 1024;
 /** 发送内容的硬上限：草稿上限 + 新引用合计上限 + 引用包装余量，由 host 兜底。 */
@@ -66,6 +68,9 @@ function normalizeDraft(value) {
 function normalizeQuotes(value) {
   if (!Array.isArray(value)) {
     throw new Error('quotes 必须是数组');
+  }
+  if (value.length > MAX_QUOTE_COUNT) {
+    throw new Error(`quotes 超过 ${MAX_QUOTE_COUNT} 条上限`);
   }
   let totalBytes = 0;
   return value.map((item) => {

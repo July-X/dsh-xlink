@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import { MAX_SEND_BYTES } from '../host/registry.js';
 
 const CLIENT_URL = new URL('../client/client.js', import.meta.url);
 const SOURCE = readFileSync(CLIENT_URL, 'utf8');
@@ -152,9 +153,13 @@ test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取�
   assert.equal(h.validateQuoteAddition([{ text: 'hello' }], 'world').ok, true);
 
   assert.equal(h.MAX_DRAFT_BYTES, 32 * 1024);
-  assert.equal(h.MAX_PROMPT_BYTES, 58 * 1024);
+  assert.equal(h.MAX_QUOTE_COUNT, 50);
+  assert.equal(h.MAX_PROMPT_BYTES, MAX_SEND_BYTES, 'client 与 host 的发送总上限必须一致');
   const maxPrompt = h.composePromptText(quotes, 'd'.repeat(32 * 1024));
   assert.ok(h.utf8Bytes(maxPrompt) <= h.MAX_PROMPT_BYTES, '满额引用+满额草稿不得因包装标签被总上限误拒');
+  const fiftyQuotes = Array.from({ length: 50 }, () => ({ text: 'x' }));
+  assert.equal(h.validateQuoteAddition(fiftyQuotes, 'x').ok, false, '超过 50 条引用必须拒绝');
+  assert.equal(h.validateQuoteAddition(fiftyQuotes.slice(0, 49), 'x').ok, true);
   assert.equal(h.isKnownPromoteFailure('side-chat/session-running'), true);
   assert.equal(h.isKnownPromoteFailure('side-chat/formal-missing'), false);
   assert.equal(h.isKnownPromoteFailure('network-error'), false);

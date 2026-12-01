@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
     const MAX_QUOTE_BYTES = 8 * 1024;
     const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
     const MAX_DRAFT_BYTES = 32 * 1024;
+    const MAX_QUOTE_COUNT = 50;
     const MAX_QUOTE_WRAPPER_BYTES = 2 * 1024;
     const MAX_PROMPT_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES + MAX_QUOTE_WRAPPER_BYTES;
     const KNOWN_PROMOTE_FAILURES = new Set([
@@ -369,6 +370,12 @@ window.__ModuleLoader__.load({
       if (typeof rawText !== 'string' || rawText.trim() === '') {
         return { ok: false, error: '选区内容为空，未添加引用。' };
       }
+      if (existingQuotes.length >= MAX_QUOTE_COUNT) {
+        return {
+          ok: false,
+          error: `未发送引用已达 ${MAX_QUOTE_COUNT} 条上限，请先移除部分引用。`,
+        };
+      }
       const bytes = utf8Bytes(rawText);
       if (bytes > MAX_QUOTE_BYTES) {
         return {
@@ -521,6 +528,7 @@ window.__ModuleLoader__.load({
         messages: [],
         running: false,
         error: '',
+        saveWarning: '',
         hydrateError: '',
         promotedFormalId: null,
         promotedTitle: '',
@@ -566,15 +574,10 @@ window.__ModuleLoader__.load({
         if (!targetParentId) return;
         try {
           await rpc.sideChat('saveDraft', { parentSessionId: targetParentId, ...patch });
-          store.update(targetParentId, (prev) =>
-            prev.error.startsWith('保存侧聊草稿失败') ? { ...prev, error: '' } : prev,
-          );
+          store.update(targetParentId, (prev) => (prev.saveWarning ? { ...prev, saveWarning: '' } : prev));
         } catch (error) {
           const msg = `保存侧聊草稿失败（刷新后可能丢失）：${String(error?.message ?? error)}`;
-          store.update(targetParentId, (prev) => ({
-            ...prev,
-            error: prev.error || msg,
-          }));
+          store.update(targetParentId, (prev) => ({ ...prev, saveWarning: msg }));
           if (throwOnError) throw error;
         }
       };
@@ -1081,7 +1084,8 @@ window.__ModuleLoader__.load({
               error: `转为正式会话失败：${String(error?.message ?? error)}`,
             }));
             if (error?.code === 'side-chat/already-formal') {
-              // 另一个窗口/上一次请求已完成转正：强制重新水合，拿到正式会话横幅与状态并退出 promoting。
+              // 另一个窗口/上一次请求已完成转正：关闭确认框并强制重新水合，拿到正式会话横幅与状态。
+              setPromoteConfirm(false);
               void hydrateForParent(true);
             }
           } finally {
@@ -1332,6 +1336,22 @@ window.__ModuleLoader__.load({
                   ),
                 )
               : null,
+            s.saveWarning
+              ? e(
+                  'div',
+                  { className: 'xsc-banner', role: 'status' },
+                  e('span', null, s.saveWarning),
+                  e(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'xsc-icon-btn',
+                      onClick: () => store.update(parentId, (prev) => ({ ...prev, saveWarning: '' })),
+                    },
+                    '关闭',
+                  ),
+                )
+              : null,
             s.error
               ? e(
                   'div',
@@ -1573,6 +1593,7 @@ window.__ModuleLoader__.load({
         MAX_QUOTE_BYTES,
         MAX_TOTAL_QUOTES_BYTES,
         MAX_DRAFT_BYTES,
+        MAX_QUOTE_COUNT,
         MAX_PROMPT_BYTES,
         validateQuoteAddition,
         extractTitle,
@@ -1589,6 +1610,7 @@ window.__ModuleLoader__.load({
         MAX_QUOTE_BYTES,
         MAX_TOTAL_QUOTES_BYTES,
         MAX_DRAFT_BYTES,
+        MAX_QUOTE_COUNT,
         MAX_PROMPT_BYTES,
         utf8Bytes,
         extractTitle,
