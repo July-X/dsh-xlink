@@ -1296,7 +1296,11 @@ test('两个动作收成 icon-only（带 aria-label），卡头给出最近检�
 test('空发布列表不参与「吃掉剩余高度」，已安装空态垂直居中', () => {
   assert.match(versionsPanel, /release-list-box:has\(> \.release-list > \.muted:only-child\)/);
   assert.match(versionsPanel, /installed-list:has\(> \.el-empty\)/);
-  assert.equal(effectiveDeclaration(['installed-list', 'el-empty'], RULES, 'justify-content'), 'center');
+  assert.equal(
+    effectiveDeclaration(['installed-list', 'el-empty'], RULES, 'justify-content'),
+    'safe center',
+    '空间不足时，空态应从可滚动区域的顶部开始',
+  );
 });
 
 // --- 列表空态换行 ---------------------------------------------------------

@@ -727,19 +727,6 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
 /* MiniMax 的安装与运行环境行：与列表行同一档字号，不抢列表的权重。 */
 
 
-/* 官方版本列表可能几十上百条（每个 rc / alpha 都是一条）。不加约束时整张
-   卡片会长到把页面撑出**外层**滚动条——而面板外层本来就有自己的滚动，
-   于是变成两层滚动条，鼠标滚轮归属变得难猜。限高 + 内部滚动后，
-   外层滚动条的位置与行为不变，只把长列表收进自己的容器里。
-
-   91 → 120px（2026-10-03，真机反馈）：行高实测 ≈ 36px，91px 只装得下 2 整行
-   + 53%，第三行被硬切掉一半。120px 装 3 整行 + 33%。
-
-   **120px 是被另一条要求钉死的上限**：同一轮用户要求「不能出现页面级纵向
-   滚动条」，并用红箭头指着窗口右边缘那条。真机实测（498×815 窗口、可视高
-   787px）里，120px 限高时内容底在 y≈797、**溢出约 10px**——所以「加高」与
-   「不滚动」在 120px 处差一点，需要由下面的 `.disk-usage` 间距压缩补上。 */
-
 /* 外层：边框 + 底色，不参与滚动。圆角 10px 与 `.installed-row`、`.usage-tile`
    同一档。 */
 .release-list-box {
@@ -813,9 +800,6 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
   margin-right: 6px;
 }
 
-/* 已安装的版本通常只有一两条（用户很少囤），不设限高——加了反而让
-   唯一一行上方多出一段空白。只约束 npm 那一列。 */
-
 /* 磁盘占用报表的样式**放在这里而不是 theme.css**：theme.css 是反棘轮
    大文件（预算只许下调），而这份样式只被本组件用。拆出去的同时也让
    「哪段样式属于哪张卡片」变得可查。变量沿用 theme.css 的全局色板
@@ -823,11 +807,8 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
    变它们的取值。 */
 
 .disk-usage {
-  /* 18+16 → 10+12 → **6+9**：这一段是「版本列表」与「磁盘占用」两个功能区
-     之间的分隔，上面已经有 1px 边框在划界。10+12 又把整页顶出一屏——真机
-     实测 120px 限高时溢出约 10px，箭头指着窗口右边缘那条滚动条。9 是在
-     边框与标题之间留的呼吸，6 是它与上一段的距离；再往下压标题就贴线了。 */
-  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
   padding-top: 9px;
   border-top: 1px solid var(--border);
   /* 抬到发布列表（z:1）之上：列表行滚出下边框后的残影从这块的边缘底下穿过，
@@ -848,15 +829,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
 
    线**以下**本就有更多留白，缺的是线**以上**那一段：2px 让刻蚀线几乎顶在 24px
    的方块上，整块标题读起来是「图标 + 一条压下来的横线」而不是「标题 + 分隔」。
-   回到全局 9px 后两处都与插件页同档，而「同屏两个块标题两个间距」正是
-   ui/AGENTS.md 反复登记的那类病。
-
-   **原先那条覆盖的理由已经不成立**：它是给「发布列表新加的那圈边框」腾高度的，
-   前提是整页内容会撑出页面级滚动条。现在 `.kernel-panel` 钉满可视高、
-   发布列表 `flex: 1 1 auto` + `min-height: 0` 自己吸收差额，回收的 7px × 2
-   直接从那份可滚动列表的可见行数里出（见下面 `.kernel-panel` 的注释）。
-   真正的兜底仍在：窗口矮到静态内容本身放不下时，列表收成内容高、外层滚动条
-   照常出现——可达性优先于「无外层滚动条」。 */
+   两处块标题与插件页共用全局卡头间距。 */
 
 /* 块标题里那枚 accent 方块（`.card-title-icon`）与标题文字之间的间隔：
    `.card h2` 的 8px 在这一屏偏挤，而原先那条 `.disk-usage h2` 的 scoped 覆盖把它
@@ -871,8 +844,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
    `.disk-usage h2` 那条随之删除：它的五条声明与 `.card h2` 逐条同值，唯一不同的
    就是那个 4px——把它留在原地就成了一条什么都不做的重复规则。
 
-   **纯横向**：gap 不参与行高，本页「不许出页面级纵向滚动条」那条约束不受影响，
-   也不需要从发布列表（`flex: 1 1 auto`）那里借高度。 */
+   gap 仅用于标题内的横向间距。 */
 .kernel-card .card-head h2 {
   gap: 12px;
 }
@@ -920,8 +892,11 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
    既不看占用、也不看宽度。判据：`diskusage::tests::groups_keep_a_fixed_order_regardless_of_size`。 */
 .usage-groups {
   display: grid;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  /* 四块占用是独立分区（合同 §8.3）：留 16px 缝，不再按首屏高度硬压。 */
+  /* 四块占用是独立分区（合同 §8.3）。 */
   gap: 16px;
   /* `stretch`（默认）而不是 `start`：四格条目数不同（内核 2 条、实例
      2 条、日志 2 条、商店 3 条），`start` 会让每格按自己的内容收高，
@@ -1083,38 +1058,30 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
   }
 }
 
-/* 「官方版本」吃掉页面剩余高度（2026-10-05 用户要求）：面板钉满 main 的
-   可视高度，卡片列弹性伸展，纵向滚动只发生在发布列表内部——日常状态下
-   外层 main 不再出现纵向滚动条。选择器都挂 .kernel-card / .list-group 前缀
-   压过 theme.css 窄窗媒体查询里的 `max-height: none; overflow-y: visible`
-   （那里是「滚动只交给外层 main」的旧约定，本页改为「滚动只交给内层
-   列表」，两页规则不同就得分开写，不能动全局）。min-height: 0 一路铺到
-   列表，缺任何一环 flex 子项都会拒绝收缩、把页面重新撑出外层滚动条。
-   兜底：窗口矮到上方静态内容（警示条 + 已安装列表 + 磁盘占用）本身都
-   放不下时，列表收缩到内容高、main 的滚动条照常出现——可达性优先于
-   「无外层滚动条」，那条规则只在正常窗口尺寸下成立。 */
 .kernel-panel {
   height: 100%;
-  min-height: 0;
 }
 
+/* 版本区和磁盘区按 2∶3 分配高度。极矮窗口由外层滚动，保留两区的最小可用高度。 */
 .kernel-card {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+  flex: 1;
+  min-height: 540px;
+  display: grid;
+  grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+  row-gap: 12px;
 }
 
 .kernel-installation {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .kernel-card .updates-lists {
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: 88px;
 }
 
 .kernel-card .list-group {
@@ -1125,6 +1092,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
 .kernel-card .list-group .installed-list {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
   position: relative;
 }
 
@@ -1135,6 +1103,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
    覆盖被下沉为直接删规则，两套主题都不再画。） */
 .kernel-card .updates-lists > .list-group:first-child:not(:has(> .installed-list > .el-empty)) {
   align-self: start;
+  max-height: 100%;
 }
 
 .kernel-card .release-list-box {
@@ -1169,6 +1138,6 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
    `> .el-empty` 而不是 `.el-empty`：el-empty 自带内部 div，直接选它会把
    圆角框也一起居中、里面的描述文字反而跑位。 */
 .kernel-card .installed-list:has(> .el-empty) {
-  justify-content: center;
+  justify-content: safe center;
 }
 </style>
