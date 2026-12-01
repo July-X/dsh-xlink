@@ -66,7 +66,12 @@ const JS_BUDGET = 1_544_000;
 // 262000 → 268000（2026-10-31，P1）：同一轮新增四块卡与下钻弹窗的 scoped 样式，
 // 本轮 CSS 261,034 字节（在旧预算内，但只剩 966 字节）；余量按「下一处真实样式
 // 需求不立刻顶红」留，不是给膨胀留的。
-const CSS_BUDGET = 268_000;
+// 268000 → 276000（2026-12，Gemini · Antigravity ACP 会话视图）：会话页新增
+// 状态/CLI 区、会话左列、对话与工具行、权限卡、配置行与输入的 scoped 样式，
+// 本轮 CSS 272,149 字节（gzip 后约多 4 KB），没有新增前端依赖。与之前几次同一条
+// 理由：这是一整块真实功能的重量，预算的职责是拦住「整包拖进来」，不是逐字节
+// 抠样式。
+const CSS_BUDGET = 276_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

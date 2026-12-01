@@ -213,6 +213,14 @@ pub fn hooks_dir(mode: ShellMode) -> PathBuf {
     shell_dir(mode).join("hooks")
 }
 
+/// Gemini · Antigravity ACP 的私有状态目录：`<xlink_home>/shell/<mode>/acp/`。
+///
+/// 与 Hook 同年份的壳级能力：只属于当前壳模式，dev 与 release 不共用开关、
+/// CLI 路径或会话缓存。目录在首次写入时创建，此处只解析路径。
+pub fn acp_dir(mode: ShellMode) -> PathBuf {
+    shell_dir(mode).join("acp")
+}
+
 /// Hook 模块配置：`<...>/hooks/config.json`（默认关闭、port 缺省按构建模式）。
 pub fn hooks_config_file(mode: ShellMode) -> PathBuf {
     hooks_dir(mode).join("config.json")

@@ -1,0 +1,1959 @@
+//! ACP 会话状态机：一条受管连接对应一个会话，事件按（本地会话 ID, 连接代次）路由。
+//!
+//! 设计稿 §4/§5 的关键不变量：
+//! - 只有用户主动开启、选定项目后才会派生 CLI；同时最多 [`MAX_LIVE`] 条连接。
+//! - 旧连接迟到的数据带上旧代次，落在当前 [`Live`] 之外时直接丢弃，不写进新连接。
+//! - 流式事件只发「被改动的那一条」，整份会话视图只在结构变化时发；UI 按条目 ID
+//!   覆盖，重复或乱序的同一条不会渲染成两条。
+//! - 权限答复只按用户点击、只答一次；停止 / 失效 / 界面未就绪一律回 cancelled。
+//! - 用户输入、工具标题与目录一律按非可信文本处理，只做 JSON 往返，不做执行或求值。
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
+
+use super::rpc::{AgentChild, Frame, Handler, Reply, RpcError};
+use super::store::{self, Entry, SessionRecord, ToolEntry};
+use super::verify;
+
+pub(crate) const EVENT: &str = "acp-event";
+/// 每个壳同时持有的 CLI 连接上限（设计稿 §4 建议初始 2）。
+pub(crate) const MAX_LIVE: usize = 2;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
+/// 停止后等待原 session/prompt 返回终态的上限；过了就回收连接并标「中断」。
+const STOP_GRACE: Duration = Duration::from_secs(15);
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Default)]
+pub struct AcpState {
+    inner: Arc<Mutex<Inner>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    config: store::Config,
+    records: Vec<SessionRecord>,
+    live: HashMap<String, Live>,
+    loaded: bool,
+    probe: Option<Probe>,
+}
+
+#[derive(Clone)]
+struct Probe {
+    state: String,
+    detail: Option<String>,
+    handshake: Option<verify::AgentHandshake>,
+}
+
+struct Live {
+    generation: u64,
+    project: PathBuf,
+    acp_session_id: Option<String>,
+    agent: Option<Arc<AgentChild>>,
+    handshake: Option<verify::AgentHandshake>,
+    status: String,
+    transcript: Vec<Entry>,
+    config_options: Vec<ConfigOption>,
+    config_values: BTreeMap<String, String>,
+    pending: HashMap<String, PendingPermission>,
+    pending_order: Vec<String>,
+    stop_reason: Option<String>,
+    error: Option<String>,
+    read_only: bool,
+    /// session/load 回放期间只写这块缓冲，成功后整体替换；失败保留旧缓存。
+    replay: Option<Vec<Entry>>,
+    title: String,
+    updated_at: u64,
+    turn: u64,
+}
+
+struct PendingPermission {
+    request_id: Value,
+    allow: String,
+    reject: String,
+    title: String,
+    detail: Option<String>,
+}
+
+#[derive(Clone)]
+struct ConfigOption {
+    id: String,
+    name: String,
+    description: Option<String>,
+    current_value: String,
+    kind: String,
+    values: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionSummary {
+    id: String,
+    title: String,
+    project: String,
+    updated_at: u64,
+    status: String,
+    cached: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionView {
+    id: String,
+    title: String,
+    project: String,
+    status: String,
+    generation: u64,
+    acp_session_id: Option<String>,
+    transcript: Vec<Entry>,
+    config_options: Vec<ConfigOptionView>,
+    stop_reason: Option<String>,
+    error: Option<String>,
+    read_only: bool,
+    live: bool,
+    resumable: bool,
+    permission: Option<PermissionView>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConfigOptionView {
+    id: String,
+    name: String,
+    description: Option<String>,
+    current_value: String,
+    kind: String,
+    values: Vec<ConfigValueView>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ConfigValueView {
+    value: String,
+    name: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PermissionView {
+    request_id: String,
+    title: String,
+    detail: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentInfoView {
+    name: Option<String>,
+    version: Option<String>,
+    load_session: bool,
+    resume: bool,
+    close: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StatusView {
+    enabled: bool,
+    cli_path: Option<String>,
+    cli_version: Option<String>,
+    state: String,
+    detail: Option<String>,
+    agent: Option<AgentInfoView>,
+    sessions: Vec<SessionSummary>,
+    max_live: usize,
+}
+
+fn state_of(app: &AppHandle) -> AcpState {
+    app.state::<AcpState>().inner().clone()
+}
+
+fn with_inner<T>(state: &AcpState, action: impl FnOnce(&mut Inner) -> T) -> T {
+    let mut guard = crate::lock(&state.inner);
+    action(&mut guard)
+}
+
+fn ensure_loaded(inner: &mut Inner) {
+    if inner.loaded {
+        return;
+    }
+    inner.config = store::load_config();
+    inner.records = store::load_sessions();
+    inner.loaded = true;
+}
+
+fn emit(app: &AppHandle, payload: Value) {
+    let _ = app.emit(EVENT, payload);
+}
+
+fn emit_session_view(app: &AppHandle, id: &str, generation: u64, view: &SessionView) {
+    emit(
+        app,
+        json!({
+            "sessionId": id,
+            "generation": generation,
+            "kind": "session",
+            "session": view,
+        }),
+    );
+}
+
+fn emit_entry(app: &AppHandle, id: &str, generation: u64, entry: &Entry) {
+    emit(
+        app,
+        json!({
+            "sessionId": id,
+            "generation": generation,
+            "kind": "entry",
+            "entry": entry,
+        }),
+    );
+}
+
+fn emit_closed(app: &AppHandle, id: &str) {
+    emit(app, json!({ "sessionId": id, "kind": "closed" }));
+}
+fn view_of(inner: &Inner, id: &str) -> Option<SessionView> {
+    if let Some(live) = inner.live.get(id) {
+        let permission = live
+            .pending_order
+            .iter()
+            .filter_map(|key| live.pending.get(key))
+            .next()
+            .map(|pending| PermissionView {
+                request_id: key_of(&pending.request_id),
+                title: pending.title.clone(),
+                detail: pending.detail.clone(),
+            });
+        return Some(SessionView {
+            id: id.to_string(),
+            title: live.title.clone(),
+            project: live.project.to_string_lossy().to_string(),
+            status: live.status.clone(),
+            generation: live.generation,
+            acp_session_id: live.acp_session_id.clone(),
+            transcript: live.transcript.clone(),
+            config_options: live
+                .config_options
+                .iter()
+                .map(|option| ConfigOptionView {
+                    id: option.id.clone(),
+                    name: option.name.clone(),
+                    description: option.description.clone(),
+                    current_value: live
+                        .config_values
+                        .get(&option.id)
+                        .cloned()
+                        .unwrap_or_else(|| option.current_value.clone()),
+                    kind: option.kind.clone(),
+                    values: option
+                        .values
+                        .iter()
+                        .map(|(value, name)| ConfigValueView {
+                            value: value.clone(),
+                            name: name.clone(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            stop_reason: live.stop_reason.clone(),
+            error: live.error.clone(),
+            read_only: live.read_only,
+            live: live.agent.is_some(),
+            resumable: live.acp_session_id.is_some(),
+            permission,
+        });
+    }
+    let record = inner.records.iter().find(|record| record.id == id)?;
+    Some(SessionView {
+        id: record.id.clone(),
+        title: record.title.clone(),
+        project: record.project.clone(),
+        status: "cached".to_string(),
+        generation: 0,
+        acp_session_id: record.acp_session_id.clone(),
+        transcript: record.transcript.clone(),
+        config_options: Vec::new(),
+        stop_reason: None,
+        error: None,
+        read_only: false,
+        live: false,
+        resumable: record.acp_session_id.is_some(),
+        permission: None,
+    })
+}
+
+fn key_of(request_id: &Value) -> String {
+    match request_id {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn sync_record(inner: &mut Inner, id: &str) {
+    let Some(live) = inner.live.get(id) else {
+        return;
+    };
+    let snapshot = SessionRecord {
+        id: id.to_string(),
+        acp_session_id: live.acp_session_id.clone(),
+        project: live.project.to_string_lossy().to_string(),
+        title: live.title.clone(),
+        updated_at: live.updated_at,
+        config_values: live.config_values.clone(),
+        transcript: live.transcript.clone(),
+    };
+    match inner.records.iter_mut().find(|record| record.id == id) {
+        Some(record) => *record = snapshot,
+        None => inner.records.push(snapshot),
+    }
+}
+
+fn persist(state: &AcpState) {
+    let records = with_inner(state, |inner| {
+        inner
+            .records
+            .sort_by_key(|record| std::cmp::Reverse(record.updated_at));
+        inner.records.clone()
+    });
+    if let Err(error) = store::save_sessions(&records) {
+        crate::shell::shell_events::record("acp-cache", &error);
+    }
+}
+
+fn new_id() -> String {
+    format!("{:016x}", rand::random::<u64>())
+}
+
+fn now() -> u64 {
+    crate::shell::process::epoch_secs()
+}
+
+fn title_from(text: &str, project: &str) -> String {
+    let Some(first) = text.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return project_name(project);
+    };
+    let mut title: String = first.chars().take(48).collect();
+    if title.is_empty() {
+        return project_name(project);
+    }
+    if first.chars().count() > 48 {
+        title.push('…');
+    }
+    title
+}
+
+fn project_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| path.to_string())
+}
+
+pub(crate) fn status(app: &AppHandle) -> StatusView {
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        let snapshots: Vec<SessionRecord> = inner.records.clone();
+        let mut sessions: Vec<SessionSummary> = snapshots
+            .iter()
+            .map(|record| summary_of_record(inner, record))
+            .collect();
+        for (id, live) in &inner.live {
+            if !sessions.iter().any(|session| &session.id == id) {
+                sessions.push(SessionSummary {
+                    id: id.clone(),
+                    title: live.title.clone(),
+                    project: live.project.to_string_lossy().to_string(),
+                    updated_at: live.updated_at,
+                    status: live.status.clone(),
+                    cached: false,
+                });
+            }
+        }
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
+        let (state_name, detail, agent) = probe_state(inner);
+        StatusView {
+            enabled: inner.config.enabled,
+            cli_path: inner.config.cli_path.clone(),
+            cli_version: inner.config.cli_version.clone(),
+            state: state_name,
+            detail,
+            agent,
+            sessions,
+            max_live: MAX_LIVE,
+        }
+    })
+}
+
+fn summary_of_record(inner: &Inner, record: &SessionRecord) -> SessionSummary {
+    if let Some(live) = inner.live.get(&record.id) {
+        return SessionSummary {
+            id: record.id.clone(),
+            title: live.title.clone(),
+            project: live.project.to_string_lossy().to_string(),
+            updated_at: live.updated_at,
+            status: live.status.clone(),
+            cached: false,
+        };
+    }
+    SessionSummary {
+        id: record.id.clone(),
+        title: record.title.clone(),
+        project: record.project.clone(),
+        updated_at: record.updated_at,
+        status: "cached".to_string(),
+        cached: true,
+    }
+}
+
+fn probe_state(inner: &Inner) -> (String, Option<String>, Option<AgentInfoView>) {
+    if !inner.config.enabled {
+        return ("disabled".to_string(), None, None);
+    }
+    if inner.config.cli_path.is_none() {
+        return (
+            "missing".to_string(),
+            Some("请选择从 Google 官方渠道安装的 Antigravity CLI（agy）绝对路径".to_string()),
+            None,
+        );
+    }
+    match &inner.probe {
+        None => ("unchecked".to_string(), None, None),
+        Some(probe) => (
+            probe.state.clone(),
+            probe.detail.clone(),
+            probe.handshake.as_ref().map(|handshake| AgentInfoView {
+                name: handshake.agent_name.clone(),
+                version: handshake.agent_version.clone(),
+                load_session: handshake.load_session,
+                resume: handshake.resume,
+                close: handshake.close,
+            }),
+        ),
+    }
+}
+
+pub(crate) fn list_sessions(app: &AppHandle) -> Vec<SessionSummary> {
+    status(app).sessions
+}
+
+pub(crate) fn session(app: &AppHandle, id: &str) -> Result<SessionView, String> {
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        view_of(inner, id).ok_or_else(|| format!("找不到本地会话 {id}，请从列表重新打开"))
+    })
+}
+
+/// 开关：关闭时立刻回收全部自有进程；不删除本地记录，也不注销官方登录。
+pub(crate) fn set_enabled(app: &AppHandle, enabled: bool) -> Result<StatusView, String> {
+    let state = state_of(app);
+    let mut to_close = Vec::new();
+    let mut closed_ids = Vec::new();
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        inner.config.enabled = enabled;
+        if !enabled {
+            // 先落盘再回收：否则最后一次轮次结束后的可见历史会留在内存里丢掉。
+            let ids: Vec<String> = inner.live.keys().cloned().collect();
+            for id in &ids {
+                sync_record(inner, id);
+            }
+            closed_ids = ids;
+            to_close = inner
+                .live
+                .drain()
+                .filter_map(|(_, live)| live.agent)
+                .collect();
+            inner.probe = None;
+        }
+        store::save_config(&inner.config)
+    })?;
+    persist(&state);
+    for id in closed_ids {
+        emit_closed(app, &id);
+    }
+    for agent in to_close {
+        agent.close();
+    }
+    Ok(status(app))
+}
+
+pub(crate) fn set_cli_path(app: &AppHandle, path: Option<String>) -> Result<StatusView, String> {
+    let state = state_of(app);
+    let mut version = None;
+    if let Some(raw) = path.as_deref() {
+        let program = verify::check_program(raw)?;
+        version = verify::version(&program);
+    }
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        inner.config.cli_path = path;
+        inner.config.cli_version = version;
+        inner.probe = None;
+        store::save_config(&inner.config)
+    })?;
+    Ok(status(app))
+}
+
+/// 重新检测：路径校验 + --version + 一次真实 initialize。耗时可到十几秒，
+/// 调用方必须放进 spawn_blocking。
+pub(crate) fn check(app: &AppHandle) -> StatusView {
+    let state = state_of(app);
+    let (enabled, path) = with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        (inner.config.enabled, inner.config.cli_path.clone())
+    });
+    let Some(raw) = path.filter(|_| enabled) else {
+        return status(app);
+    };
+    let probe = match verify::check_program(&raw) {
+        Err(error) => Probe {
+            state: "missing".to_string(),
+            detail: Some(error),
+            handshake: None,
+        },
+        Ok(program) => {
+            let version = verify::version(&program);
+            let cwd = std::env::temp_dir();
+            match verify::handshake(&program, &cwd) {
+                Err(error) => Probe {
+                    state: "incompatible".to_string(),
+                    detail: Some(format!("无法完成 ACP 握手：{error}")),
+                    handshake: None,
+                },
+                Ok(handshake) if !handshake.compatible => Probe {
+                    state: "incompatible".to_string(),
+                    detail: Some(format!(
+                        "CLI 报告的 ACP 协议版本是 {}，本壳只支持 v1",
+                        handshake.protocol_version
+                    )),
+                    handshake: Some(handshake),
+                },
+                Ok(handshake) => Probe {
+                    state: "ready".to_string(),
+                    detail: version,
+                    handshake: Some(handshake),
+                },
+            }
+        }
+    };
+    with_inner(&state, |inner| {
+        inner.probe = Some(probe);
+    });
+    status(app)
+}
+struct Opened {
+    program: PathBuf,
+    project: PathBuf,
+    record: SessionRecord,
+    generation: u64,
+    id: String,
+}
+
+enum OpenOutcome {
+    Started(Opened),
+    Running(SessionView),
+}
+
+/// 一条会话是否真的占着连接（或正在建连接）。失败 / 中断的会话没有进程：既不该
+/// 算进并发上限，重新连接时也应该重建一条连接，而不是把旧视图原样递回去。
+fn holds_connection(live: &Live) -> bool {
+    live.agent.is_some() || live.status == "opening"
+}
+
+/// 准备打开一个会话：校验开关与 CLI 路径、并发上限，复用已有连接或重建一条。
+/// 只用「AcpState」，不碰 Tauri，所以「失败的会话必须重建」这一支可以直接测。
+fn prepare_open(
+    state: &AcpState,
+    project: Option<String>,
+    session_id: Option<String>,
+) -> Result<OpenOutcome, String> {
+    with_inner(state, |inner| -> Result<OpenOutcome, String> {
+        ensure_loaded(inner);
+        if !inner.config.enabled {
+            return Err("Gemini · Antigravity 未启用；请先在设置页打开实验开关".to_string());
+        }
+        let raw = inner
+            .config
+            .cli_path
+            .clone()
+            .ok_or_else(|| "尚未选择 Antigravity CLI 路径".to_string())?;
+        let program = verify::check_program(&raw)?;
+        // 只数「真的占着连接或正在建连接」的会话：失败的会话没有进程，
+        // 不该继续挡住用户新建。
+        let active = inner
+            .live
+            .values()
+            .filter(|live| holds_connection(live))
+            .count();
+        if active >= MAX_LIVE {
+            return Err(format!(
+                "已同时打开 {MAX_LIVE} 个 Gemini 会话；请先关闭一个再新建"
+            ));
+        }
+        if let Some(id) = session_id.as_deref() {
+            if let Some(existing) = inner.live.get(id) {
+                if holds_connection(existing) {
+                    let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
+                    return Ok(OpenOutcome::Running(view));
+                }
+                // 旧连接已经没了：摘掉这条死会话，按同一份记录重建连接（「重新连接」）。
+                // 历史在上一次失败时已同步进 records，重建时照旧带回来。
+                inner.live.remove(id);
+            }
+        }
+        let (project_path, record) = match session_id {
+            Some(id) => {
+                let record = inner
+                    .records
+                    .iter()
+                    .find(|record| record.id == id)
+                    .cloned()
+                    .ok_or_else(|| format!("找不到本地会话 {id}；请新建一个会话"))?;
+                (PathBuf::from(&record.project), Some(record))
+            }
+            None => {
+                let raw_project = project
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| "请选择项目目录".to_string())?;
+                let path = PathBuf::from(raw_project);
+                if !path.is_absolute() {
+                    return Err("项目目录必须是绝对路径".to_string());
+                }
+                let canonical = std::fs::canonicalize(&path)
+                    .map_err(|error| format!("项目目录不可用（{}）：{error}", path.display()))?;
+                if !canonical.is_dir() {
+                    return Err(format!("不是目录：{}", canonical.display()));
+                }
+                (canonical, None)
+            }
+        };
+        if !project_path.is_dir() {
+            return Err(format!("项目目录不存在：{}", project_path.display()));
+        }
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
+        let id = record
+            .as_ref()
+            .map(|record| record.id.clone())
+            .unwrap_or_else(new_id);
+        let title = record
+            .as_ref()
+            .map(|record| record.title.clone())
+            .unwrap_or_else(|| project_name(&project_path.to_string_lossy()));
+        let transcript = record
+            .as_ref()
+            .map(|record| record.transcript.clone())
+            .unwrap_or_default();
+        let config_values = record
+            .as_ref()
+            .map(|record| record.config_values.clone())
+            .unwrap_or_default();
+        let new_record = record.unwrap_or_else(|| SessionRecord {
+            id: id.clone(),
+            acp_session_id: None,
+            project: project_path.to_string_lossy().to_string(),
+            title: title.clone(),
+            updated_at: now(),
+            config_values: BTreeMap::new(),
+            transcript: transcript.clone(),
+        });
+        inner.live.insert(
+            id.clone(),
+            Live {
+                generation,
+                project: project_path.clone(),
+                acp_session_id: new_record.acp_session_id.clone(),
+                agent: None,
+                handshake: None,
+                status: "opening".to_string(),
+                transcript,
+                config_options: Vec::new(),
+                config_values,
+                pending: HashMap::new(),
+                pending_order: Vec::new(),
+                stop_reason: None,
+                error: None,
+                read_only: false,
+                replay: None,
+                title,
+                updated_at: now(),
+                turn: 0,
+            },
+        );
+        match inner.records.iter_mut().find(|entry| entry.id == id) {
+            Some(existing) => *existing = new_record.clone(),
+            None => inner.records.push(new_record.clone()),
+        }
+        Ok(OpenOutcome::Started(Opened {
+            program,
+            project: project_path,
+            record: new_record,
+            generation,
+            id,
+        }))
+    })
+}
+
+/// 打开或恢复一个会话：先返回 opening 视图，连接在后台线程完成。
+pub(crate) fn open(
+    app: &AppHandle,
+    project: Option<String>,
+    session_id: Option<String>,
+) -> Result<SessionView, String> {
+    let state = state_of(app);
+    let outcome = prepare_open(&state, project, session_id)?;
+    let opened = match outcome {
+        OpenOutcome::Running(view) => return Ok(view),
+        OpenOutcome::Started(opened) => opened,
+    };
+    let Opened {
+        program,
+        project,
+        record,
+        generation,
+        id,
+    } = opened;
+    let view = with_inner(&state, |inner| view_of(inner, &id))
+        .ok_or_else(|| "会话视图不可用".to_string())?;
+    emit_session_view(app, &id, generation, &view);
+    persist(&state);
+    let app_for_thread = app.clone();
+    let state_for_thread = state.clone();
+    let id_for_thread = id.clone();
+    std::thread::Builder::new()
+        .name("acp-open".to_string())
+        .spawn(move || {
+            connect(
+                app_for_thread,
+                state_for_thread,
+                id_for_thread,
+                generation,
+                project,
+                record,
+                program,
+            );
+        })
+        .map_err(|error| format!("无法启动连接线程：{error}"))?;
+    Ok(view)
+}
+
+fn connect(
+    app: AppHandle,
+    state: AcpState,
+    id: String,
+    generation: u64,
+    project: PathBuf,
+    record: SessionRecord,
+    program: PathBuf,
+) {
+    let handler_state = state.clone();
+    let handler_app = app.clone();
+    let handler_id = id.clone();
+    let handler: Handler = Arc::new(move |frame| {
+        on_frame(&handler_app, &handler_state, &handler_id, generation, frame)
+    });
+    let exit_state = state.clone();
+    let exit_app = app.clone();
+    let exit_id = id.clone();
+    let on_exit: super::rpc::ExitHook = Arc::new(move |reason| {
+        on_agent_exit(&exit_app, &exit_state, &exit_id, generation, reason);
+    });
+    let agent = match AgentChild::spawn(&program, &["acp"], &project, handler, on_exit) {
+        Ok(agent) => agent,
+        Err(error) => {
+            set_failure(&app, &state, &id, generation, "error", error);
+            return;
+        }
+    };
+    if !is_current(&state, &id, generation) {
+        agent.close();
+        return;
+    }
+    let initialized = match verify::initialize(&agent) {
+        Ok(response) => response,
+        Err(error) => {
+            agent.close();
+            set_failure(&app, &state, &id, generation, "error", error);
+            return;
+        }
+    };
+    let handshake = verify::parse_handshake(&initialized);
+    if !handshake.compatible {
+        agent.close();
+        set_failure(
+            &app,
+            &state,
+            &id,
+            generation,
+            "incompatible",
+            format!(
+                "CLI 报告的 ACP 协议版本是 {}，本壳只支持 v1",
+                handshake.protocol_version
+            ),
+        );
+        return;
+    }
+    let attached = with_inner(&state, |inner| match inner.live.get_mut(&id) {
+        Some(live) if live.generation == generation => {
+            live.agent = Some(agent.clone());
+            live.handshake = Some(handshake.clone());
+            true
+        }
+        _ => false,
+    });
+    if !attached {
+        agent.close();
+        return;
+    }
+
+    let resume_id = record.acp_session_id.clone();
+    let outcome: Result<Value, RpcError> = match resume_id {
+        Some(acp_session_id) if handshake.resume => agent.request(
+            "session/resume",
+            json!({ "sessionId": acp_session_id, "cwd": project, "mcpServers": [] }),
+            Some(OPEN_TIMEOUT),
+        ),
+        Some(acp_session_id) if handshake.load_session => {
+            with_inner(&state, |inner| {
+                if let Some(live) = inner.live.get_mut(&id) {
+                    live.replay = Some(Vec::new());
+                }
+            });
+            let result = agent.request(
+                "session/load",
+                json!({ "sessionId": acp_session_id, "cwd": project, "mcpServers": [] }),
+                Some(OPEN_TIMEOUT),
+            );
+            if result.is_err() {
+                with_inner(&state, |inner| {
+                    if let Some(live) = inner.live.get_mut(&id) {
+                        live.replay = None;
+                    }
+                });
+            }
+            result
+        }
+        Some(_) => Err(RpcError::transport(
+            "当前 CLI 不支持恢复会话；只显示本地记录，可新建会话".to_string(),
+        )),
+        None => agent.request(
+            "session/new",
+            json!({ "cwd": project, "mcpServers": [] }),
+            Some(OPEN_TIMEOUT),
+        ),
+    };
+
+    match outcome {
+        Ok(response) => {
+            let acp_session_id = response
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let options = parse_config_options(response.get("configOptions"));
+            let applied = with_inner(&state, |inner| {
+                let Some(live) = inner.live.get_mut(&id) else {
+                    return false;
+                };
+                if live.generation != generation {
+                    return false;
+                }
+                if let Some(acp_session_id) = acp_session_id {
+                    live.acp_session_id = Some(acp_session_id);
+                }
+                if !options.is_empty() {
+                    for option in &options {
+                        live.config_values
+                            .entry(option.id.clone())
+                            .or_insert_with(|| option.current_value.clone());
+                    }
+                    live.config_options = options;
+                }
+                if let Some(replay) = live.replay.take() {
+                    if !replay.is_empty() {
+                        live.transcript = replay;
+                    }
+                }
+                live.status = "idle".to_string();
+                live.error = None;
+                live.read_only = false;
+                live.updated_at = now();
+                sync_record(inner, &id);
+                true
+            });
+            if !applied {
+                agent.close();
+                return;
+            }
+            persist(&state);
+            if let Some(view) = with_inner(&state, |inner| view_of(inner, &id)) {
+                emit_session_view(&app, &id, generation, &view);
+            }
+        }
+        Err(error) => {
+            let auth = verify::is_auth_required(&error);
+            agent.close();
+            if auth {
+                with_inner(&state, |inner| {
+                    inner.probe = Some(Probe {
+                        state: "needs_login".to_string(),
+                        detail: Some(
+                            "需要在官方 CLI 中完成登录（agy）后重新检测；本壳不接管登录凭据"
+                                .to_string(),
+                        ),
+                        handshake: Some(handshake.clone()),
+                    });
+                });
+                set_failure(
+                    &app,
+                    &state,
+                    &id,
+                    generation,
+                    "needs_login",
+                    "Antigravity 尚未登录；请先在官方 CLI 中登录，再点「重新检测」".to_string(),
+                );
+            } else {
+                set_failure(&app, &state, &id, generation, "error", error.message);
+            }
+        }
+    }
+}
+
+fn is_current(state: &AcpState, id: &str, generation: u64) -> bool {
+    with_inner(state, |inner| {
+        inner
+            .live
+            .get(id)
+            .map(|live| live.generation == generation)
+            .unwrap_or(false)
+    })
+}
+
+fn set_failure(
+    app: &AppHandle,
+    state: &AcpState,
+    id: &str,
+    generation: u64,
+    status: &str,
+    message: String,
+) {
+    let view = with_inner(state, |inner| {
+        let live = inner.live.get_mut(id)?;
+        if live.generation != generation {
+            return None;
+        }
+        live.status = status.to_string();
+        live.error = Some(message);
+        live.agent = None;
+        live.pending.clear();
+        live.pending_order.clear();
+        live.replay = None;
+        live.updated_at = now();
+        sync_record(inner, id);
+        view_of(inner, id)
+    });
+    persist(state);
+    if let Some(view) = view {
+        emit_session_view(app, id, generation, &view);
+    }
+}
+fn on_agent_exit(app: &AppHandle, state: &AcpState, id: &str, generation: u64, reason: String) {
+    let current = with_inner(state, |inner| {
+        inner
+            .live
+            .get(id)
+            .map(|live| live.generation == generation && live.agent.is_some())
+            .unwrap_or(false)
+    });
+    if !current {
+        return;
+    }
+    set_failure(
+        app,
+        state,
+        id,
+        generation,
+        "interrupted",
+        format!("CLI 连接已断开：{reason}"),
+    );
+}
+
+fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame: &Frame) -> Reply {
+    match frame {
+        Frame::Notification { method, params } if method == "session/update" => {
+            apply_update(app, state, id, generation, params);
+            Reply::Later
+        }
+        Frame::Notification { .. } => Reply::Later,
+        Frame::Request {
+            id: request_id,
+            method,
+            params,
+        } if method == "session/request_permission" => {
+            request_permission(app, state, id, generation, request_id.clone(), params)
+        }
+        Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
+        Frame::Response { .. } => Reply::Later,
+    }
+}
+
+fn chunk_text(update: &Value) -> String {
+    let content = update.get("content");
+    if content
+        .and_then(|content| content.get("type"))
+        .and_then(Value::as_str)
+        != Some("text")
+    {
+        return String::new();
+    }
+    content
+        .and_then(|content| content.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn append_chunk(transcript: &mut Vec<Entry>, role: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = transcript.last_mut() {
+        if last.role == role && last.tool.is_none() {
+            last.text.push_str(text);
+            return;
+        }
+    }
+    transcript.push(Entry {
+        id: format!("replay-{role}-{}", transcript.len()),
+        role: role.to_string(),
+        text: text.to_string(),
+        tool: None,
+        at: now(),
+    });
+}
+
+fn upsert_tool(transcript: &mut Vec<Entry>, update: &Value) {
+    let Some(call_id) = update.get("toolCallId").and_then(Value::as_str) else {
+        return;
+    };
+    let entry_id = format!("tool-{call_id}");
+    let title = update
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let status = update
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(entry) = transcript.iter_mut().find(|entry| entry.id == entry_id) {
+        let previous_status = entry
+            .tool
+            .as_ref()
+            .map(|tool| tool.status.clone())
+            .unwrap_or_else(|| "pending".to_string());
+        if let Some(title) = title {
+            entry.text = title.clone();
+            entry.tool = Some(ToolEntry {
+                title,
+                status: status.unwrap_or(previous_status),
+            });
+        } else if let Some(status) = status {
+            if let Some(tool) = entry.tool.as_mut() {
+                tool.status = status;
+            }
+        }
+        return;
+    }
+    let title = title.unwrap_or_else(|| "工具调用".to_string());
+    transcript.push(Entry {
+        id: entry_id,
+        role: "tool".to_string(),
+        text: title.clone(),
+        tool: Some(ToolEntry {
+            title,
+            status: status.unwrap_or_else(|| "pending".to_string()),
+        }),
+        at: now(),
+    });
+}
+
+fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, params: &Value) {
+    let mut entry_event: Option<Entry> = None;
+    let mut session_event = false;
+    with_inner(state, |inner| {
+        let Some(live) = inner.live.get_mut(id) else {
+            return;
+        };
+        if live.generation != generation {
+            return;
+        }
+        if let (Some(expected), Some(actual)) = (
+            live.acp_session_id.as_deref(),
+            params.get("sessionId").and_then(Value::as_str),
+        ) {
+            if expected != actual {
+                return;
+            }
+        }
+        let update = params.get("update").cloned().unwrap_or(Value::Null);
+        let kind = update
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(buffer) = live.replay.as_mut() {
+            match kind {
+                "user_message_chunk" => append_chunk(buffer, "user", &chunk_text(&update)),
+                "agent_message_chunk" => append_chunk(buffer, "agent", &chunk_text(&update)),
+                "tool_call" | "tool_call_update" => upsert_tool(buffer, &update),
+                _ => {}
+            }
+            return;
+        }
+        match kind {
+            "agent_message_chunk" => {
+                live.turn = live.turn.max(1);
+                let text = chunk_text(&update);
+                if text.is_empty() {
+                    return;
+                }
+                let entry_id = format!("{id}-agent-{}", live.turn);
+                let entry = match live
+                    .transcript
+                    .iter()
+                    .position(|entry| entry.id == entry_id)
+                {
+                    Some(position) => {
+                        live.transcript[position].text.push_str(&text);
+                        live.transcript[position].clone()
+                    }
+                    None => {
+                        let entry = Entry {
+                            id: entry_id,
+                            role: "agent".to_string(),
+                            text,
+                            tool: None,
+                            at: now(),
+                        };
+                        live.transcript.push(entry.clone());
+                        entry
+                    }
+                };
+                live.updated_at = now();
+                entry_event = Some(entry);
+            }
+            "tool_call" | "tool_call_update" => {
+                let before = live.transcript.len();
+                upsert_tool(&mut live.transcript, &update);
+                if let Some(call_id) = update.get("toolCallId").and_then(Value::as_str) {
+                    let entry_id = format!("tool-{call_id}");
+                    if let Some(entry) = live.transcript.iter().find(|entry| entry.id == entry_id) {
+                        entry_event = Some(entry.clone());
+                    }
+                }
+                if live.transcript.len() != before {
+                    live.updated_at = now();
+                }
+            }
+            "config_option_update" => {
+                let options = parse_config_options(update.get("configOptions"));
+                if !options.is_empty() {
+                    for option in &options {
+                        live.config_values
+                            .entry(option.id.clone())
+                            .or_insert_with(|| option.current_value.clone());
+                    }
+                    live.config_options = options;
+                    live.updated_at = now();
+                    session_event = true;
+                }
+            }
+            _ => {}
+        }
+        sync_record(inner, id);
+    });
+    if let Some(entry) = entry_event {
+        emit_entry(app, id, generation, &entry);
+    }
+    if session_event {
+        persist(state);
+        if let Some(view) = with_inner(state, |inner| view_of(inner, id)) {
+            emit_session_view(app, id, generation, &view);
+        }
+    }
+}
+
+fn cancelled_outcome() -> Value {
+    json!({ "outcome": { "outcome": "cancelled" } })
+}
+
+fn request_permission(
+    app: &AppHandle,
+    state: &AcpState,
+    id: &str,
+    generation: u64,
+    request_id: Value,
+    params: &Value,
+) -> Reply {
+    let key = key_of(&request_id);
+    {
+        let mut guard = crate::lock(&state.inner);
+        let inner = &mut *guard;
+        let Some(live) = inner.live.get_mut(id) else {
+            return Reply::Now(Ok(cancelled_outcome()));
+        };
+        if live.generation != generation
+            || live.status == "stopping"
+            || live.status == "closed"
+            || live.agent.is_none()
+        {
+            return Reply::Now(Ok(cancelled_outcome()));
+        }
+        if let (Some(expected), Some(actual)) = (
+            live.acp_session_id.as_deref(),
+            params.get("sessionId").and_then(Value::as_str),
+        ) {
+            if expected != actual {
+                return Reply::Now(Ok(cancelled_outcome()));
+            }
+        }
+        let mut allow = None;
+        let mut reject = None;
+        if let Some(options) = params.get("options").and_then(Value::as_array) {
+            for option in options {
+                let kind = option
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let option_id = option.get("optionId").and_then(Value::as_str);
+                match (kind, option_id) {
+                    ("allow_once", Some(option_id)) => allow = Some(option_id.to_string()),
+                    ("reject_once", Some(option_id)) => reject = Some(option_id.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        // 缺一个能安全表达的一次性选项就打断，不伪造批准（设计稿 §5「审批」）。
+        let (Some(allow), Some(reject)) = (allow, reject) else {
+            return Reply::Now(Ok(cancelled_outcome()));
+        };
+        let mut title = String::from("工具调用");
+        let mut detail = None;
+        if let Some(tool_call) = params.get("toolCall") {
+            if let Some(text) = tool_call.get("title").and_then(Value::as_str) {
+                title = text.to_string();
+            }
+            detail = describe_tool_input(tool_call.get("rawInput"));
+        }
+        live.pending.insert(
+            key.clone(),
+            PendingPermission {
+                request_id,
+                allow,
+                reject,
+                title,
+                detail,
+            },
+        );
+        if !live.pending_order.contains(&key) {
+            live.pending_order.push(key);
+        }
+        if live.status == "prompting" {
+            live.status = "awaiting_permission".to_string();
+        }
+    }
+    if let Some(view) = with_inner(state, |inner| view_of(inner, id)) {
+        emit_session_view(app, id, generation, &view);
+    }
+    Reply::Later
+}
+
+fn describe_tool_input(raw: Option<&Value>) -> Option<String> {
+    let raw = raw?;
+    let text = match raw {
+        Value::String(text) => text.clone(),
+        other => serde_json::to_string(other).ok()?,
+    };
+    let trimmed: String = text.chars().take(400).collect();
+    if trimmed.trim().is_empty() {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn cancelled_pending(live: &mut Live, agent: &Arc<AgentChild>) {
+    let pending: Vec<PendingPermission> =
+        live.pending.drain().map(|(_, pending)| pending).collect();
+    live.pending_order.clear();
+    for pending in pending {
+        let _ = agent.respond(&pending.request_id, Ok(cancelled_outcome()));
+    }
+}
+pub(crate) fn answer(
+    app: &AppHandle,
+    id: &str,
+    request_id: &str,
+    decision: &str,
+) -> Result<(), String> {
+    let state = state_of(app);
+    let mut request_reply: Option<(Arc<AgentChild>, Value, Value)> = None;
+    let view = with_inner(&state, |inner| -> Result<Option<SessionView>, String> {
+        let Some(live) = inner.live.get_mut(id) else {
+            // 会话已关闭：迟到的点击不再放行任何东西。
+            return Ok(None);
+        };
+        let Some(pending) = live.pending.remove(request_id) else {
+            return Ok(None);
+        };
+        live.pending_order.retain(|key| key != request_id);
+        let outcome = match decision {
+            "allow" => json!({ "outcome": { "outcome": "selected", "optionId": pending.allow } }),
+            "reject" => json!({ "outcome": { "outcome": "selected", "optionId": pending.reject } }),
+            _ => cancelled_outcome(),
+        };
+        if let Some(agent) = live.agent.clone() {
+            request_reply = Some((agent, pending.request_id, outcome));
+        }
+        if live.pending.is_empty() && live.status == "awaiting_permission" {
+            live.status = "prompting".to_string();
+        }
+        sync_record(inner, id);
+        Ok(view_of(inner, id))
+    })?;
+    if let Some((agent, request_id, outcome)) = request_reply {
+        agent
+            .respond(&request_id, Ok(outcome))
+            .map_err(|error| format!("答复权限请求失败：{error}；请停止本轮并重试"))?;
+    }
+    persist(&state);
+    if let Some(view) = view {
+        emit_session_view(app, id, view.generation, &view);
+    }
+    Ok(())
+}
+
+pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String> {
+    let state = state_of(app);
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("不能发送空消息".to_string());
+    }
+    let (agent, acp_session_id, generation, user_entry, view) =
+        with_inner(&state, |inner| -> Result<_, String> {
+            let Some(live) = inner.live.get_mut(id) else {
+                return Err("该会话没有打开的连接；请从列表重新打开".to_string());
+            };
+            match live.status.as_str() {
+                "idle" => {}
+                "prompting" | "awaiting_permission" => {
+                    return Err("上一轮还没结束；请等待完成或先停止".to_string())
+                }
+                "stopping" => return Err("正在停止上一轮，请稍候".to_string()),
+                _ => return Err("会话当前不可发送；请重新连接会话".to_string()),
+            }
+            if live.read_only {
+                return Err("当前是只读视图（恢复失败）；请重新连接会话".to_string());
+            }
+            let Some(agent) = live.agent.clone() else {
+                return Err("CLI 连接已断开；请重新连接会话".to_string());
+            };
+            let Some(acp_session_id) = live.acp_session_id.clone() else {
+                return Err("会话尚未建立；请重新连接".to_string());
+            };
+            let project = live.project.to_string_lossy().to_string();
+            if live.title.is_empty() || live.title == project_name(&project) {
+                live.title = title_from(&text, &project);
+            }
+            live.turn += 1;
+            live.status = "prompting".to_string();
+            live.stop_reason = None;
+            live.error = None;
+            live.updated_at = now();
+            let generation = live.generation;
+            let entry = Entry {
+                id: format!("{id}-user-{}", live.turn),
+                role: "user".to_string(),
+                text: text.clone(),
+                tool: None,
+                at: now(),
+            };
+            live.transcript.push(entry.clone());
+            sync_record(inner, id);
+            let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
+            Ok((agent, acp_session_id, generation, entry, view))
+        })?;
+    emit_entry(app, id, generation, &user_entry);
+    emit_session_view(app, id, generation, &view);
+    persist(&state);
+    let app_for_thread = app.clone();
+    let state_for_thread = state.clone();
+    let id_for_thread = id.to_string();
+    std::thread::Builder::new()
+        .name("acp-prompt".to_string())
+        .spawn(move || {
+            let outcome = agent.request(
+                "session/prompt",
+                json!({
+                    "sessionId": acp_session_id,
+                    "prompt": [{ "type": "text", "text": text }],
+                }),
+                None,
+            );
+            let mut view = None;
+            with_inner(&state_for_thread, |inner| {
+                let Some(live) = inner.live.get_mut(&id_for_thread) else {
+                    return;
+                };
+                if live.generation != generation {
+                    return;
+                }
+                if let Some(agent) = live.agent.clone() {
+                    cancelled_pending(live, &agent);
+                }
+                match &outcome {
+                    Ok(response) => {
+                        let reason = response
+                            .get("stopReason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("end_turn")
+                            .to_string();
+                        live.stop_reason = Some(reason.clone());
+                        live.status = "idle".to_string();
+                        live.error = if reason == "refusal" {
+                            Some("模型拒绝了本轮请求".to_string())
+                        } else {
+                            None
+                        };
+                    }
+                    Err(error) => {
+                        live.status = "interrupted".to_string();
+                        live.error = Some(format!("本轮中断：{}；请重新连接后重试", error.message));
+                        live.agent = None;
+                    }
+                }
+                live.read_only = live.agent.is_none();
+                live.updated_at = now();
+                sync_record(inner, &id_for_thread);
+                view = view_of(inner, &id_for_thread);
+            });
+            persist(&state_for_thread);
+            if let Some(view) = view {
+                emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
+            }
+            if outcome.is_err() {
+                agent.close();
+            }
+        })
+        .map_err(|error| format!("无法启动发送线程：{error}"))?;
+    Ok(())
+}
+
+pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = state_of(app);
+    let (agent, acp_session_id, generation, view) =
+        with_inner(&state, |inner| -> Result<_, String> {
+            let Some(live) = inner.live.get_mut(id) else {
+                return Err("该会话没有打开的连接".to_string());
+            };
+            if live.status != "prompting" && live.status != "awaiting_permission" {
+                return Err("当前没有在途请求".to_string());
+            }
+            let Some(agent) = live.agent.clone() else {
+                return Err("CLI 连接已断开".to_string());
+            };
+            let Some(acp_session_id) = live.acp_session_id.clone() else {
+                return Err("会话尚未建立".to_string());
+            };
+            cancelled_pending(live, &agent);
+            live.status = "stopping".to_string();
+            live.stop_reason = None;
+            live.updated_at = now();
+            let generation = live.generation;
+            sync_record(inner, id);
+            let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
+            Ok((agent, acp_session_id, generation, view))
+        })?;
+    emit_session_view(app, id, generation, &view);
+    if let Err(error) = agent.notify("session/cancel", json!({ "sessionId": acp_session_id })) {
+        // 通知都发不出去 ⇒ 这条连接已经废了：直接按「中断」收尾，别把会话挂在
+        // stopping 上等一个不会到来的回执。
+        agent.close();
+        set_failure(
+            app,
+            &state,
+            id,
+            generation,
+            "interrupted",
+            format!("发送停止请求失败：{error}；请重新连接会话"),
+        );
+        return Err(format!("发送停止请求失败：{error}"));
+    }
+    let app_for_thread = app.clone();
+    let state_for_thread = state.clone();
+    let id_for_thread = id.to_string();
+    let agent_for_watch = Arc::clone(&agent);
+    std::thread::Builder::new()
+        .name("acp-stop-watch".to_string())
+        .spawn(move || {
+            std::thread::sleep(STOP_GRACE);
+            let still_stopping = with_inner(&state_for_thread, |inner| {
+                inner
+                    .live
+                    .get(&id_for_thread)
+                    .map(|live| live.generation == generation && live.status == "stopping")
+                    .unwrap_or(false)
+            });
+            if !still_stopping {
+                return;
+            }
+            let view = with_inner(&state_for_thread, |inner| {
+                let live = inner.live.get_mut(&id_for_thread)?;
+                if live.generation != generation {
+                    return None;
+                }
+                live.status = "interrupted".to_string();
+                live.error = Some(
+                    "停止请求未在限期内完成，已回收连接；停止前已经发生的写入不会自动撤销"
+                        .to_string(),
+                );
+                live.agent = None;
+                live.pending.clear();
+                live.pending_order.clear();
+                live.updated_at = now();
+                sync_record(inner, &id_for_thread);
+                view_of(inner, &id_for_thread)
+            });
+            // 先把连接从会话上摘掉再杀进程：读线程的退出回调看到 agent 为空，
+            // 不会把「我们自己回收」误报成又一个故障。
+            agent_for_watch.close();
+            persist(&state_for_thread);
+            if let Some(view) = view {
+                emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
+            }
+        })
+        .map_err(|error| format!("无法启动停止看护线程：{error}"))?;
+    Ok(())
+}
+pub(crate) fn set_config(
+    app: &AppHandle,
+    id: &str,
+    config_id: &str,
+    value: &str,
+) -> Result<SessionView, String> {
+    let state = state_of(app);
+    let (agent, acp_session_id, generation, kind) =
+        with_inner(&state, |inner| -> Result<_, String> {
+            let Some(live) = inner.live.get(id) else {
+                return Err("该会话没有打开的连接".to_string());
+            };
+            if live.status != "idle" {
+                return Err("发送中或有待答权限时不能切换配置".to_string());
+            }
+            let option = live
+                .config_options
+                .iter()
+                .find(|option| option.id == config_id)
+                .ok_or_else(|| format!("CLI 未提供配置项 {config_id}"))?;
+            if !option.values.is_empty() && !option.values.iter().any(|(item, _)| item == value) {
+                return Err("该选项值不在 CLI 返回的列表里".to_string());
+            }
+            let Some(agent) = live.agent.clone() else {
+                return Err("CLI 连接已断开".to_string());
+            };
+            let Some(acp_session_id) = live.acp_session_id.clone() else {
+                return Err("会话尚未建立".to_string());
+            };
+            Ok((agent, acp_session_id, live.generation, option.kind.clone()))
+        })?;
+    let wire_value = if kind == "boolean" {
+        json!(value == "true")
+    } else {
+        json!(value)
+    };
+    let response = agent
+        .request(
+            "session/set_config_option",
+            json!({
+                "sessionId": acp_session_id,
+                "configId": config_id,
+                "type": kind,
+                "value": wire_value,
+            }),
+            Some(CONFIG_TIMEOUT),
+        )
+        .map_err(|error| format!("CLI 拒绝了配置变更：{}", error.message))?;
+    let options = parse_config_options(response.get("configOptions"));
+    let view = with_inner(&state, |inner| {
+        let live = inner.live.get_mut(id)?;
+        if live.generation != generation {
+            return None;
+        }
+        live.config_values
+            .insert(config_id.to_string(), value.to_string());
+        for option in &options {
+            let current = option.current_value.clone();
+            live.config_values.insert(option.id.clone(), current);
+        }
+        if !options.is_empty() {
+            live.config_options = options;
+        }
+        live.updated_at = now();
+        sync_record(inner, id);
+        view_of(inner, id)
+    });
+    persist(&state);
+    if let Some(view) = view.as_ref() {
+        emit_session_view(app, id, generation, view);
+    }
+    view.ok_or_else(|| "会话已关闭".to_string())
+}
+
+pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
+    let state = state_of(app);
+    let removed = with_inner(&state, |inner| {
+        let snapshot = inner.live.get(id).map(|live| SessionRecord {
+            id: id.to_string(),
+            acp_session_id: live.acp_session_id.clone(),
+            project: live.project.to_string_lossy().to_string(),
+            title: live.title.clone(),
+            updated_at: now(),
+            config_values: live.config_values.clone(),
+            transcript: live.transcript.clone(),
+        });
+        let live = inner.live.remove(id)?;
+        if let Some(snapshot) = snapshot {
+            match inner.records.iter_mut().find(|record| record.id == id) {
+                Some(record) => *record = snapshot,
+                None => inner.records.push(snapshot),
+            }
+        }
+        Some(live)
+    });
+    let Some(live) = removed else {
+        return Ok(());
+    };
+    let mut outcome = None;
+    if let Some(agent) = live.agent {
+        let can_close = live
+            .handshake
+            .as_ref()
+            .map(|handshake| handshake.close)
+            .unwrap_or(false);
+        if live.status == "idle" && can_close {
+            if let Some(acp_session_id) = live.acp_session_id.clone() {
+                let _ = agent.request(
+                    "session/close",
+                    json!({ "sessionId": acp_session_id }),
+                    Some(Duration::from_secs(5)),
+                );
+            }
+        }
+        outcome = Some(agent.close());
+    }
+    persist(&state);
+    emit_closed(app, id);
+    if let Some(outcome) = outcome {
+        if outcome != "已停止" && outcome != "已关闭" {
+            return Err(format!("{outcome}；可重试关闭或手动结束该进程"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_session(app: &AppHandle, id: &str) -> Result<(), String> {
+    close_session(app, id)?;
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        inner.records.retain(|record| record.id != id);
+    });
+    persist(&state);
+    emit_closed(app, id);
+    Ok(())
+}
+
+/// 壳退出 / 插件关闭：回收全部自有进程。只回收本壳派生的连接，
+/// 不按进程名杀用户自己启动的 CLI。
+pub(crate) fn shutdown(app: &AppHandle) {
+    let state = state_of(app);
+    let agents: Vec<Arc<AgentChild>> = with_inner(&state, |inner| {
+        inner
+            .live
+            .drain()
+            .filter_map(|(_, live)| live.agent)
+            .collect()
+    });
+    for agent in agents {
+        let outcome = agent.close();
+        if outcome != "已停止" && outcome != "已关闭" {
+            crate::shell::shell_events::record(
+                "acp",
+                &format!("退出时回收 Antigravity CLI 未确认成功：{outcome}"),
+            );
+        }
+    }
+}
+
+fn parse_config_options(raw: Option<&Value>) -> Vec<ConfigOption> {
+    let Some(array) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    array
+        .iter()
+        .filter_map(|value| {
+            let id = value.get("id").and_then(Value::as_str)?.to_string();
+            let name = value
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_string();
+            let kind = value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("select")
+                .to_string();
+            let description = value
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let (current_value, values) = if kind == "boolean" {
+                (
+                    value
+                        .get("currentValue")
+                        .and_then(Value::as_bool)
+                        .map(|current| current.to_string())
+                        .unwrap_or_default(),
+                    Vec::new(),
+                )
+            } else {
+                (
+                    value
+                        .get("currentValue")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    collect_select_values(value.get("options")),
+                )
+            };
+            Some(ConfigOption {
+                id,
+                name,
+                description,
+                current_value,
+                kind,
+                values,
+            })
+        })
+        .collect()
+}
+
+fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
+    let Some(array) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    for item in array {
+        if let Some(options) = item.get("options").and_then(Value::as_array) {
+            for option in options {
+                if let Some(value) = option.get("value").and_then(Value::as_str) {
+                    let name = option
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(value)
+                        .to_string();
+                    values.push((value.to_string(), name));
+                }
+            }
+            continue;
+        }
+        if let Some(value) = item.get("value").and_then(Value::as_str) {
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(value)
+                .to_string();
+            values.push((value.to_string(), name));
+        }
+    }
+    values
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_options_handle_flat_and_grouped_lists() {
+        let raw = json!([
+            {
+                "id": "model",
+                "name": "模型",
+                "type": "select",
+                "currentValue": "gemini-2",
+                "options": [
+                    { "value": "gemini-2", "name": "Gemini 2" },
+                    { "value": "gemini-2-flash", "name": "Gemini 2 Flash" }
+                ]
+            },
+            {
+                "id": "thought",
+                "name": "思考强度",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                    {
+                        "group": "levels",
+                        "name": "级别",
+                        "options": [{ "value": "high", "name": "高" }]
+                    }
+                ]
+            }
+        ]);
+        let options = parse_config_options(Some(&raw));
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].values.len(), 2);
+        assert_eq!(
+            options[1].values,
+            vec![("high".to_string(), "高".to_string())]
+        );
+    }
+
+    #[test]
+    fn config_options_tolerate_missing_fields() {
+        assert!(parse_config_options(None).is_empty());
+        assert!(parse_config_options(Some(&json!({ "not": "array" }))).is_empty());
+        let options = parse_config_options(Some(&json!([{ "id": "mode" }])));
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].name, "mode");
+    }
+
+    #[test]
+    fn replay_keeps_two_identical_questions() {
+        let mut transcript = Vec::new();
+        append_chunk(&mut transcript, "user", "同样的问题");
+        append_chunk(&mut transcript, "agent", "回答");
+        append_chunk(&mut transcript, "user", "同样的问题");
+        assert_eq!(transcript.len(), 3);
+        assert_eq!(transcript[0].text, "同样的问题");
+        assert_eq!(transcript[2].text, "同样的问题");
+    }
+
+    #[test]
+    fn replay_chunks_are_grouped_by_role() {
+        let mut transcript = Vec::new();
+        append_chunk(&mut transcript, "agent", "前半");
+        append_chunk(&mut transcript, "agent", "后半");
+        assert_eq!(transcript.len(), 1);
+        assert_eq!(transcript[0].text, "前半后半");
+    }
+
+    #[test]
+    fn tool_calls_are_upserted_by_id() {
+        let mut transcript = Vec::new();
+        upsert_tool(
+            &mut transcript,
+            &json!({ "toolCallId": "t1", "title": "读取文件", "status": "in_progress" }),
+        );
+        upsert_tool(
+            &mut transcript,
+            &json!({ "toolCallId": "t1", "status": "completed" }),
+        );
+        assert_eq!(transcript.len(), 1);
+        let tool = transcript[0].tool.as_ref().expect("tool");
+        assert_eq!(tool.status, "completed");
+        assert_eq!(transcript[0].text, "读取文件");
+    }
+
+    #[test]
+    fn titles_are_derived_from_the_first_line() {
+        assert_eq!(title_from("  第一行\n第二行", "/tmp/demo"), "第一行");
+        assert_eq!(title_from("   ", "/tmp/demo"), "demo");
+        assert_eq!(project_name("/tmp/demo/"), "demo");
+    }
+
+    #[test]
+    fn tool_preview_is_bounded() {
+        let long = "x".repeat(2000);
+        let detail = describe_tool_input(Some(&json!({ "command": long }))).expect("detail");
+        assert_eq!(detail.chars().count(), 400);
+    }
+
+    /// 「重新连接」必须真的重连：失败 / 中断的会话若被原样复用，按钮就是空操作。
+    #[test]
+    fn broken_sessions_reconnect_instead_of_returning_the_stale_view() {
+        let home =
+            std::env::temp_dir().join(format!("dsh-xlink-acp-reconnect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("temp home");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        // 一个只会退出的假 CLI：连接必然失败，但足以证明 open 重建了连接。
+        let program = home.join("fake-agy");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").expect("fake cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake cli");
+        }
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            ensure_loaded(inner);
+            inner.config.enabled = true;
+            inner.config.cli_path = Some(program.to_string_lossy().to_string());
+            inner.records.push(SessionRecord {
+                id: "s1".to_string(),
+                acp_session_id: Some("acp-1".to_string()),
+                project: home.to_string_lossy().to_string(),
+                title: "旧会话".to_string(),
+                ..SessionRecord::default()
+            });
+            inner.live.insert(
+                "s1".to_string(),
+                Live {
+                    generation: 0,
+                    project: home.clone(),
+                    acp_session_id: Some("acp-1".to_string()),
+                    agent: None,
+                    handshake: None,
+                    status: "interrupted".to_string(),
+                    transcript: Vec::new(),
+                    config_options: Vec::new(),
+                    config_values: BTreeMap::new(),
+                    pending: HashMap::new(),
+                    pending_order: Vec::new(),
+                    stop_reason: None,
+                    error: Some("CLI 连接已断开".to_string()),
+                    read_only: true,
+                    replay: None,
+                    title: "旧会话".to_string(),
+                    updated_at: 1,
+                    turn: 0,
+                },
+            );
+        });
+        let outcome =
+            prepare_open(&state, None, Some("s1".to_string())).expect("重新连接应当重建连接");
+        match outcome {
+            OpenOutcome::Started(opened) => {
+                assert_eq!(opened.id, "s1");
+                // 代次由全局计数器发放、从 1 起；复用旧会话会沿用 0。
+                assert!(
+                    opened.generation > 0,
+                    "重连必须换新代次，旧连接的事件不再写回"
+                );
+            }
+            OpenOutcome::Running(_) => panic!("失败会话被原样复用，重新连接等于空操作"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

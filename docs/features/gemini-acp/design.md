@@ -1,6 +1,6 @@
 # Gemini · Antigravity ACP：设计与验收合同
 
-状态：**提案，未实现，未连接真实 Google 账号**。架构核对基线：dsh-xlink `main@14d255a`。本文的目录和接口名是拟议设计，不代表现有实现。发布平台沿用本仓：Windows x64 优先验收，Intel macOS 单独验收。
+状态：**P0/P1 已实现并通过测试桩自动验收；P2 实机（真实 CLI、真实 Google 账号、Windows x64 与 Intel macOS 权限边界）未验收**。架构核对基线：dsh-xlink `main@14d255a`，实现状态与偏差见 §9。发布平台沿用本仓：Windows x64 优先验收，Intel macOS 单独验收。
 
 ## 1. 决策与范围
 
@@ -109,3 +109,31 @@ Antigravity / Gemini
 - Google：[Antigravity ACP CLI](https://antigravity.google/docs/cli/acp/)、[编辑器集成与认证](https://antigravity.google/docs/ide/extensions/acp)、[权限](https://antigravity.google/docs/permissions)、[使用条款](https://antigravity.google/terms)、[FAQ](https://antigravity.google/docs/faq)。
 - ACP v1：[传输](https://agentclientprotocol.com/protocol/v1/transports)、[会话建立与恢复](https://agentclientprotocol.com/protocol/v1/session-setup)、[模型与会话配置](https://agentclientprotocol.com/protocol/v1/session-config-options)、[轮次与取消](https://agentclientprotocol.com/protocol/v1/prompt-turn)。
 - GitHub 参考：[ACP Rust SDK](https://github.com/agentclientprotocol/rust-sdk)、[Zed ACP 客户端](https://github.com/zed-industries/zed/tree/main/crates/acp_thread)；只参考公开客户端流程，不照搬运行时和私有接口。
+
+## 9. 实施状态与偏差（2026-12）
+
+**已落地**：`src-tauri/src/acp/`（`rpc` 行分隔 JSON-RPC 与进程组回收、`verify` 绝对路径与 `initialize` 握手、`store` 配置/会话缓存、`broker` 会话状态机与事件路由、`cmd` 命令面）、15 条 `acp_*` 命令与主面板 ACL、测试桩 `src-tauri/tests/fixtures/acp_stub_agent.mjs`、会话页 Gemini 视图与设置页「实验」开关。入口只在实验开关打开时出现在侧栏「会话」，空态给出新建 Gemini 会话；失败 / 中断后的「重新连接」按同一份本地记录重建连接并换新代次（判据 `broken_sessions_reconnect_instead_of_returning_the_stale_view`）。
+
+**自动验收（测试桩，无网络、无真实账号）**：握手与能力协商、新建会话、流式分块（含跨块 UTF-8 与 CRLF）、工具进度、`session/request_permission` 一次性允许、`session/cancel`、`session/load` 重放两条同文提问、配置变更、坏帧显式失败、关闭后进程组回收。判据在 `src-tauri/src/acp/stub_tests.rs` 与同模块单元测试；本轮不引入真实 CLI 与账号。
+
+**按 A1–A7 对照**：
+
+| ID | 当前状态 | 说明 |
+| --- | --- | --- |
+| A1 | 部分自动 | 坏帧、CLI 缺失、进程退出已由测试桩覆盖；认证失败走 `-32000` 映射（`needs_login`）；限流只有通用错误展示，真实 CLI 错误码待实机 |
+| A2 | 部分自动 | 跨块 UTF-8、CRLF、旧代次事件丢弃、按条目 ID 覆盖去重已测；两条连接真正的交错流未做自动化（按连接分线程、按（会话, 代次）路由，结构上不会串流） |
+| A3 | 自动通过 | 在途停止、待答权限时停止、停止后再发下一轮、迟到确认不放行均由测试桩与状态机覆盖 |
+| A4 | 自动通过 | `session/load` 回放两条无 ID 的同文提问保留；加载失败保留旧缓存；`resume` 不回放 |
+| A5 | 未验收 | 需要真实登录、真实模型与中文/带空格目录，只能在授权实机跑 |
+| A6 | 未验收 | 写入/项目外边界/已有宽松规则只能对真实 CLI 与临时 Git 仓库验证 |
+| A7 | 部分 | 关闭 / 退出回收自有连接与进程组已在 macOS 与测试桩验证；Windows Job Object 路径只经编译，未实机 |
+
+**实现偏差（按 §5「若不匹配，先记录决定」的路径记录）**：
+
+1. **未引入 ACP Rust SDK（5.6.0）**：它是「builder + 连接期回调」框架，与本仓「一条连接绑一个会话、命令面随时读写、进程组回收归壳」的形状不合；按 §5 公开的 v1 JSON-RPC 子集实现，未使用私有 RPC。替换点集中在 `acp/rpc.rs`。
+2. **开关落在设置页「实验」卡，不在插件页内置列表**：内置插件列表绑定 `plugins/builtin/builtins.rs` 的 DSH Cordis 物化/接线通道，而 Gemini 不是 DSH 插件（§4 要求不伪装）。会话入口仍在「会话」页。
+3. **原生目录/文件选择器**用 `tauri-plugin-dialog` 的 Rust 侧 API，不把 dialog 命令暴露给前端；前端只拿到后端校验后的绝对路径。
+4. **CLI stderr 只收集不展示**：可能含令牌或授权 URL 查询串，前端与日志都不出现原文，只给「连接已断开」这类可理解状态。
+5. **首版未做**：图片/附件、斜杠命令、运行中插话、导入其他客户端会话、独立「清除本地记录」入口；并发上限（每壳 2 个）达到时直接提示先关闭，不排队。
+6. **CLI 来源只做到「用户亲手选择绝对路径 + 显示版本」**：§2.1 的签名/官方摘要校验当前 CLI 没有可核验的材料，壳不做也无法做；界面文案要求从 Google 官方渠道安装，版本只作显示与排障。若官方后续提供签名或摘要，再补校验，不把「路径存在」当成来源证明。
+

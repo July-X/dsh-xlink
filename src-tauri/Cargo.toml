@@ -40,6 +40,9 @@ if-addrs = "0.14"
 tauri = { version = "2", features = ["unstable", "macos-private-api", "tray-icon"] }
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
+# 原生目录选择器（选 Gemini 会话的项目根）。只用 Rust 侧 DialogExt API，
+# 不做 JS 侧 dialog 调用：前端拿不到任意文件访问能力，也不因此新增 ACL 面。
+tauri-plugin-dialog = "2"
 # 任务完成后的系统通知气泡（macOS 走 NSUserNotificationCenter，Windows 走
 # WinRT toast）。**刻意不用 `tauri-plugin-notification`**：它在 `init()` 里会往
 # 每一个 webview（含内核工作台与三个官方对话站点）注入一段 JS shim，macOS 上
@@ -287,4 +290,3 @@ tauri = { version = "2", features = ["test"] }
 # **升级 Rust 后重跑 `npm run check:rust:ci`**：若不再误报就删掉本节，把真 lint 放回来。
 [lints.clippy]
 missing_const_for_thread_local = "allow"
-
