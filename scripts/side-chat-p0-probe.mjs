@@ -15,7 +15,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
-import { cp, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -108,7 +108,7 @@ export const P0_ITEMS = {
   2: 'P0′-2 路由隔离与校验：同名模型独立路由，无效模型被拒，profile 默认不变',
   3: 'P0′-3 自动标题与零额外请求：首问前改名不触发标题模型请求，转正零额外请求',
   4: 'P0′-4 原生 fork 转正：完整历史与模型延续、源侧聊归档、登记表丢失仍幂等',
-  5: 'P0′-5 S1 列表可见性观测：记录临时侧聊在 list 与 search 中的真实呈现',
+  5: 'P0′-5 S2 列表可见性与过滤核实：记录 origin:side、parentSessionId 与各出口呈现',
   6: 'P0′-6 集成方式：仅以受管插件与临时 profile 跑通，不改动已安装内核目录',
 };
 
@@ -259,29 +259,75 @@ async function materializeProbePlugins({ kernelDir, home, repoRoot = REPO_ROOT }
   return pluginEntries;
 }
 
+/**
+ * 为 P0′ 探针构造白名单干净环境变量，隔离宿主机 API 密钥、真实 HOME 与用户配置。
+ */
+export function buildProbeEnv({ baseEnv = process.env, home, bridge }) {
+  const ALLOW_KEYS = [
+    'PATH',
+    'Path',
+    'SYSTEMROOT',
+    'SystemRoot',
+    'COMSPEC',
+    'ComSpec',
+    'WINDIR',
+    'PATHEXT',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'LANG',
+    'LC_ALL',
+    'OS',
+    'NUMBER_OF_PROCESSORS',
+    'PROCESSOR_ARCHITECTURE',
+  ];
+  const env = {};
+  for (const key of ALLOW_KEYS) {
+    if (typeof baseEnv[key] === 'string' && baseEnv[key] !== '') {
+      env[key] = baseEnv[key];
+    }
+  }
+  env.HOME = home;
+  env.USERPROFILE = home;
+  env.DSH_HOME = home;
+  env.DSH_PROFILE = PROFILE;
+  env.P0_FAKE_A_KEY = 'p0-a';
+  env.P0_FAKE_B_KEY = 'p0-b';
+  if (bridge) {
+    env.DSH_XLINK_BUILTIN_BRIDGE_URL = bridge.url;
+    env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = bridge.token;
+  }
+  return env;
+}
+
+async function snapshotDirectory(rootDir) {
+  const entries = [];
+  const walk = async (dir) => {
+    const items = await readdir(dir, { withFileTypes: true });
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of items) {
+      const fullPath = join(dir, item.name);
+      const rel = relative(rootDir, fullPath).replace(/\\/gu, '/');
+      if (item.isDirectory()) {
+        await walk(fullPath);
+      } else {
+        const info = await lstat(fullPath);
+        entries.push(`${rel}:${info.size}:${Math.trunc(info.mtimeMs)}`);
+      }
+    }
+  };
+  await walk(rootDir);
+  return entries;
+}
+
 /** 启动内核 web profile，等到它打印带 token 的入口地址。 */
 async function startKernel({ kernelDir, home, workspace, port, bridge }) {
   const bin = join(kernelDir, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
-  // 探针必须自成一体：真实提供方密钥不进临时内核，避免任何一次请求打到外部服务。
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (/^(?:DEEPSEEK|OPENAI|ANTHROPIC|MINIMAX|GEMINI|AZURE|QWEN|MOONSHOT)_/u.test(key)) delete env[key];
-  }
+  // 探针必须自成一体：通过环境白名单隔绝真实密钥与真实家目录。
+  const env = buildProbeEnv({ baseEnv: process.env, home, bridge });
   const child = spawn(process.execPath, [bin, 'web', '--no-open', '--port', String(port)], {
     cwd: workspace,
-    env: {
-      ...env,
-      DSH_HOME: home,
-      DSH_PROFILE: PROFILE,
-      P0_FAKE_A_KEY: 'p0-a',
-      P0_FAKE_B_KEY: 'p0-b',
-      ...(bridge
-        ? {
-            DSH_XLINK_BUILTIN_BRIDGE_URL: bridge.url,
-            DSH_XLINK_BUILTIN_BRIDGE_TOKEN: bridge.token,
-          }
-        : {}),
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -439,10 +485,7 @@ async function main() {
     if (installed === null) throw new Error(`没有找到已安装内核：${kernelsRoot}（可用 --kernel 指定）`);
     kernelDir = join(kernelsRoot, installed);
   }
-  const kernelPkgPath = join(kernelDir, 'node_modules/@deepseek-ai/dsh/package.json');
-  const kernelBinPath = join(kernelDir, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
-  const kernelPkgBefore = await stat(kernelPkgPath);
-  const kernelBinBefore = await stat(kernelBinPath);
+  const kernelSnapshotBefore = await snapshotDirectory(kernelDir);
 
   const runId = randomUUID().slice(0, 8);
   const memoryMarker = `P0-MEMORY-MARKER-${runId}`;
@@ -485,11 +528,12 @@ async function main() {
     kernel = await startKernel({ kernelDir, home, workspace, port: port2, bridge: memoryBridge });
     const api = await connect(kernel.url, () => kernel?.output?.() ?? '');
 
-    // 验证 side-chat 插件 exact fetch route 就绪
+    // 验证 side-chat 插件 exact fetch route 就绪与能力边界
     const capsRes = await api.callSideChat('capabilities', {});
     requireSetup(capsRes.ok === true, `side-chat capabilities 失败：${JSON.stringify(capsRes)}`);
     observations.capabilities = capsRes.value;
     requireSetup(capsRes.value.presetId === SIDE_CHAT_PRESET_ID, `presetId 异常：${capsRes.value.presetId}`);
+    requireSetup(capsRes.value.creationMode === 'origin-side', `creationMode 异常：${capsRes.value.creationMode}`);
 
     const catalog = await api.call('session/modelCatalog', {});
     const providers = catalog.groups.map((group) => group.id);
@@ -525,51 +569,61 @@ async function main() {
     requireSetup(parentReqJson.includes(projectMarker),
       '阳性对照失败：默认 preset 主会话未注入 AGENTS.md 的项目标记');
 
-    // ── P0′-1 & P0′-2 & P0′-3：创建侧聊、选模型、首问前改名、发首问 ──
-    const requestsBeforeOpen = fakeA.requests.length + fakeB.requests.length;
-    const contextCallsBeforeSide = memoryBridge.contextRequests.length;
-    const side = await api.call('session/create', {
-      request: { workspaceId, agentPreset: SIDE_CHAT_PRESET_ID },
+    // ── P0′-1 & P0′-2 & P0′-3：草稿保存、无效模型拒绝、S2 创建并原子发送、幂等防重发 ──
+    const draftSaved = await api.callSideChat('saveDraft', {
+      parentSessionId: parent.sessionId,
+      draft: '请指出风险',
+      quotes: [{ id: 'q-p0', text: sideQuoteMarker, expanded: false }],
     });
-    requireSetup(side.agentPreset === SIDE_CHAT_PRESET_ID, `侧聊 preset 返回 ${side.agentPreset}`);
+    requireSetup(draftSaved.ok === true, `saveDraft 失败：${JSON.stringify(draftSaved)}`);
+    const hydratedBeforeSend = await api.callSideChat('getForParent', { parentSessionId: parent.sessionId });
+    requireSetup(hydratedBeforeSend.value?.parentState?.draft === '请指出风险', 'saveDraft 后未读回草稿');
 
-    // 无效模型校验（P0′-2）
-    const badSelect = await api.callSideChat('selectModel', {
-      sessionId: side.sessionId,
-      provider: 'fake-b',
-      model: 'non-existent-model',
+    const requestsBeforeBadSend = fakeA.requests.length + fakeB.requests.length;
+    const badSend = await api.callSideChat('send', {
+      parentSessionId: parent.sessionId,
+      workspaceId,
+      requestId: randomUUID(),
+      content: [{ type: 'text', text: '不应该被发送的无效模型请求' }],
+      model: { provider: 'fake-b', model: 'non-existent-model' },
     });
-    record(2, badSelect.ok === false && badSelect.error?.code === 'session/model-unavailable',
-      badSelect.ok === false
-        ? `无效模型被拒绝：${badSelect.error?.code}`
+    record(2, badSend.ok === false && badSend.error?.code === 'session/model-unavailable',
+      badSend.ok === false
+        ? `无效模型被拒绝且未发模型请求（${fakeA.requests.length + fakeB.requests.length - requestsBeforeBadSend}）：${badSend.error?.code}`
         : '无效模型未被拒绝');
 
-    // 有效模型选择（插件会话级写入）
-    const goodSelect = await api.callSideChat('selectModel', {
-      sessionId: side.sessionId,
-      provider: 'fake-b',
-      model: MODEL_ID,
+    // 发送侧聊第 1 问（原子 send 创建 S2 origin:'side' + pre-rename + selectModel + prompt）
+    const requestsBeforeQ1 = fakeA.requests.length + fakeB.requests.length;
+    const contextCallsBeforeSide = memoryBridge.contextRequests.length;
+    const q1RequestId = randomUUID();
+    const q1Res = await api.callSideChat('send', {
+      parentSessionId: parent.sessionId,
+      workspaceId,
+      requestId: q1RequestId,
+      title: '请指出风险',
+      content: [{ type: 'text', text: `[引用材料 1]\n${sideQuoteMarker}\n[/引用材料]\n\n请指出风险` }],
+      model: { provider: 'fake-b', model: MODEL_ID },
     });
-    requireSetup(goodSelect.ok === true, `侧聊 selectModel 失败：${JSON.stringify(goodSelect)}`);
+    requireSetup(q1Res.ok === true, `侧聊 send Q1 失败：${JSON.stringify(q1Res)}`);
+    const sideSessionId = q1Res.value.sideSessionId;
+    requireSetup(typeof sideSessionId === 'string' && sideSessionId.length > 0, 'send 未返回 sideSessionId');
 
-    // 首问前写入临时标题，规避自动标题生成
-    await api.call('session/rename', {
-      request: { sessionId: side.sessionId, title: '临时侧聊：P0′' },
+    // 同一 requestId 幂等重发检查：不得再次投递（先查后放行）
+    const q1Retry = await api.callSideChat('send', {
+      parentSessionId: parent.sessionId,
+      sideSessionId,
+      workspaceId,
+      requestId: q1RequestId,
+      title: '请指出风险',
+      content: [{ type: 'text', text: `[引用材料 1]\n${sideQuoteMarker}\n[/引用材料]\n\n请指出风险` }],
+      model: { provider: 'fake-b', model: MODEL_ID },
     });
+    record(1, q1Retry.ok === true && q1Retry.value?.alreadyAdmitted === true,
+      `同 requestId 重试幂等判定 alreadyAdmitted=${q1Retry.value?.alreadyAdmitted}`);
 
-    record(1, fakeA.requests.length + fakeB.requests.length === requestsBeforeOpen,
-      '创建侧聊、选模型与首问前改名均未触发模型请求');
-
-    // 发送侧聊第 1 问（带显式引用）
-    await api.call('session/prompt', {
-      request: {
-        requestId: randomUUID(),
-        sessionId: side.sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text: `[引用材料]\n${sideQuoteMarker}\n\n请指出风险` }],
-      },
-    });
-    await waitForTurn(api, side.sessionId, () => turnRequest(fakeB.requests, sideQuoteMarker) !== undefined);
+    await waitForTurn(api, sideSessionId, () => turnRequest(fakeB.requests, sideQuoteMarker) !== undefined);
+    const totalRequestsAfterQ1 = fakeA.requests.length + fakeB.requests.length;
+    const q1DeltaAcrossBothProviders = totalRequestsAfterQ1 - requestsBeforeQ1;
     const sideBody1 = turnRequest(fakeB.requests, sideQuoteMarker);
     const sideText1 = JSON.stringify(sideBody1 ?? {});
     const contextCallsAfterSide1 = memoryBridge.contextRequests.length;
@@ -610,53 +664,71 @@ async function main() {
     record(2, followerOnA,
       followerOnA ? '跟随默认的新会话仍走 fake-a' : '跟随默认的新会话被改道到了 fake-b');
 
-    // P0′-3：首问只发一次模型请求（无额外标题生成）
-    const sideQ1Requests = fakeB.requests.filter((body) => JSON.stringify(body).includes(sideQuoteMarker));
-    record(3, sideQ1Requests.length === 1,
-      sideQ1Requests.length === 1
-        ? '首问前改名后仅触发 1 次模型请求，无自动标题请求'
-        : `首问触发了 ${sideQ1Requests.length} 次模型请求（仍触发了标题请求）`);
+    // P0′-3：首问只发一次模型请求（跨双端点统计，无自动标题请求）
+    record(3, q1DeltaAcrossBothProviders === 1,
+      q1DeltaAcrossBothProviders === 1
+        ? '首问前改名且同 requestId 幂等后，fake-a + fake-b 合计仅新增 1 次模型请求'
+        : `首问跨端点合计新增 ${q1DeltaAcrossBothProviders} 次模型请求（期望 1）`);
 
     // 侧聊第 2 问
     const sideQ2Text = `侧聊第二问-${runId}`;
-    await api.call('session/prompt', {
-      request: {
-        requestId: randomUUID(),
-        sessionId: side.sessionId,
-        mode: 'queue',
-        content: [{ type: 'text', text: sideQ2Text }],
-      },
+    const q2Res = await api.callSideChat('send', {
+      parentSessionId: parent.sessionId,
+      sideSessionId,
+      workspaceId,
+      requestId: randomUUID(),
+      content: [{ type: 'text', text: sideQ2Text }],
+      model: { provider: 'fake-b', model: MODEL_ID },
     });
-    await waitForTurn(api, side.sessionId, () => turnRequest(fakeB.requests, sideQ2Text) !== undefined);
+    requireSetup(q2Res.ok === true, `侧聊 send Q2 失败：${JSON.stringify(q2Res)}`);
+    await waitForTurn(api, sideSessionId, () => turnRequest(fakeB.requests, sideQ2Text) !== undefined);
 
-    // ── P0′-5：转正前观测 S1 列表与搜索可见性 ──
-    const sideListRow = await rowOf(api, side.sessionId);
+    // ── P0′-5：观测 S2 origin:'side' 与工作区过滤边界，并测试孤儿恢复与越权拒绝 ──
+    const sideListRow = await rowOf(api, sideSessionId);
     const searchRes = await api.callSafe('session/search', { request: { query: sideQuoteMarker } });
-    observations.s1Visibility = {
+    observations.s2Visibility = {
       listRow: sideListRow ?? null,
       searchResult: searchRes,
+      workspaceFilteredByOriginSide: sideListRow?.origin === 'side',
+      acpVisibilityNote: 'dsh-acp 仅按 origin==="subagent" 过滤，origin==="side" 会话在 ACP 恢复出口仍可见（带临时标题）',
     };
-    record(5, sideListRow !== undefined,
-      `session/list 可见：blank=${sideListRow?.blank} origin=${sideListRow?.origin ?? 'none'} projections=${JSON.stringify(sideListRow?.projections?.values ?? {})}`);
+    record(5,
+      sideListRow !== undefined &&
+      sideListRow.origin === 'side' &&
+      sideListRow.parentSessionId === parent.sessionId &&
+      sideListRow.projections?.values?.agentPreset === SIDE_CHAT_PRESET_ID,
+      `S2 属性核实：origin=${sideListRow?.origin ?? 'none'} parentSessionId=${sideListRow?.parentSessionId ?? 'none'} preset=${sideListRow?.projections?.values?.agentPreset ?? 'none'}`);
     record(5, true,
       searchRes.ok
-        ? `session/search 命中数=${searchRes.value?.items?.length ?? 0}（含侧聊=${Boolean(searchRes.value?.items?.some((i) => i.sessionId === side.sessionId))}）`
+        ? `session/search 命中数=${searchRes.value?.items?.length ?? 0}（含侧聊=${Boolean(searchRes.value?.items?.some((i) => i.sessionId === sideSessionId))}）`
         : `session/search 返回 ${searchRes.error?.code}: ${searchRes.error?.message}`);
 
-    // ── P0′-4：原生 fork 转正、模型延续、归档与幂等 ──
+    // 登记表丢失时的 S2 孤儿侧聊恢复 + 父会话越权转正拒绝
+    const clearedBeforePromote = await api.callSideChat('registry', { action: 'clear' });
+    requireSetup(clearedBeforePromote.ok === true, '清空登记表失败');
+    const orphanRecovered = await api.callSideChat('getForParent', { parentSessionId: parent.sessionId });
+    requireSetup(orphanRecovered.ok === true && orphanRecovered.value?.active?.sideSessionId === sideSessionId,
+      `登记表清空后未按 S2 origin/parentSession 恢复孤儿侧聊：${JSON.stringify(orphanRecovered)}`);
+    const denyPromoteParent = await api.callSideChat('promote', { sideSessionId: parent.sessionId, title: '越权' });
+    requireSetup(denyPromoteParent.ok === false && denyPromoteParent.error?.code === 'side-chat/not-side-chat',
+      `父会话越权 promote 未被拒绝：${JSON.stringify(denyPromoteParent)}`);
+
+    // ── P0′-4：原生 fork 转正、模型延续、归档、零记忆写入与幂等 ──
     const reqCountBeforePromote = fakeA.requests.length + fakeB.requests.length;
+    const memCountBeforePromote = memoryBridge.requests.length;
     const promoted = await api.callSideChat('promote', {
-      sideSessionId: side.sessionId,
+      sideSessionId,
       title: '转正后的正式会话',
     });
     const reqCountAfterPromote = fakeA.requests.length + fakeB.requests.length;
-    record(3, reqCountAfterPromote === reqCountBeforePromote,
-      `转正过程新增模型请求数=${reqCountAfterPromote - reqCountBeforePromote}（要求为 0）`);
+    const memCountAfterPromote = memoryBridge.requests.length;
+    record(3, reqCountAfterPromote === reqCountBeforePromote && memCountAfterPromote === memCountBeforePromote,
+      `转正过程新增模型请求数=${reqCountAfterPromote - reqCountBeforePromote}、记忆桥请求数=${memCountAfterPromote - memCountBeforePromote}（均要求为 0）`);
 
     requireSetup(promoted.ok === true, `promote 失败：${JSON.stringify(promoted)}`);
     const formalId = promoted.value.formalSessionId;
-    record(4, typeof formalId === 'string' && formalId !== side.sessionId && promoted.value.reused === false,
-      `fork 生成新正式会话 ID=${formalId}（源侧聊=${side.sessionId}），reused=${promoted.value.reused}`);
+    record(4, typeof formalId === 'string' && formalId !== sideSessionId && promoted.value.reused === false,
+      `fork 生成新正式会话 ID=${formalId}（源侧聊=${sideSessionId}），reused=${promoted.value.reused}`);
 
     const formalEvents = await api.call('session/events', {
       request: { address: { kind: 'session', sessionId: formalId } },
@@ -676,13 +748,22 @@ async function main() {
 
     const formalRow = await rowOf(api, formalId);
     observations.formalSessionRow = formalRow ?? null;
-    record(4, formalRow !== undefined,
-      `正式会话在列表可见，agentPreset=${formalRow?.projections?.values?.agentPreset ?? 'unknown'}`);
+    record(4,
+      formalRow !== undefined &&
+      formalRow.origin === undefined &&
+      formalRow.projections?.values?.agentPreset === SIDE_CHAT_PRESET_ID,
+      `正式会话在列表可见，origin=${formalRow?.origin ?? 'none'} agentPreset=${formalRow?.projections?.values?.agentPreset ?? 'unknown'}`);
 
     const regAfterPromote = await api.callSideChat('registry', { action: 'list' });
-    const sideArchived = Boolean(regAfterPromote.value?.archivedSessionIds?.includes(side.sessionId));
-    record(4, sideArchived,
-      sideArchived ? '源侧聊已加入 workspace archivedSessionIds' : '源侧聊未被归档');
+    const sideArchived = Boolean(regAfterPromote.value?.archivedSessionIds?.includes(sideSessionId));
+    const parentNotArchived = !regAfterPromote.value?.archivedSessionIds?.includes(parent.sessionId);
+    record(4, sideArchived && parentNotArchived,
+      `源侧聊已归档=${sideArchived}，父会话未受影响=${parentNotArchived}`);
+
+    // 已转正的正式 ID 绝不能再次作为侧聊目标转正
+    const denyFormalAsSource = await api.callSideChat('promote', { sideSessionId: formalId, title: '二次越权' });
+    requireSetup(denyFormalAsSource.ok === false && denyFormalAsSource.error?.code === 'side-chat/already-formal',
+      `正式会话充当侧聊 promote 未被拒绝：${JSON.stringify(denyFormalAsSource)}`);
 
     // 向转正后的正式会话发送第 3 问，验证是否继承侧聊模型 fake-b
     const formalQ3Text = `转正后第三问-${runId}`;
@@ -705,29 +786,31 @@ async function main() {
 
     // 重复 promote 幂等
     const promotedAgain = await api.callSideChat('promote', {
-      sideSessionId: side.sessionId,
+      sideSessionId,
       title: '转正后的正式会话',
     });
     record(4, promotedAgain.ok === true && promotedAgain.value?.formalSessionId === formalId && promotedAgain.value?.reused === true,
       `重复 promote 返回 formalSessionId=${promotedAgain.value?.formalSessionId} reused=${promotedAgain.value?.reused}`);
 
-    // 清空登记表模拟丢失后，再次 promote 仍回查出同一个 formalId
+    // 清空登记表模拟丢失后，再次 promote 仍按严格前缀回查出同一个 formalId
     const cleared = await api.callSideChat('registry', { action: 'clear' });
     requireSetup(cleared.ok === true, `清空登记表失败：${JSON.stringify(cleared)}`);
     const promotedRecovered = await api.callSideChat('promote', {
-      sideSessionId: side.sessionId,
+      sideSessionId,
       title: '转正后的正式会话',
     });
     record(4, promotedRecovered.ok === true && promotedRecovered.value?.formalSessionId === formalId && promotedRecovered.value?.reused === true,
       `登记表丢失后恢复 promote 返回 formalSessionId=${promotedRecovered.value?.formalSessionId} reused=${promotedRecovered.value?.reused}`);
 
-    // ── P0′-6：确认已安装内核目录未被修改 ──
-    const kernelPkgAfter = await stat(kernelPkgPath);
-    const kernelBinAfter = await stat(kernelBinPath);
-    const kernelUntouched = kernelPkgBefore.mtimeMs === kernelPkgAfter.mtimeMs
-      && kernelBinBefore.mtimeMs === kernelBinAfter.mtimeMs;
+    // ── P0′-6：对已安装内核目录做全量树快照比对 ──
+    const kernelSnapshotAfter = await snapshotDirectory(kernelDir);
+    const kernelUntouched =
+      kernelSnapshotBefore.length === kernelSnapshotAfter.length &&
+      kernelSnapshotBefore.every((entry, idx) => entry === kernelSnapshotAfter[idx]);
     record(6, kernelUntouched,
-      kernelUntouched ? '已安装内核目录保持只读、未被修改' : '已安装内核文件 mtime 发生变化');
+      kernelUntouched
+        ? `已安装内核目录全量快照一致（共 ${kernelSnapshotAfter.length} 个文件，零增删改）`
+        : `已安装内核目录全量快照发生变化（before=${kernelSnapshotBefore.length}, after=${kernelSnapshotAfter.length}）`);
   } finally {
     await kernel?.stop().catch(() => {});
     await fakeA.close();

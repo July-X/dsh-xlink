@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   MODEL_ID,
   P0_ITEMS,
+  buildProbeEnv,
   buildProfilePatch,
   compareVersions,
   evaluate,
@@ -65,4 +66,26 @@ test('P0′ 定义了 6 组条目，且任一断言不通过就整体不通过',
   ]);
   assert.equal(failing.ok, false);
   assert.deepEqual(failing.items.map((entry) => entry.ok), [true, false]);
+});
+
+test('buildProbeEnv 采用白名单隔离，不泄露宿主机真实凭据或真实 HOME', () => {
+  const env = buildProbeEnv({
+    baseEnv: {
+      PATH: '/usr/bin',
+      HOME: '/real/home',
+      USERPROFILE: 'C:\\Users\\real',
+      OPENAI_API_KEY: 'secret-openai',
+      CUSTOM_LEAK: 'secret-leak',
+      DSH_XLINK_HOME: '/real/xlink',
+    },
+    home: '/tmp/probe-home',
+    bridge: { url: 'http://127.0.0.1:9999', token: 'tok' },
+  });
+  assert.equal(env.HOME, '/tmp/probe-home');
+  assert.equal(env.USERPROFILE, '/tmp/probe-home');
+  assert.equal(env.DSH_HOME, '/tmp/probe-home');
+  assert.equal(env.DSH_XLINK_BUILTIN_BRIDGE_URL, 'http://127.0.0.1:9999');
+  assert.equal(env.OPENAI_API_KEY, undefined);
+  assert.equal(env.CUSTOM_LEAK, undefined);
+  assert.equal(env.DSH_XLINK_HOME, undefined);
 });

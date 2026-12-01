@@ -5,7 +5,8 @@
  *
  * @module xlink-side-chat
  */
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { createSideChatRegistry, resolveRegistryPath } from './registry.js';
 import { createFetchRouteHandler } from './rpc.js';
 
@@ -73,6 +74,42 @@ function badRequest(message, details = {}) {
   };
 }
 
+function registryUnavailable() {
+  return {
+    ok: false,
+    error: { code: 'gateway/internal', message: 'side-chat registry path unavailable (missing DSH_HOME)', details: {} },
+  };
+}
+
+function normalizeModelPayload(modelObj) {
+  if (modelObj === null || typeof modelObj !== 'object' || Array.isArray(modelObj)) {
+    return null;
+  }
+  const provider = modelObj.provider;
+  const model = modelObj.model;
+  const reasoningEffort = modelObj.reasoningEffort;
+  if (typeof provider !== 'string' || provider.trim() === '') return null;
+  if (typeof model !== 'string' || model.trim() === '') return null;
+  if (reasoningEffort !== undefined && (typeof reasoningEffort !== 'string' || reasoningEffort === '')) {
+    return null;
+  }
+  return {
+    provider,
+    model,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+  };
+}
+
+function hasValidPromptContent(content) {
+  if (!Array.isArray(content) || content.length === 0) return false;
+  return content.some(
+    (part) =>
+      part !== null &&
+      typeof part === 'object' &&
+      (part.type !== 'text' || (typeof part.text === 'string' && part.text.trim() !== '')),
+  );
+}
+
 async function readObservedEvents(sessionQuery, sessionId) {
   const observed = await sessionQuery.observeSession(sessionId);
   try {
@@ -86,14 +123,228 @@ async function readObservedEvents(sessionQuery, sessionId) {
   }
 }
 
+async function inspectSessionHeader(ctx, sessionId) {
+  const liveSession = ctx.get('sessions')?.get?.(sessionId);
+  if (liveSession?.header) return liveSession.header;
+  const sessionQuery = ctx.get('sessionQuery');
+  if (sessionQuery) {
+    if (typeof sessionQuery.listSessions === 'function') {
+      const rows = await sessionQuery.listSessions();
+      const hit = rows.find((row) => row?.header?.id === sessionId);
+      if (hit?.header) return hit.header;
+    }
+    if (typeof sessionQuery.observeSession === 'function') {
+      try {
+        const observed = await sessionQuery.observeSession(sessionId);
+        try {
+          return observed?.header ?? null;
+        } finally {
+          if (typeof observed?.[Symbol.asyncDispose] === 'function') {
+            await observed[Symbol.asyncDispose]();
+          } else if (typeof observed?.[Symbol.dispose] === 'function') {
+            observed[Symbol.dispose]();
+          }
+        }
+      } catch (error) {
+        if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return null;
+        throw error;
+      }
+    }
+  }
+  return null;
+}
+
+async function assertSideChatSession(
+  ctx,
+  sideSessionId,
+  registry,
+  { allowArchived = false, allowAlreadyPromotedSource = false } = {},
+) {
+  if (
+    registry?.findByFormalId?.(sideSessionId) ||
+    (!allowAlreadyPromotedSource && registry?.get?.(sideSessionId)?.status === 'formal')
+  ) {
+    return {
+      ok: false,
+      error: { code: 'side-chat/already-formal', message: '已转正的正式会话不可作为临时侧聊操作', details: { sideSessionId } },
+    };
+  }
+  const header = await inspectSessionHeader(ctx, sideSessionId);
+  if (!header) {
+    return {
+      ok: false,
+      error: { code: 'session/not-found', message: `session "${sideSessionId}" not found`, details: { sessionId: sideSessionId } },
+    };
+  }
+  if (header.isSeeded === true) {
+    return {
+      ok: false,
+      error: { code: 'side-chat/already-formal', message: '已派生的正式会话不可作为临时侧聊操作', details: { sideSessionId } },
+    };
+  }
+  if (header.agentPreset !== SIDE_CHAT_PRESET_ID) {
+    return {
+      ok: false,
+      error: {
+        code: 'side-chat/not-side-chat',
+        message: '目标会话不是侧聊专用预设会话，拒绝操作',
+        details: { sideSessionId, agentPreset: header.agentPreset ?? null },
+      },
+    };
+  }
+  const workspaceRegistry = ctx.get('workspaceRegistry');
+  if (!allowArchived && workspaceRegistry?.archivedSessionIds?.includes?.(sideSessionId)) {
+    return {
+      ok: false,
+      error: { code: 'side-chat/archived', message: '该临时侧聊已归档', details: { sideSessionId } },
+    };
+  }
+  return { ok: true, header };
+}
+
+function isSessionRunning(ctx, sessionId) {
+  return ctx.get('agents')?.get?.(sessionId)?.status === 'running';
+}
+
+async function hasPromptRequest(ctx, sessionId, requestId) {
+  const agent = ctx.get('agents')?.get?.(sessionId);
+  const inbox = agent?.inbox;
+  if (inbox) {
+    const pending = [...(inbox.nextTurn ?? []), ...(inbox.nextStep ?? [])];
+    if (pending.some((msg) => msg?.source?.rpcId === requestId)) return true;
+  }
+  const sessionQuery = ctx.get('sessionQuery');
+  if (sessionQuery && typeof sessionQuery.observeSession === 'function') {
+    try {
+      const events = await readObservedEvents(sessionQuery, sessionId);
+      const found = events.some(
+        (ev) =>
+          (ev?.type === 'user/message' && ev?.data?.source?.rpcId === requestId) ||
+          (ev?.type === 'agent/inbox/spliced' &&
+            Array.isArray(ev?.data?.inserted) &&
+            ev.data.inserted.some((msg) => msg?.source?.rpcId === requestId)),
+      );
+      if (found) return true;
+    } catch (error) {
+      if (error?.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error;
+    }
+  }
+  return false;
+}
+
+function isOrphanSideSessionRow(row, archivedSet, registry) {
+  const h = row?.header;
+  if (!h?.id) return false;
+  if (h.origin !== 'side' || h.agentPreset !== SIDE_CHAT_PRESET_ID) return false;
+  if (archivedSet.has(h.id)) return false;
+  const reg = registry.get(h.id);
+  if (reg && (reg.status === 'formal' || reg.status === 'discarded')) return false;
+  return true;
+}
+
+async function findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions) {
+  const workspaceRegistry = ctx.get('workspaceRegistry');
+  const archivedSet = new Set(workspaceRegistry?.archivedSessionIds ?? []);
+  const sessions = allSessions ?? (await ctx.get('sessionQuery')?.listSessions?.()) ?? [];
+  const matches = sessions
+    .filter((row) => row?.header?.parentSession === parentSessionId && isOrphanSideSessionRow(row, archivedSet, registry))
+    .sort((a, b) => (b.header.createdAt ?? 0) - (a.header.createdAt ?? 0));
+  return matches[0]?.header ?? null;
+}
+
+async function resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd }) {
+  const workspaceRegistry = ctx.get('workspaceRegistry');
+  let rawCwd;
+  if (typeof workspaceId === 'string' && workspaceId.trim() !== '') {
+    rawCwd = workspaceRegistry?.get?.(workspaceId)?.path;
+  }
+  if (!rawCwd && parentHeader?.id && typeof workspaceRegistry?.list === 'function') {
+    const ownerWs = workspaceRegistry.list().find((ws) => Array.isArray(ws?.sessionIds) && ws.sessionIds.includes(parentHeader.id));
+    rawCwd = ownerWs?.path;
+  }
+  if (!rawCwd && typeof parentHeader?.cwd === 'string' && parentHeader.cwd.trim() !== '') {
+    rawCwd = parentHeader.cwd;
+  }
+  if (!rawCwd && typeof cwd === 'string' && cwd.trim() !== '') {
+    rawCwd = cwd.trim();
+  }
+  if (!rawCwd) {
+    rawCwd = process.cwd();
+  }
+  mkdirSync(rawCwd, { recursive: true });
+  const fsSvc = ctx.get('fs');
+  if (fsSvc && typeof fsSvc.resolve === 'function' && typeof fsSvc.processPath === 'function') {
+    return fsSvc.processPath(await fsSvc.resolve(rawCwd));
+  }
+  return rawCwd;
+}
+
+async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd }) {
+  const parentHeader = await inspectSessionHeader(ctx, parentSessionId);
+  if (parentHeader?.origin === 'side') {
+    const err = new Error('side-chat session cannot be the parent of another side-chat');
+    err.code = 'side-chat/invalid-parent';
+    err.details = { parentSessionId };
+    throw err;
+  }
+  if (!parentHeader && (ctx.get('sessionQuery') || ctx.get('sessions'))) {
+    const err = new Error(`parent session "${parentSessionId}" not found`);
+    err.code = 'session/not-found';
+    err.details = { sessionId: parentSessionId };
+    throw err;
+  }
+  const agents = ctx.get('agents');
+  const agentPresets = ctx.get('agentPresets');
+  if (!agents || typeof agents.create !== 'function' || !agentPresets || typeof agentPresets.mount !== 'function') {
+    const err = new Error('agents or agentPresets service unavailable for S2 side-chat creation');
+    err.code = 'gateway/internal';
+    err.details = {};
+    throw err;
+  }
+  if (typeof agentPresets.resolve === 'function') {
+    await agentPresets.resolve(SIDE_CHAT_PRESET_ID);
+  }
+  const canonicalCwd = await resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd });
+  const sideSessionId = `session-${randomUUID()}`;
+  const defaultModelSvc = ctx.get('agentDefaultModel');
+  const agentOptions = defaultModelSvc && typeof defaultModelSvc.currentSelection === 'function'
+    ? {
+        get provider() { return defaultModelSvc.currentSelection()?.provider; },
+        get model() { return defaultModelSvc.currentSelection()?.model; },
+        get reasoningEffort() { return defaultModelSvc.currentSelection()?.reasoningEffort; },
+      }
+    : {};
+  await agents.create({
+    sessionId: sideSessionId,
+    agentOptions,
+    meta: {
+      cwd: canonicalCwd,
+      origin: 'side',
+      parentSession: parentSessionId,
+      agentPreset: SIDE_CHAT_PRESET_ID,
+    },
+    setup: async (agentCtx) => {
+      await agentPresets.mount(agentCtx, SIDE_CHAT_PRESET_ID);
+    },
+  });
+  return { sideSessionId, parentHeader, canonicalCwd };
+}
+
+function findLastTurnEnd(events) {
+  for (let idx = events.length - 1; idx >= 0; idx -= 1) {
+    if (events[idx]?.type === 'turn/end') return events[idx];
+  }
+  return null;
+}
+
 /**
  * 装配侧聊 Host 底座服务。
  *
  * @param {object} ctx - 插件上下文。
  */
 export function apply(ctx) {
-  const selectChains = new Map();
-  const promoteLocks = new Map();
+  const sessionChains = new Map();
+  const parentChains = new Map();
 
   const serialize = (map, key, task) => {
     const previous = map.get(key) ?? Promise.resolve();
@@ -138,71 +389,73 @@ export function apply(ctx) {
     return filePath === null ? null : createSideChatRegistry({ filePath });
   };
 
+  const verifyAndSelectOnAgent = async (sessionId, selected, registry) => {
+    const sessionController = ctx.get('sessionController');
+    const llm = ctx.get('llm');
+    if (!sessionController || !llm) {
+      return {
+        ok: false,
+        error: { code: 'gateway/internal', message: 'sessionController or llm service unavailable', details: {} },
+      };
+    }
+    try {
+      const available = await llm.isModelInCatalog(selected.provider, selected.model);
+      if (!available) {
+        return {
+          ok: false,
+          error: {
+            code: 'session/model-unavailable',
+            message: 'Select an available model before sending a message.',
+            details: { provider: selected.provider, model: selected.model },
+          },
+        };
+      }
+      await llm.resolveCallConfig(selected);
+    } catch (error) {
+      return toRpcFailure(error, 'session/model-unavailable');
+    }
+
+    const found = await sessionController.resolveAgent(sessionId);
+    if (found && 'error' in found) {
+      return toRpcFailure(found.error, 'session/not-found');
+    }
+    const agent = found?.agent;
+    if (!agent) {
+      return {
+        ok: false,
+        error: { code: 'session/not-found', message: `session "${sessionId}" not found`, details: { sessionId } },
+      };
+    }
+    // 只写本会话的 model/selection 事件，绝不调用 agentDefaultModel.saveSelection。
+    agent.model.select(selected);
+    try {
+      registry?.setLastModel(selected);
+    } catch (err) {
+      ctx.logger?.warn?.(`${name}: 记录侧聊上次所选模型失败：${String(err?.message ?? err)}`);
+    }
+    return { ok: true, value: { selected: { ...selected } } };
+  };
+
   const handleSelectModel = async (payload) => {
     const sessionId = payload?.sessionId;
-    const provider = payload?.provider;
-    const model = payload?.model;
-    const reasoningEffort = payload?.reasoningEffort;
     if (typeof sessionId !== 'string' || sessionId.trim() === '') {
       return badRequest('sessionId must be a non-empty string');
     }
-    if (typeof provider !== 'string' || provider.trim() === '') {
-      return badRequest('provider must be a non-empty string');
-    }
-    if (typeof model !== 'string' || model.trim() === '') {
-      return badRequest('model must be a non-empty string');
-    }
-    if (reasoningEffort !== undefined && (typeof reasoningEffort !== 'string' || reasoningEffort === '')) {
-      return badRequest('reasoningEffort must be a non-empty string');
+    const selected = normalizeModelPayload({
+      provider: payload?.provider,
+      model: payload?.model,
+      reasoningEffort: payload?.reasoningEffort,
+    });
+    if (!selected) {
+      return badRequest('provider and model must be non-empty strings (optional reasoningEffort must be non-empty)');
     }
 
-    return serialize(selectChains, sessionId, async () => {
-      const sessionController = ctx.get('sessionController');
-      const llm = ctx.get('llm');
-      if (!sessionController || !llm) {
-        return {
-          ok: false,
-          error: { code: 'gateway/internal', message: 'sessionController or llm service unavailable', details: {} },
-        };
-      }
-      const found = await sessionController.resolveAgent(sessionId);
-      if (found && 'error' in found) {
-        return toRpcFailure(found.error, 'session/not-found');
-      }
-      const agent = found?.agent;
-      if (!agent) {
-        return {
-          ok: false,
-          error: { code: 'session/not-found', message: `session "${sessionId}" not found`, details: { sessionId } },
-        };
-      }
-
+    return serialize(sessionChains, sessionId, async () => {
+      const registry = registryInstance();
       try {
-        const available = await llm.isModelInCatalog(provider, model);
-        if (!available) {
-          return {
-            ok: false,
-            error: {
-              code: 'session/model-unavailable',
-              message: 'Select an available model before sending a message.',
-              details: { provider, model },
-            },
-          };
-        }
-        const selected = {
-          provider,
-          model,
-          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-        };
-        await llm.resolveCallConfig(selected);
-        // 只写本会话的 model/selection 事件，绝不调用 agentDefaultModel.saveSelection。
-        agent.model.select(selected);
-        try {
-          registryInstance()?.setLastModel(selected);
-        } catch (err) {
-          ctx.logger?.warn?.(`${name}: 记录侧聊上次所选模型失败：${String(err?.message ?? err)}`);
-        }
-        return { ok: true, value: { selected: { ...selected } } };
+        const identity = await assertSideChatSession(ctx, sessionId, registry);
+        if (!identity.ok) return identity;
+        return await verifyAndSelectOnAgent(sessionId, selected, registry);
       } catch (error) {
         return toRpcFailure(error, 'session/model-unavailable');
       }
@@ -215,38 +468,71 @@ export function apply(ctx) {
       return badRequest('parentSessionId must be a non-empty string');
     }
     const registry = registryInstance();
-    if (!registry) {
-      return {
-        ok: false,
-        error: { code: 'gateway/internal', message: 'side-chat registry path unavailable (missing DSH_HOME)', details: {} },
-      };
-    }
+    if (!registry) return registryUnavailable();
+
     const lastModel = registry.getLastModel();
-    const entry = registry.findActiveByParent(parentSessionId);
-    if (!entry) {
-      return { ok: true, value: { active: null, lastModel } };
-    }
+    const parentState = registry.getParentState(parentSessionId);
     const sessionQuery = ctx.get('sessionQuery');
     const workspaceRegistry = ctx.get('workspaceRegistry');
+
     try {
-      if (workspaceRegistry?.archivedSessionIds?.includes(entry.sideSessionId)) {
-        registry.upsert(entry.sideSessionId, { status: 'archived' });
-        return { ok: true, value: { active: null, lastModel } };
-      }
-      if (sessionQuery) {
-        const allSessions = await sessionQuery.listSessions();
-        if (!allSessions.some((row) => row?.header?.id === entry.sideSessionId)) {
+      const allSessions = sessionQuery ? await sessionQuery.listSessions() : null;
+      let entry = registry.findActiveByParent(parentSessionId);
+      if (entry) {
+        if (workspaceRegistry?.archivedSessionIds?.includes(entry.sideSessionId)) {
+          registry.upsert(entry.sideSessionId, { status: 'archived' });
+          entry = null;
+        } else if (allSessions && !allSessions.some((row) => row?.header?.id === entry.sideSessionId)) {
           registry.upsert(entry.sideSessionId, { status: 'missing' });
-          return { ok: true, value: { active: null, lastModel } };
+          entry = null;
         }
       }
-      return { ok: true, value: { active: entry, lastModel } };
+      if (!entry && allSessions) {
+        const orphan = await findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions);
+        if (orphan) {
+          entry = registry.upsert(orphan.id, {
+            parentSessionId,
+            status: 'active',
+          });
+        }
+      }
+      return { ok: true, value: { active: entry, lastModel, parentState } };
     } catch (error) {
       return toRpcFailure(error, 'gateway/internal');
     }
   };
 
-  const handleBindParent = (payload) => {
+  const handleSaveDraft = (payload) => {
+    const parentSessionId = payload?.parentSessionId;
+    if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
+      return badRequest('parentSessionId must be a non-empty string');
+    }
+    const registry = registryInstance();
+    if (!registry) return registryUnavailable();
+
+    const patch = {};
+    if (payload?.clearPromotedBanner === true) {
+      patch.promotedFormalId = null;
+      patch.promotedTitle = '';
+    }
+    if ('draft' in (payload ?? {}) && payload.draft !== undefined) {
+      patch.draft = payload.draft;
+    }
+    if ('quotes' in (payload ?? {}) && payload.quotes !== undefined) {
+      patch.quotes = payload.quotes;
+    }
+    if ('pendingRequest' in (payload ?? {}) && payload.pendingRequest !== undefined) {
+      patch.pendingRequest = payload.pendingRequest;
+    }
+    try {
+      const parentState = registry.setParentState(parentSessionId, patch);
+      return { ok: true, value: { parentState } };
+    } catch (error) {
+      return badRequest(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleBindParent = async (payload) => {
     const parentSessionId = payload?.parentSessionId;
     const sideSessionId = payload?.sideSessionId;
     if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
@@ -255,32 +541,304 @@ export function apply(ctx) {
     if (typeof sideSessionId !== 'string' || sideSessionId.trim() === '') {
       return badRequest('sideSessionId must be a non-empty string');
     }
+    if (parentSessionId === sideSessionId) {
+      return badRequest('parentSessionId and sideSessionId cannot be equal');
+    }
+
+    return serialize(parentChains, parentSessionId, async () => {
+      const registry = registryInstance();
+      if (!registry) return registryUnavailable();
+
+      try {
+        const identity = await assertSideChatSession(ctx, sideSessionId, registry);
+        if (!identity.ok) return identity;
+        if (identity.header.parentSession && identity.header.parentSession !== parentSessionId) {
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/parent-mismatch',
+              message: '侧聊会话已绑定其他父会话',
+              details: { parentSessionId, recordedParent: identity.header.parentSession, sideSessionId },
+            },
+          };
+        }
+        const existingActive = registry.findActiveByParent(parentSessionId);
+        if (existingActive && existingActive.sideSessionId !== sideSessionId) {
+          const archivedSet = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? []);
+          const allSessions = await ctx.get('sessionQuery')?.listSessions?.();
+          const stillAlive =
+            !archivedSet.has(existingActive.sideSessionId) &&
+            (!allSessions || allSessions.some((row) => row?.header?.id === existingActive.sideSessionId));
+          if (stillAlive) {
+            return {
+              ok: false,
+              error: {
+                code: 'side-chat/active-exists',
+                message: '当前父会话已存在未结束的侧聊',
+                details: { parentSessionId, activeSideSessionId: existingActive.sideSessionId },
+              },
+            };
+          }
+        }
+
+        const patch = {
+          parentSessionId,
+          status: 'active',
+        };
+        if (typeof payload?.workspaceId === 'string') patch.workspaceId = payload.workspaceId;
+        if (typeof payload?.title === 'string') patch.title = payload.title;
+
+        const draftPatch = {};
+        if ('draft' in (payload ?? {}) && payload.draft !== undefined) draftPatch.draft = payload.draft;
+        if ('quotes' in (payload ?? {}) && payload.quotes !== undefined) draftPatch.quotes = payload.quotes;
+        if ('pendingRequest' in (payload ?? {}) && payload.pendingRequest !== undefined) {
+          draftPatch.pendingRequest = payload.pendingRequest;
+        }
+        if (Object.keys(draftPatch).length > 0) {
+          try {
+            registry.setParentState(parentSessionId, draftPatch);
+          } catch (err) {
+            return badRequest(err instanceof Error ? err.message : String(err));
+          }
+        }
+
+        const entry = registry.upsert(sideSessionId, patch);
+        const normalizedLastModel = normalizeModelPayload(payload?.lastModel);
+        if (normalizedLastModel) {
+          registry.setLastModel(normalizedLastModel);
+        }
+        return { ok: true, value: { entry } };
+      } catch (error) {
+        return toRpcFailure(error, 'gateway/internal');
+      }
+    });
+  };
+
+  const handleSend = async (payload) => {
+    const parentSessionId = payload?.parentSessionId;
+    const requestedSideId = payload?.sideSessionId;
+    const requestId = payload?.requestId;
+    const workspaceId = typeof payload?.workspaceId === 'string' ? payload.workspaceId : undefined;
+    const cwd = typeof payload?.cwd === 'string' ? payload.cwd : undefined;
+    const rawTitle = typeof payload?.title === 'string' ? payload.title.trim() : '';
+    const selected = normalizeModelPayload(payload?.model);
+
+    if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
+      return badRequest('parentSessionId must be a non-empty string');
+    }
+    if (requestedSideId !== undefined && (typeof requestedSideId !== 'string' || requestedSideId.trim() === '')) {
+      return badRequest('sideSessionId must be a non-empty string');
+    }
+    if (requestedSideId === parentSessionId) {
+      return badRequest('parentSessionId and sideSessionId cannot be equal');
+    }
+    if (typeof requestId !== 'string' || requestId.trim() === '') {
+      return badRequest('requestId must be a non-empty string');
+    }
+    if (!hasValidPromptContent(payload?.content)) {
+      return badRequest('content must contain non-whitespace text');
+    }
+    if (!selected) {
+      return badRequest('model must specify non-empty provider and model');
+    }
+
     const registry = registryInstance();
-    if (!registry) {
+    if (!registry) return registryUnavailable();
+    const sessionController = ctx.get('sessionController');
+    const llm = ctx.get('llm');
+    if (!sessionController || !llm) {
       return {
         ok: false,
-        error: { code: 'gateway/internal', message: 'side-chat registry path unavailable (missing DSH_HOME)', details: {} },
+        error: { code: 'gateway/internal', message: 'sessionController or llm service unavailable', details: {} },
       };
     }
-    const patch = {
-      parentSessionId,
-      status: 'active',
-    };
-    if (typeof payload?.workspaceId === 'string') patch.workspaceId = payload.workspaceId;
-    if (typeof payload?.title === 'string') patch.title = payload.title;
-    if (typeof payload?.draft === 'string') patch.draft = payload.draft;
-    if (Array.isArray(payload?.quotes)) patch.quotes = payload.quotes;
 
-    const entry = registry.upsert(sideSessionId, patch);
-    if (
-      payload?.lastModel &&
-      typeof payload.lastModel === 'object' &&
-      typeof payload.lastModel.provider === 'string' &&
-      typeof payload.lastModel.model === 'string'
-    ) {
-      registry.setLastModel(payload.lastModel);
+    // 发前校验模型目录与调用配置，避免无效模型触发创建空白侧聊。
+    try {
+      const available = await llm.isModelInCatalog(selected.provider, selected.model);
+      if (!available) {
+        return {
+          ok: false,
+          error: {
+            code: 'session/model-unavailable',
+            message: 'Select an available model before sending a message.',
+            details: { provider: selected.provider, model: selected.model },
+          },
+        };
+      }
+      await llm.resolveCallConfig(selected);
+    } catch (error) {
+      return toRpcFailure(error, 'session/model-unavailable');
     }
-    return { ok: true, value: { entry } };
+
+    const sideTitle = rawTitle ? (rawTitle.startsWith('临时侧聊：') ? rawTitle : `临时侧聊：${rawTitle}`) : '临时侧聊';
+
+    // 先在 parentChains 下决定或创建唯一活跃侧聊 ID。
+    let resolvedSideId;
+    try {
+      const prepResult = await serialize(parentChains, parentSessionId, async () => {
+        if (requestedSideId) {
+          const existingReg = registry.get(requestedSideId);
+          if (existingReg?.status === 'promoting') {
+            return {
+              ok: false,
+              error: {
+                code: 'side-chat/promoting',
+                message: '该侧聊正在转正中，请先完成转正恢复',
+                details: { parentSessionId, sideSessionId: requestedSideId },
+              },
+            };
+          }
+          return { ok: true, sideSessionId: requestedSideId };
+        }
+
+        const workspaceRegistry = ctx.get('workspaceRegistry');
+        const archivedSet = new Set(workspaceRegistry?.archivedSessionIds ?? []);
+        const allSessions = await ctx.get('sessionQuery')?.listSessions?.();
+        let activeEntry = registry.findActiveByParent(parentSessionId);
+        if (activeEntry) {
+          const isArchived = archivedSet.has(activeEntry.sideSessionId);
+          const existsInList = !allSessions || allSessions.some((row) => row?.header?.id === activeEntry.sideSessionId);
+          if (isArchived || !existsInList) {
+            registry.upsert(activeEntry.sideSessionId, { status: isArchived ? 'archived' : 'missing' });
+            activeEntry = null;
+          }
+        }
+        if (!activeEntry && allSessions) {
+          const orphan = await findLiveOrphanSideSession(ctx, registry, parentSessionId, allSessions);
+          if (orphan) {
+            activeEntry = registry.upsert(orphan.id, { parentSessionId, status: 'active' });
+          }
+        }
+        if (activeEntry) {
+          if (activeEntry.status === 'promoting') {
+            return {
+              ok: false,
+              error: {
+                code: 'side-chat/promoting',
+                message: '当前父会话的侧聊正在转正中，请先完成转正恢复',
+                details: { parentSessionId, sideSessionId: activeEntry.sideSessionId },
+              },
+            };
+          }
+          return { ok: true, sideSessionId: activeEntry.sideSessionId };
+        }
+
+        const created = await createSideChatSession(ctx, { parentSessionId, workspaceId, cwd });
+        await sessionController.rename({ sessionId: created.sideSessionId, title: sideTitle });
+        registry.upsert(created.sideSessionId, {
+          parentSessionId,
+          status: 'active',
+          hasRenamed: true,
+          ...(workspaceId ? { workspaceId } : {}),
+          title: sideTitle,
+        });
+        return { ok: true, sideSessionId: created.sideSessionId };
+      });
+      if (!prepResult.ok) return prepResult;
+      resolvedSideId = prepResult.sideSessionId;
+    } catch (error) {
+      return toRpcFailure(error, 'gateway/internal');
+    }
+
+    // 再在同一 sideSessionId 队列内串行完成：身份校验 -> 幂等回查 -> selectModel -> prompt。
+    return serialize(sessionChains, resolvedSideId, async () => {
+      try {
+        const identity = await assertSideChatSession(ctx, resolvedSideId, registry);
+        if (!identity.ok) return identity;
+        const regEntry = registry.get(resolvedSideId);
+        const boundParent = regEntry?.parentSessionId ?? identity.header.parentSession;
+        if (boundParent && boundParent !== parentSessionId) {
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/parent-mismatch',
+              message: '侧聊会话与当前主会话不匹配',
+              details: { parentSessionId, boundParent, sideSessionId: resolvedSideId },
+            },
+          };
+        }
+        if (regEntry?.status === 'promoting') {
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/promoting',
+              message: '该侧聊正在转正中，禁止继续发送',
+              details: { parentSessionId, sideSessionId: resolvedSideId },
+            },
+          };
+        }
+
+        const alreadyAdmitted = await hasPromptRequest(ctx, resolvedSideId, requestId);
+        if (alreadyAdmitted) {
+          registry.setParentState(parentSessionId, {
+            draft: '',
+            quotes: [],
+            pendingRequest: null,
+            promotedFormalId: null,
+            promotedTitle: '',
+          });
+          return {
+            ok: true,
+            value: {
+              sideSessionId: resolvedSideId,
+              selected: { ...selected },
+              accepted: true,
+              alreadyAdmitted: true,
+            },
+          };
+        }
+
+        const selRes = await verifyAndSelectOnAgent(resolvedSideId, selected, registry);
+        if (!selRes.ok) return selRes;
+
+        if (!regEntry?.hasRenamed) {
+          const existingEvents = ctx.get('sessionQuery')
+            ? await readObservedEvents(ctx.get('sessionQuery'), resolvedSideId).catch(() => [])
+            : [];
+          if (existingEvents.length === 0) {
+            await sessionController.rename({ sessionId: resolvedSideId, title: sideTitle });
+          }
+        }
+
+        await sessionController.prompt(
+          {
+            requestId,
+            sessionId: resolvedSideId,
+            mode: 'queue',
+            content: payload.content,
+          },
+          new AbortController().signal,
+        );
+
+        registry.upsert(resolvedSideId, {
+          parentSessionId,
+          status: 'active',
+          hasRenamed: true,
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(!regEntry?.title ? { title: sideTitle } : {}),
+        });
+        registry.setParentState(parentSessionId, {
+          draft: '',
+          quotes: [],
+          pendingRequest: null,
+          promotedFormalId: null,
+          promotedTitle: '',
+        });
+
+        return {
+          ok: true,
+          value: {
+            sideSessionId: resolvedSideId,
+            selected: selRes.value.selected,
+            accepted: true,
+            alreadyAdmitted: false,
+          },
+        };
+      } catch (error) {
+        return toRpcFailure(error, 'gateway/internal');
+      }
+    });
   };
 
   const handleDiscard = async (payload) => {
@@ -288,7 +846,7 @@ export function apply(ctx) {
     if (typeof sideSessionId !== 'string' || sideSessionId.trim() === '') {
       return badRequest('sideSessionId must be a non-empty string');
     }
-    return serialize(promoteLocks, sideSessionId, async () => {
+    return serialize(sessionChains, sideSessionId, async () => {
       const registry = registryInstance();
       const workspaceRegistry = ctx.get('workspaceRegistry');
       if (!registry || !workspaceRegistry) {
@@ -311,8 +869,19 @@ export function apply(ctx) {
         };
       }
       try {
+        const identity = await assertSideChatSession(ctx, sideSessionId, registry, { allowArchived: true });
+        if (!identity.ok) return identity;
         await workspaceRegistry.archiveSession(sideSessionId, { stopActivity: true });
         registry.upsert(sideSessionId, { status: 'discarded' });
+        if (existing.parentSessionId) {
+          registry.setParentState(existing.parentSessionId, {
+            draft: '',
+            quotes: [],
+            pendingRequest: null,
+            promotedFormalId: null,
+            promotedTitle: '',
+          });
+        }
         return { ok: true, value: { discarded: true } };
       } catch (error) {
         return toRpcFailure(error, 'gateway/internal');
@@ -331,7 +900,7 @@ export function apply(ctx) {
     }
     const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
 
-    return serialize(promoteLocks, sideSessionId, async () => {
+    return serialize(sessionChains, sideSessionId, async () => {
       const sessionController = ctx.get('sessionController');
       const sessionQuery = ctx.get('sessionQuery');
       const workspaceRegistry = ctx.get('workspaceRegistry');
@@ -347,22 +916,40 @@ export function apply(ctx) {
         };
       }
 
-      const finishFormal = async (formalSessionId, reused) => {
-        if (title !== '') {
-          await sessionController.rename({ sessionId: formalSessionId, title });
-        }
-        await workspaceRegistry.archiveSession(sideSessionId);
-        registry.upsert(sideSessionId, {
-          formalSessionId,
-          status: 'formal',
-          ...(title !== '' ? { title } : {}),
-        });
-        return { ok: true, value: { formalSessionId, reused } };
-      };
-
       try {
-        // 1. 优先命中登记表已记录的 formalSessionId。
+        const identity = await assertSideChatSession(ctx, sideSessionId, registry, {
+          allowArchived: true,
+          allowAlreadyPromotedSource: true,
+        });
+        if (!identity.ok) return identity;
+        const sideHeader = identity.header;
         const existing = registry.get(sideSessionId);
+        const parentId = existing?.parentSessionId ?? sideHeader.parentSession;
+
+        const finishFormal = async (formalSessionId, reused) => {
+          if (title !== '') {
+            await sessionController.rename({ sessionId: formalSessionId, title });
+          }
+          await workspaceRegistry.archiveSession(sideSessionId);
+          registry.upsert(sideSessionId, {
+            ...(parentId ? { parentSessionId: parentId } : {}),
+            formalSessionId,
+            status: 'formal',
+            ...(title !== '' ? { title } : {}),
+          });
+          if (parentId) {
+            registry.setParentState(parentId, {
+              draft: '',
+              quotes: [],
+              pendingRequest: null,
+              promotedFormalId: formalSessionId,
+              promotedTitle: title || existing?.title || '正式会话',
+            });
+          }
+          return { ok: true, value: { formalSessionId, reused } };
+        };
+
+        // 1. 优先命中登记表已记录的 formalSessionId。
         if (existing?.formalSessionId) {
           const allSessions = await sessionQuery.listSessions();
           if (allSessions.some((row) => row?.header?.id === existing.formalSessionId)) {
@@ -370,35 +957,104 @@ export function apply(ctx) {
           }
         }
 
-        // 2. 登记表丢失或未落盘时，按侧聊首条 user/message 的 id 回查已 seeded 的 fork 子会话。
+        // 2. 读取侧聊事件并确定最近已完成的 turn/end 边界与已完成轮次内的用户消息 ID 集合。
         const sideEvents = await readObservedEvents(sessionQuery, sideSessionId);
-        const anchorEvent = sideEvents.find(
-          (event) => event?.type === 'user/message' && event?.data?.id !== undefined,
+        const lastTurnEnd = findLastTurnEnd(sideEvents);
+        const boundarySeq = lastTurnEnd?.seq ?? Infinity;
+        const completedUserIds = sideEvents
+          .filter(
+            (event) =>
+              (event?.seq ?? Infinity) <= boundarySeq &&
+              event?.type === 'user/message' &&
+              event?.data?.id !== undefined &&
+              (event?.data?.source === undefined || event?.data?.source?.kind === 'user'),
+          )
+          .map((event) => event.data.id);
+
+        // 3. 登记表丢失或未落盘时回查：优先原生 parentSession 谱系，其次严格匹配 isSeeded + origin===undefined + preset + 完整用户消息集合。
+        const allSessions = await sessionQuery.listSessions();
+        const directParentMatch = allSessions.find(
+          (row) =>
+            row?.header?.id &&
+            row.header.id !== sideSessionId &&
+            row.header.origin === undefined &&
+            row.header.parentSession === sideSessionId,
         );
-        const anchorMessageId = anchorEvent?.data?.id;
-        if (anchorMessageId !== undefined) {
-          const allSessions = await sessionQuery.listSessions();
+        if (directParentMatch) {
+          const candidateId = directParentMatch.header.id;
+          registry.upsert(sideSessionId, {
+            ...(parentId ? { parentSessionId: parentId } : {}),
+            formalSessionId: candidateId,
+            status: 'promoting',
+          });
+          return await finishFormal(candidateId, true);
+        }
+
+        if (completedUserIds.length > 0) {
           for (const row of allSessions) {
-            const candidateId = row?.header?.id;
-            if (!candidateId || candidateId === sideSessionId || row?.header?.isSeeded !== true) {
+            const h = row?.header;
+            const candidateId = h?.id;
+            if (
+              !candidateId ||
+              candidateId === sideSessionId ||
+              h?.isSeeded !== true ||
+              h?.origin !== undefined ||
+              h?.agentPreset !== SIDE_CHAT_PRESET_ID
+            ) {
               continue;
             }
+            if (sideHeader.cwd && h.cwd && h.cwd !== sideHeader.cwd) continue;
             const candidateEvents = await readObservedEvents(sessionQuery, candidateId);
-            const matched = candidateEvents.some(
-              (event) => event?.type === 'user/message' && event?.data?.id === anchorMessageId,
+            const candidateUserIds = new Set(
+              candidateEvents
+                .filter((event) => event?.type === 'user/message' && event?.data?.id !== undefined)
+                .map((event) => event.data.id),
             );
-            if (matched) {
-              registry.upsert(sideSessionId, { formalSessionId: candidateId, status: 'promoting' });
+            if (completedUserIds.every((id) => candidateUserIds.has(id))) {
+              registry.upsert(sideSessionId, {
+                ...(parentId ? { parentSessionId: parentId } : {}),
+                formalSessionId: candidateId,
+                status: 'promoting',
+              });
               return await finishFormal(candidateId, true);
             }
           }
         }
 
-        // 3. 首次转正：写入 promoting 状态后原生 fork（不传 origin），落盘 formalSessionId 再改名与归档。
-        registry.upsert(sideSessionId, { status: 'promoting' });
-        const forked = await sessionController.fork({ sessionId: sideSessionId });
+        // 4. 拒绝仍在生成中或尚无已完成轮次的会话转正；显式传递最近一次 turn/end 的 atSeq。
+        if (isSessionRunning(ctx, sideSessionId)) {
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/session-running',
+              message: '侧聊正在生成回复，请等待本轮完成或停止后再转为正式会话',
+              details: { sideSessionId },
+            },
+          };
+        }
+        if (!lastTurnEnd) {
+          return {
+            ok: false,
+            error: {
+              code: 'session/fork-unavailable',
+              message: '侧聊尚无已完成的回复轮次，无法转为正式会话',
+              details: { sideSessionId },
+            },
+          };
+        }
+
+        // 5. 首次转正：写入 promoting 状态后原生 fork（不传 origin，切到 lastTurnEnd.seq），落盘 formalSessionId 再改名与归档。
+        registry.upsert(sideSessionId, {
+          ...(parentId ? { parentSessionId: parentId } : {}),
+          status: 'promoting',
+        });
+        const forked = await sessionController.fork({ sessionId: sideSessionId, atSeq: lastTurnEnd.seq });
         const formalSessionId = forked.sessionId;
-        registry.upsert(sideSessionId, { formalSessionId, status: 'promoting' });
+        registry.upsert(sideSessionId, {
+          ...(parentId ? { parentSessionId: parentId } : {}),
+          formalSessionId,
+          status: 'promoting',
+        });
         return await finishFormal(formalSessionId, false);
       } catch (error) {
         return toRpcFailure(error, 'gateway/internal');
@@ -441,8 +1097,11 @@ export function apply(ctx) {
           value: {
             pluginVersion: PLUGIN_VERSION,
             presetId: SIDE_CHAT_PRESET_ID,
+            creationMode: 'origin-side',
             services: {
+              agents: Boolean(ctx.get('agents')),
               agentPresets: Boolean(ctx.get('agentPresets')),
+              agentDefaultModel: Boolean(ctx.get('agentDefaultModel')),
               sessionController: Boolean(ctx.get('sessionController')),
               llm: Boolean(ctx.get('llm')),
               sessionQuery: Boolean(ctx.get('sessionQuery')),
@@ -452,10 +1111,14 @@ export function apply(ctx) {
         };
       case 'selectModel':
         return await handleSelectModel(payload);
+      case 'send':
+        return await handleSend(payload);
       case 'getForParent':
         return await handleGetForParent(payload);
+      case 'saveDraft':
+        return handleSaveDraft(payload);
       case 'bindParent':
-        return handleBindParent(payload);
+        return await handleBindParent(payload);
       case 'discard':
         return await handleDiscard(payload);
       case 'promote':

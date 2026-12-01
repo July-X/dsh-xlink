@@ -46,11 +46,14 @@ function loadClientModule() {
   return { mod, mockReact };
 }
 
-test('client.js 遵守客户端单文件方言且绝不调用 Remote session/selectModel', () => {
+test('client.js 遵守客户端单文件方言、绝不调用 Remote session/selectModel，且包含键位与设置入口防护', () => {
   const code = stripComments(SOURCE);
   assert.doesNotMatch(code, /^\s*import\s/mu, '不得有顶层 ESM import');
   assert.doesNotMatch(code, /^(const|let|class)\s/mu, '不得在 factory 外声明顶层 const/let/class');
   assert.doesNotMatch(code, /session\/selectModel/u, '客户端绝不得调用 Remote session/selectModel');
+  assert.match(code, /!ev\.ctrlKey\s*&&\s*!ev\.metaKey\s*&&\s*!ev\.altKey/u, 'Ctrl/Meta/Alt+Enter 不得触发发送');
+  assert.match(code, /前往模型设置/u, '无可用模型时必须提供前往模型设置按钮');
+  assert.match(code, /openSection\(['"]models['"]\)/u, '应支持直达 models 设置分区');
 });
 
 test('apply(ctx) 注册右栏标签、选区交互与三个插槽，并暴露纯逻辑工具', () => {
@@ -146,13 +149,20 @@ test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取�
   assert.equal(h.validateQuoteAddition([{ text: 'hello' }], 'world').ok, true);
 
   assert.equal(h.extractTitle('\n  第一行   标题 \n第二行'), '第一行 标题');
+  assert.equal(h.extractPromoteTitle('[引用材料 1]\n这段引用有几行\n[/引用材料]\n\n请分析这里的问题\n第二行'), '请分析这里的问题');
+  assert.equal(h.extractPromoteTitle('[引用材料 1]\n只有引用第一行\n[/引用材料]'), '只有引用第一行');
   assert.match(h.composePromptText([{ text: '摘录' }], '问题'), /\[引用材料 1\]\n摘录\n\[\/引用材料\]\n\n问题/u);
 
   const parsed = h.parseEventsToMessages([
     { type: 'event', event: { type: 'request/header', seq: 0, data: { header: { config: { provider: 'fake-b', model: 'same-model' } } } } },
-    { type: 'event', event: { type: 'user/message', seq: 1, data: { id: 'u1', content: [{ type: 'text', text: '问' }] } } },
-    { type: 'event', event: { type: 'assistant/message', seq: 2, data: { id: 'a1', content: [{ type: 'text', text: '答' }] } } },
+    { type: 'event', event: { type: 'user/message', seq: 1, data: { id: 'u1', source: { kind: 'user', rpcId: 'r1' }, content: [{ type: 'text', text: '问' }] } } },
+    { type: 'event', event: { type: 'user/message', seq: 2, data: { id: 'inj-1', source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: '隐藏AGENTS' }] } } },
+    { type: 'event', event: { type: 'user/message', seq: 3, data: { id: 'inj-2', source: { kind: 'model-selection' }, content: [{ type: 'text', text: '模型切换通知' }] } } },
+    { type: 'event', event: { type: 'user/message', seq: 4, data: { id: 'inj-3', content: [{ type: 'text', text: '缺少source的注入' }] } } },
+    { type: 'event', event: { type: 'user/message', seq: 5, surfaceOp: 'replace', data: { id: 'inj-4', source: { kind: 'user' }, content: [{ type: 'text', text: '替换消息' }] } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 6, data: { id: 'a1', content: [{ type: 'text', text: '答' }] } } },
   ]);
   assert.equal(parsed.messages.length, 2);
+  assert.equal(parsed.messages[0].text, '问');
   assert.deepEqual(JSON.parse(JSON.stringify(parsed.messages[1].model)), { provider: 'fake-b', model: 'same-model' });
 });

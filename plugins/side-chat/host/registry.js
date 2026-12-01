@@ -37,8 +37,108 @@ export function resolveRegistryPath(env = process.env) {
   return join(dshHome.trim(), 'side-chat', sanitizeProfile(env?.DSH_PROFILE), 'registry.json');
 }
 
+const MAX_DRAFT_BYTES = 32 * 1024;
+const MAX_QUOTE_BYTES = 8 * 1024;
+const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
+
+function utf8Bytes(value) {
+  return Buffer.byteLength(String(value ?? ''), 'utf8');
+}
+
 function emptyStore() {
-  return { version: 1, lastModel: null, entries: {} };
+  return { version: 1, lastModel: null, entries: {}, parentStates: {} };
+}
+
+function normalizeDraft(value) {
+  if (typeof value !== 'string') {
+    throw new Error('draft 必须是字符串');
+  }
+  if (utf8Bytes(value) > MAX_DRAFT_BYTES) {
+    throw new Error(`draft 超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限`);
+  }
+  return value;
+}
+
+function normalizeQuotes(value) {
+  if (!Array.isArray(value)) {
+    throw new Error('quotes 必须是数组');
+  }
+  let totalBytes = 0;
+  return value.map((item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('quote 项必须是对象');
+    }
+    if (typeof item.id !== 'string' || item.id.trim() === '') {
+      throw new Error('quote.id 必须是非空字符串');
+    }
+    if (typeof item.text !== 'string') {
+      throw new Error('quote.text 必须是字符串');
+    }
+    const bytes = utf8Bytes(item.text);
+    if (bytes > MAX_QUOTE_BYTES) {
+      throw new Error(`单条 quote 超过 ${MAX_QUOTE_BYTES} 字节 UTF-8 上限`);
+    }
+    totalBytes += bytes;
+    if (totalBytes > MAX_TOTAL_QUOTES_BYTES) {
+      throw new Error(`quotes 总计超过 ${MAX_TOTAL_QUOTES_BYTES} 字节 UTF-8 上限`);
+    }
+    return {
+      id: item.id,
+      text: item.text,
+      bytes,
+      ...(typeof item.expanded === 'boolean' ? { expanded: item.expanded } : {}),
+    };
+  });
+}
+
+function normalizePendingRequest(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('pendingRequest 必须是对象或 null');
+  }
+  if (typeof value.requestId !== 'string' || value.requestId.trim() === '') {
+    throw new Error('pendingRequest.requestId 必须是非空字符串');
+  }
+  if (typeof value.text !== 'string') {
+    throw new Error('pendingRequest.text 必须是字符串');
+  }
+  return {
+    requestId: value.requestId,
+    text: value.text,
+    ...(typeof value.createdAt === 'number' && Number.isFinite(value.createdAt) ? { createdAt: value.createdAt } : {}),
+  };
+}
+
+function normalizeParentState(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const draft = typeof raw.draft === 'string' && utf8Bytes(raw.draft) <= MAX_DRAFT_BYTES ? raw.draft : '';
+  let quotes = [];
+  if (Array.isArray(raw.quotes)) {
+    try {
+      quotes = normalizeQuotes(raw.quotes);
+    } catch {
+      quotes = [];
+    }
+  }
+  let pendingRequest = null;
+  if (raw.pendingRequest) {
+    try {
+      pendingRequest = normalizePendingRequest(raw.pendingRequest);
+    } catch {
+      pendingRequest = null;
+    }
+  }
+  const promotedFormalId =
+    typeof raw.promotedFormalId === 'string' && raw.promotedFormalId.trim() !== '' ? raw.promotedFormalId : null;
+  const promotedTitle = typeof raw.promotedTitle === 'string' ? raw.promotedTitle : '';
+  return {
+    draft,
+    quotes,
+    pendingRequest,
+    promotedFormalId,
+    promotedTitle,
+    ...(typeof raw.updatedAt === 'number' ? { updatedAt: raw.updatedAt } : {}),
+  };
 }
 
 function normalizeModel(selection) {
@@ -100,6 +200,10 @@ export function createSideChatRegistry({ filePath }) {
       version: 1,
       lastModel: normalizeModel(parsed.lastModel ?? null),
       entries: { ...parsed.entries },
+      parentStates:
+        parsed.parentStates !== null && typeof parsed.parentStates === 'object' && !Array.isArray(parsed.parentStates)
+          ? { ...parsed.parentStates }
+          : {},
     };
   };
 
@@ -122,6 +226,70 @@ export function createSideChatRegistry({ filePath }) {
       )
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     return matches[0] ?? null;
+  };
+
+  const findByFormalId = (formalSessionId) => {
+    if (typeof formalSessionId !== 'string' || formalSessionId === '') return null;
+    return list().find((entry) => entry && entry.formalSessionId === formalSessionId) ?? null;
+  };
+
+  const getParentState = (parentSessionId) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return null;
+    return normalizeParentState(load().parentStates[parentSessionId] ?? null);
+  };
+
+  const setParentState = (parentSessionId, patch) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
+      throw new Error('parentSessionId 必须是非空字符串');
+    }
+    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new Error('parentState patch 必须是普通对象');
+    }
+    const store = load();
+    const existing = normalizeParentState(store.parentStates[parentSessionId] ?? null) ?? {
+      draft: '',
+      quotes: [],
+      pendingRequest: null,
+      promotedFormalId: null,
+      promotedTitle: '',
+    };
+    const next = { ...existing };
+    if ('draft' in patch && patch.draft !== undefined) {
+      next.draft = normalizeDraft(patch.draft);
+    }
+    if ('quotes' in patch && patch.quotes !== undefined) {
+      next.quotes = normalizeQuotes(patch.quotes);
+    }
+    if ('pendingRequest' in patch) {
+      next.pendingRequest = normalizePendingRequest(patch.pendingRequest);
+    }
+    if ('promotedFormalId' in patch) {
+      if (patch.promotedFormalId === null || patch.promotedFormalId === undefined) {
+        next.promotedFormalId = null;
+      } else if (typeof patch.promotedFormalId === 'string' && patch.promotedFormalId.trim() !== '') {
+        next.promotedFormalId = patch.promotedFormalId;
+      } else {
+        throw new Error('promotedFormalId 必须是非空字符串或 null');
+      }
+    }
+    if ('promotedTitle' in patch && patch.promotedTitle !== undefined) {
+      if (typeof patch.promotedTitle !== 'string') {
+        throw new Error('promotedTitle 必须是字符串');
+      }
+      next.promotedTitle = patch.promotedTitle;
+    }
+    next.updatedAt = Date.now();
+    store.parentStates[parentSessionId] = next;
+    writeAtomicJson(filePath, store);
+    return next;
+  };
+
+  const clearParentState = (parentSessionId) => {
+    if (typeof parentSessionId !== 'string' || parentSessionId === '') return;
+    const store = load();
+    if (!(parentSessionId in store.parentStates)) return;
+    delete store.parentStates[parentSessionId];
+    writeAtomicJson(filePath, store);
   };
 
   const getLastModel = () => load().lastModel ?? null;
@@ -169,6 +337,10 @@ export function createSideChatRegistry({ filePath }) {
     get,
     list,
     findActiveByParent,
+    findByFormalId,
+    getParentState,
+    setParentState,
+    clearParentState,
     getLastModel,
     setLastModel,
     upsert,
