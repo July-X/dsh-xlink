@@ -65,21 +65,25 @@ test('client.js 遵守客户端单文件方言、绝不调用 Remote session/sel
   assert.match(code, /保存侧聊草稿失败/u, 'persistParentState 不得静默吞掉保存错误');
 });
 
-test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
+test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async () => {
   const { mod } = loadClientModule();
   assert.deepEqual(JSON.parse(JSON.stringify(mod.inject)), [
     'slots',
     'sidebarRight',
     'sidebarRightTabs',
-    'uiConversation',
     'sessions',
     'workspaces',
+    'inputTriggers',
+    'shortcuts',
   ]);
 
   const slotRegistrations = [];
   const rightTabs = [];
-  const interactions = [];
   const effects = [];
+  const drafts = [];
+  const openedTabs = [];
+  let source;
+  let shortcut;
 
   const ctx = {
     slots: {
@@ -92,9 +96,15 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
       },
     },
     sidebarRight: {
-      openTab() {},
+      mounted: { getSnapshot: () => 'parent' },
+      openTab(kind) {
+        const suffix = String(openedTabs.length + 1).padStart(12, '0');
+        openedTabs.push({ kind, id: suffix, contentId: `sidebar://${kind}/00000000-0000-4000-8000-${suffix}` });
+      },
       hide() {},
-      active() { return null; },
+      active() { return openedTabs.at(-1); },
+      tabsIn() { return openedTabs; },
+      focus() {},
     },
     sidebarRightTabs: {
       register(def) {
@@ -102,16 +112,10 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
         return () => {};
       },
     },
-    uiConversation: {
-      interactions: {
-        register(def) {
-          interactions.push(def);
-          return () => {};
-        },
-      },
-    },
     sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
     workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
+    inputTriggers: { registerSource(value) { source = value; } },
+    shortcuts: { register(value) { shortcut = value; } },
     effect(fn) {
       const cleanup = fn();
       effects.push(cleanup);
@@ -120,7 +124,13 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
     get() { return undefined; },
   };
 
-  mod.apply(ctx);
+  mod.apply(ctx, { rpc: {
+    async remote() {},
+    async sideChat(method, payload) {
+      if (method === 'saveDraft') drafts.push(payload);
+      if (method === 'listForParent') return { threads: [] };
+    },
+  } });
 
   assert.equal(rightTabs.length, 1);
   assert.equal(rightTabs[0].id, 'xlink-side-chat');
@@ -129,18 +139,9 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
   assert.equal(rightTabs[0].canOpen('dsh-resource://xlink-side-chat/legacy'), true);
   assert.equal(rightTabs[0].keepMounted, true);
 
-  assert.equal(interactions.length, 1);
-  assert.equal(interactions[0].id, 'xlink-side-chat');
-  let opened = false;
-  interactions[0].onInteraction({ trigger: 'selection', hasSelection: true, open: () => { opened = true; } });
-  assert.equal(opened, true);
-  let contextOpened = false;
-  interactions[0].onInteraction({ trigger: 'contextmenu', hasSelection: true, open: () => { contextOpened = true; } });
-  assert.equal(contextOpened, false);
-
   const slotNames = slotRegistrations.map((r) => `${r.meta.name}:${r.meta.key ?? r.meta.id}`).sort();
   assert.deepEqual(slotNames, [
-    'conversation.chat.text-interaction:xlink-side-chat',
+    'conversation.chat.text-interaction:quote',
     'conversation.session.header.utilities:xlink-side-chat-open',
     'sidebar.right.pane.tab.title:xlink-side-chat',
     'sidebar.right.pane.tab:xlink-side-chat',
@@ -162,6 +163,40 @@ test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
       assert.equal(props.view, 'chat');
     },
   });
+
+  const parent = { sessionId: 'parent' };
+  assert.equal((await source.candidates(parent, { query: 'si', position: 'leading' }))[0].name, 'side');
+  assert.equal(await source.matchEnter(parent, '/sideways', undefined, { attachments: 0 }), undefined);
+  await assert.rejects(source.matchEnter(parent, '/side 问题', undefined, { attachments: 1 }), /移除附件/u);
+  const bare = await source.matchEnter(parent, '/side', undefined, { attachments: 0 });
+  assert.equal((await bare.claim.submit('')).kind, 'success');
+  const argued = await source.matchEnter(parent, '/side 新问题', undefined, { attachments: 0 });
+  assert.equal((await argued.claim.submit('新问题')).kind, 'success');
+  assert.equal(openedTabs.length, 2);
+  assert.equal(drafts[0].draft, '新问题');
+  assert.match(drafts[0].threadId, /000000000002$/u);
+  assert.equal((await bare.claim.submit('')).kind, 'success');
+  assert.equal(openedTabs.length, 2);
+  assert.equal(shortcut.resolve().status, 'handled');
+  shortcut.resolve().run();
+  assert.equal(openedTabs.length, 2);
+  const selection = slotRegistrations.find((r) => r.meta.name === 'conversation.chat.text-interaction');
+  assert.ok(selection.meta.priority < 0);
+  const nativeQuotes = [];
+  const action = (text, label) => selection.component({
+    ...parent,
+    readText: () => text,
+    inputActions: { insertQuote(value) { nativeQuotes.push(value); return true; } },
+  }).children.find((button) => button?.children[0] === label).props.onClick();
+  action('主会话引用', '引用文本');
+  assert.deepEqual(nativeQuotes, ['主会话引用']);
+  assert.equal(openedTabs.length, 2);
+  action('第一段引用', '在新侧聊中提问');
+  assert.equal(openedTabs.length, 3);
+  assert.match(drafts.at(-1).threadId, /000000000003$/u);
+  action('追加引用', '引用到当前侧聊');
+  assert.equal(openedTabs.length, 3);
+  assert.deepEqual(Array.from(drafts.at(-1).quotes, (quote) => quote.text), ['第一段引用', '追加引用']);
 });
 
 test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧聊可恢复提供方默认', async () => {
@@ -193,8 +228,9 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
       inject(_slot, fn) { return fn(); },
       register(meta, component) { if (meta.name === 'sidebar.right.pane.tab') renderTab = component; },
     },
-    uiConversation: { interactions: { register() {} } },
     sidebarRightTabs: { register() {} },
+    inputTriggers: { registerSource() {} },
+    shortcuts: { register() {} },
   }, { rpc: {
     async remote(method) {
       if (method === 'session/modelCatalog') return catalog;

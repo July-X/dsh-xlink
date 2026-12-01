@@ -29,6 +29,7 @@ window.__ModuleLoader__.load({
     const MAX_QUOTE_COUNT = 50;
     const MAX_QUOTE_WRAPPER_BYTES = 2 * 1024;
     const MAX_PROMPT_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES + MAX_QUOTE_WRAPPER_BYTES;
+    const SIDE_TEXT_ONLY = '侧聊命令仅接收文本。请先移除附件，或从侧聊输入问题。';
     const KNOWN_PROMOTE_FAILURES = new Set([
       'side-chat/session-running',
       'session/fork-unavailable',
@@ -70,6 +71,7 @@ window.__ModuleLoader__.load({
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
       }
       .xsc-sel-btn:hover { filter: brightness(0.97); }
+      .xsc-selection-actions { display: flex; flex-wrap: wrap; gap: 4px; }
       .xsc-root {
         display: flex;
         flex-direction: column;
@@ -95,6 +97,11 @@ window.__ModuleLoader__.load({
         border-radius: 999px;
         background: color-mix(in srgb, currentColor 9%, transparent);
         white-space: nowrap;
+      }
+      .xsc-parent-status {
+        padding: 4px 12px;
+        color: var(--dsw-text-secondary, inherit);
+        font-size: 12px;
       }
       .xsc-model-wrap {
         position: relative;
@@ -741,6 +748,7 @@ window.__ModuleLoader__.load({
         if (!parentId) return emptyState();
         const prev = get(parentId);
         const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+        if (next === prev) return prev;
         states.set(parentId, next);
         for (const fn of listeners) fn(parentId, next);
         return next;
@@ -846,53 +854,125 @@ window.__ModuleLoader__.load({
 
       function currentSideTab(parentId) {
         const tab = ctx.sidebarRight?.active?.();
-        if (tab?.kind !== TAB_KIND) return null;
+        return isActiveThread(parentId, tab) ? tab : null;
+      }
+
+      function isActiveThread(parentId, tab) {
+        if (tab?.kind !== TAB_KIND) return false;
         const state = store.get(stateKeyFor(parentId, threadIdForTab(tab)));
-        return state.status === 'closed' || state.status === 'formal' ? null : tab;
+        return state.status !== 'closed' && state.status !== 'formal';
+      }
+
+      function isCurrentParent(parentId) {
+        return Boolean(parentId && ctx.sidebarRight?.mounted?.getSnapshot() === parentId && !store.isSideSession(parentId));
+      }
+
+      const sessionInput = (scope) => scope?.get?.('conversation')?.input.for(scope);
+
+      function openNewSideTab(parentId) {
+        if (!isCurrentParent(parentId)) return null;
+        ctx.sidebarRight.openTab(TAB_KIND);
+        return currentSideTab(parentId);
+      }
+
+      async function openSideEntry(parentId) {
+        if (!isCurrentParent(parentId)) return false;
+        const open = currentSideTab(parentId)
+          ?? ctx.sidebarRight.tabsIn?.(parentId)?.findLast((tab) => isActiveThread(parentId, tab));
+        if (open) {
+          openSavedThread(parentId, threadIdForTab(open));
+          return true;
+        }
+        const saved = await rpc.sideChat('listForParent', { parentSessionId: parentId }).catch(() => null);
+        if (!isCurrentParent(parentId)) return false;
+        const nowOpen = currentSideTab(parentId);
+        if (nowOpen || saved?.threads?.length) {
+          openSavedThread(parentId, nowOpen ? threadIdForTab(nowOpen) : saved.threads[0].threadId ?? undefined);
+          return true;
+        }
+        return Boolean(openNewSideTab(parentId));
+      }
+
+      const sideClaim = (parentId) => ({
+        claim: {
+          name: 'side',
+          token: '/side ',
+          hint: '可输入问题，也可直接打开侧聊',
+          async submit(args, scope) {
+            if (sessionInput(scope)?.state.getSnapshot()?.attachmentIds?.length) {
+              return { kind: 'error', text: SIDE_TEXT_ONLY };
+            }
+            const draft = args.trim();
+            if (!draft) {
+              return await openSideEntry(parentId) ? { kind: 'success' } : { kind: 'error', text: '当前主会话已切换，保留原草稿。' };
+            }
+            if (utf8Bytes(draft) > MAX_DRAFT_BYTES) {
+              return { kind: 'error', text: `侧聊草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限。` };
+            }
+            const tab = openNewSideTab(parentId);
+            if (!tab) return { kind: 'error', text: '当前主会话已切换，保留原草稿。' };
+            const threadId = threadIdForTab(tab);
+            store.update(stateKeyFor(parentId, threadId), (prev) => ({ ...prev, status: 'draft', draft }));
+            void persistThreadState(parentId, threadId, { draft });
+            return { kind: 'success' };
+          },
+        },
+      });
+
+      function addSelectedQuote(props, useCurrent) {
+        const parentId = props.sessionId;
+        const text = props.readText?.();
+        if (!isCurrentParent(parentId) || typeof text !== 'string') {
+          props.dismiss?.();
+          return;
+        }
+        const tab = (useCurrent ? currentSideTab(parentId) : null) ?? openNewSideTab(parentId);
+        if (!tab) return;
+        const threadId = threadIdForTab(tab);
+        const key = stateKeyFor(parentId, threadId);
+        const check = validateQuoteAddition(store.get(key).quotes, text);
+        if (!check.ok) {
+          store.update(key, (prev) => ({ ...prev, error: check.error }));
+        } else {
+          const quote = { id: nextId(), text, bytes: check.bytes, expanded: false };
+          const updated = store.update(key, (prev) => ({
+            ...prev,
+            status: prev.sideSessionId ? prev.status : 'draft',
+            quotes: [...prev.quotes, quote],
+            error: '',
+          }));
+          void persistThreadState(parentId, threadId, { quotes: updated.quotes });
+        }
+        props.clearSelection?.();
+        props.dismiss?.();
+        if (useCurrent) openSavedThread(parentId, threadId);
       }
 
       function SelectionAction(props) {
-        const sessionId = props?.sessionId;
-        const label = currentSideTab(sessionId) ? '引用到侧聊' : '侧边提问';
-        return e(
-          'button',
-          {
-            type: 'button',
-            className: 'xsc-sel-btn',
+        const enabled = props.useSession?.((session) => !session?.removed
+          && (!session?.subagent || session.subagent.address.mode === 'continuable')) ?? true;
+        const sideEnabled = isCurrentParent(props.sessionId);
+        React.useEffect(() => {
+          if (!enabled) props.dismiss?.();
+        }, [enabled, props.dismiss]);
+        if (!enabled) return null;
+        const keepSelection = (event) => event.preventDefault();
+        return e('div', { className: 'xsc-selection-actions' },
+          props.inputActions ? e('button', {
+            type: 'button', className: 'xsc-sel-btn', onPointerDown: keepSelection,
             onClick: () => {
               const text = props.readText?.();
-              if (!sessionId || typeof text !== 'string') {
-                props.dismiss?.();
-                return;
-              }
-              let active = currentSideTab(sessionId);
-              if (!active) {
-                ctx.sidebarRight.openTab(TAB_KIND);
-                active = currentSideTab(sessionId);
-              }
-              if (!active) return;
-              const threadId = threadIdForTab(active);
-              const key = stateKeyFor(sessionId, threadId);
-              const current = store.get(key);
-              const check = validateQuoteAddition(current.quotes, text);
-              if (!check.ok) {
-                store.update(key, (prev) => ({ ...prev, error: check.error }));
-              } else {
-                const nextQuote = { id: nextId(), text, bytes: check.bytes, expanded: false };
-                const updated = store.update(key, (prev) => ({
-                  ...prev,
-                  status: prev.sideSessionId ? prev.status : 'draft',
-                  quotes: [...prev.quotes, nextQuote],
-                  error: '',
-                }));
-                void persistThreadState(sessionId, threadId, { quotes: updated.quotes });
-              }
+              if (text && !props.inputActions.insertQuote(text)) return;
               props.clearSelection?.();
               props.dismiss?.();
-              openSavedThread(sessionId, threadId);
             },
-          },
-          label,
+          }, props.t?.('quote.add') ?? '引用文本') : null,
+          sideEnabled
+            ? e('button', { type: 'button', className: 'xsc-sel-btn', onPointerDown: keepSelection, onClick: () => addSelectedQuote(props, false) }, '在新侧聊中提问')
+            : null,
+          sideEnabled && currentSideTab(props.sessionId)
+            ? e('button', { type: 'button', className: 'xsc-sel-btn', onPointerDown: keepSelection, onClick: () => addSelectedQuote(props, true) }, '引用到当前侧聊')
+            : null,
         );
       }
 
@@ -903,6 +983,7 @@ window.__ModuleLoader__.load({
 
       function SideChatTabBody(props) {
         const parentId = props?.sessionId;
+        const parentRunning = props.useSession?.((session) => session?.running === true);
         const tabInfo = typeof props?.useTabInfo === 'function'
           ? props.useTabInfo()
           : typeof props?.hooks?.tabInfo === 'function'
@@ -1611,13 +1692,18 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'xsc-icon-btn',
+                'aria-label': '返回主会话',
                 onClick: () => {
                   const id = tabInfo?.tab?.id ?? ctx.sidebarRight?.active?.()?.id;
                   if (id) ctx.sidebarRight?.hide?.(id);
+                  sessionInput(ctx.sessions?.scope?.(parentId))?.focus();
                 },
               },
-              '收起',
+              '回主会话',
             ),
+          ),
+          e('div', { className: parentRunning ? 'xsc-parent-status' : undefined, role: 'status' },
+            parentRunning ? '主会话仍在运行' : null,
           ),
 
           // 对话主体
@@ -1944,17 +2030,62 @@ window.__ModuleLoader__.load({
         ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'xlink-side-chat-open', order: 20 }, OpenSideChatButton),
       ), 'xlink-side-chat: header button');
 
-      ctx.effect(() => ctx.uiConversation.interactions.register({
-        id: TAB_ID,
-        onInteraction(req) {
-          if (req?.trigger === 'selection' && req?.hasSelection && !store.isSideSession(req.sessionId)) {
-            req.open();
-          }
+      ctx.effect(() => ctx.inputTriggers.registerSource({
+        trigger: '/',
+        name: 'xlink-side-chat',
+        showGroupTitle: false,
+        async candidates({ sessionId }, { query, position }) {
+          return position === 'leading' && isCurrentParent(sessionId) && 'side'.startsWith(query.trim().toLowerCase())
+            ? [{ name: 'side', label: '侧边对话', description: '打开侧聊或带上一个新问题' }] : [];
         },
-      }), 'xlink-side-chat: text interaction');
+        onPick({ session: { sessionId } }) {
+          if (!isCurrentParent(sessionId)) return undefined;
+          const scope = ctx.sessions?.scope?.(sessionId);
+          const input = sessionInput(scope);
+          if (input?.state.getSnapshot()?.attachmentIds?.length) {
+            input.notify('error', SIDE_TEXT_ONLY);
+            return 'handled';
+          }
+          // The native slash menu handles Enter before submission adjudication.
+          if (scope?.bail(scope, 'slash/input-consume-token', { guard: { kind: 'bare-token', token: '/side' } })) {
+            void openSideEntry(sessionId).catch(() => {});
+            return 'handled';
+          }
+          return sideClaim(sessionId);
+        },
+        matchSpace: ({ sessionId }, token) => token === '/side' && isCurrentParent(sessionId) ? sideClaim(sessionId) : undefined,
+        async matchClaim({ sessionId }, token) {
+          return token === '/side' && isCurrentParent(sessionId) ? sideClaim(sessionId).claim : undefined;
+        },
+        async matchEnter({ sessionId }, line, _signal, { attachments }) {
+          if (!/^\/side(?:\s|$)/u.test(line) || !isCurrentParent(sessionId)) return undefined;
+          if (attachments > 0) throw new Error(SIDE_TEXT_ONLY);
+          return sideClaim(sessionId);
+        },
+      }), 'xlink-side-chat: slash command');
+
+      const sideShortcut = { code: 'KeyS', modifiers: ['primary', 'alt'] };
+      ctx.effect(() => ctx.shortcuts.register({
+        id: 'xlink-side-chat.open',
+        label: () => '打开侧边对话',
+        aliases: ['side'],
+        defaults: {
+          'web:windows': sideShortcut, 'web:macos': sideShortcut,
+          'desktop:windows': sideShortcut, 'desktop:macos': sideShortcut,
+        },
+        regions: ['page', 'editable'],
+        modals: [],
+        resolve() {
+          const parentId = ctx.sidebarRight.mounted?.getSnapshot();
+          return isCurrentParent(parentId)
+            ? { status: 'handled', run: () => void openSideEntry(parentId).catch(() => {}) }
+            : { status: 'pass' };
+        },
+      }), 'xlink-side-chat: shortcut');
 
       ctx.effect(() => ctx.slots.inject('conversation.chat.text-interaction', () =>
-        ctx.slots.register({ name: 'conversation.chat.text-interaction', key: TAB_ID }, SelectionAction),
+        // DSH's quote interaction claims the selection before later handlers are consulted.
+        ctx.slots.register({ name: 'conversation.chat.text-interaction', key: 'quote', priority: -100, locale: 'messageQuotes' }, SelectionAction),
       ), 'xlink-side-chat: text interaction slot');
 
       ctx.effect(() => ctx.sidebarRightTabs.register({
@@ -2004,7 +2135,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'uiConversation', 'sessions', 'workspaces'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts'],
       apply,
       _test: {
         AssistantReply,
