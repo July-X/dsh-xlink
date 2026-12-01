@@ -510,6 +510,8 @@ test('selectModel 只调 agent.model.select，不写 profile 默认，并在无�
 
 test('仅加载内部预设时仍可注册无工具预设，普通会话不受影响', () => {
   const restrictCalls = [];
+  const sections = [];
+  let suppressed = 0;
   let definition;
   let onCreated;
   applyPreset({
@@ -525,18 +527,25 @@ test('仅加载内部预设时仍可注册无工具预设，普通会话不受�
   });
   assert.equal(definition.id, SIDE_CHAT_PRESET_ID);
   assert.deepEqual(definition.plugins, []);
-  for (const agentPreset of [SIDE_CHAT_PRESET_ID, 'standard']) {
+  for (const [agentPreset, origin] of [[SIDE_CHAT_PRESET_ID, 'side'], [SIDE_CHAT_PRESET_ID, undefined], ['standard', undefined]]) {
     onCreated({
       agent: {
-        session: { header: { agentPreset } },
+        session: { header: { agentPreset, origin } },
         ctx: {
           __preset: agentPreset,
           tools: { restrict(filter) { restrictCalls.push({ agentPreset, filter }); } },
+          systemPrompt: {
+            section(section) { sections.push(section); },
+            suppressRuntimeContext() { suppressed += 1; },
+          },
         },
       },
     });
   }
-  assert.deepEqual(restrictCalls, [{ agentPreset: SIDE_CHAT_PRESET_ID, filter: { allow: [] } }]);
+  assert.deepEqual(restrictCalls, Array.from({ length: 2 }, () => ({ agentPreset: SIDE_CHAT_PRESET_ID, filter: { allow: [] } })));
+  assert.equal(sections.length, 2);
+  assert.match(sections[0].text, /You have no tools/u);
+  assert.equal(suppressed, 1);
 });
 
 test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运行中）、重复调用幂等，以及严格谱系/前缀回查', async () => {

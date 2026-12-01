@@ -540,7 +540,6 @@ window.__ModuleLoader__.load({
       const out = baseline ? [...baseline.messages] : [];
       let lastHeaderModel = baseline?.lastHeaderModel ?? null;
       let selectedModel = baseline?.selectedModel ?? null;
-      let turnError = baseline?.turnError ?? '';
       for (const ev of list) {
         if (!ev || typeof ev !== 'object') continue;
         if (ev.type === 'model/selection') {
@@ -598,13 +597,14 @@ window.__ModuleLoader__.load({
         if (ev.type === 'turn/end') {
           const reason = ev.data?.reason;
           if (reason?.kind === 'error') {
-            turnError = String(reason.error?.message ?? reason.error?.code ?? '模型请求失败');
+            const text = reason.error?.code === 'AUTH' ? '模型鉴权失败' : reason.error?.message ?? reason.error?.code ?? '模型请求失败';
+            out.push({ id: `error-${ev.seq}`, role: 'notice', text: String(text) });
           } else if (reason?.kind === 'aborted') {
             out.push({ id: `stop-${ev.seq}`, role: 'notice', text: '本轮已停止。' });
           }
         }
       }
-      return { messages: out, lastHeaderModel, selectedModel, turnError };
+      return { messages: out, lastHeaderModel, selectedModel };
     }
 
     function nextId() {
@@ -672,7 +672,7 @@ window.__ModuleLoader__.load({
       return pending.length ? [...parsedMessages, ...pending] : parsedMessages;
     }
 
-    async function readSideExecution(rpc, sessionId, previous) {
+    async function readSideExecution(rpc, sessionId, previous, deferHistoryWhileRunning = false) {
       // 先取会话状态，再按同一个日志截点读取事件：不能拿较旧的事件页搭配
       // 较新的「已空闲」状态，否则轮询可能在看到最终回复前就停止。
       const state = await rpc.remote('session/state', { request: { sessionId } });
@@ -681,6 +681,9 @@ window.__ModuleLoader__.load({
       const baseline = previous?.sessionId === sessionId && Number.isSafeInteger(previous.cursor)
         && Number.isSafeInteger(cursor) && previous.cursor <= cursor ? previous : null;
       if (baseline && baseline.cursor === cursor) return { ...baseline, running };
+      // The native transcript already follows the live stream. Leave the history cursor
+      // at the last read cut so the next idle read can catch up in one pass.
+      if (deferHistoryWhileRunning && running && baseline) return { ...baseline, running };
 
       const eventSeq = (record) => (record?.event ?? record)?.seq;
       const pages = [];
@@ -1032,10 +1035,10 @@ window.__ModuleLoader__.load({
           }
         }, [stateKey]);
 
-        const syncSideEvents = React.useCallback(async (sideSessionId) => {
+        const syncSideEvents = React.useCallback(async (sideSessionId, deferHistoryWhileRunning = false) => {
           if (!sideSessionId) return;
           const seq = ++syncSeqRef.current;
-          const parsed = await readSideExecution(rpc, sideSessionId, sideHistoryRef.current);
+          const parsed = await readSideExecution(rpc, sideSessionId, sideHistoryRef.current, deferHistoryWhileRunning);
           if (syncSeqRef.current !== seq) return;
           sideHistoryRef.current = parsed;
           const row = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
@@ -1045,13 +1048,17 @@ window.__ModuleLoader__.load({
             ?? null;
           store.update(stateKey, (prev) => {
             if (prev.sideSessionId !== sideSessionId) return prev;
+            const messages = mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running);
+            const selectedModel = prev.selectedModel ?? rowSelection;
+            const hasRenamed = prev.hasRenamed || Boolean(row?.projections?.values?.title);
+            if (prev.messages === messages && prev.running === parsed.running
+              && prev.selectedModel === selectedModel && prev.hasRenamed === hasRenamed) return prev;
             return {
               ...prev,
-              messages: mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running),
+              messages,
               running: parsed.running,
-              selectedModel: prev.selectedModel ?? rowSelection,
-              error: parsed.turnError || prev.error,
-              hasRenamed: prev.hasRenamed || Boolean(row?.projections?.values?.title),
+              selectedModel,
+              hasRenamed,
             };
           });
           return parsed.running;
@@ -1221,10 +1228,10 @@ window.__ModuleLoader__.load({
           const timer = globalThis.setInterval(() => {
             if (reading) return;
             reading = true;
-            void syncSideEvents(s.sideSessionId).catch(() => {}).finally(() => { reading = false; });
+            void syncSideEvents(s.sideSessionId, showNativeTranscript).catch(() => {}).finally(() => { reading = false; });
           }, 800);
           return () => globalThis.clearInterval(timer);
-        }, [parentId, s.sideSessionId, s.running, transcriptVisible, syncSideEvents]);
+        }, [parentId, s.sideSessionId, s.running, transcriptVisible, showNativeTranscript, syncSideEvents]);
 
         const availableGroups = React.useMemo(() => {
           const groups = catalog?.groups ?? [];

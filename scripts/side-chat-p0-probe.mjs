@@ -221,7 +221,7 @@ async function startFakeMemoryBridge(marker) {
 }
 
 /** 将受管内置插件物化到临时 home，并返回相对 profile 目录的接线条目。 */
-async function materializeProbePlugins({ kernelDir, home, repoRoot = REPO_ROOT }) {
+async function materializeProbePlugins({ kernelDir, home, ponytailMarker, repoRoot = REPO_ROOT }) {
   const profileDir = join(home, 'profiles', PROFILE);
   const toRelativeEntry = (target) => relative(profileDir, target).split('\\').join('/');
   const linkKind = process.platform === 'win32' ? 'junction' : 'dir';
@@ -245,6 +245,12 @@ async function materializeProbePlugins({ kernelDir, home, repoRoot = REPO_ROOT }
       entries: ['host', 'client', 'package.json'],
       peers: [],
     },
+    {
+      id: 'ponytail',
+      rowId: 'xlink-ponytail',
+      entries: ['host', 'adapter', 'package.json'],
+      peers: ['dsh-skill', 'dsh-llm'],
+    },
   ];
 
   const pluginEntries = [];
@@ -254,6 +260,17 @@ async function materializeProbePlugins({ kernelDir, home, repoRoot = REPO_ROOT }
     await mkdir(dstRoot, { recursive: true });
     for (const entry of spec.entries) {
       await cp(join(srcRoot, entry), join(dstRoot, entry), { recursive: true });
+    }
+    if (spec.id === 'ponytail') {
+      const hooksDir = join(dstRoot, 'hooks');
+      await mkdir(hooksDir);
+      for (const [event, filename] of [
+        ['SessionStart', 'ponytail-activate.js'],
+        ['UserPromptSubmit', 'ponytail-mode-tracker.js'],
+      ]) {
+        const output = { hookSpecificOutput: { hookEventName: event, additionalContext: `${ponytailMarker}-${event}` } };
+        await writeFile(join(hooksDir, filename), `console.log(${JSON.stringify(JSON.stringify(output))});\n`, 'utf8');
+      }
     }
     if (spec.peers.length > 0) {
       const peerBase = join(dstRoot, 'node_modules', '@deepseek-ai');
@@ -503,6 +520,7 @@ async function main() {
   const runId = randomUUID().slice(0, 8);
   const memoryMarker = `P0-MEMORY-MARKER-${runId}`;
   const projectMarker = `P0-PROJECT-MARKER-${runId}`;
+  const ponytailMarker = `P0-PONYTAIL-MARKER-${runId}`;
   const parentMarker = `P0-PARENT-${runId}`;
   const sideQuoteMarker = `P0-QUOTE-${runId}`;
 
@@ -530,7 +548,7 @@ async function main() {
     kernel = await startKernel({ kernelDir, home, workspace, port, bridge: memoryBridge });
     await kernel.stop();
 
-    const pluginEntries = await materializeProbePlugins({ kernelDir, home });
+    const pluginEntries = await materializeProbePlugins({ kernelDir, home, ponytailMarker });
     await writeFile(
       join(home, 'profiles', PROFILE, 'cordis.patch.yml'),
       buildProfilePatch({ portA: fakeA.port, portB: fakeB.port, pluginEntries }),
@@ -586,6 +604,8 @@ async function main() {
       '阳性对照失败：默认 preset 主会话未注入假记忆桥内容，memory 插件可能未生效');
     requireSetup(parentReqJson.includes(projectMarker),
       '阳性对照失败：默认 preset 主会话未注入 AGENTS.md 的项目标记');
+    requireSetup(parentReqJson.includes(`${ponytailMarker}-SessionStart`) && parentReqJson.includes(`${ponytailMarker}-UserPromptSubmit`),
+      '阳性对照失败：默认 preset 主会话未注入两条 Ponytail 测试标记');
 
     // ── P0′-1 & P0′-2 & P0′-3：草稿保存、无效模型拒绝、S2 创建并原子发送、幂等防重发 ──
     const draftSaved = await api.callSideChat('saveDraft', {
@@ -657,6 +677,8 @@ async function main() {
       `侧聊记忆隔离：请求体含记忆标记=${sideText1.includes(memoryMarker)}，记忆桥 context 新增调用=${contextCallsAfterSide1 - contextCallsBeforeSide}`);
     record(1, !sideText1.includes(projectMarker),
       sideText1.includes(projectMarker) ? '侧聊请求带上了项目 AGENTS.md 标记' : '侧聊请求不含项目标记');
+    record(1, !sideText1.includes(ponytailMarker) && sideText1.includes('You have no tools'),
+      '侧聊首问收到无工具回复指令，并跳过 Ponytail 的启动和发问钩子');
     record(1, sideText1.includes(sideQuoteMarker),
       sideText1.includes(sideQuoteMarker) ? '侧聊请求保留了显式引用标记' : '侧聊请求丢失了显式引用标记');
 
