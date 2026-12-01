@@ -100,6 +100,20 @@ pub(crate) const OFFICIAL_CHAT: &str = "official-chat";
 /// 内置侧边提问与会话转正的 id 常量（默认关闭，仅 DSH 工作台 0.2.3-alpha.3+）。
 pub(crate) const SIDE_CHAT: &str = "side-chat";
 
+/// 侧聊历史使用的预设由独立 host 注册，随曾启用侧聊的 profile 保留。
+pub(crate) const SIDE_CHAT_PRESET: BuiltinSpec = BuiltinSpec {
+    id: "side-chat-preset",
+    row_id: "xlink-side-chat-preset",
+    entries: &["host", "package.json"],
+    peers: &[],
+    entry: "host/index.js",
+    display_name: "",
+    summary: "",
+    note: "",
+    has_account_card: false,
+    upstream: None,
+};
+
 /// 壳内部通知接入，自动接线，不加入用户插件列表。
 pub(crate) const SHELL_NAVIGATION: BuiltinSpec = BuiltinSpec {
     id: "shell-navigation",
@@ -285,8 +299,7 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {
         id: SIDE_CHAT,
         row_id: "xlink-side-chat",
-        // host + client + package.json：host 注册无工具预设、拦截工具、提供会话级选模型与
-        // 原生 fork 转正；client 挂载右栏「临时侧聊」、选区动作与会话头入口。
+        // host 提供会话级选模型与原生 fork 转正；client 挂载右栏、选区动作与会话头入口。
         entries: &["host", "client", "package.json"],
         // host 零 `@deepseek-ai/*` 静态依赖，全部经 Cordis `ctx` 服务访问。
         peers: &[],

@@ -228,6 +228,12 @@ async function materializeProbePlugins({ kernelDir, home, repoRoot = REPO_ROOT }
       peers: ['dsh-tools', 'dsh-llm'],
     },
     {
+      id: 'side-chat-preset',
+      rowId: 'xlink-side-chat-preset',
+      entries: ['host', 'package.json'],
+      peers: [],
+    },
+    {
       id: 'side-chat',
       rowId: 'xlink-side-chat',
       entries: ['host', 'client', 'package.json'],
@@ -740,6 +746,8 @@ async function main() {
       `父会话越权 promote 未被拒绝：${JSON.stringify(denyPromoteParent)}`);
 
     // ── P0′-4：原生 fork 转正、模型延续、归档、零记忆写入与幂等 ──
+    const nextModel = await api.callSideChat('selectModel', { sessionId: sideSessionId, provider: 'fake-a', model: MODEL_ID });
+    requireSetup(nextModel.ok === true, `侧聊最后一次选模失败：${JSON.stringify(nextModel)}`);
     const reqCountBeforePromote = fakeA.requests.length + fakeB.requests.length;
     const memCountBeforePromote = memoryBridge.requests.length;
     const promoted = await api.callSideChat('promote', {
@@ -791,9 +799,9 @@ async function main() {
     requireSetup(denyFormalAsSource.ok === false && denyFormalAsSource.error?.code === 'side-chat/already-formal',
       `正式会话充当侧聊 promote 未被拒绝：${JSON.stringify(denyFormalAsSource)}`);
 
-    // 向转正后的正式会话发送第 3 问，验证是否继承侧聊模型 fake-b
+    // 最近两轮由 fake-b 回复，最后一次未发问的选择应路由到 fake-a。
     const formalQ3Text = `转正后第三问-${runId}`;
-    const fakeACountBeforeQ3 = fakeA.requests.length;
+    const fakeBCountBeforeQ3 = fakeB.requests.length;
     await api.call('session/prompt', {
       request: {
         requestId: randomUUID(),
@@ -805,18 +813,24 @@ async function main() {
     await waitForTurn(api, formalId,
       () => turnRequest(fakeB.requests, formalQ3Text) !== undefined
         || turnRequest(fakeA.requests, formalQ3Text) !== undefined);
-    const formalQ3OnB = turnRequest(fakeB.requests, formalQ3Text) !== undefined
-      && fakeA.requests.length === fakeACountBeforeQ3;
-    record(4, formalQ3OnB,
-      formalQ3OnB ? '转正后的正式会话第 3 问继续走 fake-b（继承侧聊模型）' : '转正后的正式会话第 3 问未走 fake-b');
+    const formalQ3OnA = turnRequest(fakeA.requests, formalQ3Text) !== undefined
+      && fakeB.requests.length === fakeBCountBeforeQ3;
+    record(4, formalQ3OnA, `转正后继承最后一次未发问的 fake-a 选择=${formalQ3OnA}`);
 
-    // 重复 promote 幂等
+    // 重复 promote 不得写回过期标题或清空另一窗口的新草稿。
+    const manualTitle = '用户修改后的正式标题';
+    const newDraft = '新侧聊草稿';
+    await api.call('session/rename', { request: { sessionId: formalId, title: manualTitle } });
+    await api.callSideChat('saveDraft', { parentSessionId: parent.sessionId, draft: newDraft });
     const promotedAgain = await api.callSideChat('promote', {
       sideSessionId,
       title: '转正后的正式会话',
     });
     record(4, promotedAgain.ok === true && promotedAgain.value?.formalSessionId === formalId && promotedAgain.value?.reused === true,
       `重复 promote 返回 formalSessionId=${promotedAgain.value?.formalSessionId} reused=${promotedAgain.value?.reused}`);
+    const retainedTitle = (await rowOf(api, formalId))?.projections?.values?.title === manualTitle;
+    const retainedDraft = (await api.callSideChat('getForParent', { parentSessionId: parent.sessionId })).value?.parentState?.draft === newDraft;
+    record(4, retainedTitle && retainedDraft, `重试保留用户修改的正式标题=${retainedTitle}、新侧聊草稿=${retainedDraft}`);
 
     // 清空登记表模拟丢失后，再次 promote 仍按严格前缀回查出同一个 formalId
     const cleared = await api.callSideChat('registry', { action: 'clear' });
@@ -827,6 +841,23 @@ async function main() {
     });
     record(4, promotedRecovered.ok === true && promotedRecovered.value?.formalSessionId === formalId && promotedRecovered.value?.reused === true,
       `登记表丢失后恢复 promote 返回 formalSessionId=${promotedRecovered.value?.formalSessionId} reused=${promotedRecovered.value?.reused}`);
+
+    await kernel.stop();
+    await writeFile(join(home, 'profiles', PROFILE, 'cordis.patch.yml'), buildProfilePatch({
+      portA: fakeA.port,
+      portB: fakeB.port,
+      pluginEntries: pluginEntries.filter(({ id }) => id !== 'xlink-side-chat'),
+    }), 'utf8');
+    kernel = await startKernel({ kernelDir, home, workspace, port: await freePort(), bridge: memoryBridge });
+    const disabledApi = await connect(kernel.url, () => kernel?.output?.() ?? '');
+    const resumedText = `停用侧聊后续聊-${runId}`;
+    const resumed = await disabledApi.callSafe('session/prompt', {
+      request: { sessionId: formalId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: resumedText }] },
+    });
+    if (resumed.ok) await waitForTurn(disabledApi, formalId, () => turnRequest(fakeA.requests, resumedText) !== undefined);
+    const resumedRequest = turnRequest(fakeA.requests, resumedText);
+    record(4, resumed.ok && Boolean(resumedRequest) && !hasToolDefinitions(resumedRequest),
+      resumed.ok ? `停用侧聊并重启后正式会话可续聊，tools=${toolCountOf(resumedRequest)}` : `停用后续聊失败：${resumed.error?.message}`);
 
     // ── P0′-6：对已安装内核目录做全量树快照比对 ──
     const kernelSnapshotAfter = await snapshotDirectory(kernelDir);

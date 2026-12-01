@@ -29,6 +29,7 @@ window.__ModuleLoader__.load({
       'side-chat/not-side-chat',
       'side-chat/parent-mismatch',
       'side-chat/discarded',
+      'side-chat/archived',
       'gateway/bad-request',
     ]);
 
@@ -424,12 +425,12 @@ window.__ModuleLoader__.load({
       return `${modelName} · ${providerName}`;
     }
 
-    function parseEventsToMessages(records) {
+    function parseEventsToMessages(records, baseline) {
       const list = Array.isArray(records) ? records.map((entry) => entry?.event ?? entry) : [];
-      const out = [];
-      let lastHeaderModel = null;
-      let selectedModel = null;
-      let turnError = '';
+      const out = baseline ? [...baseline.messages] : [];
+      let lastHeaderModel = baseline?.lastHeaderModel ?? null;
+      let selectedModel = baseline?.selectedModel ?? null;
+      let turnError = baseline?.turnError ?? '';
       for (const ev of list) {
         if (!ev || typeof ev !== 'object') continue;
         if (ev.type === 'model/selection') {
@@ -456,7 +457,8 @@ window.__ModuleLoader__.load({
             .map((part) => part.text)
             .join('\n');
           if (text) {
-            out.push({ id: ev.data?.id ?? `u-${ev.seq}`, role: 'user', text });
+            const requestId = ev.data.source.rpcId;
+            out.push({ id: ev.data?.id ?? `u-${ev.seq}`, role: 'user', text, ...(requestId ? { requestId } : {}) });
           }
           continue;
         }
@@ -538,30 +540,49 @@ window.__ModuleLoader__.load({
 
     function mergePendingLocalMessages(prevMessages, parsedMessages, running) {
       if (!running) return parsedMessages;
-      const pendingLocals = prevMessages.filter(
-        (m) => m?.role === 'user' && typeof m.id === 'string' && m.id.startsWith('local-'),
+      const admitted = new Set(parsedMessages.map((message) => message.requestId));
+      const pending = prevMessages.filter((message) =>
+        message.requestId && message.id === `local-${message.requestId}` && !admitted.has(message.requestId),
       );
-      if (pendingLocals.length === 0) return parsedMessages;
-      const prevUsers = prevMessages.filter((m) => m?.role === 'user').length;
-      const parsedUsers = parsedMessages.filter((m) => m?.role === 'user').length;
-      if (parsedUsers >= prevUsers) return parsedMessages;
-      return [...parsedMessages, ...pendingLocals.slice(-(prevUsers - parsedUsers))];
+      return pending.length ? [...parsedMessages, ...pending] : parsedMessages;
     }
 
-    async function readSideExecution(rpc, sessionId) {
+    async function readSideExecution(rpc, sessionId, previous) {
       // 先取会话状态，再按同一个日志截点读取事件：不能拿较旧的事件页搭配
       // 较新的「已空闲」状态，否则轮询可能在看到最终回复前就停止。
       const state = await rpc.remote('session/state', { request: { sessionId } });
-      const page = await rpc.remote('session/events', {
-        request: {
-          address: { kind: 'session', sessionId },
-          ...(state?.cursor === undefined ? {} : { throughSeq: state.cursor }),
-        },
-      });
-      return {
-        ...parseEventsToMessages(page?.records),
-        running: state?.running === true || Boolean(state?.queue?.length),
-      };
+      let cursor = state?.cursor;
+      const running = state?.running === true || Boolean(state?.queue?.length);
+      const baseline = previous?.sessionId === sessionId && Number.isSafeInteger(previous.cursor)
+        && Number.isSafeInteger(cursor) && previous.cursor <= cursor ? previous : null;
+      if (baseline && baseline.cursor === cursor) return { ...baseline, running };
+
+      const eventSeq = (record) => (record?.event ?? record)?.seq;
+      const pages = [];
+      let beforeSeq;
+      for (;;) {
+        const page = await rpc.remote('session/events', {
+          request: {
+            address: { kind: 'session', sessionId },
+            ...(cursor === undefined ? {} : { throughSeq: cursor }),
+            ...(beforeSeq === undefined ? {} : { beforeSeq }),
+          },
+        });
+        if (!Array.isArray(page?.records) && (cursor !== undefined || beforeSeq !== undefined)) {
+          throw new Error('读取侧聊历史时未收到事件页');
+        }
+        cursor ??= page?.cursor;
+        const records = Array.isArray(page?.records) ? page.records : [];
+        pages.push(baseline ? records.filter((record) => eventSeq(record) > baseline.cursor) : records);
+        if (!page?.hasMore) break;
+        const firstSeq = eventSeq(records[0]);
+        if (baseline && firstSeq <= baseline.cursor + 1) break;
+        if (!Number.isSafeInteger(firstSeq) || firstSeq <= 0 || (beforeSeq !== undefined && firstSeq >= beforeSeq)) {
+          throw new Error('读取侧聊历史时分页游标未前进');
+        }
+        beforeSeq = firstSeq;
+      }
+      return { ...parseEventsToMessages(pages.reverse().flat(), baseline), sessionId, cursor, running };
     }
 
     function createStateStore() {
@@ -746,6 +767,7 @@ window.__ModuleLoader__.load({
         const composingRef = React.useRef(false);
         const hydrateSeqRef = React.useRef(0);
         const syncSeqRef = React.useRef(0);
+        const sideHistoryRef = React.useRef(null);
 
         const refreshCatalog = React.useCallback(async () => {
           try {
@@ -765,8 +787,9 @@ window.__ModuleLoader__.load({
         const syncSideEvents = React.useCallback(async (sideSessionId) => {
           if (!sideSessionId) return;
           const seq = ++syncSeqRef.current;
-          const parsed = await readSideExecution(rpc, sideSessionId);
+          const parsed = await readSideExecution(rpc, sideSessionId, sideHistoryRef.current);
           if (syncSeqRef.current !== seq) return;
+          sideHistoryRef.current = parsed;
           const row = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
           const rowSelection = parsed.selectedModel
             ?? row?.projections?.values?.modelSelection?.next
@@ -813,6 +836,9 @@ window.__ModuleLoader__.load({
               const realStatus = active.status === 'promoting' ? 'promoting' : 'active';
               store.update(parentId, (prev) => ({
                 ...prev,
+                ...(prev.sideSessionId === active.sideSessionId ? {} : {
+                  messages: [], running: false, hasRenamed: false, selectedModel: null,
+                }),
                 sideSessionId: active.sideSessionId,
                 status: realStatus,
                 draft: force ? restoredDraft : (prev.draft || restoredDraft),
@@ -1033,7 +1059,7 @@ window.__ModuleLoader__.load({
                 promotedTitle: '',
                 messages: res.alreadyAdmitted || hasLocal
                   ? prev.messages
-                  : [...prev.messages, { id: localId, role: 'user', text: promptText }],
+                  : [...prev.messages, { id: localId, role: 'user', text: promptText, requestId: reqId }],
               };
             });
             await syncSideEvents(res.sideSessionId).catch(() => {});
@@ -1113,6 +1139,10 @@ window.__ModuleLoader__.load({
               title: nextTitle,
             });
             setPromoteConfirm(false);
+            if (res.alreadyFormal) {
+              await hydrateForParent(true);
+              return;
+            }
             store.update(parentId, (prev) => ({
               ...prev,
               sideSessionId: null,

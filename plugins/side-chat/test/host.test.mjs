@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { apply as applyPreset } from '../../side-chat-preset/host/index.js';
 import {
   FETCH_ROUTE_PATH,
   SIDE_CHAT_PRESET_ID,
@@ -25,8 +26,6 @@ async function withTempRoot(fn) {
 
 function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) {
   const registeredRoutes = new Map();
-  const registeredPresets = [];
-  const handlers = new Map();
   const effectCleanups = [];
 
   const services = {
@@ -66,21 +65,8 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
       if (typeof res === 'function') effectCleanups.push(res);
       return () => {};
     },
-    on(event, cb) {
-      const list = handlers.get(event) ?? [];
-      list.push(cb);
-      handlers.set(event, list);
-      return () => {};
-    },
+    on() { return () => {}; },
   });
-
-  if (services.agentPresets) {
-    const origRegister = services.agentPresets.register;
-    services.agentPresets.register = async (def) => {
-      registeredPresets.push(def);
-      return origRegister ? origRegister(def) : () => {};
-    };
-  }
 
   const prevHome = process.env.DSH_HOME;
   const prevProfile = process.env.DSH_PROFILE;
@@ -121,7 +107,7 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
     else process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR = prevAllowClear;
   };
 
-  return { registeredRoutes, registeredPresets, handlers, callRoute, cleanup };
+  return { registeredRoutes, callRoute, cleanup };
 }
 
 test('resolveRegistryPath 严格依赖 DSH_HOME 或显式覆盖，缺失时返回 null', () => {
@@ -522,47 +508,35 @@ test('selectModel 只调 agent.model.select，不写 profile 默认，并在无�
   }
 });
 
-test('agent/created 仅对侧聊 preset 调用 tools.restrict({ allow: [] })，普通会话不受影响', () => {
+test('仅加载内部预设时仍可注册无工具预设，普通会话不受影响', () => {
   const restrictCalls = [];
-  const h = createHarness({
-    extraServices: {
-      agentPresets: {
-        composedPreset(agentCtx) {
-          return agentCtx.__preset;
-        },
-        presetForSession(session) {
-          return session?.header?.agentPreset;
-        },
-      },
+  let definition;
+  let onCreated;
+  applyPreset({
+    agentPresets: {
+      register(value) { definition = value; },
+      composedPreset(agentCtx) { return agentCtx.__preset; },
+    },
+    effect(fn) { fn(); },
+    on(event, fn) {
+      assert.equal(event, 'agent/created');
+      onCreated = fn;
     },
   });
-  try {
-    const onCreated = h.handlers.get('agent/created')?.[0];
-    assert.equal(typeof onCreated, 'function');
-
+  assert.equal(definition.id, SIDE_CHAT_PRESET_ID);
+  assert.deepEqual(definition.plugins, []);
+  for (const agentPreset of [SIDE_CHAT_PRESET_ID, 'standard']) {
     onCreated({
       agent: {
-        session: { id: 'side-1', header: { agentPreset: SIDE_CHAT_PRESET_ID } },
+        session: { header: { agentPreset } },
         ctx: {
-          __preset: SIDE_CHAT_PRESET_ID,
-          tools: { restrict(filter) { restrictCalls.push({ id: 'side-1', filter }); } },
+          __preset: agentPreset,
+          tools: { restrict(filter) { restrictCalls.push({ agentPreset, filter }); } },
         },
       },
     });
-    onCreated({
-      agent: {
-        session: { id: 'main-1', header: { agentPreset: 'standard' } },
-        ctx: {
-          __preset: 'standard',
-          tools: { restrict(filter) { restrictCalls.push({ id: 'main-1', filter }); } },
-        },
-      },
-    });
-
-    assert.deepEqual(restrictCalls, [{ id: 'side-1', filter: { allow: [] } }]);
-  } finally {
-    h.cleanup();
   }
+  assert.deepEqual(restrictCalls, [{ agentPreset: SIDE_CHAT_PRESET_ID, filter: { allow: [] } }]);
 });
 
 test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运行中）、重复调用幂等，以及严格谱系/前缀回查', async () => {
@@ -571,9 +545,12 @@ test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运
     const forkCalls = [];
     const archived = [];
     const renames = [];
+    const formalSelections = [];
+    const nextModel = { provider: 'fake-b', model: 'model-2', reasoningEffort: 'high' };
     let disposedCount = 0;
     let openObservations = 0;
     let runningState = true;
+    let failSelectionWrite = true;
 
     const sessions = new Map([
       ['unrelated-seeded', {
@@ -593,8 +570,9 @@ test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运
         events: [
           { seq: 0, type: 'user/message', data: { id: 'msg-anchor-1', source: { kind: 'user', rpcId: 'r1' }, content: [{ type: 'text', text: 'q1' }] } },
           { seq: 1, type: 'turn/end', data: { reason: { kind: 'stop' } } },
-          { seq: 2, type: 'turn/start', data: {} },
-          { seq: 3, type: 'user/message', data: { id: 'msg-uncommitted-2', source: { kind: 'user', rpcId: 'r2' }, content: [{ type: 'text', text: 'q2-open' }] } },
+          { seq: 2, type: 'model/selection', data: nextModel },
+          { seq: 3, type: 'turn/start', data: {} },
+          { seq: 4, type: 'user/message', data: { id: 'msg-uncommitted-2', source: { kind: 'user', rpcId: 'r2' }, content: [{ type: 'text', text: 'q2-open' }] } },
         ],
       }],
     ]);
@@ -609,6 +587,12 @@ test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运
           },
         },
         sessionController: {
+          async resolveAgent(sessionId) {
+            return { agent: { model: { select(model) {
+              if (failSelectionWrite) throw new Error('转正选模写入中断');
+              formalSelections.push({ sessionId, model });
+            } } } };
+          },
           async fork({ sessionId, atSeq }) {
             forkCount += 1;
             forkCalls.push({ sessionId, atSeq });
@@ -667,31 +651,47 @@ test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运
       assert.equal(denyEmpty.error.code, 'session/fork-unavailable');
 
       runningState = false;
+      const interrupted = await h.callRoute('promote', { sideSessionId: 'side-1', title: '正式标题' });
+      assert.equal(interrupted.ok, false);
+      assert.equal(forkCount, 1);
+      assert.deepEqual(archived, []);
+      failSelectionWrite = false;
       const first = await h.callRoute('promote', { sideSessionId: 'side-1', title: '正式标题' });
       assert.equal(first.ok, true);
       assert.equal(first.value.formalSessionId, 'formal-1');
-      assert.equal(first.value.reused, false);
+      assert.equal(first.value.reused, true);
       assert.equal(forkCount, 1);
       // 显式传最近一次 turn/end 的 atSeq=1，未完成轮次不会被复制
       assert.deepEqual(forkCalls, [{ sessionId: 'side-1', atSeq: 1 }]);
       assert.equal(sessions.get('formal-1').events.some((e) => e.data?.id === 'msg-uncommitted-2'), false);
       assert.deepEqual(archived, ['side-1']);
       assert.equal(renames.length, 1);
+      assert.deepEqual(formalSelections, [{ sessionId: 'formal-1', model: nextModel }]);
 
       // 重复调用 promote：直接命中登记表，不得二次 fork。
-      const second = await h.callRoute('promote', { sideSessionId: 'side-1', title: '正式标题' });
+      await h.callRoute('saveDraft', { parentSessionId: 'parent-1', draft: '新侧聊草稿' });
+      const second = await h.callRoute('promote', { sideSessionId: 'side-1', title: '过期标题' });
       assert.equal(second.ok, true);
       assert.equal(second.value.formalSessionId, 'formal-1');
       assert.equal(second.value.reused, true);
+      assert.equal(second.value.alreadyFormal, true);
       assert.equal(forkCount, 1);
+      assert.deepEqual(renames, [{ sessionId: 'formal-1', title: '正式标题' }]);
+      assert.equal(formalSelections.length, 1);
+      const parent = await h.callRoute('getForParent', { parentSessionId: 'parent-1' });
+      assert.equal(parent.value.parentState.draft, '新侧聊草稿');
 
       // 模拟登记表丢失：清空登记表后再次 promote，不得误匹配 unrelated-seeded（不同 preset），应命中 formal-1。
       const cleared = await h.callRoute('registry', { action: 'clear' });
       assert.equal(cleared.ok, true);
-      const recovered = await h.callRoute('promote', { sideSessionId: 'side-1', title: '正式标题' });
+      await h.callRoute('saveDraft', { parentSessionId: 'parent-1', draft: '登记表恢复后的新草稿' });
+      const recovered = await h.callRoute('promote', { sideSessionId: 'side-1', title: '恢复时的过期标题' });
       assert.equal(recovered.ok, true);
       assert.equal(recovered.value.formalSessionId, 'formal-1');
       assert.equal(recovered.value.reused, true);
+      assert.equal(renames.length, 1);
+      const restored = await h.callRoute('getForParent', { parentSessionId: 'parent-1' });
+      assert.equal(restored.value.parentState.draft, '登记表恢复后的新草稿');
       assert.equal(forkCount, 1);
       assert.equal(openObservations, 0, '所有 observeSession 租约必须释放');
       assert.ok(disposedCount > 0);

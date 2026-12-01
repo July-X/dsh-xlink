@@ -264,12 +264,16 @@ test('排队期间保留未落盘的本地消息，空状态响应不抛错且�
   const { mod } = loadClientModule();
   const { mergePendingLocalMessages, parseEventsToMessages, readSideExecution } = mod._test;
 
-  const localMsg = { id: 'local-r1', role: 'user', text: '排队中的问题' };
+  const localMsg = { id: 'local-r1', role: 'user', text: '排队中的问题', requestId: 'r1' };
+  const admitted = parseEventsToMessages([{ type: 'user/message', seq: 2, data: {
+    id: 'u1', source: { kind: 'user', rpcId: 'r1' }, content: [{ type: 'text', text: localMsg.text }],
+  } }]).messages[0];
+  const older = { id: 'u0', role: 'user', text: '旧问题' };
   const plain = (v) => JSON.parse(JSON.stringify(v));
   assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [], true)), [localMsg]);
-  assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [{ id: 'u1', role: 'user', text: '排队中的问题' }], true)), [
-    { id: 'u1', role: 'user', text: '排队中的问题' },
-  ]);
+  assert.deepEqual(plain(mergePendingLocalMessages([older, localMsg], [admitted], true)), [plain(admitted)]);
+  const sameText = { ...admitted, requestId: 'different-request' };
+  assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [sameText], true)), [sameText, localMsg]);
   assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [], false)), []);
 
   const emptyRes = await readSideExecution({ remote: async () => undefined }, 'side');
@@ -282,4 +286,34 @@ test('排队期间保留未落盘的本地消息，空状态响应不抛错且�
   assert.deepEqual(plain(parsed.selectedModel), {
     provider: 'fake-a', model: 'm1', reasoningEffort: 'high',
   });
+});
+
+test('侧聊历史沿同一截点翻页，并从上次截点补齐新增事件', async () => {
+  const { mod } = loadClientModule();
+  let cursor = 52;
+  const requests = [];
+  const history = Array.from({ length: 125 }, (_, seq) => ({ event: {
+    seq, type: 'user/message', surfaceOp: 'append', data: {
+      id: `u-${seq}`, source: { kind: 'user', rpcId: `r-${seq}` }, content: [{ type: 'text', text: `问题 ${seq}` }],
+    },
+  } }));
+  const rpc = { async remote(method, { request }) {
+    if (method === 'session/state') return { cursor, running: true };
+    requests.push([request.throughSeq, request.beforeSeq]);
+    const end = Math.min(request.throughSeq + 1, request.beforeSeq ?? Infinity);
+    const start = Math.max(0, end - 50);
+    return { records: history.slice(start, end), hasMore: start > 0 };
+  } };
+  const read = () => mod._test.readSideExecution(rpc, 'side');
+  const first = await read();
+  assert.deepEqual(requests.splice(0), [[52, undefined], [52, 3]]);
+  assert.equal(first.messages.length, 53);
+  assert.equal(first.messages[0].text, '问题 0');
+
+  await mod._test.readSideExecution(rpc, 'side', first);
+  assert.deepEqual(requests, []);
+  cursor = 124;
+  const next = await mod._test.readSideExecution(rpc, 'side', first);
+  assert.deepEqual(requests.splice(0), [[124, undefined], [124, 75]]);
+  assert.deepEqual(Array.from(next.messages, (msg) => msg.id), history.map(({ event }) => event.data.id));
 });

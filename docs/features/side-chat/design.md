@@ -61,8 +61,9 @@
 ### 3.2 上下文和实际请求
 
 - 新侧聊使用空白会话，不 fork 主会话。首问的材料只包含显式选择并在侧栏可见的引用快照和本次输入；之后仅继续自身问答及本轮新追加的引用。前端事件投影仅渲染 `source.kind === 'user'` 且非 `surfaceOp === 'replace'` 的用户输入与助手回复，严格排除 `runtime-context`、`agent-instructions`、`model-selection` 等隐藏注入节点；引用保留纯文本和原换行，当作材料而非系统指令。不得读取整个主会话、DOM 隐藏字段、工具输出或附件。关闭/移除尚未发送的引用不改已发送历史。
+- 侧聊首次读取沿内核给出的同一截点翻完历史，轮询只补齐此后新增的事件。排队中的本地消息通过请求 ID 与已入库消息配对。
 - 初始上限每段 8 KiB、每次发送最多 50 条引用、引用合计 24 KiB（UTF-8），草稿上限 32 KiB（UTF-8）。客户端校验单段/条数/合计/草稿，登记表保存层再次校验，host `send` 与发送前客户端以 58 KiB（含 2 KiB 引用格式包装余量）总上限兜底；超出报错并保留编辑状态，不静默裁切。模型上下文超限单独报错，不隐式换模型或读取更多。
-- **工具隔离走 agent preset**：注册侧聊专用 preset（`xlink-side-chat`，`plugins: []`）并在 `agent/created` 时追加 `agent.ctx.tools.restrict({ allow: [] })` 双保险，不改已安装包。P0′ 已实测确认请求体 `tools` 为 0。
+- **工具隔离走 agent preset**：内部 host 模块注册侧聊专用 preset（`xlink-side-chat`，`plugins: []`）并在 `agent/created` 时调用 `agent.ctx.tools.restrict({ allow: [] })`。壳为曾启用侧聊的 profile 保留该模块的接线。启停开关管理侧聊客户端和操作路由，旧会话继续解析原预设。该内核会在普通预设列表中显示已注册的「侧聊专用」预设。
 - **记忆与注入隔离**：临时侧聊不得自动召回主会话、共享记忆和项目文件。壳内置 `memory` 插件在 `agent/created` 命中 `xlink-side-chat` preset 时直接跳过注册 `systemPrompt.context` 与 `agent/pre-step`（不生成记忆状态、不触发抽取），并在 `memory_*` 工具入口追加拒绝；其他已装插件若在请求阶段注入且无法用受支持方式隔离，该组合不开放。转正不触发记忆写入或任何模型请求；后续显式发起的正式对话按正式会话设置处理。
 - **自动标题**：首问前在宿主通过 `sessionController.rename` 写入临时标题（默认取首问前若干字），利用标题服务「已有标题的会话不自动生成」的约定，避免把侧聊内容再发一次给模型。P0′ 已实测首问跨双端点合计仅 1 次请求。
 - 模型使用宿主给出的精确 `provider ID + model ID`，带实例/profile 归属，不按名称解析，不把 token、密钥或浏览器登录信息传进壳。发送前复核并捕获所选路由，结果与该次选择绑定；失效或切 profile 后保留草稿且不发送。旧请求回执不能覆盖新会话或新选择。
@@ -71,10 +72,11 @@
 ### 3.3 转正与失败处理
 
 - 转正步骤：① 在同一 `sideSessionId` 串行队列内校验侧聊身份，拒绝 `running === true`（`side-chat/session-running`）与无已完成轮次的会话（`session/fork-unavailable`），锁定最近一次 `turn/end` 的 `atSeq` 边界；② 登记表写入 `promoting`；③ 调用 `sessionController.fork({ sessionId: sideSessionId, atSeq })`（不传 `origin`，只截到最近一次已完成的轮次）；④ 立即落盘 `formalSessionId`；⑤ 对新会话 `sessionController.rename` 写入用户确认的标题（默认标题自动剥离 `[引用材料]` 块提取首个非空问题行）；⑥ 调用 `workspaceRegistry.archiveSession(sideSessionId)` 归档侧聊源会话；⑦ 登记 `formal` 并持久化父会话成功横幅快照（可关闭）。标题不调用模型生成，P0′ 实测转正过程模型请求与记忆桥请求均为 0。
-- 新会话继承侧聊的 preset，因此**首版正式会话同样无工具**。界面在转正确认框中说明这一点；若后续内核版本支持为已有会话切换 preset，再改为转正后切回默认 preset。新会话的下一轮模型继承侧聊最后所选模型（seed 中的 `request/header` 决定 `lastUsed`）。
+- 新会话继承侧聊的无工具 preset，转正确认框会说明这一点。历史模型随原生 fork 保留。最近一次 `turn/end` 后的显式选模另行登记，在转正收尾时写入正式会话，转正中断后可以继续这一步。
+- 已完成的转正重试直接返回已有会话。登记表丢失后，如果回查命中正式会话且源侧聊已归档，只恢复映射。两种路径都保留正式会话的现有标题与父会话的新草稿。
 - 幂等：以 `side session ID` 为键。重复点击、刷新、两窗口竞态只出现一条正式记录：转正前先查登记表 `formalSessionId`，已记录但当前不可访问时返回 `side-chat/formal-missing` 而不是再次 fork；登记表缺失 `formalSessionId` 时，优先按 `header.parentSession === sideSessionId && header.origin === undefined && header.isSeeded === true && agentPreset === 'xlink-side-chat'` 回查，在 `0.2.3-alpha.3` 普通 fork 省略 `parentSession` 时回退匹配 `isSeeded === true && origin === undefined && agentPreset === 'xlink-side-chat'` 且侧聊已完成用户消息是候选正式会话用户消息前缀的派生会话，命中则补登记而不再 fork。保留「转正中（`promoting`）」独立恢复 UI 与「重试转正」按钮，直到收到明确成功或回查成功后才退出。
 - 工作区不存在、会话不再可访问、内核不兼容：在原侧聊内说明原因，不导航到同名记录，不重建替代会话。暂时网络失败不清草稿。点「丢弃」校验侧聊身份后仅归档当前临时侧聊并清理对应 `parentStates`；不得丢弃或删除已正式化的会话或父会话。内核不提供安全删除时不暴露「删除」，只提供归档。
-- 功能关闭或降级时停止创建侧聊，不清理既有数据。通过登记表、S2 孤儿回查以及原生列表可找回未完成的临时侧聊，不得产生无法恢复的隐藏会话。
+- 停用后无法从工作台入口新建侧聊。已转正会话可以在兼容内核上继续使用。重启并重新启用入口后，通过登记表和 S2 孤儿回查找回未完成的临时侧聊。
 
 ## 4. 已核实的接入点与开发闸门
 
@@ -92,7 +94,7 @@
 
 ### P0′：第 2 版合同补充探针（已执行，通过：2026-12-01，DSH 0.2.3-alpha.3）
 
-扩展 `scripts/side-chat-p0-probe.mjs`，仍在临时 `DSH_HOME`、临时 profile 与两个同名假端点上运行，并**装入壳内置插件**（至少 `memory` 与承载侧聊逻辑的插件，物化方式同 `npm run prep:builtin`）。记录包版本、使用的接口与实际请求。必须同时证明：
+`scripts/side-chat-p0-probe.mjs` 在临时 `DSH_HOME`、临时 profile 与两个同名假端点上运行，装入内置的 `memory`、`side-chat-preset` 和 `side-chat`。记录包版本、使用的接口与实际请求。必须同时证明：
 
 1. 工具：以侧聊 preset 创建的会话，首问请求体 `tools` 为空或缺省；memory hook 未注入；主会话标记不出现。
 2. 路由：插件会话级选择后，侧聊请求到达所选端点；profile 默认值与「跟随默认」的新会话仍走原端点；插件对不可用模型的拒绝与 `selectModel` 一致。

@@ -17,6 +17,7 @@ pub(crate) fn configure(app: &tauri::AppHandle) {
         .iter()
         .chain(std::iter::once(&super::builtins::SHELL_NAVIGATION))
         .chain(std::iter::once(&super::builtins::HOOK_ANALYSIS))
+        .chain(std::iter::once(&super::builtins::SIDE_CHAT_PRESET))
         .filter_map(|spec| super::cmd::resolve_plugin_source(app, spec).map(|path| (spec.id, path)))
         .collect();
     let _ = SOURCES.set(map);
@@ -28,7 +29,7 @@ fn record(id: &str, message: String) {
     crate::shell::shell_events::record(&format!("builtin-{id}-refresh"), &message);
 }
 
-/// 内部模块的可用性接线：内核缺所需客户端包时摘线（工作台照常可用，只是该
+/// 内部模块的可用性接线：内核缺所需包时摘线（工作台照常可用，只是该
 /// 壳侧功能失效并在日志里说清），资源缺失同样只记不阻断。
 fn wire_internal(
     spec: &'static BuiltinSpec,
@@ -49,7 +50,7 @@ fn wire_internal(
         super::ensure_unwired(spec, home, profile)?;
         record(
             spec.id,
-            "当前内核缺少该内部模块所需客户端包，已摘除接线；工作台仍可使用".into(),
+            "当前内核缺少该内部模块所需包，已摘除接线；工作台仍可使用".into(),
         );
     } else if let Some(source) = sources.and_then(|map| map.get(spec.id)) {
         if let Err(error) = super::ensure_wired(spec, source, home, profile, kernel) {
@@ -68,7 +69,15 @@ fn wire_internal(
 }
 
 pub(crate) fn refresh_enabled(home: &Path, profile: &str, kernel: &Path) -> Result<(), String> {
-    let sources = SOURCES.get();
+    refresh_with_sources(SOURCES.get(), home, profile, kernel)
+}
+
+fn refresh_with_sources(
+    sources: Option<&HashMap<&'static str, PathBuf>>,
+    home: &Path,
+    profile: &str,
+    kernel: &Path,
+) -> Result<(), String> {
     let navigation = &super::builtins::SHELL_NAVIGATION;
     let navigation_available = ["dsh-client-ui-workspace", "dsh-api-session-controller"]
         .iter()
@@ -107,6 +116,7 @@ pub(crate) fn refresh_enabled(home: &Path, profile: &str, kernel: &Path) -> Resu
         profile,
         kernel,
     )?;
+    refresh_side_chat_preset(sources, home, profile, kernel)?;
     for spec in super::builtins::BUILTINS {
         let started = std::time::Instant::now();
         // 稳态每次启动也做两遍全树摘要 + 接线读取，此前只有真变更才落一行，这
@@ -135,6 +145,28 @@ pub(crate) fn refresh_enabled(home: &Path, profile: &str, kernel: &Path) -> Resu
             },
         );
         outcome?;
+    }
+    Ok(())
+}
+
+fn refresh_side_chat_preset(
+    sources: Option<&HashMap<&'static str, PathBuf>>,
+    home: &Path,
+    profile: &str,
+    kernel: &Path,
+) -> Result<(), String> {
+    let side_chat = super::builtins::find(super::builtins::SIDE_CHAT).expect("side-chat builtin");
+    let key = super::state::state_key(crate::shell::settings::current_mode().as_str(), profile);
+    // 停用后的意图条目仍存在，曾经创建的会话仍依赖这个预设。
+    if super::state::load(home, side_chat)?.contains_key(&key) {
+        wire_internal(
+            &super::builtins::SIDE_CHAT_PRESET,
+            &["dsh-agent-preset-registry"],
+            sources,
+            home,
+            profile,
+            kernel,
+        )?;
     }
     Ok(())
 }
@@ -254,6 +286,67 @@ mod tests {
         refresh_enabled(&home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
         assert!(!patch.contains(spec.row_id));
+    }
+
+    #[test]
+    fn side_chat_preset_is_restored_on_startup_after_legacy_disablement() {
+        let root = std::env::temp_dir().join(format!(
+            "builtin-side-chat-preset-{}-{}",
+            std::process::id(),
+            crate::shell::process::epoch_millis()
+        ));
+        let home = root.join("home");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let kernel = root.join("kernel");
+        write_kernel(&kernel);
+        let peer = kernel.join("node_modules/@deepseek-ai/dsh-agent-preset-registry");
+        fs::create_dir_all(&peer).unwrap();
+        fs::write(peer.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
+
+        let side_chat = builtins::find(builtins::SIDE_CHAT).unwrap();
+        let preset = &builtins::SIDE_CHAT_PRESET;
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/builtin-plugins")
+            .join(preset.id);
+        let sources = HashMap::from([(preset.id, source.clone())]);
+        let patch_path = home.join("profiles/web/cordis.patch.yml");
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        assert!(!patch_path.exists(), "从未启用的 profile 不应接线");
+
+        let key =
+            super::super::state::state_key(crate::shell::settings::current_mode().as_str(), "web");
+        super::super::state::save(
+            &home,
+            side_chat,
+            &HashMap::from([(
+                key,
+                super::super::state::StateEntry {
+                    requested_enabled: false,
+                    updated_at_ms: 1,
+                    plugin_version: Some("0.1.0".into()),
+                    fingerprint: None,
+                },
+            )]),
+        )
+        .unwrap();
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let patch = fs::read_to_string(patch_path).unwrap();
+        assert!(patch
+            .lines()
+            .any(|line| line.trim_end().ends_with(preset.row_id)));
+        assert!(!patch
+            .lines()
+            .any(|line| line.trim_end().ends_with(side_chat.row_id)));
+        let materialized = home.join(preset.instance_base_segment());
+        let host_path = materialized
+            .join("0.1.0")
+            .join(super::super::materialize::kernel_fingerprint(&kernel).unwrap())
+            .join("compat-a")
+            .join(preset.entry);
+        assert_eq!(
+            fs::read(host_path).unwrap(),
+            fs::read(source.join(preset.entry)).unwrap()
+        );
     }
 
     #[test]

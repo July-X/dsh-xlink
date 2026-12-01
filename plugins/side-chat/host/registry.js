@@ -247,14 +247,13 @@ export function createSideChatRegistry({ filePath }) {
     return normalizeParentState(load().parentStates[parentSessionId] ?? null);
   };
 
-  const setParentState = (parentSessionId, patch) => {
+  const updateParentState = (store, parentSessionId, patch) => {
     if (typeof parentSessionId !== 'string' || parentSessionId.trim() === '') {
       throw new Error('parentSessionId 必须是非空字符串');
     }
     if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
       throw new Error('parentState patch 必须是普通对象');
     }
-    const store = load();
     const existing = normalizeParentState(store.parentStates[parentSessionId] ?? null) ?? {
       draft: '',
       quotes: [],
@@ -289,6 +288,12 @@ export function createSideChatRegistry({ filePath }) {
     }
     next.updatedAt = Date.now();
     store.parentStates[parentSessionId] = next;
+    return next;
+  };
+
+  const setParentState = (parentSessionId, patch) => {
+    const store = load();
+    const next = updateParentState(store, parentSessionId, patch);
     writeAtomicJson(filePath, store);
     return next;
   };
@@ -314,7 +319,7 @@ export function createSideChatRegistry({ filePath }) {
     return normalized;
   };
 
-  const upsert = (sideSessionId, patch) => {
+  const upsert = (sideSessionId, patch, { parentState } = {}) => {
     if (typeof sideSessionId !== 'string' || sideSessionId.trim() === '') {
       throw new Error('sideSessionId 必须是非空字符串');
     }
@@ -332,6 +337,7 @@ export function createSideChatRegistry({ filePath }) {
       updatedAt: now,
     };
     store.entries[sideSessionId] = next;
+    if (parentState) updateParentState(store, next.parentSessionId, parentState);
     writeAtomicJson(filePath, store);
     return next;
   };

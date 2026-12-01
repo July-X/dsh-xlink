@@ -1,0 +1,7 @@
+{
+  "name": "xlink-side-chat-preset",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "host/index.js"
+}

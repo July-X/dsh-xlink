@@ -138,7 +138,7 @@ test('每个内置插件都有源码目录，且 package.json 的 name 与 id �
   }
 });
 
-test('内置插件恰好五个可选 + 两个内部模块（再新增时这条要一起改）', () => {
+test('内置插件恰好五个可选 + 三个内部模块（再新增时这条要一起改）', () => {
   // 与 Rust 侧 `builtins.rs` 的
   // `assert_eq!(BUILTINS.len(), 5, "改了登记表就在这里说一句为什么")` **对称**：
   // 两侧各钉一次。只改一侧会留下一份「打包了但没物化」或「物化了但没打包」的
@@ -154,17 +154,18 @@ test('内置插件恰好五个可选 + 两个内部模块（再新增时这条�
   //
   // 第二个内部模块是 `hook-analysis`（2026-11-18 加）：壳内部 Hook 分析交接，
   // 无用户开关，与 shell-navigation 同一类——host 是客户端模块的加载锚点。
+  // 第三个内部模块是 `side-chat-preset`，负责已有侧聊会话的恢复。
   const rust = rustRegistry();
   const js = jsRegistry();
   assert.equal(
     rust.length,
-    7,
-    '应交付五个可选内置插件和两个内部模块（通知导航 + Hook 分析交接）',
+    8,
+    '应交付五个可选内置插件和三个内部模块',
   );
   assert.equal(
     js.length,
-    7,
-    'prep 必须包含五个可选内置插件和两个内部模块',
+    8,
+    'prep 必须包含五个可选内置插件和三个内部模块',
   );
   assert.ok(
     js.some((entry) => entry.id === 'side-chat') && rust.some((entry) => entry.id === 'side-chat'),

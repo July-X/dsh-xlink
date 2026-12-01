@@ -26,26 +26,6 @@ function readPluginVersion() {
 
 export const PLUGIN_VERSION = readPluginVersion();
 
-/**
- * 判断一个 Agent 是否属于侧聊专用预设。
- *
- * @param {object} ctx - 插件根上下文。
- * @param {object} agent - 目标 Agent 实例。
- * @returns {boolean}
- */
-export function isSideChatAgent(ctx, agent) {
-  if (!agent) return false;
-  try {
-    const presets = ctx?.get?.('agentPresets');
-    if (presets?.composedPreset?.(agent.ctx) === SIDE_CHAT_PRESET_ID) return true;
-    if (agent?.session?.header?.agentPreset === SIDE_CHAT_PRESET_ID) return true;
-    if (presets?.presetForSession?.(agent.session) === SIDE_CHAT_PRESET_ID) return true;
-  } catch {
-    return agent?.session?.header?.agentPreset === SIDE_CHAT_PRESET_ID;
-  }
-  return false;
-}
-
 function toRpcFailure(error, fallbackCode = 'gateway/internal') {
   if (error !== null && typeof error === 'object' && typeof error.code === 'string') {
     return {
@@ -388,34 +368,6 @@ export function apply(ctx) {
       if (map.get(key) === tail) map.delete(key);
     });
   };
-
-  // 注册侧聊专用无工具预设（plugins: []）。
-  ctx.inject(['agentPresets'], (scoped) => {
-    scoped.effect(async () => {
-      try {
-        return await scoped.agentPresets.register({
-          id: SIDE_CHAT_PRESET_ID,
-          name: '侧聊专用',
-          description: '临时侧聊专用无工具预设',
-          order: 999,
-          plugins: [],
-        });
-      } catch (error) {
-        ctx.logger?.warn?.(`${name}: 注册侧聊专用预设失败：${String(error?.message ?? error)}`);
-        return undefined;
-      }
-    }, `${name}: preset`);
-  });
-
-  // 强制工具隔离：屏蔽全局或继承注入的工具，只针对侧聊 preset 会话生效。
-  ctx.on('agent/created', ({ agent }) => {
-    try {
-      if (!isSideChatAgent(ctx, agent)) return;
-      agent?.ctx?.tools?.restrict?.({ allow: [] });
-    } catch (error) {
-      ctx.logger?.warn?.(`${name}: 限制侧聊会话工具失败：${String(error?.message ?? error)}`);
-    }
-  });
 
   const registryInstance = () => {
     const filePath = resolveRegistryPath(process.env);
@@ -1008,33 +960,53 @@ export function apply(ctx) {
         }
         const parentId = existing?.parentSessionId ?? sideHeader.parentSession;
         const allSessions = await sessionQuery.listSessions();
+        const sourceArchived = () => workspaceRegistry.archivedSessionIds?.includes(sideSessionId) === true;
 
-        const finishFormal = async (formalSessionId, reused) => {
-          if (title !== '') {
-            await sessionController.rename({ sessionId: formalSessionId, title });
+        const finishFormal = async (formalSessionId, reused, promotionModel = existing?.promotionModel) => {
+          if (!sourceArchived()) {
+            if (promotionModel) {
+              const found = await sessionController.resolveAgent(formalSessionId);
+              if (!found?.agent) throw found?.error ?? new Error('无法恢复转正会话的模型选择');
+              found.agent.model.select(promotionModel);
+            }
+            if (title !== '') {
+              await sessionController.rename({ sessionId: formalSessionId, title });
+            }
+            await workspaceRegistry.archiveSession(sideSessionId);
           }
-          await workspaceRegistry.archiveSession(sideSessionId);
           registry.upsert(sideSessionId, {
             ...(parentId ? { parentSessionId: parentId } : {}),
             formalSessionId,
             status: 'formal',
             ...(title !== '' ? { title } : {}),
-          });
-          if (parentId) {
-            registry.setParentState(parentId, {
+          }, {
+            parentState: parentId && {
               draft: '',
               quotes: [],
               pendingRequest: null,
               promotedFormalId: formalSessionId,
               promotedTitle: title || existing?.title || '正式会话',
-            });
-          }
+            },
+          });
           return { ok: true, value: { formalSessionId, reused } };
+        };
+
+        const reuseFork = async (formalSessionId) => {
+          if (sourceArchived()) {
+            // 登记表丢失时，归档说明改名和选模已完成。恢复映射即可。
+            registry.upsert(sideSessionId, { parentSessionId: parentId, formalSessionId, status: 'formal' });
+            return { ok: true, value: { formalSessionId, reused: true, alreadyFormal: true } };
+          }
+          registry.upsert(sideSessionId, { parentSessionId: parentId, formalSessionId, status: 'promoting' });
+          return await finishFormal(formalSessionId, true);
         };
 
         // 1. 优先命中登记表已记录的 formalSessionId；已记录但当前不可访问时不得再次 fork 出第二条正式记录。
         if (existing?.formalSessionId) {
           if (allSessions.some((row) => row?.header?.id === existing.formalSessionId)) {
+            if (existing.status === 'formal') {
+              return { ok: true, value: { formalSessionId: existing.formalSessionId, reused: true, alreadyFormal: true } };
+            }
             return await finishFormal(existing.formalSessionId, true);
           }
           return {
@@ -1072,13 +1044,7 @@ export function apply(ctx) {
             row.header.parentSession === sideSessionId,
         );
         if (directParentMatch) {
-          const candidateId = directParentMatch.header.id;
-          registry.upsert(sideSessionId, {
-            ...(parentId ? { parentSessionId: parentId } : {}),
-            formalSessionId: candidateId,
-            status: 'promoting',
-          });
-          return await finishFormal(candidateId, true);
+          return await reuseFork(directParentMatch.header.id);
         }
 
         if (completedUserIds.length > 0) {
@@ -1107,17 +1073,18 @@ export function apply(ctx) {
             // 正式会话转正后可能继续追加用户消息；只要求侧聊已完成用户消息是候选的前缀，拒绝顺序不一致的 fork。
             const prefixMatches = completedUserIds.every((id, index) => candidateUserIds[index] === id);
             if (prefixMatches) {
-              registry.upsert(sideSessionId, {
-                ...(parentId ? { parentSessionId: parentId } : {}),
-                formalSessionId: candidateId,
-                status: 'promoting',
-              });
-              return await finishFormal(candidateId, true);
+              return await reuseFork(candidateId);
             }
           }
         }
 
         // 4. 拒绝仍在生成中或尚无已完成轮次的会话转正；显式传递最近一次 turn/end 的 atSeq。
+        if (sourceArchived()) {
+          return {
+            ok: false,
+            error: { code: 'side-chat/archived', message: '该临时侧聊已归档', details: { sideSessionId } },
+          };
+        }
         if (isSessionRunning(ctx, sideSessionId)) {
           return {
             ok: false,
@@ -1139,10 +1106,14 @@ export function apply(ctx) {
           };
         }
 
-        // 5. 首次转正：写入 promoting 状态后原生 fork（不传 origin，切到 lastTurnEnd.seq），落盘 formalSessionId 再改名与归档。
+        // 截点之后的显式选模不在 fork 种子里，单独落盘以便转正中断后恢复。
+        const promotionModel = existing?.promotionModel ?? normalizeModelPayload(sideEvents.findLast(
+          (event) => event.seq > lastTurnEnd.seq && event.type === 'model/selection',
+        )?.data);
         registry.upsert(sideSessionId, {
           ...(parentId ? { parentSessionId: parentId } : {}),
           status: 'promoting',
+          promotionModel,
         });
         const forked = await sessionController.fork({ sessionId: sideSessionId, atSeq: lastTurnEnd.seq });
         const formalSessionId = forked.sessionId;
@@ -1151,7 +1122,7 @@ export function apply(ctx) {
           formalSessionId,
           status: 'promoting',
         });
-        return await finishFormal(formalSessionId, false);
+        return await finishFormal(formalSessionId, false, promotionModel);
       } catch (error) {
         return toRpcFailure(error, 'gateway/internal');
       }
