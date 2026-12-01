@@ -42,6 +42,10 @@ function loadClientModule() {
   assert.ok(loaded && loaded.id === 'xlink-side-chat', '必须向 __ModuleLoader__ 注册 xlink-side-chat');
   const mod = loaded.factory((id) => {
     if (id === 'react') return mockReact;
+    if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return {
+      MarkdownText: 'native-markdown', UserMessageBubble: 'native-user-bubble',
+      useClipboardCopy: () => ({ copied: false, onCopy() {} }),
+    };
     throw new Error(`unexpected require(${id})`);
   });
   return { mod, mockReact };
@@ -210,7 +214,7 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
   assert.equal(calls.find(({ method }) => method === 'saveDraft').payload.selectedModel.reasoningEffort, 'max');
   assert.match(trigger(render()).props.title, /最高/u);
 
-  find(render(), (node) => node.type === 'button' && node.children.includes('发送')).props.onClick();
+  find(render(), (node) => node.type === 'button' && node.props?.['aria-label'] === '发送').props.onClick();
   await waitForRpc();
   assert.equal(calls.find(({ method }) => method === 'send').payload.model.reasoningEffort, 'max');
 
@@ -347,8 +351,21 @@ test('会话状态和事件读同一序号，排队不能提前停轮询，空�
   assert.equal(settled.running, false);
   assert.equal(settled.selectedModel.provider, 'fake-a', '重开时应恢复最后一次显式选模，而不是旧回复的模型');
   assert.deepEqual(JSON.parse(JSON.stringify(settled.messages)), [{
-    id: 'a1', role: 'assistant', text: '最终回复', model: { provider: 'fake-b', model: 'same-model' },
+    id: 'a1', role: 'assistant', text: '最终回复', turn: 1, step: 1, model: { provider: 'fake-b', model: 'same-model' },
   }]);
+});
+
+test('独立的 DSML 工具调用保留原文并与正文分开，代码示例原样保留', () => {
+  const { mod } = loadClientModule();
+  const split = mod._test.splitReplyText;
+  const envelope = '<｜｜DSML｜｜function_calls>\n<｜｜DSML｜｜invoke name="example" />\n</｜｜DSML｜｜function_calls>';
+  const sample = `\`\`\`xml\n${envelope}\n\`\`\``;
+  const mixed = split(`## 正文\n${envelope}\n${sample}`);
+  assert.equal(mixed.text, `## 正文\n${sample}`);
+  assert.equal(mixed.protocol, envelope);
+  assert.equal(split('< | | DSML | | calls>\n半成品').text, '');
+  const onlyMention = '请解释 `<｜｜DSML｜｜function_calls>`';
+  assert.equal(split(onlyMention).text, onlyMention);
 });
 
 test('排队期间保留未落盘的本地消息，空状态响应不抛错且保留 reasoningEffort', async () => {

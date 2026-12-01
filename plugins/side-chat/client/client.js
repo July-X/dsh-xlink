@@ -10,7 +10,9 @@ window.__ModuleLoader__.load({
   id: 'xlink-side-chat',
   factory: (require) => {
     const React = require('react');
+    const { MarkdownText, UserMessageBubble, useClipboardCopy } = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const e = React.createElement;
+    const MARKDOWN_LABELS = { footnotes: '脚注', code: { copyLabel: '复制代码', copiedLabel: '已复制' } };
 
     const TAB_ID = 'xlink-side-chat';
     const TAB_KIND = 'xlink-side-chat';
@@ -233,28 +235,42 @@ window.__ModuleLoader__.load({
         flex: 1;
         min-height: 0;
         overflow-y: auto;
-        padding: 12px;
+        padding: 16px 16px 18px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 16px;
       }
       .xsc-empty {
         opacity: 0.72;
         font-size: 12px;
         padding: 12px 4px;
       }
-      .xsc-msg {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        padding: 8px 10px;
-        border-radius: 9px;
-        border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+      .xsc-user {
+        align-self: flex-end;
+        max-width: min(90%, 42em);
         white-space: pre-wrap;
-        word-break: break-word;
+        overflow-wrap: anywhere;
       }
-      .xsc-msg[data-role="user"] { background: color-mix(in srgb, currentColor 5%, transparent); }
-      .xsc-msg-meta { font-size: 11px; opacity: 0.65; display: flex; justify-content: space-between; gap: 8px; }
+      .xsc-reply { min-width: 0; overflow-wrap: anywhere; }
+      .xsc-reply > * + * { margin-top: 8px; }
+      .xsc-disclosure, .xsc-turn-status, .xsc-reply-meta {
+        color: var(--dsw-text-secondary, inherit);
+        font-size: 12px;
+      }
+      .xsc-disclosure summary { cursor: pointer; }
+      .xsc-disclosure pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+      .xsc-disclosure > div { margin: 6px 0 0 10px; }
+      .xsc-reply-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .xsc-copy {
+        background: transparent;
+        color: inherit;
+        border: none;
+        border-radius: 5px;
+        padding: 2px 5px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .xsc-copy:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
       .xsc-banner {
         padding: 8px 10px;
         border-radius: 8px;
@@ -289,28 +305,46 @@ window.__ModuleLoader__.load({
       .xsc-quote-body { margin-top: 5px; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; opacity: 0.88; }
       .xsc-footer {
         padding: 8px 12px 12px;
-        border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 6px;
         flex-shrink: 0;
       }
+      .xsc-composer {
+        padding: 8px 10px 7px;
+        border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+        border-radius: 16px;
+        background: color-mix(in srgb, currentColor 8%, transparent);
+      }
+      .xsc-composer:focus-within { border-color: color-mix(in srgb, var(--dsw-accent, #2563eb) 55%, transparent); }
       .xsc-textarea {
         width: 100%;
         box-sizing: border-box;
-        min-height: 64px;
-        max-height: 180px;
-        resize: vertical;
-        padding: 8px 10px;
-        border-radius: 8px;
-        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        display: block;
+        field-sizing: content;
+        min-height: 50px;
+        max-height: min(180px, 32vh);
+        resize: none;
+        padding: 3px 2px 6px;
+        border: 0;
         background: transparent;
         color: inherit;
         font: inherit;
         outline: none;
       }
-      .xsc-textarea:focus { border-color: var(--dsw-accent, #2563eb); }
       .xsc-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .xsc-composer .xsc-icon-btn { border-color: transparent; }
+      .xsc-send {
+        flex: none;
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        padding: 0;
+        border-radius: 50%;
+        font-size: 16px;
+        line-height: 1;
+      }
       .xsc-primary-btn {
         padding: 5px 12px;
         border-radius: 7px;
@@ -453,6 +487,56 @@ window.__ModuleLoader__.load({
       return [modelName, providerName, effortLabel(model?.reasoning, selection.reasoningEffort)].filter(Boolean).join(' · ');
     }
 
+    // A provider can emit its DSML tool envelope as literal text. Keep the original inspectable.
+    function splitReplyText(text) {
+      const body = [];
+      const protocol = [];
+      let fence = '';
+      let inProtocol = false;
+      for (const line of text.split('\n')) {
+        const tag = /^ {0,3}<(\/?)\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:function_)?calls\s*>\s*$/u.exec(line);
+        if (inProtocol || (!fence && tag && !tag[1])) {
+          protocol.push(line);
+          inProtocol = !tag?.[1];
+          continue;
+        }
+        const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+        if (marker) {
+          if (!fence) fence = marker[1];
+          else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
+        }
+        body.push(line);
+      }
+      return { text: body.join('\n'), protocol: protocol.join('\n') };
+    }
+
+    function assistantText(blocks, kind) {
+      return (blocks ?? [])
+        .filter((block) => (block?.kind ?? block?.type) === kind && typeof block.text === 'string')
+        .map((block) => block.text)
+        .join('\n');
+    }
+
+    function AssistantReply({ message, streaming = false }) {
+      const { text, protocol } = React.useMemo(() => splitReplyText(message.text), [message.text]);
+      const { copied, onCopy } = useClipboardCopy(text);
+      return e('article', { className: 'xsc-reply', 'aria-label': '模型回复' },
+        message.reasoning ? e('details', { className: 'xsc-disclosure' },
+          e('summary', null, streaming && !text ? '正在思考…' : '思考过程'),
+          e(MarkdownText, { text: message.reasoning, streaming, labels: MARKDOWN_LABELS, variant: 'compact' }),
+        ) : null,
+        text.trim() ? e(MarkdownText, { text, streaming, labels: MARKDOWN_LABELS }) : null,
+        protocol ? e('details', { className: 'xsc-disclosure' },
+          e('summary', null, '模型返回了工具调用文本，未执行'),
+          e('pre', null, protocol),
+        ) : null,
+        !streaming && (text.trim() || message.model) ? e('div', { className: 'xsc-reply-meta' },
+          text.trim() ? e('button', { type: 'button', className: 'xsc-copy', onClick: onCopy }, copied ? '已复制' : '复制回复') : null,
+          message.model ? e('span', null, `${message.model.provider}/${message.model.model}`) : null,
+        ) : null,
+      );
+    }
+
     function parseEventsToMessages(records, baseline) {
       const list = Array.isArray(records) ? records.map((entry) => entry?.event ?? entry) : [];
       const out = baseline ? [...baseline.messages] : [];
@@ -482,7 +566,7 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (ev.type === 'user/message') {
-          if (ev.data?.source?.kind !== 'user' || ev.surfaceOp === 'replace') continue;
+          if (ev.data?.source?.kind !== 'user' || ev.surfaceOp === 'replace' || ev.surfaceOp?.op === 'replace') continue;
           const text = (ev.data?.content ?? [])
             .filter((part) => part?.type === 'text' && typeof part.text === 'string')
             .map((part) => part.text)
@@ -494,19 +578,20 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (ev.type === 'assistant/message') {
-          if (ev.surfaceOp === 'replace') continue;
+          if (ev.surfaceOp === 'replace' || ev.surfaceOp?.op === 'replace') continue;
           // DSH 的真实事件把模型消息包在 data.message，不是压平的测试载荷。
           const message = ev.data?.message ?? ev.data;
-          const text = (message?.content ?? [])
-            .filter((part) => part?.type === 'text' && typeof part.text === 'string')
-            .map((part) => part.text)
-            .join('\n');
+          const text = assistantText(message?.content, 'text');
+          const reasoning = assistantText(message?.content, 'reasoning');
           const { provider, model } = message?.source ?? message ?? {};
-          if (text) {
+          if (text || reasoning) {
             out.push({
               id: message?.id ?? `a-${ev.seq}`,
               role: 'assistant',
               text,
+              ...(reasoning ? { reasoning } : {}),
+              ...(Number.isInteger(ev.data?.turn) && Number.isInteger(ev.data?.step)
+                ? { turn: ev.data.turn, step: ev.data.step } : {}),
               model: provider && model ? { provider, model } : lastHeaderModel,
             });
           }
@@ -791,6 +876,7 @@ window.__ModuleLoader__.load({
         const [promoteTitle, setPromoteTitle] = React.useState('');
         const [busyAction, setBusyAction] = React.useState(false);
         const [selectingModel, setSelectingModel] = React.useState(false);
+        const [liveReply, setLiveReply] = React.useState(null);
         const [panelVisible, setPanelVisible] = React.useState(() => {
           const docVisible = globalThis.document?.visibilityState !== 'hidden';
           const mountedSnap = ctx.sidebarRight?.mounted?.getSnapshot?.();
@@ -800,6 +886,9 @@ window.__ModuleLoader__.load({
         const hydrateSeqRef = React.useRef(0);
         const syncSeqRef = React.useRef(0);
         const sideHistoryRef = React.useRef(null);
+        const scrollRef = React.useRef(null);
+        const followBottom = React.useRef(true);
+        const composerRef = React.useRef(null);
 
         const refreshCatalog = React.useCallback(async () => {
           try {
@@ -960,8 +1049,51 @@ window.__ModuleLoader__.load({
           };
         }, [parentId, syncSideEvents]);
 
+        const transcriptVisible = panelVisible && (tabInfo?.tab?.visible ?? true);
         React.useEffect(() => {
-          if (!parentId || !s.sideSessionId || !s.running || !panelVisible) return undefined;
+          if (transcriptVisible && s.hydrated && !busyAction && s.status !== 'promoting') {
+            composerRef.current?.focus();
+          }
+        }, [transcriptVisible, parentId, s.hydrated, busyAction, s.status]);
+
+        React.useEffect(() => {
+          if (!transcriptVisible || !s.sideSessionId || !ctx.sessions?.retain || !ctx.uiConversation?.binding) return undefined;
+          const sideSessionId = s.sideSessionId;
+          let reference;
+          let unsubscribe;
+          let disposed = false;
+          try {
+            setLiveReply(null);
+            reference = ctx.sessions.retain(sideSessionId, { source: 'xlink-side-chat', facets: { conversation: true } });
+            void reference.ready.then((binding) => {
+              if (disposed) return;
+              const chat = ctx.uiConversation.binding(binding).target('chat');
+              const update = () => {
+                const partial = chat.getSnapshot()?.legacy?.partial;
+                // The live window can settle just before the durable history read returns.
+                if (partial) setLiveReply({ sideSessionId, ...partial });
+              };
+              unsubscribe = chat.subscribe(update);
+              update();
+            }).catch(() => {});
+          } catch {
+            // Committed history still loads through the existing RPC path.
+          }
+          return () => {
+            disposed = true;
+            unsubscribe?.();
+            reference?.release();
+          };
+        }, [transcriptVisible, s.sideSessionId]);
+
+        React.useEffect(() => {
+          if (transcriptVisible && followBottom.current && scrollRef.current) {
+            scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+          }
+        }, [transcriptVisible, parentId, s.messages, s.running, liveReply]);
+
+        React.useEffect(() => {
+          if (!parentId || !s.sideSessionId || !s.running || !transcriptVisible) return undefined;
           let reading = false;
           const timer = globalThis.setInterval(() => {
             if (reading) return;
@@ -969,7 +1101,7 @@ window.__ModuleLoader__.load({
             void syncSideEvents(s.sideSessionId).catch(() => {}).finally(() => { reading = false; });
           }, 800);
           return () => globalThis.clearInterval(timer);
-        }, [parentId, s.sideSessionId, s.running, panelVisible, syncSideEvents]);
+        }, [parentId, s.sideSessionId, s.running, transcriptVisible, syncSideEvents]);
 
         const availableGroups = React.useMemo(() => {
           const groups = catalog?.groups ?? [];
@@ -989,7 +1121,14 @@ window.__ModuleLoader__.load({
         }, [catalog, modelSearch]);
 
         const totalModelsCount = (catalog?.groups ?? []).reduce((sum, g) => sum + (g.models?.length ?? 0), 0);
-        const hasCompletedReply = s.messages.some((m) => m.role === 'assistant');
+        const hasCompletedReply = s.messages.some((m) => m.role === 'assistant' && m.text);
+        const partial = s.running && liveReply?.sideSessionId === s.sideSessionId
+          && !s.messages.some((m) => m.role === 'assistant' && m.turn === liveReply.turn && m.step === liveReply.step)
+          ? liveReply : null;
+        const streamingMessage = partial ? {
+          text: assistantText(partial.blocks, 'text'),
+          reasoning: assistantText(partial.blocks, 'reasoning'),
+        } : null;
         const selectedEntry = catalogModel(catalog, s.selectedModel);
         const reasoning = selectedEntry?.reasoning;
         const selectedEffort = s.selectedModel?.reasoningEffort;
@@ -1050,6 +1189,8 @@ window.__ModuleLoader__.load({
             return;
           }
           cancelScheduledDraft(parentId);
+          followBottom.current = true;
+          setLiveReply(null);
           setBusyAction(true);
           const reqId = s.pendingRequest?.text === promptText && s.pendingRequest?.requestId
             ? s.pendingRequest.requestId
@@ -1414,7 +1555,14 @@ window.__ModuleLoader__.load({
           // 对话主体
           e(
             'div',
-            { className: 'xsc-body' },
+            {
+              className: 'xsc-body',
+              ref: scrollRef,
+              onScroll: (event) => {
+                const scroller = event.currentTarget;
+                followBottom.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 36;
+              },
+            },
             s.hydrateError
               ? e(
                   'div',
@@ -1531,21 +1679,19 @@ window.__ModuleLoader__.load({
                   ),
                 )
               : null,
-            s.messages.length === 0
-              ? e('div', { className: 'xsc-empty' }, '选中左侧回复文本可引用到此处，或直接选择一个模型开始临时提问（无工具、不写默认模型、不注入记忆）。')
-              : s.messages.map((msg) =>
-                  e(
-                    'div',
-                    { key: msg.id, className: 'xsc-msg', 'data-role': msg.role },
-                    e(
-                      'div',
-                      { className: 'xsc-msg-meta' },
-                      e('span', null, msg.role === 'user' ? '你' : msg.role === 'assistant' ? '模型回复' : '状态'),
-                      msg.model ? e('span', null, `${msg.model.provider}/${msg.model.model}`) : null,
-                    ),
-                    e('div', null, msg.text),
-                  ),
-                ),
+            !s.running && s.messages.length === 0
+              ? e('div', { className: 'xsc-empty' }, '输入问题，或从主会话添加引用。')
+              : s.messages.map((msg) => {
+                  if (msg.role === 'user') return e(UserMessageBubble, { key: msg.id, className: 'xsc-user' }, msg.text);
+                  if (msg.role === 'assistant') {
+                    const key = msg.turn === undefined ? msg.id : `reply-${msg.turn}-${msg.step}`;
+                    return e(AssistantReply, { key, message: msg });
+                  }
+                  return e('div', { key: msg.id, className: 'xsc-turn-status', role: 'status' }, msg.text);
+                }),
+            streamingMessage && (streamingMessage.text || streamingMessage.reasoning)
+              ? e(AssistantReply, { key: `reply-${partial.turn}-${partial.step}`, message: streamingMessage, streaming: true })
+              : s.running ? e('div', { className: 'xsc-turn-status', role: 'status' }, '正在生成回复…') : null,
             discardConfirm
               ? e(
                   'div',
@@ -1640,11 +1786,16 @@ window.__ModuleLoader__.load({
           e(
             'div',
             { className: 'xsc-footer' },
-            e('textarea', {
+            e(
+              'div',
+              { className: 'xsc-composer' },
+              e('textarea', {
               className: 'xsc-textarea',
+              ref: composerRef,
+              'aria-label': '侧聊问题',
               value: s.draft,
               disabled: busyAction || s.status === 'promoting' || !s.hydrated,
-              placeholder: '输入侧聊问题（Enter 发送，Shift+Enter 换行）…',
+              placeholder: '输入侧聊问题…',
               onCompositionStart: () => { composingRef.current = true; },
               onCompositionEnd: () => { composingRef.current = false; },
               onChange: (ev) => {
@@ -1672,8 +1823,8 @@ window.__ModuleLoader__.load({
                   void handleSend();
                 }
               },
-            }),
-            e(
+              }),
+              e(
               'div',
               { className: 'xsc-actions' },
               hasCompletedReply
@@ -1692,14 +1843,16 @@ window.__ModuleLoader__.load({
               s.running
                 ? e(
                     'button',
-                    { type: 'button', className: 'xsc-icon-btn', onClick: () => void handleStop() },
-                    '停止',
+                    { type: 'button', className: 'xsc-icon-btn xsc-send', 'aria-label': '停止生成', title: '停止生成', onClick: () => void handleStop() },
+                    '■',
                   )
                 : e(
                     'button',
                     {
                       type: 'button',
-                      className: 'xsc-primary-btn',
+                      className: 'xsc-primary-btn xsc-send',
+                      'aria-label': '发送',
+                      title: '发送 · Enter',
                       disabled:
                         busyAction ||
                         selectingModel ||
@@ -1710,8 +1863,9 @@ window.__ModuleLoader__.load({
                         (!s.draft.trim() && s.quotes.length === 0),
                       onClick: () => void handleSend(),
                     },
-                    busyAction ? '发送中…' : '发送',
+                    busyAction ? '…' : '↑',
                   ),
+              ),
             ),
           ),
         );
@@ -1786,6 +1940,7 @@ window.__ModuleLoader__.load({
         resolveRpcClient,
         readSideExecution,
         mergePendingLocalMessages,
+        splitReplyText,
       },
     };
   },
