@@ -428,13 +428,20 @@ window.__ModuleLoader__.load({
       const list = Array.isArray(records) ? records.map((entry) => entry?.event ?? entry) : [];
       const out = [];
       let lastHeaderModel = null;
+      let selectedModel = null;
       let turnError = '';
       for (const ev of list) {
         if (!ev || typeof ev !== 'object') continue;
+        if (ev.type === 'model/selection') {
+          const { provider, model } = ev.data ?? {};
+          if (provider && model) selectedModel = { provider, model };
+          continue;
+        }
         if (ev.type === 'request/header') {
           const cfg = ev.data?.header?.config ?? ev.data?.config;
           if (cfg?.provider && cfg?.model) {
             lastHeaderModel = { provider: cfg.provider, model: cfg.model };
+            selectedModel = lastHeaderModel;
           }
           continue;
         }
@@ -451,15 +458,20 @@ window.__ModuleLoader__.load({
         }
         if (ev.type === 'assistant/message') {
           if (ev.surfaceOp === 'replace') continue;
-          const text = (ev.data?.content ?? [])
+          // DSH 的真实事件把模型消息包在 data.message，不是压平的测试载荷。
+          const message = ev.data?.message ?? ev.data;
+          const text = (message?.content ?? [])
             .filter((part) => part?.type === 'text' && typeof part.text === 'string')
             .map((part) => part.text)
             .join('\n');
-          const model = ev.data?.model && ev.data?.provider
-            ? { provider: ev.data.provider, model: ev.data.model }
-            : lastHeaderModel;
+          const { provider, model } = message?.source ?? message ?? {};
           if (text) {
-            out.push({ id: ev.data?.id ?? `a-${ev.seq}`, role: 'assistant', text, model });
+            out.push({
+              id: message?.id ?? `a-${ev.seq}`,
+              role: 'assistant',
+              text,
+              model: provider && model ? { provider, model } : lastHeaderModel,
+            });
           }
           continue;
         }
@@ -472,7 +484,7 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      return { messages: out, lastHeaderModel, turnError };
+      return { messages: out, lastHeaderModel, selectedModel, turnError };
     }
 
     function nextId() {
@@ -510,6 +522,26 @@ window.__ModuleLoader__.load({
       return {
         remote: (method, args) => post(`/api/${method}`, method, { args }),
         sideChat: (method, payload = {}) => post(ROUTE_PATH, method, payload),
+      };
+    }
+
+    function resolveRpcClient(options = {}) {
+      // DSH 把插件配置（含 RPC 传输配置）传给 apply 的第二个参数，不是测试替身。
+      const rpc = options?.rpc;
+      if (typeof rpc?.sideChat === 'function' && typeof rpc?.remote === 'function') return rpc;
+      return createRpcClient(typeof options?.fetch === 'function' ? options.fetch : undefined);
+    }
+
+    async function readSideExecution(rpc, sessionId) {
+      // 先取会话状态，再按同一个日志截点读取事件：不能拿较旧的事件页搭配
+      // 较新的「已空闲」状态，否则轮询可能在看到最终回复前就停止。
+      const state = await rpc.remote('session/state', { request: { sessionId } });
+      const page = await rpc.remote('session/events', {
+        request: { address: { kind: 'session', sessionId }, throughSeq: state.cursor },
+      });
+      return {
+        ...parseEventsToMessages(page.records),
+        running: state.running === true || Boolean(state.queue?.length),
       };
     }
 
@@ -565,7 +597,7 @@ window.__ModuleLoader__.load({
 
     function apply(ctx, options = {}) {
       ensureStyles();
-      const rpc = options.rpc ?? createRpcClient(options.fetch);
+      const rpc = resolveRpcClient(options);
       const store = createStateStore();
       const catalogCache = { value: null };
       const draftTimers = new Map();
@@ -694,6 +726,7 @@ window.__ModuleLoader__.load({
         });
         const composingRef = React.useRef(false);
         const hydrateSeqRef = React.useRef(0);
+        const syncSeqRef = React.useRef(0);
 
         const refreshCatalog = React.useCallback(async () => {
           try {
@@ -712,26 +745,26 @@ window.__ModuleLoader__.load({
 
         const syncSideEvents = React.useCallback(async (sideSessionId) => {
           if (!sideSessionId) return;
-          const [eventsRes, listRes] = await Promise.all([
-            rpc.remote('session/events', { request: { address: { kind: 'session', sessionId: sideSessionId } } }),
-            rpc.remote('session/list', { _request: {} }),
-          ]);
-          const parsed = parseEventsToMessages(eventsRes?.records ?? []);
-          const row = listRes?.items?.find((item) => item.sessionId === sideSessionId);
-          const isRunning = row?.running === true;
-          const rowSelection = row?.projections?.values?.modelSelection?.next ?? row?.projections?.values?.modelSelection?.lastUsed ?? null;
+          const seq = ++syncSeqRef.current;
+          const parsed = await readSideExecution(rpc, sideSessionId);
+          if (syncSeqRef.current !== seq) return;
+          const row = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
+          const rowSelection = parsed.selectedModel
+            ?? row?.projections?.values?.modelSelection?.next
+            ?? row?.projections?.values?.modelSelection?.lastUsed
+            ?? null;
           store.update(parentId, (prev) => {
             if (prev.sideSessionId !== sideSessionId) return prev;
             return {
               ...prev,
               messages: parsed.messages,
-              running: isRunning,
+              running: parsed.running,
               selectedModel: prev.selectedModel ?? rowSelection,
               error: parsed.turnError || prev.error,
               hasRenamed: prev.hasRenamed || Boolean(row?.projections?.values?.title),
             };
           });
-          return isRunning;
+          return parsed.running;
         }, [parentId]);
 
         const hydrateForParent = React.useCallback(async (force = false) => {
@@ -851,15 +884,13 @@ window.__ModuleLoader__.load({
 
         React.useEffect(() => {
           if (!parentId || !s.sideSessionId || !s.running || !panelVisible) return undefined;
-          let alive = true;
+          let reading = false;
           const timer = globalThis.setInterval(() => {
-            if (!alive) return;
-            void syncSideEvents(s.sideSessionId).catch(() => {});
+            if (reading) return;
+            reading = true;
+            void syncSideEvents(s.sideSessionId).catch(() => {}).finally(() => { reading = false; });
           }, 800);
-          return () => {
-            alive = false;
-            globalThis.clearInterval(timer);
-          };
+          return () => globalThis.clearInterval(timer);
         }, [parentId, s.sideSessionId, s.running, panelVisible, syncSideEvents]);
 
         const availableGroups = React.useMemo(() => {
@@ -1619,6 +1650,8 @@ window.__ModuleLoader__.load({
         validateQuoteAddition,
         composePromptText,
         parseEventsToMessages,
+        resolveRpcClient,
+        readSideExecution,
       },
     };
   },

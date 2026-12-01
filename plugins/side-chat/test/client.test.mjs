@@ -184,3 +184,78 @@ test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取�
   assert.equal(parsed.messages[1].text, '答');
   assert.deepEqual(JSON.parse(JSON.stringify(parsed.messages[1].model)), { provider: 'fake-b', model: 'same-model' });
 });
+
+test('真实加载器的 RPC 配置不是测试传输，回退到同源 fetch', async () => {
+  const { mod } = loadClientModule();
+  const { resolveRpcClient } = mod._test;
+  const calls = [];
+  const rpc = resolveRpcClient({
+    rpc: { timeoutMs: 5_000 },
+    fetch: async (url, request) => {
+      const wire = JSON.parse(request.body);
+      calls.push({ url, wire });
+      return { ok: true, json: async () => ({ type: 'server-response', rpcId: wire.rpcId, result: { ok: true, value: 'ok' } }) };
+    },
+  });
+  assert.equal(await rpc.remote('session/modelCatalog', {}), 'ok');
+  assert.equal(await rpc.sideChat('getForParent', { parentSessionId: 'parent' }), 'ok');
+  assert.equal(calls[0].url, '/api/session/modelCatalog');
+  assert.equal(calls[0].wire.method, 'session/modelCatalog');
+  assert.equal(calls[1].url, '/api/xlink-side-chat');
+  assert.equal(calls[1].wire.payload.parentSessionId, 'parent');
+
+  const explicit = { remote() {}, sideChat() {} };
+  assert.equal(resolveRpcClient({ rpc: explicit }), explicit);
+  assert.equal(typeof resolveRpcClient({ rpc: { remote() {} }, fetch: { method: 'POST' } }).sideChat, 'function');
+});
+
+test('会话状态和事件读同一序号，排队不能提前停轮询，空闲页能读出真实回复载荷', async () => {
+  const { mod } = loadClientModule();
+  let state = { cursor: 9, running: false, queue: [{ rpcId: 'pending' }] };
+  let stateResolved = false;
+  const reply = {
+    event: {
+      type: 'assistant/message',
+      surfaceOp: 'append',
+      seq: 11,
+      data: {
+        turn: 1,
+        step: 1,
+        message: {
+          id: 'a1',
+          role: 'assistant',
+          content: [{ type: 'text', text: '最终回复' }],
+          source: { kind: 'model', provider: 'fake-b', model: 'same-model' },
+        },
+      },
+    },
+  };
+  const rpc = {
+    async remote(method, { request }) {
+      if (method === 'session/state') {
+        stateResolved = false;
+        assert.equal(request.sessionId, 'side');
+        await Promise.resolve();
+        stateResolved = true;
+        return state;
+      }
+      assert.equal(method, 'session/events');
+      assert.equal(stateResolved, true, '不能在状态读取完成前取事件页');
+      assert.equal(request.address.sessionId, 'side');
+      assert.equal(request.throughSeq, state.cursor, '必须根据状态给出的截点读事件');
+      return { records: request.throughSeq >= 11 ? [
+        reply, { event: { type: 'model/selection', seq: 12, data: { provider: 'fake-a', model: 'same-model' } } },
+      ] : [] };
+    },
+  };
+  const queued = await mod._test.readSideExecution(rpc, 'side');
+  assert.equal(queued.running, true);
+  assert.equal(queued.messages.length, 0);
+  state = { cursor: 12, running: false, queue: [] };
+  const settled = await mod._test.readSideExecution(rpc, 'side');
+  assert.equal(settled.running, false);
+  assert.equal(settled.selectedModel.provider, 'fake-a', '重开时应恢复最后一次显式选模，而不是旧回复的模型');
+  assert.deepEqual(JSON.parse(JSON.stringify(settled.messages)), [{
+    id: 'a1', role: 'assistant', text: '最终回复', model: { provider: 'fake-b', model: 'same-model' },
+  }]);
+});
