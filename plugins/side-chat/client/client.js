@@ -147,6 +147,25 @@ window.__ModuleLoader__.load({
         font-size: 12px;
         outline: none;
       }
+      .xsc-effort {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+        font-size: 12px;
+      }
+      .xsc-effort > span { flex: none; }
+      .xsc-effort select {
+        min-width: 0;
+        padding: 3px 6px;
+        border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+        border-radius: 6px;
+        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
+        color: inherit;
+        font: inherit;
+      }
       .xsc-model-list { overflow-y: auto; padding: 4px; }
       .xsc-group-title {
         font-size: 11px;
@@ -405,24 +424,33 @@ window.__ModuleLoader__.load({
       return typeof code === 'string' && KNOWN_PROMOTE_FAILURES.has(code);
     }
 
-    function sameModel(a, b) {
-      if (!a || !b) return false;
-      return a.provider === b.provider && a.model === b.model && (a.reasoningEffort ?? '') === (b.reasoningEffort ?? '');
+    function sameRoute(a, b) {
+      return Boolean(a && b && a.provider === b.provider && a.model === b.model);
     }
 
-    function modelInCatalog(catalog, selection) {
-      if (!catalog || !Array.isArray(catalog.groups) || !selection) return false;
-      const group = catalog.groups.find((g) => g.id === selection.provider);
-      return Boolean(group && Array.isArray(group.models) && group.models.some((m) => m.id === selection.model));
+    function catalogModel(catalog, selection) {
+      if (!selection) return undefined;
+      const group = catalog?.groups?.find((g) => g.id === selection.provider);
+      return group?.models?.find((m) => m.id === selection.model);
     }
 
-    function modelLabel(catalog, selection) {
+    function supportsEffort(model, effort) {
+      return effort === undefined || model?.reasoning?.efforts?.some((level) => level.id === effort) === true;
+    }
+
+    function effortLabel(reasoning, effort) {
+      if (!reasoning?.efforts?.length) return effort === undefined ? '' : '思考强度不可用';
+      const level = reasoning.efforts.find((item) => item.id === (effort ?? reasoning.defaultEffort));
+      if (effort !== undefined) return level?.name ?? '思考强度不可用';
+      return level ? `默认（${level.name}）` : '提供方默认';
+    }
+
+    function modelLabel(catalog, selection, model) {
       if (!selection) return '选择模型';
       const group = catalog?.groups?.find((g) => g.id === selection.provider);
-      const model = group?.models?.find((m) => m.id === selection.model);
       const providerName = group?.name ?? selection.provider;
       const modelName = model?.name ?? selection.model;
-      return `${modelName} · ${providerName}`;
+      return [modelName, providerName, effortLabel(model?.reasoning, selection.reasoningEffort)].filter(Boolean).join(' · ');
     }
 
     function parseEventsToMessages(records, baseline) {
@@ -441,12 +469,15 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (ev.type === 'request/header') {
-          const cfg = ev.data?.header?.config ?? ev.data?.config;
+          const header = ev.data?.header;
+          const cfg = header?.config ?? ev.data?.config;
           if (cfg?.provider && cfg?.model) {
             lastHeaderModel = cfg.reasoningEffort
               ? { provider: cfg.provider, model: cfg.model, reasoningEffort: cfg.reasoningEffort }
               : { provider: cfg.provider, model: cfg.model };
-            selectedModel = lastHeaderModel;
+            selectedModel = header?.adapterDefaults?.reasoningEffort
+              ? { provider: cfg.provider, model: cfg.model }
+              : lastHeaderModel;
           }
           continue;
         }
@@ -759,6 +790,7 @@ window.__ModuleLoader__.load({
         const [promoteConfirm, setPromoteConfirm] = React.useState(false);
         const [promoteTitle, setPromoteTitle] = React.useState('');
         const [busyAction, setBusyAction] = React.useState(false);
+        const [selectingModel, setSelectingModel] = React.useState(false);
         const [panelVisible, setPanelVisible] = React.useState(() => {
           const docVisible = globalThis.document?.visibilityState !== 'hidden';
           const mountedSnap = ctx.sidebarRight?.mounted?.getSnapshot?.();
@@ -826,6 +858,7 @@ window.__ModuleLoader__.load({
             const active = info?.active ?? null;
             const lastModel = info?.lastModel ?? null;
             const pState = info?.parentState ?? null;
+            const draftModel = pState?.selectedModel ?? lastModel;
             const restoredDraft = typeof pState?.draft === 'string' ? pState.draft : '';
             const restoredQuotes = Array.isArray(pState?.quotes) ? pState.quotes : [];
             const restoredPending = pState?.pendingRequest ?? null;
@@ -853,7 +886,7 @@ window.__ModuleLoader__.load({
               if (hydrateSeqRef.current !== seq) return;
               const afterSync = store.get(parentId);
               const chosen = afterSync.selectedModel ?? lastModel;
-              const invalid = Boolean(chosen && cat && !modelInCatalog(cat, chosen));
+              const invalid = Boolean(chosen && cat && !catalogModel(cat, chosen));
               store.update(parentId, (prev) => ({
                 ...prev,
                 selectedModel: invalid ? null : chosen,
@@ -861,7 +894,7 @@ window.__ModuleLoader__.load({
                 error: invalid ? '原侧聊所选模型已不可用，请重新选择模型后再发送。' : prev.error,
               }));
             } else {
-              const canPreselect = Boolean(lastModel && cat && modelInCatalog(cat, lastModel));
+              const canPreselect = Boolean(draftModel && (!cat || catalogModel(cat, draftModel)));
               store.update(parentId, (prev) => {
                 const draft = force ? restoredDraft : (prev.draft || restoredDraft);
                 const quotes = force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes);
@@ -876,7 +909,7 @@ window.__ModuleLoader__.load({
                   pendingRequest: force ? restoredPending : (prev.pendingRequest ?? restoredPending),
                   promotedFormalId: force ? restoredFormalId : (prev.promotedFormalId ?? restoredFormalId),
                   promotedTitle: force ? restoredFormalTitle : (prev.promotedTitle || restoredFormalTitle),
-                  selectedModel: prev.selectedModel ?? (canPreselect ? lastModel : null),
+                  selectedModel: prev.selectedModel ?? (canPreselect ? draftModel : null),
                   hydrateError: '',
                   hydrated: true,
                 };
@@ -957,21 +990,32 @@ window.__ModuleLoader__.load({
 
         const totalModelsCount = (catalog?.groups ?? []).reduce((sum, g) => sum + (g.models?.length ?? 0), 0);
         const hasCompletedReply = s.messages.some((m) => m.role === 'assistant');
+        const selectedEntry = catalogModel(catalog, s.selectedModel);
+        const reasoning = selectedEntry?.reasoning;
+        const selectedEffort = s.selectedModel?.reasoningEffort;
+        const currentModelLabel = modelLabel(catalog, s.selectedModel, selectedEntry);
+        const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting';
 
-        const handlePickModel = async (groupId, modelId) => {
+        const handlePickModel = async (selection) => {
+          if (modelLocked) return;
           setModelMenuOpen(false);
           setModelSearch('');
-          const selection = { provider: groupId, model: modelId };
-          store.update(parentId, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
-          if (s.sideSessionId) {
-            try {
+          if (sameRoute(s.selectedModel, selection) && selectedEffort === selection.reasoningEffort) return;
+          setSelectingModel(true);
+          try {
+            if (s.sideSessionId) {
               await rpc.sideChat('selectModel', { sessionId: s.sideSessionId, ...selection });
-            } catch (error) {
-              store.update(parentId, (prev) => ({
-                ...prev,
-                error: `切换侧聊模型失败：${String(error?.message ?? error)}`,
-              }));
+            } else {
+              await persistParentState(parentId, { selectedModel: selection });
             }
+            store.update(parentId, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
+          } catch (error) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `保存侧聊模型设置失败：${String(error?.message ?? error)}`,
+            }));
+          } finally {
+            setSelectingModel(false);
           }
         };
 
@@ -984,7 +1028,7 @@ window.__ModuleLoader__.load({
         };
 
         const handleSend = async () => {
-          if (!parentId || s.running || busyAction || !s.hydrated || s.status === 'promoting') return;
+          if (!parentId || modelLocked) return;
           const promptText = composePromptText(s.quotes, s.draft);
           if (!promptText) return;
           if (utf8Bytes(s.draft) > MAX_DRAFT_BYTES) {
@@ -1014,12 +1058,20 @@ window.__ModuleLoader__.load({
           store.update(parentId, (prev) => ({ ...prev, pendingRequest, error: '' }));
           try {
             const latestCat = await refreshCatalog();
-            if (latestCat && !modelInCatalog(latestCat, s.selectedModel)) {
+            const latestModel = catalogModel(latestCat, s.selectedModel);
+            if (latestCat && !latestModel) {
               store.update(parentId, (prev) => ({
                 ...prev,
                 selectedModel: null,
                 modelInvalid: true,
                 error: '所选模型当前已不可用，已保留草稿，请重新选择模型。',
+              }));
+              return;
+            }
+            if (latestCat && !supportsEffort(latestModel, selectedEffort)) {
+              store.update(parentId, (prev) => ({
+                ...prev,
+                error: '所选思考强度已不可用，已保留草稿，请在模型菜单中重新选择。',
               }));
               return;
             }
@@ -1087,6 +1139,7 @@ window.__ModuleLoader__.load({
         };
 
         const handleDiscard = async () => {
+          if (selectingModel) return;
           setDiscardConfirm(false);
           setMoreMenuOpen(false);
           cancelScheduledDraft(parentId);
@@ -1095,6 +1148,7 @@ window.__ModuleLoader__.load({
               draft: '',
               quotes: [],
               pendingRequest: null,
+              selectedModel: null,
               promotedFormalId: null,
               promotedTitle: '',
             });
@@ -1122,7 +1176,7 @@ window.__ModuleLoader__.load({
         };
 
         const handlePromote = async (explicitTitle) => {
-          if (!s.sideSessionId || busyAction) return;
+          if (!s.sideSessionId || busyAction || selectingModel) return;
           if (s.running) {
             store.update(parentId, (prev) => ({
               ...prev,
@@ -1228,17 +1282,18 @@ window.__ModuleLoader__.load({
                 {
                   type: 'button',
                   className: 'xsc-model-trigger',
-                  disabled: s.running || totalModelsCount === 0,
-                  title: modelLabel(catalog, s.selectedModel),
+                  disabled: modelLocked || totalModelsCount === 0,
+                  'aria-expanded': modelMenuOpen,
+                  title: currentModelLabel,
                   onClick: () => setModelMenuOpen((v) => !v),
                 },
-                e('span', { className: 'xsc-model-label' }, modelLabel(catalog, s.selectedModel)),
+                e('span', { className: 'xsc-model-label' }, currentModelLabel),
                 e('span', { 'aria-hidden': 'true' }, '▾'),
               ),
               modelMenuOpen
                 ? e(
                     'div',
-                    { className: 'xsc-popover', role: 'listbox' },
+                    { className: 'xsc-popover', role: 'group', 'aria-label': '侧聊模型设置' },
                     e('input', {
                       type: 'text',
                       className: 'xsc-search',
@@ -1247,6 +1302,29 @@ window.__ModuleLoader__.load({
                       autoFocus: true,
                       onChange: (ev) => setModelSearch(ev.target.value),
                     }),
+                    reasoning?.efforts?.length
+                      ? e(
+                          'label',
+                          { className: 'xsc-effort' },
+                          e('span', null, '思考强度'),
+                          e(
+                            'select',
+                            {
+                              value: selectedEffort ?? '',
+                              disabled: modelLocked,
+                              onChange: (ev) => {
+                                const { provider, model } = s.selectedModel;
+                                const effort = ev.target.value;
+                                void handlePickModel({ provider, model, ...(effort ? { reasoningEffort: effort } : {}) });
+                              },
+                            },
+                            e('option', { value: '' }, effortLabel(reasoning, undefined)),
+                            supportsEffort(selectedEntry, selectedEffort) ? null
+                              : e('option', { value: selectedEffort, disabled: true }, '当前档位不可用'),
+                            reasoning.efforts.map((level) => e('option', { key: level.id, value: level.id }, level.name)),
+                          ),
+                        )
+                      : null,
                     e(
                       'div',
                       { className: 'xsc-model-list' },
@@ -1264,8 +1342,13 @@ window.__ModuleLoader__.load({
                                     key: `${group.id}:${model.id}`,
                                     type: 'button',
                                     className: 'xsc-model-item',
-                                    'data-active': sameModel(s.selectedModel, { provider: group.id, model: model.id }),
-                                    onClick: () => void handlePickModel(group.id, model.id),
+                                    disabled: modelLocked,
+                                    'data-active': sameRoute(s.selectedModel, { provider: group.id, model: model.id }),
+                                    onClick: () => {
+                                      const route = { provider: group.id, model: model.id };
+                                      const preserve = sameRoute(s.selectedModel, route) && supportsEffort(model, selectedEffort);
+                                      void handlePickModel(preserve ? s.selectedModel : route);
+                                    },
                                   },
                                   e('span', null, model.name ?? model.id),
                                   e('span', { className: 'xsc-model-sub' }, `${group.id} / ${model.id}`),
@@ -1599,7 +1682,7 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'xsc-icon-btn',
-                      disabled: s.running || busyAction,
+                      disabled: s.running || busyAction || selectingModel,
                       title: s.running ? '生成中请先等待回复或停止' : '将本段侧聊转为左侧正式会话',
                       onClick: openPromoteConfirm,
                     },
@@ -1619,6 +1702,7 @@ window.__ModuleLoader__.load({
                       className: 'xsc-primary-btn',
                       disabled:
                         busyAction ||
+                        selectingModel ||
                         !s.hydrated ||
                         s.status === 'promoting' ||
                         totalModelsCount === 0 ||

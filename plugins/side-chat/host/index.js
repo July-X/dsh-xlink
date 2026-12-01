@@ -516,6 +516,11 @@ export function apply(ctx) {
     if ('pendingRequest' in (payload ?? {}) && payload.pendingRequest !== undefined) {
       patch.pendingRequest = payload.pendingRequest;
     }
+    if ('selectedModel' in (payload ?? {})) {
+      const selection = normalizeModelPayload(payload.selectedModel);
+      if (!selection && payload.selectedModel !== null) return badRequest('invalid draft model selection');
+      patch.selectedModel = selection;
+    }
     try {
       const parentState = registry.setParentState(parentSessionId, patch);
       return { ok: true, value: { parentState } };
@@ -797,6 +802,7 @@ export function apply(ctx) {
             draft: '',
             quotes: [],
             pendingRequest: null,
+            selectedModel: null,
             promotedFormalId: null,
             promotedTitle: '',
           });
@@ -844,6 +850,7 @@ export function apply(ctx) {
           draft: '',
           quotes: [],
           pendingRequest: null,
+          selectedModel: null,
           promotedFormalId: null,
           promotedTitle: '',
         });
@@ -906,6 +913,7 @@ export function apply(ctx) {
             draft: '',
             quotes: [],
             pendingRequest: null,
+            selectedModel: null,
             promotedFormalId: null,
             promotedTitle: '',
           });
@@ -984,6 +992,7 @@ export function apply(ctx) {
               draft: '',
               quotes: [],
               pendingRequest: null,
+              selectedModel: null,
               promotedFormalId: formalSessionId,
               promotedTitle: title || existing?.title || '正式会话',
             },

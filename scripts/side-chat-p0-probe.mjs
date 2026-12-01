@@ -69,8 +69,14 @@ export function buildProfilePatch({ portA, portB, model = MODEL_ID, pluginEntrie
     `        apiKeyEnv: ${env}`,
     '        api: openai-completions',
     `        baseURL: http://127.0.0.1:${port}/v1`,
+    '        reasoning: high',
+    '        compat:',
+    '          supportsReasoningEffort: true',
     '        models:',
     `          - id: ${model}`,
+    '            reasoningEfforts:',
+    '              high: high',
+    '              max: max',
   ];
   const plugins = pluginEntries.flatMap((entry) => [
     `    - id: ${entry.id}`,
@@ -550,6 +556,11 @@ async function main() {
       '两个提供方没有同名模型');
     requireSetup(catalog.default.provider === 'fake-a' && catalog.default.model === MODEL_ID,
       `部署默认模型不是 fake-a/${MODEL_ID}`);
+    const sideModel = { provider: 'fake-b', model: MODEL_ID, reasoningEffort: 'max' };
+    const reasoning = catalog.groups.find(({ id }) => id === sideModel.provider)?.models
+      .find(({ id }) => id === sideModel.model)?.reasoning;
+    requireSetup(reasoning?.defaultEffort === 'high' && reasoning.efforts.some(({ id }) => id === 'max'),
+      '侧聊模型目录缺少探针所需的 high 默认档和 max 可选档');
 
     // 创建工作区以便验证归档
     const wsCreated = await api.call('workspace/create', { request: { path: workspace } });
@@ -581,10 +592,12 @@ async function main() {
       parentSessionId: parent.sessionId,
       draft: '请指出风险',
       quotes: [{ id: 'q-p0', text: sideQuoteMarker, expanded: false }],
+      selectedModel: sideModel,
     });
     requireSetup(draftSaved.ok === true, `saveDraft 失败：${JSON.stringify(draftSaved)}`);
     const hydratedBeforeSend = await api.callSideChat('getForParent', { parentSessionId: parent.sessionId });
     requireSetup(hydratedBeforeSend.value?.parentState?.draft === '请指出风险', 'saveDraft 后未读回草稿');
+    record(2, hydratedBeforeSend.value?.parentState?.selectedModel?.reasoningEffort === 'max', '首次发送前可恢复草稿的 max 思考强度');
 
     const requestsBeforeBadSend = fakeA.requests.length + fakeB.requests.length;
     const badSend = await api.callSideChat('send', {
@@ -609,7 +622,7 @@ async function main() {
       requestId: q1RequestId,
       title: '请指出风险',
       content: [{ type: 'text', text: `[引用材料 1]\n${sideQuoteMarker}\n[/引用材料]\n\n请指出风险` }],
-      model: { provider: 'fake-b', model: MODEL_ID },
+      model: sideModel,
     });
     requireSetup(q1Res.ok === true, `侧聊 send Q1 失败：${JSON.stringify(q1Res)}`);
     const sideSessionId = q1Res.value.sideSessionId;
@@ -623,7 +636,7 @@ async function main() {
       requestId: q1RequestId,
       title: '请指出风险',
       content: [{ type: 'text', text: `[引用材料 1]\n${sideQuoteMarker}\n[/引用材料]\n\n请指出风险` }],
-      model: { provider: 'fake-b', model: MODEL_ID },
+      model: sideModel,
     });
     record(1, q1Retry.ok === true && q1Retry.value?.alreadyAdmitted === true,
       `同 requestId 重试幂等判定 alreadyAdmitted=${q1Retry.value?.alreadyAdmitted}`);
@@ -661,6 +674,7 @@ async function main() {
 
     // P0′-2：路由与默认不变
     record(2, sideBody1 !== undefined, '侧聊请求按会话级选择到达 fake-b');
+    record(2, sideBody1?.reasoning_effort === 'max', `首问请求的思考强度为 ${sideBody1?.reasoning_effort ?? '缺省'}`);
     const catalogAfterSide = await confirmDefaultUnchanged(api, 'fake-a');
     record(2, catalogAfterSide.default.provider === 'fake-a' && catalogAfterSide.default.model === MODEL_ID,
       `侧聊选模型后 profile 默认仍为 ${catalogAfterSide.default.provider}/${catalogAfterSide.default.model}`);
@@ -701,6 +715,8 @@ async function main() {
     });
     requireSetup(q2Res.ok === true, `侧聊 send Q2 失败：${JSON.stringify(q2Res)}`);
     await waitForTurn(api, sideSessionId, () => turnRequest(fakeB.requests, sideQ2Text) !== undefined);
+    const sideBody2 = turnRequest(fakeB.requests, sideQ2Text);
+    record(2, sideBody2?.reasoning_effort === 'high', `恢复提供方默认后请求的思考强度为 ${sideBody2?.reasoning_effort ?? '缺省'}`);
 
     // ── P0′-5：观测 S2 origin:'side' 与工作区过滤边界，并测试孤儿恢复与越权拒绝 ──
     const sideListRow = await rowOf(api, sideSessionId);
@@ -746,7 +762,9 @@ async function main() {
       `父会话越权 promote 未被拒绝：${JSON.stringify(denyPromoteParent)}`);
 
     // ── P0′-4：原生 fork 转正、模型延续、归档、零记忆写入与幂等 ──
-    const nextModel = await api.callSideChat('selectModel', { sessionId: sideSessionId, provider: 'fake-a', model: MODEL_ID });
+    const nextModel = await api.callSideChat('selectModel', {
+      sessionId: sideSessionId, provider: 'fake-a', model: MODEL_ID, reasoningEffort: 'max',
+    });
     requireSetup(nextModel.ok === true, `侧聊最后一次选模失败：${JSON.stringify(nextModel)}`);
     const reqCountBeforePromote = fakeA.requests.length + fakeB.requests.length;
     const memCountBeforePromote = memoryBridge.requests.length;
@@ -816,6 +834,7 @@ async function main() {
     const formalQ3OnA = turnRequest(fakeA.requests, formalQ3Text) !== undefined
       && fakeB.requests.length === fakeBCountBeforeQ3;
     record(4, formalQ3OnA, `转正后继承最后一次未发问的 fake-a 选择=${formalQ3OnA}`);
+    record(4, turnRequest(fakeA.requests, formalQ3Text)?.reasoning_effort === 'max', '转正后的首问沿用 max 思考强度');
 
     // 重复 promote 不得写回过期标题或清空另一窗口的新草稿。
     const manualTitle = '用户修改后的正式标题';
@@ -856,8 +875,8 @@ async function main() {
     });
     if (resumed.ok) await waitForTurn(disabledApi, formalId, () => turnRequest(fakeA.requests, resumedText) !== undefined);
     const resumedRequest = turnRequest(fakeA.requests, resumedText);
-    record(4, resumed.ok && Boolean(resumedRequest) && !hasToolDefinitions(resumedRequest),
-      resumed.ok ? `停用侧聊并重启后正式会话可续聊，tools=${toolCountOf(resumedRequest)}` : `停用后续聊失败：${resumed.error?.message}`);
+    record(4, resumed.ok && resumedRequest?.reasoning_effort === 'max' && !hasToolDefinitions(resumedRequest),
+      resumed.ok ? `停用侧聊并重启后正式会话可续聊，tools=${toolCountOf(resumedRequest)}，思考强度=${resumedRequest?.reasoning_effort}` : `停用后续聊失败：${resumed.error?.message}`);
 
     // ── P0′-6：对已安装内核目录做全量树快照比对 ──
     const kernelSnapshotAfter = await snapshotDirectory(kernelDir);

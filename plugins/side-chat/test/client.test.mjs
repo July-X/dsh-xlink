@@ -139,6 +139,97 @@ test('apply(ctx) 注册右栏标签、选区交互与三个插槽，并暴露纯
   ]);
 });
 
+test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧聊可恢复提供方默认', async () => {
+  const { mod, mockReact } = loadClientModule();
+  const state = [];
+  const mountEffects = [];
+  let nextHook = 0;
+  mockReact.useState = (initial) => {
+    const index = nextHook++;
+    if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial;
+    return [state[index], (update) => {
+      state[index] = typeof update === 'function' ? update(state[index]) : update;
+    }];
+  };
+  mockReact.useEffect = (effect) => { mountEffects.push(effect); };
+
+  const route = { provider: 'thinking', model: 'same-model' };
+  const catalog = { groups: [
+    { id: route.provider, name: '可思考', models: [{ id: route.model, name: '同名模型', reasoning: {
+      defaultEffort: 'high', efforts: [{ id: 'high', name: '高' }, { id: 'max', name: '最高' }],
+    } }] },
+    { id: 'plain', name: '普通', models: [{ id: route.model, name: '同名模型' }] },
+  ] };
+  const calls = [];
+  let renderTab;
+  mod.apply({
+    effect(fn) { return fn(); },
+    slots: {
+      inject(_slot, fn) { return fn(); },
+      register(meta, component) { if (meta.name === 'sidebar.right.pane.tab') renderTab = component; },
+    },
+    uiConversation: { interactions: { register() {} } },
+    sidebarRightTabs: { register() {} },
+  }, { rpc: {
+    async remote(method) {
+      if (method === 'session/modelCatalog') return catalog;
+      if (method === 'session/state') return { cursor: 0, running: false };
+      if (method === 'session/events') return { records: [] };
+      assert.fail(method);
+    },
+    async sideChat(method, payload) {
+      calls.push({ method, payload });
+      if (method === 'getForParent') return { parentState: { draft: '侧聊问题', selectedModel: route } };
+      if (method === 'send') return { sideSessionId: 'side' };
+      return {};
+    },
+  } });
+
+  const render = () => {
+    nextHook = 0;
+    return renderTab({ sessionId: 'parent' });
+  };
+  const find = (node, predicate) => {
+    if (Array.isArray(node)) return node.map((child) => find(child, predicate)).find(Boolean);
+    if (!node || typeof node !== 'object') return undefined;
+    return predicate(node) ? node : find(node.children, predicate);
+  };
+  const trigger = (tree) => find(tree, (node) => node.props?.className === 'xsc-model-trigger');
+  const waitForRpc = () => new Promise(setImmediate);
+  render();
+  for (const effect of mountEffects.splice(0)) effect();
+  mockReact.useEffect = () => {};
+  await waitForRpc();
+
+  assert.match(trigger(render()).props.title, /默认（高）/u);
+  trigger(render()).props.onClick();
+  let select = find(render(), (node) => node.type === 'select');
+  assert.equal(select.props.value, '');
+  select.props.onChange({ target: { value: 'max' } });
+  await waitForRpc();
+  assert.equal(calls.find(({ method }) => method === 'saveDraft').payload.selectedModel.reasoningEffort, 'max');
+  assert.match(trigger(render()).props.title, /最高/u);
+
+  find(render(), (node) => node.type === 'button' && node.children.includes('发送')).props.onClick();
+  await waitForRpc();
+  assert.equal(calls.find(({ method }) => method === 'send').payload.model.reasoningEffort, 'max');
+
+  trigger(render()).props.onClick();
+  select = find(render(), (node) => node.type === 'select');
+  assert.equal(select.props.value, 'max');
+  select.props.onChange({ target: { value: '' } });
+  await waitForRpc();
+  assert.equal(calls.at(-1).method, 'selectModel');
+  assert.equal(calls.at(-1).payload.sessionId, 'side');
+  assert.equal(Object.hasOwn(calls.at(-1).payload, 'reasoningEffort'), false);
+
+  trigger(render()).props.onClick();
+  find(render(), (node) => node.props?.key === 'plain:same-model').props.onClick();
+  await waitForRpc();
+  trigger(render()).props.onClick();
+  assert.equal(find(render(), (node) => node.type === 'select'), undefined);
+});
+
 test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取与事件解析正确', () => {
   const { mod } = loadClientModule();
   const h = mod._test;
@@ -286,6 +377,12 @@ test('排队期间保留未落盘的本地消息，空状态响应不抛错且�
   assert.deepEqual(plain(parsed.selectedModel), {
     provider: 'fake-a', model: 'm1', reasoningEffort: 'high',
   });
+  const defaulted = parseEventsToMessages([{ type: 'request/header', data: { header: {
+    config: { provider: 'fake-a', model: 'm1', reasoningEffort: 'high' },
+    adapterDefaults: { reasoningEffort: true },
+  } } }]);
+  assert.deepEqual(plain(defaulted.selectedModel), { provider: 'fake-a', model: 'm1' });
+  assert.equal(defaulted.lastHeaderModel.reasoningEffort, 'high');
 });
 
 test('侧聊历史沿同一截点翻页，并从上次截点补齐新增事件', async () => {

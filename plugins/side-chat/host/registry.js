@@ -140,10 +140,12 @@ function normalizeParentState(raw) {
   const promotedFormalId =
     typeof raw.promotedFormalId === 'string' && raw.promotedFormalId.trim() !== '' ? raw.promotedFormalId : null;
   const promotedTitle = typeof raw.promotedTitle === 'string' ? raw.promotedTitle : '';
+  const selectedModel = normalizeModel(raw.selectedModel);
   return {
     draft,
     quotes,
     pendingRequest,
+    ...(selectedModel ? { selectedModel } : {}),
     promotedFormalId,
     promotedTitle,
     ...(typeof raw.updatedAt === 'number' ? { updatedAt: raw.updatedAt } : {}),
@@ -270,6 +272,10 @@ export function createSideChatRegistry({ filePath }) {
     }
     if ('pendingRequest' in patch) {
       next.pendingRequest = normalizePendingRequest(patch.pendingRequest);
+    }
+    if ('selectedModel' in patch) {
+      if (patch.selectedModel === null) delete next.selectedModel;
+      else next.selectedModel = normalizeModel(patch.selectedModel);
     }
     if ('promotedFormalId' in patch) {
       if (patch.promotedFormalId === null || patch.promotedFormalId === undefined) {
