@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createSessionSlotWriter, HIDDEN_SESSION_SLOT, sessionSlotRequest } from '../src/shell/sessionSurfaceSlot.js';
+import { createSessionSlotWriter, HIDDEN_SESSION_SLOT, sessionSlotClipPath, sessionSlotRequest } from '../src/shell/sessionSurfaceSlot.js';
 
 test('会话坐标按逻辑像素向内收齐，离开视口时请求隐藏', () => {
   const viewport = { width: 800, height: 600 };
@@ -43,9 +43,12 @@ test('会话动作按钮直接提供悬停提示，不创建覆盖原生会话�
   assert.equal(title, label, '悬停提示和读屏名称应描述同一个动作');
 });
 
-test('工作台槽位把父页面光标钉成 text，避免子 WebView 输入框光标互抢', () => {
-  const source = readFileSync(new URL('../src/shell/SessionSurfacePanel.vue', import.meta.url), 'utf8');
-  const template = source.split('<template>')[1].split('<style')[0];
-  assert.match(template, /session-slot--text/, '槽位要按 harness 会话加类');
-  assert.match(source, /\.session-slot--text\s*\{[^}]*cursor:\s*text/, '类上钉 text 光标');
+test('只为嵌入工作台裁掉面板的鼠标命中区；隐藏后恢复完整面板', () => {
+  const bounds = { x: 90, y: 35, width: 390, height: 265 };
+  for (const kind of ['harness', 'mcode-workbench']) {
+    assert.equal(sessionSlotClipPath({ kind, bounds }),
+      'polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 90px 35px, 90px 300px, 480px 300px, 480px 35px, 90px 35px)');
+  }
+  assert.equal(sessionSlotClipPath(HIDDEN_SESSION_SLOT), '');
+  assert.equal(sessionSlotClipPath({ kind: 'official-chat', bounds }), '');
 });
