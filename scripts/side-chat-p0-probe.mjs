@@ -110,7 +110,7 @@ export function evaluate(findings) {
 }
 
 export const P0_ITEMS = {
-  1: 'P0′-1 工具与上下文隔离：侧聊无工具、不带主会话/记忆/项目内容、保留引用',
+  1: 'P0′-1 无工具、固定主会话快照、显式引用和记忆与项目隔离',
   2: 'P0′-2 路由隔离与校验：同名模型独立路由，无效模型被拒，profile 默认不变',
   3: 'P0′-3 自动标题与零额外请求：首问前改名不触发标题模型请求，转正零额外请求',
   4: 'P0′-4 原生 fork 转正：完整历史与模型延续、源侧聊归档、登记表丢失仍幂等',
@@ -883,6 +883,61 @@ async function main() {
     record(4, promotedRecovered.ok === true && promotedRecovered.value?.formalSessionId === formalId && promotedRecovered.value?.reused === true,
       `登记表丢失后恢复 promote 返回 formalSessionId=${promotedRecovered.value?.formalSessionId} reused=${promotedRecovered.value?.reused}`);
 
+    const askParent = async (text) => {
+      await api.call('session/prompt', {
+        request: { sessionId: parent.sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text }] },
+      });
+      await waitForTurn(api, parent.sessionId, () => Boolean(turnRequest(fakeA.requests, text)));
+    };
+    const middle = `创建侧聊前的第二轮-${runId}`;
+    const later = `创建侧聊后新增的主会话-${runId}`;
+    await askParent(middle);
+    const contextThread = { parentSessionId: parent.sessionId, threadId: randomUUID() };
+    const frozen = await api.callSideChat('getForParent', { ...contextThread, includeParentContext: true });
+    requireSetup(frozen.ok && frozen.value?.parentState?.parentContext?.turns.length === 2,
+      `全历史侧聊冻结失败：${JSON.stringify(frozen)}`);
+    await askParent(later);
+
+    const askWithContext = async (client, addr, text, sessionId) => {
+      const sent = await client.callSideChat('send', {
+        ...addr, workspaceId, ...(sessionId ? { sideSessionId: sessionId } : {}),
+        requestId: randomUUID(), model: sideModel, title: text, content: [{ type: 'text', text }],
+      });
+      requireSetup(sent.ok, `独立上下文发送失败：${JSON.stringify(sent)}`);
+      await waitForTurn(client, sent.value.sideSessionId, () => Boolean(turnRequest(fakeB.requests, text)));
+      return sent.value.sideSessionId;
+    };
+    const firstWithContext = `独立上下文首问-${runId}`;
+    const contextSideId = await askWithContext(api, contextThread, firstWithContext);
+    const followupWithContext = `独立上下文追问-${runId}`;
+    await askWithContext(api, contextThread, followupWithContext, contextSideId);
+    await kernel.stop();
+    kernel = await startKernel({ kernelDir, home, workspace, port: await freePort(), bridge: memoryBridge });
+    const contextApi = await connect(kernel.url, () => kernel?.output?.() ?? '');
+    const coldWithContext = `独立上下文重启续问-${runId}`;
+    await askWithContext(contextApi, contextThread, coldWithContext, contextSideId);
+
+    for (const question of [firstWithContext, followupWithContext, coldWithContext]) {
+      const sent = turnRequest(fakeB.requests, question);
+      const messages = sent?.messages ?? [];
+      const content = JSON.stringify(messages);
+      const pureQuestion = messages.some(({ role, content: message }) => role === 'user'
+        && (Array.isArray(message) ? message.map((part) => part.text).join('') : message) === question);
+      record(1, pureQuestion && content.split(parentMarker).length === 2 && content.includes(middle)
+        && ![later, projectMarker, memoryMarker, ponytailMarker].some((marker) => content.includes(marker))
+        && !hasToolDefinitions(sent), `${question}保留两个主会话轮次且只出现一次，问题原文独立，未同步后续主会话或其他上下文`);
+    }
+
+    const selectionThread = { parentSessionId: parent.sessionId, threadId: randomUUID() };
+    await contextApi.callSideChat('saveDraft', {
+      ...selectionThread, dropParentContext: true, quotes: [{ id: 'selection', text: sideQuoteMarker }],
+    });
+    const selectedContext = await contextApi.callSideChat('getForParent', { ...selectionThread, includeParentContext: true });
+    record(1, selectedContext.ok && selectedContext.value.parentState.parentContext === null,
+      '选区侧聊保持自动继承关闭，水合不重新读取主会话');
+
+    const promotedContext = await contextApi.callSideChat('promote', { sideSessionId: contextSideId, title: '独立上下文转正' });
+    requireSetup(promotedContext.ok, `有主会话上下文的侧聊转正失败：${JSON.stringify(promotedContext)}`);
     await kernel.stop();
     await writeFile(join(home, 'profiles', PROFILE, 'cordis.patch.yml'), buildProfilePatch({
       portA: fakeA.port,
@@ -899,6 +954,16 @@ async function main() {
     const resumedRequest = turnRequest(fakeA.requests, resumedText);
     record(4, resumed.ok && resumedRequest?.reasoning_effort === 'max' && !hasToolDefinitions(resumedRequest),
       resumed.ok ? `停用侧聊并重启后正式会话可续聊，tools=${toolCountOf(resumedRequest)}，思考强度=${resumedRequest?.reasoning_effort}` : `停用后续聊失败：${resumed.error?.message}`);
+
+    const contextFormalId = promotedContext.value.formalSessionId;
+    const formalContextQuestion = `转正并停用侧聊后保留上下文-${runId}`;
+    await disabledApi.call('session/prompt', {
+      request: { sessionId: contextFormalId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: formalContextQuestion }] },
+    });
+    await waitForTurn(disabledApi, contextFormalId, () => Boolean(turnRequest(fakeB.requests, formalContextQuestion)));
+    const restoredContext = turnRequest(fakeB.requests, formalContextQuestion);
+    record(4, JSON.stringify(restoredContext?.messages).split(parentMarker).length === 2 && !hasToolDefinitions(restoredContext),
+      '转正后的原生记录在停用侧聊入口后仍可恢复一次主会话上下文');
 
     // ── P0′-6：对已安装内核目录做全量树快照比对 ──
     const kernelSnapshotAfter = await snapshotDirectory(kernelDir);
