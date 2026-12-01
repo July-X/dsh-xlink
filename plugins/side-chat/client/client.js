@@ -19,6 +19,16 @@ window.__ModuleLoader__.load({
     const STYLE_ID = 'xlink-side-chat-style';
     const MAX_QUOTE_BYTES = 8 * 1024;
     const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
+    const MAX_DRAFT_BYTES = 32 * 1024;
+    const MAX_PROMPT_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES;
+    const KNOWN_PROMOTE_FAILURES = new Set([
+      'side-chat/session-running',
+      'session/fork-unavailable',
+      'side-chat/not-side-chat',
+      'side-chat/parent-mismatch',
+      'side-chat/discarded',
+      'gateway/bad-request',
+    ]);
 
     const CSS_TEXT = `
       .xsc-open-btn {
@@ -380,6 +390,10 @@ window.__ModuleLoader__.load({
       if (!Array.isArray(quotes) || quotes.length === 0) return trimmedDraft;
       const blocks = quotes.map((quote, index) => `[引用材料 ${index + 1}]\n${quote.text}\n[/引用材料]`);
       return trimmedDraft ? `${blocks.join('\n\n')}\n\n${trimmedDraft}` : blocks.join('\n\n');
+    }
+
+    function isKnownPromoteFailure(code) {
+      return typeof code === 'string' && KNOWN_PROMOTE_FAILURES.has(code);
     }
 
     function sameModel(a, b) {
@@ -879,6 +893,20 @@ window.__ModuleLoader__.load({
           if (!parentId || s.running || busyAction || !s.hydrated || s.status === 'promoting') return;
           const promptText = composePromptText(s.quotes, s.draft);
           if (!promptText) return;
+          if (utf8Bytes(s.draft) > MAX_DRAFT_BYTES) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`,
+            }));
+            return;
+          }
+          if (utf8Bytes(promptText) > MAX_PROMPT_BYTES) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `发送内容超过 ${MAX_PROMPT_BYTES} 字节 UTF-8 上限，请缩短引用或草稿后再发送。`,
+            }));
+            return;
+          }
           if (!s.selectedModel) {
             store.update(parentId, (prev) => ({ ...prev, error: '请先在顶部选择一个可用模型。' }));
             return;
@@ -997,6 +1025,13 @@ window.__ModuleLoader__.load({
 
         const handlePromote = async (explicitTitle) => {
           if (!s.sideSessionId || busyAction) return;
+          if (s.running) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: '生成中请先等待本轮完成或停止后再转为正式会话。',
+            }));
+            return;
+          }
           setBusyAction(true);
           const nextTitle = (typeof explicitTitle === 'string' ? explicitTitle : promoteTitle).trim() || '正式会话';
           store.update(parentId, (prev) => ({ ...prev, status: 'promoting', error: '' }));
@@ -1020,10 +1055,16 @@ window.__ModuleLoader__.load({
               promotedTitle: nextTitle,
             }));
           } catch (error) {
+            const known = isKnownPromoteFailure(error?.code);
             store.update(parentId, (prev) => ({
               ...prev,
+              ...(known ? { status: 'active' } : {}),
               error: `转为正式会话失败：${String(error?.message ?? error)}`,
             }));
+            if (error?.code === 'side-chat/already-formal') {
+              // 另一个窗口/上一次请求已完成转正：重新水合，拿到正式会话横幅与状态。
+              void hydrateForParent();
+            }
           } finally {
             setBusyAction(false);
           }
@@ -1031,7 +1072,7 @@ window.__ModuleLoader__.load({
 
         const openModelSettings = () => {
           try {
-            const entry = ctx.slots?.entries?.('sidebar.settings')?.[0];
+            const entry = ctx.slots?.entriesOfSlot?.('sidebar.settings')?.[0];
             const shellStore = entry?.options?.store;
             const instance = typeof shellStore?.create === 'function' ? shellStore.create() : shellStore;
             if (typeof instance?.actions?.openSection === 'function') {
@@ -1214,13 +1255,13 @@ window.__ModuleLoader__.load({
                     {
                       type: 'button',
                       className: 'xsc-primary-btn',
-                      disabled: busyAction,
+                      disabled: busyAction || s.running,
                       onClick: () => {
                         const firstUser = s.messages.find((m) => m.role === 'user');
                         void handlePromote(extractPromoteTitle(firstUser?.text ?? '正式会话'));
                       },
                     },
-                    busyAction ? '恢复中…' : '重试转正',
+                    busyAction ? '恢复中…' : s.running ? '生成中…' : '重试转正',
                   ),
                 )
               : null,
@@ -1406,8 +1447,14 @@ window.__ModuleLoader__.load({
               onCompositionEnd: () => { composingRef.current = false; },
               onChange: (ev) => {
                 const nextDraft = ev.target.value;
-                store.update(parentId, (prev) => ({ ...prev, draft: nextDraft }));
-                scheduleDraftPersist(parentId, nextDraft);
+                const tooLarge = utf8Bytes(nextDraft) > MAX_DRAFT_BYTES;
+                store.update(parentId, (prev) => {
+                  const draftError = tooLarge
+                    ? `草稿超过 ${MAX_DRAFT_BYTES} 字节 UTF-8 上限，请缩短后再发送。`
+                    : prev.error.startsWith('草稿超过 ') ? '' : prev.error;
+                  return { ...prev, draft: nextDraft, error: draftError };
+                });
+                if (!tooLarge) scheduleDraftPersist(parentId, nextDraft);
               },
               onKeyDown: (ev) => {
                 if (
@@ -1506,9 +1553,12 @@ window.__ModuleLoader__.load({
       return {
         MAX_QUOTE_BYTES,
         MAX_TOTAL_QUOTES_BYTES,
+        MAX_DRAFT_BYTES,
+        MAX_PROMPT_BYTES,
         validateQuoteAddition,
         extractTitle,
         extractPromoteTitle,
+        isKnownPromoteFailure,
         parseEventsToMessages,
       };
     }
@@ -1519,9 +1569,12 @@ window.__ModuleLoader__.load({
       _test: {
         MAX_QUOTE_BYTES,
         MAX_TOTAL_QUOTES_BYTES,
+        MAX_DRAFT_BYTES,
+        MAX_PROMPT_BYTES,
         utf8Bytes,
         extractTitle,
         extractPromoteTitle,
+        isKnownPromoteFailure,
         validateQuoteAddition,
         composePromptText,
         parseEventsToMessages,

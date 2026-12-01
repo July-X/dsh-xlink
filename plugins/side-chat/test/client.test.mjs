@@ -53,6 +53,7 @@ test('client.js 遵守客户端单文件方言、绝不调用 Remote session/sel
   assert.doesNotMatch(code, /session\/selectModel/u, '客户端绝不得调用 Remote session/selectModel');
   assert.match(code, /!ev\.ctrlKey\s*&&\s*!ev\.metaKey\s*&&\s*!ev\.altKey/u, 'Ctrl/Meta/Alt+Enter 不得触发发送');
   assert.match(code, /前往模型设置/u, '无可用模型时必须提供前往模型设置按钮');
+  assert.match(code, /entriesOfSlot\?\.\(['"]sidebar\.settings['"]\)/u, '应通过真实 slots API 查找设置面板');
   assert.match(code, /openSection\(['"]models['"]\)/u, '应支持直达 models 设置分区');
 });
 
@@ -147,6 +148,12 @@ test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取�
   const quotes = [{ text: chunk }, { text: chunk }, { text: chunk }];
   assert.equal(h.validateQuoteAddition(quotes, 'x').ok, false, '合计超 24 KiB 必须拒绝');
   assert.equal(h.validateQuoteAddition([{ text: 'hello' }], 'world').ok, true);
+
+  assert.equal(h.MAX_DRAFT_BYTES, 32 * 1024);
+  assert.equal(h.MAX_PROMPT_BYTES, 56 * 1024);
+  assert.equal(h.isKnownPromoteFailure('side-chat/session-running'), true);
+  assert.equal(h.isKnownPromoteFailure('side-chat/formal-missing'), false);
+  assert.equal(h.isKnownPromoteFailure('network-error'), false);
 
   assert.equal(h.extractTitle('\n  第一行   标题 \n第二行'), '第一行 标题');
   assert.equal(h.extractPromoteTitle('[引用材料 1]\n这段引用有几行\n[/引用材料]\n\n请分析这里的问题\n第二行'), '请分析这里的问题');

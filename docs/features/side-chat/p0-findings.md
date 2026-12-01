@@ -81,12 +81,12 @@ npm run probe:side-chat -- --kernel ~/.dsh-xlink/dsh/desktop/kernels/<版本> --
 在 `0.2.3-alpha.3` 上挂载受管内置插件 `memory`（`agent/created` 命中 `xlink-side-chat` 时跳过注入并在 `memory_*` 工具入口拒绝）与 `side-chat`（注册 `plugins: []` 无工具 preset、`agent/created` 调 `tools.restrict({ allow: [] })`、exact fetch route `/api/xlink-side-chat` 提供原子 `send` 创建 S2 `origin: 'side'` 空白侧聊并串行 `selectModel`+`prompt`、`saveDraft`、`getForParent` 孤儿恢复与原生 `fork` 转正），并配环境白名单、假记忆桥、假同名模型端点与临时工作区 `AGENTS.md` 实跑 `npm run probe:side-chat`，**退出码 0（6/6 全部通过）**：
 
 - **阳性对照（防假绿）**：默认 preset 主会话确实携带非空 `tools` 定义，并实际注入了假记忆桥内容与 `AGENTS.md` 项目标记。
-- **P0′-1 工具、幂等与上下文隔离（通过）**：原子 `send` 创建侧聊并支持同一 `requestId` 重试幂等（`alreadyAdmitted=true`）；首问请求体 `tools` 数量 = 0；不含主会话标记、不含记忆标记（记忆桥 `/v1/memory/context` 新增调用 = 0）、不含项目 `AGENTS.md` 标记；保留显式引用标记。
+- **P0′-1 工具、幂等、上限与上下文隔离（通过）**：原子 `send` 创建侧聊并支持同一 `requestId` 重试幂等（`alreadyAdmitted=true`）；首问请求体 `tools` 数量 = 0；不含主会话标记、不含记忆标记（记忆桥 `/v1/memory/context` 新增调用 = 0）、不含项目 `AGENTS.md` 标记；保留显式引用标记；56 KiB + 1 的超限发送被 host 以 `side-chat/content-too-large` 拒绝。
 - **P0′-2 路由隔离与校验（通过）**：`/api/xlink-side-chat` `send` 对无效模型直接拒绝返回 `session/model-unavailable` 且发出 0 次模型请求；侧聊请求到达 `fake-b`；`profile` 默认模型保持 `fake-a/same-model`；新建「跟随默认」普通会话仍走 `fake-a`。
 - **P0′-3 自动标题与零额外请求（通过）**：首问前在宿主写入临时标题后，跨 `fake-a + fake-b` 双端点统计同一问题仅产生 1 次模型请求；`promote` 转正过程新增模型请求数 = 0、记忆桥请求数 = 0。
-- **P0′-4 原生 fork 转正、身份校验与孤儿恢复（通过）**：`registry clear` 后 `getForParent` 成功按 S2 `origin: 'side' && parentSession` 恢复原侧聊 ID；`promote(parent.sessionId)` 与 `promote(formalId)` 均被拒绝（分别返回 `side-chat/not-side-chat` 与 `side-chat/already-formal`）；合法 `promote` 生成新正式会话 ID（`origin` 缺省、`agentPreset=xlink-side-chat`），事件保留首问引用、第二问、2 次 `turn/end` 与 `fake-b` 的 `request/header`；源侧聊已归档且父会话未受影响；转正后正式会话第 3 问继续走 `fake-b`；重复 `promote` 与再次清空登记表后均幂等复用同一正式 ID（`reused=true`）。
-- **P0′-5 S2 列表可见性与过滤核实（通过）**：实测侧聊列表行 `origin=side`、`parentSessionId=parent.sessionId`、`agentPreset="xlink-side-chat"`（由工作台 `dsh-client-ui-workspace` 与 `session/search` 原生隐藏）；`session/search` 在默认 `web` profile 下返回 `gateway/internal`（部署配置 `openAt: "never"`）；ACP 出口（`dsh-acp`）仅过滤 `origin === 'subagent'`，不隐藏 `origin === 'side'` 行。
-- **P0′-6 集成方式（通过）**：全程仅通过受管插件与环境白名单下的临时 profile 跑通，对已安装内核目录做全量树快照（共 43,279 个文件），前后尺寸与 `mtime` 零增删改。
+- **P0′-4 原生 fork 转正、身份校验与孤儿恢复（通过）**：`registry clear` 后 `getForParent` 成功按 S2 `origin: 'side' && parentSession` 恢复原侧聊 ID；`promote(parent.sessionId)`、`promote(preset-only 普通会话)` 与 `promote(formalId)` 均被拒绝（分别返回 `side-chat/not-side-chat`、`side-chat/not-side-chat` 与 `side-chat/already-formal`）；合法 `promote` 生成新正式会话 ID（`origin` 缺省、`agentPreset=xlink-side-chat`），事件保留首问引用、第二问、2 次 `turn/end` 与 `fake-b` 的 `request/header`；源侧聊已归档且父会话未受影响；转正后正式会话第 3 问继续走 `fake-b`；重复 `promote` 与再次清空登记表后均幂等复用同一正式 ID（`reused=true`）。
+- **P0′-5 S2 列表可见性与过滤核实（通过）**：实测侧聊列表行 `origin=side`、`parentSessionId=parent.sessionId`、`agentPreset="xlink-side-chat"`；工作台 `dsh-client-ui-workspace` 原生隐藏 side 行（源码核对）；`session/search` 在默认 `web` profile 下返回 `gateway/internal`（部署配置 `openAt: "never"`），**搜索出口未验证**；ACP 出口（`dsh-acp`）仅过滤 `origin === 'subagent'`，不隐藏 `origin === 'side'` 行。
+- **P0′-6 集成方式（通过）**：全程仅通过受管插件与环境白名单下的临时 profile 跑通，对已安装内核目录做全量树快照（共 43,279 个文件），前后尺寸与 `mtime` 一致；未做内容哈希。
 
 > 注：以上结论覆盖源码、单元测试与假端点真实内核 P0′ 协议实跑；尚未在 Windows / Intel macOS 真实 Tauri 桌面界面及真实外部模型上跑通 A10–A12，相关结论不外推至桌面端 UI 实机验收。
 

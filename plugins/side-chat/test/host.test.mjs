@@ -10,16 +10,16 @@ import {
 } from '../host/index.js';
 import { createSideChatRegistry, resolveRegistryPath } from '../host/registry.js';
 
-function withTempRoot(fn) {
+async function withTempRoot(fn) {
   const root = mkdtempSync(join(tmpdir(), 'side-chat-host-test-'));
   try {
-    return fn(root);
+    return await fn(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-function createHarness({ dshHome, extraServices = {} } = {}) {
+function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) {
   const registeredRoutes = new Map();
   const registeredPresets = [];
   const handlers = new Map();
@@ -81,9 +81,11 @@ function createHarness({ dshHome, extraServices = {} } = {}) {
   const prevHome = process.env.DSH_HOME;
   const prevProfile = process.env.DSH_PROFILE;
   const prevRoot = process.env.DSH_XLINK_SIDE_CHAT_ROOT;
+  const prevAllowClear = process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR;
   if (dshHome !== undefined) process.env.DSH_HOME = dshHome;
   else delete process.env.DSH_HOME;
   process.env.DSH_PROFILE = 'web';
+  process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR = allowClear ? '1' : '0';
   delete process.env.DSH_XLINK_SIDE_CHAT_ROOT;
 
   const ctx = makeCtx();
@@ -111,6 +113,8 @@ function createHarness({ dshHome, extraServices = {} } = {}) {
     else process.env.DSH_PROFILE = prevProfile;
     if (prevRoot === undefined) delete process.env.DSH_XLINK_SIDE_CHAT_ROOT;
     else process.env.DSH_XLINK_SIDE_CHAT_ROOT = prevRoot;
+    if (prevAllowClear === undefined) delete process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR;
+    else process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR = prevAllowClear;
   };
 
   return { registeredRoutes, registeredPresets, handlers, callRoute, cleanup };
@@ -191,6 +195,13 @@ test('getForParent / bindParent / discard / selectModel / promote 身份校验�
           { seq: 1, type: 'turn/end', data: {} },
         ],
       }],
+      ['preset-only', {
+        header: { id: 'preset-only', isSeeded: false, agentPreset: SIDE_CHAT_PRESET_ID, cwd: root },
+        events: [
+          { seq: 0, type: 'user/message', data: { id: 'u3', source: { kind: 'user', rpcId: 'r3' }, content: [{ type: 'text', text: 'q' }] } },
+          { seq: 1, type: 'turn/end', data: {} },
+        ],
+      }],
     ]);
 
     const h = createHarness({
@@ -260,6 +271,25 @@ test('getForParent / bindParent / discard / selectModel / promote 身份校验�
       assert.equal(denyPromoteParent.error.code, 'side-chat/not-side-chat');
       assert.equal(archived.includes('parent-1'), false);
 
+      // 只用了侧聊 preset、但没有 S2 origin: side 的普通会话也必须拒绝
+      const denyPresetBind = await h.callRoute('bindParent', {
+        parentSessionId: 'parent-2',
+        sideSessionId: 'preset-only',
+      });
+      assert.equal(denyPresetBind.ok, false);
+      assert.equal(denyPresetBind.error.code, 'side-chat/not-side-chat');
+      const denyPresetSelect = await h.callRoute('selectModel', {
+        sessionId: 'preset-only',
+        provider: 'fake-b',
+        model: 'same-model',
+      });
+      assert.equal(denyPresetSelect.ok, false);
+      assert.equal(denyPresetSelect.error.code, 'side-chat/not-side-chat');
+      const denyPresetPromote = await h.callRoute('promote', { sideSessionId: 'preset-only', title: '越权' });
+      assert.equal(denyPresetPromote.ok, false);
+      assert.equal(denyPresetPromote.error.code, 'side-chat/not-side-chat');
+      assert.equal(archived.includes('preset-only'), false);
+
       const bound = await h.callRoute('bindParent', {
         parentSessionId: 'parent-1',
         sideSessionId: 'side-1',
@@ -314,6 +344,101 @@ test('getForParent / bindParent / discard / selectModel / promote 身份校验�
       const denyPromoteFormalTarget = await h.callRoute('promote', { sideSessionId: promoted.value.formalSessionId });
       assert.equal(denyPromoteFormalTarget.ok, false);
       assert.equal(denyPromoteFormalTarget.error.code, 'side-chat/already-formal');
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+test('promoting/archived、seeded 孤儿、discarded 与 formal 缺失边界', async () => {
+  await withTempRoot(async (root) => {
+    const archived = ['side-promoting'];
+    const sessions = new Map([
+      ['parent-1', { header: { id: 'parent-1', isSeeded: false, agentPreset: 'standard', cwd: root }, events: [] }],
+      ['parent-2', { header: { id: 'parent-2', isSeeded: false, agentPreset: 'standard', cwd: root }, events: [] }],
+      ['side-promoting', {
+        header: { id: 'side-promoting', isSeeded: false, origin: 'side', parentSession: 'parent-1', agentPreset: SIDE_CHAT_PRESET_ID, cwd: root },
+        events: [{ seq: 0, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: 'q' }] } }, { seq: 1, type: 'turn/end', data: {} }],
+      }],
+      ['side-seeded-orphan', {
+        header: { id: 'side-seeded-orphan', isSeeded: true, origin: 'side', parentSession: 'parent-2', agentPreset: SIDE_CHAT_PRESET_ID, cwd: root },
+        events: [],
+      }],
+      ['side-discarded', {
+        header: { id: 'side-discarded', isSeeded: false, origin: 'side', parentSession: 'parent-4', agentPreset: SIDE_CHAT_PRESET_ID, cwd: root },
+        events: [{ seq: 0, type: 'user/message', data: { id: 'u2', source: { kind: 'user' }, content: [{ type: 'text', text: 'q' }] } }, { seq: 1, type: 'turn/end', data: {} }],
+      }],
+      ['side-missing-formal', {
+        header: { id: 'side-missing-formal', isSeeded: false, origin: 'side', parentSession: 'parent-3', agentPreset: SIDE_CHAT_PRESET_ID, cwd: root },
+        events: [{ seq: 0, type: 'user/message', data: { id: 'u3', source: { kind: 'user' }, content: [{ type: 'text', text: 'q' }] } }, { seq: 1, type: 'turn/end', data: {} }],
+      }],
+    ]);
+
+    const h = createHarness({
+      dshHome: root,
+      extraServices: {
+        sessionController: {
+          async resolveAgent(sessionId) {
+            if (!sessions.has(sessionId)) return { error: { code: 'session/not-found', message: 'missing', details: { sessionId } } };
+            return { agent: { id: sessionId, model: { select() {} } } };
+          },
+          async fork() { throw new Error('should not fork'); },
+          async rename({ title }) { return { title, seq: 1 }; },
+        },
+        llm: {
+          async isModelInCatalog() { return true; },
+          async resolveCallConfig() {},
+        },
+        sessionQuery: {
+          async listSessions() { return [...sessions.values()].map((s) => ({ header: s.header })); },
+          async observeSession(sessionId) { const found = sessions.get(sessionId); return { header: found.header, events: found.events, [Symbol.dispose]() {} }; },
+        },
+        workspaceRegistry: {
+          get archivedSessionIds() { return archived; },
+          async archiveSession() { throw new Error('should not archive'); },
+        },
+      },
+    });
+
+    try {
+      const reg = createSideChatRegistry({ filePath: resolveRegistryPath(process.env) });
+      reg.upsert('side-promoting', { parentSessionId: 'parent-1', status: 'promoting', formalSessionId: 'formal-1' });
+      reg.upsert('side-discarded', { parentSessionId: 'parent-4', status: 'discarded' });
+      reg.upsert('side-missing-formal', { parentSessionId: 'parent-3', status: 'promoting', formalSessionId: 'missing-formal' });
+
+      const active = await h.callRoute('getForParent', { parentSessionId: 'parent-1' });
+      assert.equal(active.ok, true);
+      assert.equal(active.value.active?.sideSessionId, 'side-promoting');
+      assert.equal(active.value.active?.status, 'promoting');
+
+      const send = await h.callRoute('send', {
+        parentSessionId: 'parent-1',
+        requestId: 'r1',
+        content: [{ type: 'text', text: 'x' }],
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(send.ok, false);
+      assert.equal(send.error.code, 'side-chat/promoting');
+
+      const bind = await h.callRoute('bindParent', { parentSessionId: 'parent-1', sideSessionId: 'side-promoting' });
+      assert.equal(bind.ok, false);
+      assert.equal(bind.error.code, 'side-chat/promoting');
+
+      const discard = await h.callRoute('discard', { sideSessionId: 'side-promoting' });
+      assert.equal(discard.ok, false);
+      assert.equal(discard.error.code, 'side-chat/promoting');
+
+      const discarded = await h.callRoute('promote', { sideSessionId: 'side-discarded' });
+      assert.equal(discarded.ok, false);
+      assert.equal(discarded.error.code, 'side-chat/discarded');
+
+      const missing = await h.callRoute('promote', { sideSessionId: 'side-missing-formal' });
+      assert.equal(missing.ok, false);
+      assert.equal(missing.error.code, 'side-chat/formal-missing');
+
+      const orphan = await h.callRoute('getForParent', { parentSessionId: 'parent-2' });
+      assert.equal(orphan.ok, true);
+      assert.equal(orphan.value.active, null);
     } finally {
       h.cleanup();
     }
@@ -567,6 +692,19 @@ test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运
   });
 });
 
+test('registry clear 仅在探针/测试开关下开放', async () => {
+  await withTempRoot(async (root) => {
+    const h = createHarness({ dshHome: root, allowClear: false });
+    try {
+      const denied = await h.callRoute('registry', { action: 'clear' });
+      assert.equal(denied.ok, false);
+      assert.equal(denied.error.code, 'side-chat/clear-disabled');
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
 test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂等防重发，并支持 saveDraft 与孤儿恢复', async () => {
   await withTempRoot(async (root) => {
     const sessions = new Map([
@@ -576,6 +714,7 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
     const prompts = [];
     const renames = [];
     let defaultSaved = false;
+    let createdAgentOptions = null;
 
     const h = createHarness({
       dshHome: root,
@@ -591,7 +730,8 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
         },
         agents: {
           get(id) { return liveAgents.get(id); },
-          async create({ sessionId, meta }) {
+          async create({ sessionId, meta, agentOptions }) {
+            createdAgentOptions = agentOptions;
             const events = [];
             sessions.set(sessionId, { header: { id: sessionId, isSeeded: false, ...meta }, events });
             const agent = {
@@ -682,8 +822,33 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       assert.equal(sideHeader?.parentSession, 'parent-1');
       assert.equal(sideHeader?.agentPreset, SIDE_CHAT_PRESET_ID);
       assert.equal(defaultSaved, false, 'send 不得写入 profile 默认');
+      assert.equal(createdAgentOptions?.provider, 'fake-b', '创建侧聊应使用用户已选模型，而不是 profile 默认');
+      assert.equal(createdAgentOptions?.model, 'same-model');
       assert.equal(renames.length, 1);
       assert.equal(renames[0].title, '临时侧聊：首问标题');
+      assert.equal(prompts.length, 1);
+
+      // 超过 56 KiB 的发送内容必须在 host 层拒绝，且不投递 prompt
+      const oversized = await h.callRoute('send', {
+        parentSessionId: 'parent-1',
+        sideSessionId: sideId,
+        requestId: 'req-oversized',
+        content: [{ type: 'text', text: 'x'.repeat(56 * 1024 + 1) }],
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(oversized.ok, false);
+      assert.equal(oversized.error.code, 'side-chat/content-too-large');
+      assert.equal(prompts.length, 1);
+
+      const attachment = await h.callRoute('send', {
+        parentSessionId: 'parent-1',
+        sideSessionId: sideId,
+        requestId: 'req-attachment',
+        content: [{ type: 'image', attachment: { id: 'img-1' } }],
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(attachment.ok, false);
+      assert.equal(attachment.error.code, 'gateway/bad-request');
       assert.equal(prompts.length, 1);
 
       // 相同 requestId 重发必须走“先查后不重发”幂等返回

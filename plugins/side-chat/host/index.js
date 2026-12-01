@@ -6,8 +6,8 @@
  * @module xlink-side-chat
  */
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { createSideChatRegistry, resolveRegistryPath } from './registry.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
 import { createFetchRouteHandler } from './rpc.js';
 
 export const name = 'xlink-side-chat';
@@ -102,11 +102,14 @@ function normalizeModelPayload(modelObj) {
 
 function hasValidPromptContent(content) {
   if (!Array.isArray(content) || content.length === 0) return false;
-  return content.some(
+  // 侧聊只接受纯文本：附件、图片和未知 part 一律拒绝，避免绕过“只带显式引用与本次输入”的上下文边界。
+  return content.every(
     (part) =>
       part !== null &&
       typeof part === 'object' &&
-      (part.type !== 'text' || (typeof part.text === 'string' && part.text.trim() !== '')),
+      part.type === 'text' &&
+      typeof part.text === 'string' &&
+      part.text.trim() !== '',
   );
 }
 
@@ -182,6 +185,16 @@ async function assertSideChatSession(
       error: { code: 'side-chat/already-formal', message: '已派生的正式会话不可作为临时侧聊操作', details: { sideSessionId } },
     };
   }
+  if (header.origin !== 'side') {
+    return {
+      ok: false,
+      error: {
+        code: 'side-chat/not-side-chat',
+        message: '目标会话不是 S2 侧聊会话（缺少 origin: side），拒绝操作',
+        details: { sideSessionId, origin: header.origin ?? null },
+      },
+    };
+  }
   if (header.agentPreset !== SIDE_CHAT_PRESET_ID) {
     return {
       ok: false,
@@ -235,6 +248,7 @@ async function hasPromptRequest(ctx, sessionId, requestId) {
 function isOrphanSideSessionRow(row, archivedSet, registry) {
   const h = row?.header;
   if (!h?.id) return false;
+  if (h.isSeeded === true) return false;
   if (h.origin !== 'side' || h.agentPreset !== SIDE_CHAT_PRESET_ID) return false;
   if (archivedSet.has(h.id)) return false;
   const reg = registry.get(h.id);
@@ -269,17 +283,28 @@ async function resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd }) {
     rawCwd = cwd.trim();
   }
   if (!rawCwd) {
-    rawCwd = process.cwd();
+    if (typeof workspaceId === 'string' && workspaceId.trim() !== '') {
+      const err = new Error(`workspace "${workspaceId}" has no resolvable path`);
+      err.code = 'side-chat/workspace-missing';
+      err.details = { workspaceId };
+      throw err;
+    }
+    // 没有工作区也没有 cwd：保留原生未归类状态，不猜 process.cwd()。
+    return undefined;
   }
-  mkdirSync(rawCwd, { recursive: true });
   const fsSvc = ctx.get('fs');
-  if (fsSvc && typeof fsSvc.resolve === 'function' && typeof fsSvc.processPath === 'function') {
-    return fsSvc.processPath(await fsSvc.resolve(rawCwd));
+  const resolved = fsSvc && typeof fsSvc.resolve === 'function' ? await fsSvc.resolve(rawCwd) : rawCwd;
+  const processed = fsSvc && typeof fsSvc.processPath === 'function' ? fsSvc.processPath(resolved) : resolved;
+  if (!existsSync(processed)) {
+    const err = new Error(`side-chat workspace does not exist: ${processed}`);
+    err.code = 'side-chat/workspace-missing';
+    err.details = { path: processed };
+    throw err;
   }
-  return rawCwd;
+  return processed;
 }
 
-async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd }) {
+async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, model }) {
   const parentHeader = await inspectSessionHeader(ctx, parentSessionId);
   if (parentHeader?.origin === 'side') {
     const err = new Error('side-chat session cannot be the parent of another side-chat');
@@ -307,18 +332,24 @@ async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd })
   const canonicalCwd = await resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd });
   const sideSessionId = `session-${randomUUID()}`;
   const defaultModelSvc = ctx.get('agentDefaultModel');
-  const agentOptions = defaultModelSvc && typeof defaultModelSvc.currentSelection === 'function'
+  const agentOptions = model
     ? {
-        get provider() { return defaultModelSvc.currentSelection()?.provider; },
-        get model() { return defaultModelSvc.currentSelection()?.model; },
-        get reasoningEffort() { return defaultModelSvc.currentSelection()?.reasoningEffort; },
+        provider: model.provider,
+        model: model.model,
+        ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }),
       }
-    : {};
+    : defaultModelSvc && typeof defaultModelSvc.currentSelection === 'function'
+      ? {
+          get provider() { return defaultModelSvc.currentSelection()?.provider; },
+          get model() { return defaultModelSvc.currentSelection()?.model; },
+          get reasoningEffort() { return defaultModelSvc.currentSelection()?.reasoningEffort; },
+        }
+      : {};
   await agents.create({
     sessionId: sideSessionId,
     agentOptions,
     meta: {
-      cwd: canonicalCwd,
+      ...(canonicalCwd ? { cwd: canonicalCwd } : {}),
       origin: 'side',
       parentSession: parentSessionId,
       agentPreset: SIDE_CHAT_PRESET_ID,
@@ -455,6 +486,12 @@ export function apply(ctx) {
       try {
         const identity = await assertSideChatSession(ctx, sessionId, registry);
         if (!identity.ok) return identity;
+        if (registry?.get?.(sessionId)?.status === 'promoting') {
+          return {
+            ok: false,
+            error: { code: 'side-chat/promoting', message: '侧聊正在转正中，禁止切换模型', details: { sideSessionId: sessionId } },
+          };
+        }
         return await verifyAndSelectOnAgent(sessionId, selected, registry);
       } catch (error) {
         return toRpcFailure(error, 'session/model-unavailable');
@@ -478,7 +515,8 @@ export function apply(ctx) {
     try {
       const allSessions = sessionQuery ? await sessionQuery.listSessions() : null;
       let entry = registry.findActiveByParent(parentSessionId);
-      if (entry) {
+      // 转正中优先保留恢复入口；即使侧聊已归档/暂时不可列出，也不能在这里降级成 archived/missing。
+      if (entry && entry.status !== 'promoting') {
         if (workspaceRegistry?.archivedSessionIds?.includes(entry.sideSessionId)) {
           registry.upsert(entry.sideSessionId, { status: 'archived' });
           entry = null;
@@ -550,6 +588,23 @@ export function apply(ctx) {
       if (!registry) return registryUnavailable();
 
       try {
+        if (registry.get(sideSessionId)?.status === 'promoting') {
+          return {
+            ok: false,
+            error: { code: 'side-chat/promoting', message: '侧聊正在转正中，禁止重新绑定', details: { sideSessionId } },
+          };
+        }
+        const existingActive = registry.findActiveByParent(parentSessionId);
+        if (existingActive?.status === 'promoting') {
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/promoting',
+              message: '当前父会话的侧聊正在转正中，请先完成转正恢复',
+              details: { parentSessionId, sideSessionId: existingActive.sideSessionId },
+            },
+          };
+        }
         const identity = await assertSideChatSession(ctx, sideSessionId, registry);
         if (!identity.ok) return identity;
         if (identity.header.parentSession && identity.header.parentSession !== parentSessionId) {
@@ -562,7 +617,6 @@ export function apply(ctx) {
             },
           };
         }
-        const existingActive = registry.findActiveByParent(parentSessionId);
         if (existingActive && existingActive.sideSessionId !== sideSessionId) {
           const archivedSet = new Set(ctx.get('workspaceRegistry')?.archivedSessionIds ?? []);
           const allSessions = await ctx.get('sessionQuery')?.listSessions?.();
@@ -641,6 +695,20 @@ export function apply(ctx) {
     if (!selected) {
       return badRequest('model must specify non-empty provider and model');
     }
+    const contentBytes = payload.content.reduce(
+      (sum, part) => sum + (part?.type === 'text' && typeof part.text === 'string' ? Buffer.byteLength(part.text, 'utf8') : 0),
+      0,
+    );
+    if (contentBytes > MAX_SEND_BYTES) {
+      return {
+        ok: false,
+        error: {
+          code: 'side-chat/content-too-large',
+          message: `发送内容超过 ${MAX_SEND_BYTES} 字节 UTF-8 上限`,
+          details: { bytes: contentBytes, maxBytes: MAX_SEND_BYTES },
+        },
+      };
+    }
 
     const registry = registryInstance();
     if (!registry) return registryUnavailable();
@@ -696,7 +764,7 @@ export function apply(ctx) {
         const archivedSet = new Set(workspaceRegistry?.archivedSessionIds ?? []);
         const allSessions = await ctx.get('sessionQuery')?.listSessions?.();
         let activeEntry = registry.findActiveByParent(parentSessionId);
-        if (activeEntry) {
+        if (activeEntry && activeEntry.status !== 'promoting') {
           const isArchived = archivedSet.has(activeEntry.sideSessionId);
           const existsInList = !allSessions || allSessions.some((row) => row?.header?.id === activeEntry.sideSessionId);
           if (isArchived || !existsInList) {
@@ -724,7 +792,7 @@ export function apply(ctx) {
           return { ok: true, sideSessionId: activeEntry.sideSessionId };
         }
 
-        const created = await createSideChatSession(ctx, { parentSessionId, workspaceId, cwd });
+        const created = await createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, model: selected });
         await sessionController.rename({ sessionId: created.sideSessionId, title: sideTitle });
         registry.upsert(created.sideSessionId, {
           parentSessionId,
@@ -868,6 +936,12 @@ export function apply(ctx) {
           error: { code: 'side-chat/already-formal', message: '已转正的正式会话不可作为临时侧聊丢弃', details: { sideSessionId } },
         };
       }
+      if (existing.status === 'promoting') {
+        return {
+          ok: false,
+          error: { code: 'side-chat/promoting', message: '侧聊正在转正中，请先完成或重试转正', details: { sideSessionId } },
+        };
+      }
       try {
         const identity = await assertSideChatSession(ctx, sideSessionId, registry, { allowArchived: true });
         if (!identity.ok) return identity;
@@ -924,7 +998,14 @@ export function apply(ctx) {
         if (!identity.ok) return identity;
         const sideHeader = identity.header;
         const existing = registry.get(sideSessionId);
+        if (existing?.status === 'discarded') {
+          return {
+            ok: false,
+            error: { code: 'side-chat/discarded', message: '已丢弃的侧聊不可再转正', details: { sideSessionId } },
+          };
+        }
         const parentId = existing?.parentSessionId ?? sideHeader.parentSession;
+        const allSessions = await sessionQuery.listSessions();
 
         const finishFormal = async (formalSessionId, reused) => {
           if (title !== '') {
@@ -949,12 +1030,19 @@ export function apply(ctx) {
           return { ok: true, value: { formalSessionId, reused } };
         };
 
-        // 1. 优先命中登记表已记录的 formalSessionId。
+        // 1. 优先命中登记表已记录的 formalSessionId；已记录但当前不可访问时不得再次 fork 出第二条正式记录。
         if (existing?.formalSessionId) {
-          const allSessions = await sessionQuery.listSessions();
           if (allSessions.some((row) => row?.header?.id === existing.formalSessionId)) {
             return await finishFormal(existing.formalSessionId, true);
           }
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/formal-missing',
+              message: '登记表记录的正式会话当前不可访问，请重试或检查工作区',
+              details: { sideSessionId, formalSessionId: existing.formalSessionId },
+            },
+          };
         }
 
         // 2. 读取侧聊事件并确定最近已完成的 turn/end 边界与已完成轮次内的用户消息 ID 集合。
@@ -971,13 +1059,14 @@ export function apply(ctx) {
           )
           .map((event) => event.data.id);
 
-        // 3. 登记表丢失或未落盘时回查：优先原生 parentSession 谱系，其次严格匹配 isSeeded + origin===undefined + preset + 完整用户消息集合。
-        const allSessions = await sessionQuery.listSessions();
+        // 3. 登记表丢失或未落盘时回查：优先原生 parentSession 谱系，其次严格匹配 isSeeded + origin===undefined + preset + 已完成用户消息前缀。
         const directParentMatch = allSessions.find(
           (row) =>
             row?.header?.id &&
             row.header.id !== sideSessionId &&
+            row.header.isSeeded === true &&
             row.header.origin === undefined &&
+            row.header.agentPreset === SIDE_CHAT_PRESET_ID &&
             row.header.parentSession === sideSessionId,
         );
         if (directParentMatch) {
@@ -1005,12 +1094,17 @@ export function apply(ctx) {
             }
             if (sideHeader.cwd && h.cwd && h.cwd !== sideHeader.cwd) continue;
             const candidateEvents = await readObservedEvents(sessionQuery, candidateId);
-            const candidateUserIds = new Set(
-              candidateEvents
-                .filter((event) => event?.type === 'user/message' && event?.data?.id !== undefined)
-                .map((event) => event.data.id),
-            );
-            if (completedUserIds.every((id) => candidateUserIds.has(id))) {
+            const candidateUserIds = candidateEvents
+              .filter(
+                (event) =>
+                  event?.type === 'user/message' &&
+                  event?.data?.id !== undefined &&
+                  (event?.data?.source === undefined || event?.data?.source?.kind === 'user'),
+              )
+              .map((event) => event.data.id);
+            // 正式会话转正后可能继续追加用户消息；只要求侧聊已完成用户消息是候选的前缀，拒绝顺序不一致的 fork。
+            const prefixMatches = completedUserIds.every((id, index) => candidateUserIds[index] === id);
+            if (prefixMatches) {
               registry.upsert(sideSessionId, {
                 ...(parentId ? { parentSessionId: parentId } : {}),
                 formalSessionId: candidateId,
@@ -1083,6 +1177,16 @@ export function apply(ctx) {
       };
     }
     if (action === 'clear') {
+      if (process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR !== '1') {
+        return {
+          ok: false,
+          error: {
+            code: 'side-chat/clear-disabled',
+            message: '登记表清空仅用于探针/测试；生产环境未开放',
+            details: {},
+          },
+        };
+      }
       registry.clear();
       return { ok: true, value: { cleared: true } };
     }

@@ -291,6 +291,7 @@ export function buildProbeEnv({ baseEnv = process.env, home, bridge }) {
   env.USERPROFILE = home;
   env.DSH_HOME = home;
   env.DSH_PROFILE = PROFILE;
+  env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR = '1';
   env.P0_FAKE_A_KEY = 'p0-a';
   env.P0_FAKE_B_KEY = 'p0-b';
   if (bridge) {
@@ -640,6 +641,18 @@ async function main() {
     record(1, sideText1.includes(sideQuoteMarker),
       sideText1.includes(sideQuoteMarker) ? '侧聊请求保留了显式引用标记' : '侧聊请求丢失了显式引用标记');
 
+    const oversized = await api.callSideChat('send', {
+      parentSessionId: parent.sessionId,
+      sideSessionId,
+      requestId: randomUUID(),
+      content: [{ type: 'text', text: 'x'.repeat(56 * 1024 + 1) }],
+      model: { provider: 'fake-b', model: MODEL_ID },
+    });
+    record(1, oversized.ok === false && oversized.error?.code === 'side-chat/content-too-large',
+      oversized.ok === false
+        ? `超限发送被拒绝：${oversized.error?.code}`
+        : '超限发送未被拒绝');
+
     // P0′-2：路由与默认不变
     record(2, sideBody1 !== undefined, '侧聊请求按会话级选择到达 fake-b');
     const catalogAfterSide = await confirmDefaultUnchanged(api, 'fake-a');
@@ -709,6 +722,19 @@ async function main() {
     const orphanRecovered = await api.callSideChat('getForParent', { parentSessionId: parent.sessionId });
     requireSetup(orphanRecovered.ok === true && orphanRecovered.value?.active?.sideSessionId === sideSessionId,
       `登记表清空后未按 S2 origin/parentSession 恢复孤儿侧聊：${JSON.stringify(orphanRecovered)}`);
+    const presetOnly = await api.call('session/create', {
+      request: { workspaceId, agentPreset: SIDE_CHAT_PRESET_ID },
+    });
+    const denyPromotePresetOnly = await api.callSideChat('promote', {
+      sideSessionId: presetOnly.sessionId,
+      title: '越权',
+    });
+    record(4,
+      denyPromotePresetOnly.ok === false && denyPromotePresetOnly.error?.code === 'side-chat/not-side-chat',
+      denyPromotePresetOnly.ok === false
+        ? `preset-only 普通会话转正被拒绝：${denyPromotePresetOnly.error?.code}`
+        : 'preset-only 普通会话未被拒绝');
+
     const denyPromoteParent = await api.callSideChat('promote', { sideSessionId: parent.sessionId, title: '越权' });
     requireSetup(denyPromoteParent.ok === false && denyPromoteParent.error?.code === 'side-chat/not-side-chat',
       `父会话越权 promote 未被拒绝：${JSON.stringify(denyPromoteParent)}`);
