@@ -97,6 +97,8 @@ pub(crate) const MEMORY: &str = "memory";
 /// 「官方对话」来源），用来证明「选择 → 异步读取 → 发送门控」这条链路在内核
 /// 工作台里成立。当前候选与正文都是**固定夹具**，不连接任何官网账号。
 pub(crate) const OFFICIAL_CHAT: &str = "official-chat";
+/// 内置侧边提问与会话转正的 id 常量（默认关闭，仅 DSH 工作台 0.2.3-alpha.3+）。
+pub(crate) const SIDE_CHAT: &str = "side-chat";
 
 /// 壳内部通知接入，自动接线，不加入用户插件列表。
 pub(crate) const SHELL_NAVIGATION: BuiltinSpec = BuiltinSpec {
@@ -280,6 +282,23 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         has_account_card: false,
         upstream: None,
     },
+    BuiltinSpec {
+        id: SIDE_CHAT,
+        row_id: "xlink-side-chat",
+        // host + client + package.json：host 注册无工具预设、拦截工具、提供会话级选模型与
+        // 原生 fork 转正；client 挂载右栏「临时侧聊」、选区动作与会话头入口。
+        entries: &["host", "client", "package.json"],
+        // host 零 `@deepseek-ai/*` 静态依赖，全部经 Cordis `ctx` 服务访问。
+        peers: &[],
+        entry: "host/index.js",
+        display_name: "侧边提问与会话转正",
+        summary: "在主会话右侧用其他模型临时提问与追问，确认有价值后再通过原生 fork 转为正式会话",
+        note: "默认关闭，仅适配 DSH 工作台（0.2.3-alpha.3 及已验证版本）。启用后可在工作台右侧临时提问：\
+               不带工具、不注入本地记忆、不改 profile 默认模型；转正通过原生 fork 生成新正式会话并归档源侧聊，\
+               首版转正后的正式会话沿用侧聊无工具预设。",
+        has_account_card: false,
+        upstream: None,
+    },
 ];
 
 /// 按 id 取 spec。`None` 表示「这个 id 不是本版本的内置插件」——命令层据此
@@ -360,11 +379,12 @@ mod tests {
     /// 浏览器模块图提供，不走物化建链接那条路。
     #[test]
     fn the_registry_carries_the_shipped_builtins() {
-        assert_eq!(BUILTINS.len(), 4, "改了登记表就在这里说一句为什么");
+        assert_eq!(BUILTINS.len(), 5, "改了登记表就在这里说一句为什么");
         assert!(find(OPENAI_OAUTH).is_some());
         assert!(find(PONYTAIL).is_some());
         assert!(find(MEMORY).is_some());
         assert!(find(OFFICIAL_CHAT).is_some());
+        assert!(find(SIDE_CHAT).is_some());
         assert!(find("not-a-builtin").is_none());
     }
 

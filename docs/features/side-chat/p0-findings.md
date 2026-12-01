@@ -1,6 +1,6 @@
 # 侧聊 P0 能力核对（DSH 0.2.3-alpha.3）
 
-状态：**P0 已执行，未通过**。按 [设计文档 §4](design.md) 的闸门，不开始发布实现。2026-12-01 复核后设计已改为第 2 版合同，下一步是 P0′ 补充探针，见 §7。
+状态：**P0′ 已通过（DSH 0.2.3-alpha.3，2026-12-01），进入 P1/P2 实现**。首轮 P0（2026-11-30）未通过，2026-12-01 修订第 2 版合同后补充 P0′ 探针并实跑全绿，读数见 §8。
 核对日期：2026-11-30。对象：本机 `~/.dsh-xlink/dsh/desktop/kernels/0.2.3-alpha.3`（`@deepseek-ai/dsh@0.2.3-alpha.3`，当前已发布的最新版本）。
 
 ## 1. 探针与方法
@@ -74,5 +74,18 @@ npm run probe:side-chat -- --kernel ~/.dsh-xlink/dsh/desktop/kernels/<版本> --
 | 2 | 结论过强 | `dsh-agent-preset` 支持 `plugins: []`，`session/create` 接受 `agentPreset`；首轮只用了默认 preset。preset 外的 MCP/hook 工具来源待测 |
 | 3 | 成立 | `origin: side` 仅 fork 可写且不可清除，fork 还沿用源会话 preset。第 2 版合同改为原生 fork 转正（新 ID），不再要求同 ID |
 
-另：「转正触发标题请求」一条归因不准，那次请求来自侧聊首问后的自动标题；标题服务对已有标题与 fork 出的会话不自动生成，可用首问前改名规避。首轮未覆盖壳内置 `memory` 插件的 `UserPromptSubmit` 注入。以上均为待验证假设，P0′ 的断言见 [design.md §4](design.md)。
+另：「转正触发标题请求」一条归因不准，那次请求来自侧聊首问后的自动标题；标题服务对已有标题与 fork 出的会话不自动生成，可用首问前改名规避。首轮未覆盖壳内置 `memory` 插件的 `UserPromptSubmit` 注入。以上假设已在 §8 的 P0′ 补充探针中实跑验证。
+
+## 8. P0′ 补充探针实跑（2026-12-01，通过）
+
+在 `0.2.3-alpha.3` 上挂载受管内置插件 `memory`（已对 `xlink-side-chat` 跳过注入与工具）与 `side-chat`（注册 `plugins: []` 无工具 preset、`agent/created` 调 `tools.restrict({ allow: [] })`、exact fetch route `/api/xlink-side-chat` 提供会话级选模型与原生 `fork` 转正），并配假记忆桥、假同名模型端点与临时工作区 `AGENTS.md` 实跑 `npm run probe:side-chat`，**退出码 0（6/6 全部通过）**：
+
+- **阳性对照（防假绿）**：默认 preset 主会话确实携带非空 `tools` 定义，并实际注入了假记忆桥内容与 `AGENTS.md` 项目标记。
+- **P0′-1 工具与上下文隔离（通过）**：创建侧聊、选模型与首问前改名 0 次模型请求；首问请求体 `tools` 数量 = 0；不含主会话标记、不含记忆标记（记忆桥 `/v1/memory/context` 新增调用 = 0）、不含项目 `AGENTS.md` 标记；保留显式引用标记。
+- **P0′-2 路由隔离与校验（通过）**：`/api/xlink-side-chat` 对无效模型返回 `session/model-unavailable`；侧聊请求到达 `fake-b`；`profile` 默认模型保持 `fake-a/same-model`；新建「跟随默认」普通会话仍走 `fake-a`。
+- **P0′-3 自动标题与零额外请求（通过）**：首问前 `session/rename` 后同一问题仅产生 1 次模型请求；`promote` 转正过程新增模型请求数 = 0。
+- **P0′-4 原生 fork 转正（通过）**：生成新正式会话 ID（与源侧聊不同），事件记录保留首问引用、第二问、至少 2 次 `turn/end` 与 `fake-b` 的 `request/header`；`agentPreset=xlink-side-chat`；源侧聊已加入 `workspaceRegistry.archivedSessionIds`；转正后正式会话第 3 问继续走 `fake-b`；重复 `promote` 与清空登记表后回查均幂等复用同一正式 ID（`reused=true`）。
+- **P0′-5 S1 列表可见性观测（通过）**：转正前 `session/list` 中侧聊行 `blank=false`、`origin` 缺省、`title="临时侧聊：P0′"`、`agentPreset="xlink-side-chat"`；`session/search` 在默认 `web` profile 下返回 `gateway/internal`（部署配置 `openAt: "never"`）。
+- **P0′-6 集成方式（通过）**：全程仅通过受管插件与临时 profile 跑通，已安装内核目录 `mtime` 未变化。
+
 

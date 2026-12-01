@@ -1,0 +1,1297 @@
+/**
+ * dsh-xlink 侧边提问与会话转正（工作台浏览器客户端模块）。
+ *
+ * 严格遵守 DSH 客户端模块方言：
+ * - 单文件自包含，无顶层 ESM import，无相对 require；
+ * - 无任何 factory 外部的顶层 const / let / class（保证 client-hmr 安全重求值）；
+ * - 模型路由只调 `/api/xlink-side-chat` 的 `selectModel`，绝不调用 Remote `session/selectModel`。
+ */
+window.__ModuleLoader__.load({
+  id: 'xlink-side-chat',
+  factory: (require) => {
+    const React = require('react');
+    const e = React.createElement;
+
+    const TAB_ID = 'xlink-side-chat';
+    const TAB_KIND = 'xlink-side-chat';
+    const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
+    const ROUTE_PATH = '/api/xlink-side-chat';
+    const STYLE_ID = 'xlink-side-chat-style';
+    const MAX_QUOTE_BYTES = 8 * 1024;
+    const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
+
+    const CSS_TEXT = `
+      .xsc-open-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 9px;
+        border-radius: 7px;
+        border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+        line-height: 1.2;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .xsc-open-btn:hover { background: color-mix(in srgb, currentColor 7%, transparent); }
+      .xsc-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--dsw-accent, #2563eb);
+      }
+      .xsc-sel-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 11px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, #ffffff));
+        color: var(--dsw-text-primary, inherit);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+      }
+      .xsc-sel-btn:hover { filter: brightness(0.97); }
+      .xsc-root {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-height: 0;
+        color: inherit;
+        font-size: 13px;
+        line-height: 1.5;
+        position: relative;
+      }
+      .xsc-header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 12px;
+        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+        flex-shrink: 0;
+      }
+      .xsc-badge {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: color-mix(in srgb, currentColor 9%, transparent);
+        white-space: nowrap;
+      }
+      .xsc-model-wrap {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+      }
+      .xsc-model-trigger {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 7px;
+        border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        text-align: left;
+      }
+      .xsc-model-trigger:disabled { opacity: 0.55; cursor: not-allowed; }
+      .xsc-model-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .xsc-popover {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        right: 0;
+        z-index: 30;
+        max-height: 280px;
+        display: flex;
+        flex-direction: column;
+        border-radius: 9px;
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
+        color: inherit;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+        overflow: hidden;
+      }
+      .xsc-search {
+        padding: 7px 9px;
+        border: none;
+        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+        outline: none;
+      }
+      .xsc-model-list { overflow-y: auto; padding: 4px; }
+      .xsc-group-title {
+        font-size: 11px;
+        opacity: 0.65;
+        padding: 5px 7px 2px;
+        font-weight: 600;
+      }
+      .xsc-model-item {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 5px 8px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        text-align: left;
+      }
+      .xsc-model-item:hover, .xsc-model-item[data-active="true"] {
+        background: color-mix(in srgb, currentColor 10%, transparent);
+      }
+      .xsc-model-sub { font-size: 11px; opacity: 0.65; }
+      .xsc-icon-btn {
+        padding: 4px 8px;
+        border-radius: 7px;
+        border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .xsc-icon-btn:hover:not(:disabled) { background: color-mix(in srgb, currentColor 7%, transparent); }
+      .xsc-icon-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+      .xsc-menu-wrap { position: relative; }
+      .xsc-menu {
+        position: absolute;
+        right: 0;
+        top: calc(100% + 4px);
+        z-index: 30;
+        min-width: 128px;
+        padding: 4px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+      }
+      .xsc-menu-item {
+        width: 100%;
+        text-align: left;
+        padding: 6px 8px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .xsc-menu-item:hover:not(:disabled) { background: color-mix(in srgb, currentColor 9%, transparent); }
+      .xsc-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+      .xsc-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .xsc-empty {
+        opacity: 0.72;
+        font-size: 12px;
+        padding: 12px 4px;
+      }
+      .xsc-msg {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 8px 10px;
+        border-radius: 9px;
+        border: 1px solid color-mix(in srgb, currentColor 11%, transparent);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .xsc-msg[data-role="user"] { background: color-mix(in srgb, currentColor 5%, transparent); }
+      .xsc-msg-meta { font-size: 11px; opacity: 0.65; display: flex; justify-content: space-between; gap: 8px; }
+      .xsc-banner {
+        padding: 8px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+        background: color-mix(in srgb, currentColor 5%, transparent);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .xsc-error {
+        padding: 8px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        border: 1px solid rgba(220, 38, 38, 0.45);
+        background: rgba(220, 38, 38, 0.08);
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .xsc-quotes { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 6px; flex-shrink: 0; }
+      .xsc-quote-card {
+        border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+        border-radius: 8px;
+        padding: 6px 8px;
+        font-size: 12px;
+        background: color-mix(in srgb, currentColor 4%, transparent);
+      }
+      .xsc-quote-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+      .xsc-quote-body { margin-top: 5px; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; opacity: 0.88; }
+      .xsc-footer {
+        padding: 8px 12px 12px;
+        border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+      .xsc-textarea {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 64px;
+        max-height: 180px;
+        resize: vertical;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        outline: none;
+      }
+      .xsc-textarea:focus { border-color: var(--dsw-accent, #2563eb); }
+      .xsc-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+      .xsc-primary-btn {
+        padding: 5px 12px;
+        border-radius: 7px;
+        border: none;
+        background: var(--dsw-accent, #2563eb);
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .xsc-primary-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .xsc-modal-box {
+        padding: 10px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: color-mix(in srgb, currentColor 4%, transparent);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 12px;
+      }
+      .xsc-input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 5px 8px;
+        border-radius: 6px;
+        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+      }
+    `;
+
+    function ensureStyles() {
+      const doc = globalThis.document;
+      if (!doc || !doc.head) return;
+      let style = doc.getElementById(STYLE_ID);
+      if (!style) {
+        style = doc.createElement('style');
+        style.id = STYLE_ID;
+        doc.head.appendChild(style);
+      }
+      style.textContent = CSS_TEXT;
+    }
+
+    function utf8Bytes(text) {
+      if (typeof TextEncoder !== 'undefined') {
+        return new TextEncoder().encode(String(text ?? '')).length;
+      }
+      return unescape(encodeURIComponent(String(text ?? ''))).length;
+    }
+
+    function extractTitle(text) {
+      const firstLine = String(text ?? '')
+        .split(/\r?\n/u)
+        .map((line) => line.replace(/\s+/gu, ' ').trim())
+        .find((line) => line.length > 0) ?? '';
+      return Array.from(firstLine).slice(0, 30).join('') || '临时侧聊';
+    }
+
+    function validateQuoteAddition(existingQuotes, rawText) {
+      if (typeof rawText !== 'string' || rawText.trim() === '') {
+        return { ok: false, error: '选区内容为空，未添加引用。' };
+      }
+      const bytes = utf8Bytes(rawText);
+      if (bytes > MAX_QUOTE_BYTES) {
+        return {
+          ok: false,
+          error: `单段引用超过上限（${bytes} > ${MAX_QUOTE_BYTES} 字节 UTF-8），请缩短选区后重试。`,
+        };
+      }
+      const existingBytes = existingQuotes.reduce((sum, item) => sum + utf8Bytes(item.text), 0);
+      if (existingBytes + bytes > MAX_TOTAL_QUOTES_BYTES) {
+        return {
+          ok: false,
+          error: `未发送引用总计超过上限（${existingBytes + bytes} > ${MAX_TOTAL_QUOTES_BYTES} 字节 UTF-8），请先移除部分引用或缩短内容。`,
+        };
+      }
+      return { ok: true, bytes };
+    }
+
+    function composePromptText(quotes, draftText) {
+      const trimmedDraft = String(draftText ?? '').trim();
+      if (!Array.isArray(quotes) || quotes.length === 0) return trimmedDraft;
+      const blocks = quotes.map((quote, index) => `[引用材料 ${index + 1}]\n${quote.text}\n[/引用材料]`);
+      return trimmedDraft ? `${blocks.join('\n\n')}\n\n${trimmedDraft}` : blocks.join('\n\n');
+    }
+
+    function sameModel(a, b) {
+      if (!a || !b) return false;
+      return a.provider === b.provider && a.model === b.model && (a.reasoningEffort ?? '') === (b.reasoningEffort ?? '');
+    }
+
+    function modelInCatalog(catalog, selection) {
+      if (!catalog || !Array.isArray(catalog.groups) || !selection) return false;
+      const group = catalog.groups.find((g) => g.id === selection.provider);
+      return Boolean(group && Array.isArray(group.models) && group.models.some((m) => m.id === selection.model));
+    }
+
+    function modelLabel(catalog, selection) {
+      if (!selection) return '选择模型';
+      const group = catalog?.groups?.find((g) => g.id === selection.provider);
+      const model = group?.models?.find((m) => m.id === selection.model);
+      const providerName = group?.name ?? selection.provider;
+      const modelName = model?.name ?? selection.model;
+      return `${modelName} · ${providerName}`;
+    }
+
+    function parseEventsToMessages(records) {
+      const list = Array.isArray(records) ? records.map((entry) => entry?.event ?? entry) : [];
+      const out = [];
+      let lastHeaderModel = null;
+      let turnError = '';
+      for (const ev of list) {
+        if (!ev || typeof ev !== 'object') continue;
+        if (ev.type === 'request/header') {
+          const cfg = ev.data?.header?.config ?? ev.data?.config;
+          if (cfg?.provider && cfg?.model) {
+            lastHeaderModel = { provider: cfg.provider, model: cfg.model };
+          }
+          continue;
+        }
+        if (ev.type === 'user/message') {
+          if (ev.data?.source?.kind === 'runtime-context') continue;
+          const text = (ev.data?.content ?? [])
+            .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+            .map((part) => part.text)
+            .join('\n');
+          if (text) {
+            out.push({ id: ev.data?.id ?? `u-${ev.seq}`, role: 'user', text });
+          }
+          continue;
+        }
+        if (ev.type === 'assistant/message') {
+          const text = (ev.data?.content ?? [])
+            .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+            .map((part) => part.text)
+            .join('\n');
+          const model = ev.data?.model && ev.data?.provider
+            ? { provider: ev.data.provider, model: ev.data.model }
+            : lastHeaderModel;
+          if (text) {
+            out.push({ id: ev.data?.id ?? `a-${ev.seq}`, role: 'assistant', text, model });
+          }
+          continue;
+        }
+        if (ev.type === 'turn/end') {
+          const reason = ev.data?.reason;
+          if (reason?.kind === 'error') {
+            turnError = String(reason.error?.message ?? reason.error?.code ?? '模型请求失败');
+          } else if (reason?.kind === 'aborted') {
+            out.push({ id: `stop-${ev.seq}`, role: 'notice', text: '本轮已停止。' });
+          }
+        }
+      }
+      return { messages: out, lastHeaderModel, turnError };
+    }
+
+    function nextId() {
+      if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+        return globalThis.crypto.randomUUID();
+      }
+      return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    }
+
+    function createRpcClient(customFetch) {
+      const doFetch = customFetch ?? globalThis.fetch?.bind(globalThis);
+      const post = async (urlPath, method, payload) => {
+        if (typeof doFetch !== 'function') throw new Error('fetch 不可用');
+        const rpcId = nextId();
+        const res = await doFetch(urlPath, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'client-request', rpcId, method, payload }),
+        });
+        if (!res.ok) {
+          throw new Error(`请求失败（HTTP ${res.status}）`);
+        }
+        const env = await res.json();
+        if (env?.type !== 'server-response' || env?.rpcId !== rpcId) {
+          throw new Error('响应信封不匹配');
+        }
+        if (env.result?.ok !== true) {
+          const err = new Error(String(env.result?.error?.message ?? env.result?.error?.code ?? '请求失败'));
+          err.code = env.result?.error?.code;
+          throw err;
+        }
+        return env.result.value;
+      };
+      return {
+        remote: (method, args) => post(`/api/${method}`, method, { args }),
+        sideChat: (method, payload = {}) => post(ROUTE_PATH, method, payload),
+      };
+    }
+
+    function createStateStore() {
+      const states = new Map();
+      const listeners = new Set();
+
+      const emptyState = () => ({
+        sideSessionId: null,
+        status: 'empty',
+        quotes: [],
+        draft: '',
+        selectedModel: null,
+        modelInvalid: false,
+        messages: [],
+        running: false,
+        error: '',
+        promotedFormalId: null,
+        promotedTitle: '',
+        hasRenamed: false,
+        hydrated: false,
+      });
+
+      const get = (parentId) => {
+        if (!parentId) return emptyState();
+        let entry = states.get(parentId);
+        if (!entry) {
+          entry = emptyState();
+          states.set(parentId, entry);
+        }
+        return entry;
+      };
+
+      const update = (parentId, updater) => {
+        if (!parentId) return emptyState();
+        const prev = get(parentId);
+        const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+        states.set(parentId, next);
+        for (const fn of listeners) fn(parentId, next);
+        return next;
+      };
+
+      const subscribe = (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      };
+
+      return { get, update, subscribe, emptyState };
+    }
+
+    function apply(ctx, options = {}) {
+      ensureStyles();
+      const rpc = options.rpc ?? createRpcClient(options.fetch);
+      const store = createStateStore();
+      const catalogCache = { value: null };
+
+      const useParentState = (parentSessionId) => {
+        const [, setTick] = React.useState(0);
+        React.useEffect(() => {
+          return store.subscribe((changedId) => {
+            if (changedId === parentSessionId) setTick((n) => n + 1);
+          });
+        }, [parentSessionId]);
+        return store.get(parentSessionId);
+      };
+
+      const hasPendingOrActive = (s) =>
+        Boolean(s.sideSessionId && s.status !== 'formal') ||
+        s.quotes.length > 0 ||
+        s.draft.trim() !== '';
+
+      function OpenSideChatButton(props) {
+        const sessionId = props?.sessionId;
+        const s = useParentState(sessionId);
+        if (!sessionId) return null;
+        return e(
+          'button',
+          {
+            type: 'button',
+            className: 'xsc-open-btn',
+            title: '在右侧打开临时侧聊',
+            onClick: () => ctx.sidebarRight?.openTab?.(TAB_KIND),
+          },
+          hasPendingOrActive(s) ? e('span', { className: 'xsc-dot', 'aria-hidden': 'true' }) : null,
+          '侧边提问',
+        );
+      }
+
+      function SelectionAction(props) {
+        const sessionId = props?.sessionId;
+        const s = useParentState(sessionId);
+        const label = hasPendingOrActive(s) ? '引用到侧聊' : '侧边提问';
+        return e(
+          'button',
+          {
+            type: 'button',
+            className: 'xsc-sel-btn',
+            onClick: () => {
+              const text = props.readText?.();
+              if (!sessionId || typeof text !== 'string') {
+                props.dismiss?.();
+                return;
+              }
+              const current = store.get(sessionId);
+              const check = validateQuoteAddition(current.quotes, text);
+              if (!check.ok) {
+                store.update(sessionId, (prev) => ({ ...prev, error: check.error }));
+              } else {
+                const nextQuote = { id: nextId(), text, bytes: check.bytes, expanded: false };
+                store.update(sessionId, (prev) => ({
+                  ...prev,
+                  status: prev.sideSessionId ? prev.status : 'draft',
+                  quotes: [...prev.quotes, nextQuote],
+                  error: '',
+                }));
+              }
+              props.clearSelection?.();
+              props.dismiss?.();
+              ctx.sidebarRight?.openTab?.(TAB_KIND);
+            },
+          },
+          label,
+        );
+      }
+
+      function SideChatTabBody(props) {
+        const parentId = props?.sessionId;
+        const tabInfo = typeof props?.useTabInfo === 'function'
+          ? props.useTabInfo()
+          : typeof props?.hooks?.tabInfo === 'function'
+            ? props.hooks.tabInfo()
+            : null;
+        const s = useParentState(parentId);
+        const [catalog, setCatalog] = React.useState(catalogCache.value);
+        const [modelMenuOpen, setModelMenuOpen] = React.useState(false);
+        const [modelSearch, setModelSearch] = React.useState('');
+        const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [discardConfirm, setDiscardConfirm] = React.useState(false);
+        const [promoteConfirm, setPromoteConfirm] = React.useState(false);
+        const [promoteTitle, setPromoteTitle] = React.useState('');
+        const [busyAction, setBusyAction] = React.useState(false);
+        const composingRef = React.useRef(false);
+
+        const refreshCatalog = React.useCallback(async () => {
+          try {
+            const nextCatalog = await rpc.remote('session/modelCatalog', {});
+            catalogCache.value = nextCatalog;
+            setCatalog(nextCatalog);
+            return nextCatalog;
+          } catch (error) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: prev.error || `读取模型目录失败：${String(error?.message ?? error)}`,
+            }));
+            return null;
+          }
+        }, [parentId]);
+
+        const syncSideEvents = React.useCallback(async (sideSessionId) => {
+          if (!sideSessionId) return;
+          const [eventsRes, listRes] = await Promise.all([
+            rpc.remote('session/events', { request: { address: { kind: 'session', sessionId: sideSessionId } } }),
+            rpc.remote('session/list', { _request: {} }),
+          ]);
+          const parsed = parseEventsToMessages(eventsRes?.records ?? []);
+          const row = listRes?.items?.find((item) => item.sessionId === sideSessionId);
+          const isRunning = row?.running === true;
+          const rowSelection = row?.projections?.values?.modelSelection?.next ?? row?.projections?.values?.modelSelection?.lastUsed ?? null;
+          store.update(parentId, (prev) => {
+            if (prev.sideSessionId !== sideSessionId) return prev;
+            return {
+              ...prev,
+              messages: parsed.messages,
+              running: isRunning,
+              selectedModel: prev.selectedModel ?? rowSelection,
+              error: parsed.turnError || prev.error,
+              hasRenamed: prev.hasRenamed || Boolean(row?.projections?.values?.title),
+            };
+          });
+          return isRunning;
+        }, [parentId]);
+
+        React.useEffect(() => {
+          if (!parentId) return undefined;
+          let alive = true;
+          (async () => {
+            const cat = await refreshCatalog();
+            if (!alive) return;
+            const current = store.get(parentId);
+            if (current.hydrated && current.sideSessionId) {
+              await syncSideEvents(current.sideSessionId).catch(() => {});
+              return;
+            }
+            try {
+              const info = await rpc.sideChat('getForParent', { parentSessionId: parentId });
+              if (!alive) return;
+              const active = info?.active;
+              const lastModel = info?.lastModel ?? null;
+              if (active?.sideSessionId) {
+                store.update(parentId, (prev) => ({
+                  ...prev,
+                  sideSessionId: active.sideSessionId,
+                  status: 'active',
+                  hydrated: true,
+                }));
+                await syncSideEvents(active.sideSessionId);
+                if (!alive) return;
+                const afterSync = store.get(parentId);
+                const chosen = afterSync.selectedModel ?? lastModel;
+                const invalid = Boolean(chosen && cat && !modelInCatalog(cat, chosen));
+                store.update(parentId, (prev) => ({
+                  ...prev,
+                  selectedModel: invalid ? null : chosen,
+                  modelInvalid: invalid,
+                  error: invalid ? '原侧聊所选模型已不可用，请重新选择模型后再发送。' : prev.error,
+                }));
+              } else {
+                const canPreselect = Boolean(lastModel && cat && modelInCatalog(cat, lastModel));
+                store.update(parentId, (prev) => ({
+                  ...prev,
+                  selectedModel: prev.selectedModel ?? (canPreselect ? lastModel : null),
+                  hydrated: true,
+                }));
+              }
+            } catch {
+              if (alive) store.update(parentId, (prev) => ({ ...prev, hydrated: true }));
+            }
+          })();
+          return () => { alive = false; };
+        }, [parentId, refreshCatalog, syncSideEvents]);
+
+        React.useEffect(() => {
+          if (!parentId || !s.sideSessionId || !s.running) return undefined;
+          let alive = true;
+          const timer = globalThis.setInterval(() => {
+            if (!alive) return;
+            void syncSideEvents(s.sideSessionId).catch(() => {});
+          }, 800);
+          return () => {
+            alive = false;
+            globalThis.clearInterval(timer);
+          };
+        }, [parentId, s.sideSessionId, s.running, syncSideEvents]);
+
+        const availableGroups = React.useMemo(() => {
+          const groups = catalog?.groups ?? [];
+          const q = modelSearch.trim().toLowerCase();
+          if (!q) return groups;
+          return groups
+            .map((g) => ({
+              ...g,
+              models: g.models.filter(
+                (m) =>
+                  String(m.name ?? '').toLowerCase().includes(q) ||
+                  String(m.id ?? '').toLowerCase().includes(q) ||
+                  String(g.name ?? '').toLowerCase().includes(q),
+              ),
+            }))
+            .filter((g) => g.models.length > 0);
+        }, [catalog, modelSearch]);
+
+        const totalModelsCount = (catalog?.groups ?? []).reduce((sum, g) => sum + (g.models?.length ?? 0), 0);
+        const hasCompletedReply = s.messages.some((m) => m.role === 'assistant');
+
+        const handlePickModel = async (groupId, modelId) => {
+          setModelMenuOpen(false);
+          setModelSearch('');
+          const selection = { provider: groupId, model: modelId };
+          store.update(parentId, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
+          if (s.sideSessionId) {
+            try {
+              await rpc.sideChat('selectModel', { sessionId: s.sideSessionId, ...selection });
+            } catch (error) {
+              store.update(parentId, (prev) => ({
+                ...prev,
+                error: `切换侧聊模型失败：${String(error?.message ?? error)}`,
+              }));
+            }
+          }
+        };
+
+        const resolveParentLocation = () => {
+          const wsSnap = ctx.workspaces?.list?.getSnapshot?.();
+          const ws = (wsSnap?.items ?? []).find((item) => Array.isArray(item.sessionIds) && item.sessionIds.includes(parentId));
+          if (ws?.workspaceId) return { workspaceId: ws.workspaceId };
+          const cwd = ctx.sessions?.list?.getSnapshot?.()?.byId?.[parentId]?.cwd;
+          return cwd ? { cwd } : {};
+        };
+
+        const handleSend = async () => {
+          if (!parentId || s.running || busyAction) return;
+          const promptText = composePromptText(s.quotes, s.draft);
+          if (!promptText) return;
+          if (!s.selectedModel) {
+            store.update(parentId, (prev) => ({ ...prev, error: '请先在顶部选择一个可用模型。' }));
+            return;
+          }
+          setBusyAction(true);
+          store.update(parentId, (prev) => ({ ...prev, error: '' }));
+          try {
+            const latestCat = await refreshCatalog();
+            if (latestCat && !modelInCatalog(latestCat, s.selectedModel)) {
+              store.update(parentId, (prev) => ({
+                ...prev,
+                selectedModel: null,
+                modelInvalid: true,
+                error: '所选模型当前已不可用，已保留草稿，请重新选择模型。',
+              }));
+              return;
+            }
+            let sideId = s.sideSessionId;
+            const loc = resolveParentLocation();
+            if (!sideId) {
+              const created = await rpc.remote('session/create', {
+                request: { ...loc, agentPreset: SIDE_CHAT_PRESET_ID },
+              });
+              sideId = created.sessionId;
+              store.update(parentId, (prev) => ({ ...prev, sideSessionId: sideId, status: 'active' }));
+            }
+            await rpc.sideChat('selectModel', { sessionId: sideId, ...s.selectedModel });
+            const titleText = extractTitle(s.draft.trim() || s.quotes[0]?.text || '');
+            if (!s.hasRenamed) {
+              await rpc.remote('session/rename', {
+                request: { sessionId: sideId, title: `临时侧聊：${titleText}` },
+              });
+            }
+            await rpc.sideChat('bindParent', {
+              parentSessionId: parentId,
+              sideSessionId: sideId,
+              ...(loc.workspaceId ? { workspaceId: loc.workspaceId } : {}),
+              title: `临时侧聊：${titleText}`,
+              lastModel: s.selectedModel,
+            });
+            const reqId = nextId();
+            await rpc.remote('session/prompt', {
+              request: {
+                requestId: reqId,
+                sessionId: sideId,
+                mode: 'queue',
+                content: [{ type: 'text', text: promptText }],
+              },
+            });
+            store.update(parentId, (prev) => ({
+              ...prev,
+              sideSessionId: sideId,
+              status: 'active',
+              draft: '',
+              quotes: [],
+              running: true,
+              hasRenamed: true,
+              promotedFormalId: null,
+              messages: [...prev.messages, { id: `local-${reqId}`, role: 'user', text: promptText }],
+            }));
+            await syncSideEvents(sideId).catch(() => {});
+          } catch (error) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `发送失败：${String(error?.message ?? error)}`,
+            }));
+          } finally {
+            setBusyAction(false);
+          }
+        };
+
+        const handleStop = async () => {
+          if (!s.sideSessionId) return;
+          try {
+            await rpc.remote('session/cancel', { request: { sessionId: s.sideSessionId } });
+            await syncSideEvents(s.sideSessionId).catch(() => {});
+          } catch (error) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `停止失败：${String(error?.message ?? error)}`,
+            }));
+          }
+        };
+
+        const handleDiscard = async () => {
+          setDiscardConfirm(false);
+          setMoreMenuOpen(false);
+          if (!s.sideSessionId) {
+            store.update(parentId, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+            return;
+          }
+          setBusyAction(true);
+          try {
+            await rpc.sideChat('discard', { sideSessionId: s.sideSessionId });
+            store.update(parentId, () => ({ ...store.emptyState(), hydrated: true, selectedModel: s.selectedModel }));
+          } catch (error) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `丢弃侧聊失败：${String(error?.message ?? error)}`,
+            }));
+          } finally {
+            setBusyAction(false);
+          }
+        };
+
+        const openPromoteConfirm = () => {
+          const firstUser = s.messages.find((m) => m.role === 'user');
+          setPromoteTitle(extractTitle(firstUser?.text ?? '正式会话'));
+          setPromoteConfirm(true);
+        };
+
+        const handlePromote = async () => {
+          if (!s.sideSessionId || busyAction) return;
+          setBusyAction(true);
+          store.update(parentId, (prev) => ({ ...prev, error: '' }));
+          try {
+            const res = await rpc.sideChat('promote', {
+              sideSessionId: s.sideSessionId,
+              title: promoteTitle.trim() || '正式会话',
+            });
+            setPromoteConfirm(false);
+            store.update(parentId, (prev) => ({
+              ...prev,
+              sideSessionId: null,
+              status: 'formal',
+              messages: [],
+              quotes: [],
+              draft: '',
+              running: false,
+              hasRenamed: false,
+              promotedFormalId: res.formalSessionId,
+              promotedTitle: promoteTitle.trim() || '正式会话',
+            }));
+          } catch (error) {
+            store.update(parentId, (prev) => ({
+              ...prev,
+              error: `转为正式会话失败：${String(error?.message ?? error)}`,
+            }));
+          } finally {
+            setBusyAction(false);
+          }
+        };
+
+        const handleRootKeyDown = (ev) => {
+          if (ev.key !== 'Escape') return;
+          if (modelMenuOpen || moreMenuOpen || discardConfirm || promoteConfirm) {
+            ev.stopPropagation();
+            setModelMenuOpen(false);
+            setMoreMenuOpen(false);
+            setDiscardConfirm(false);
+            setPromoteConfirm(false);
+          }
+        };
+
+        if (!parentId) {
+          return e('div', { className: 'xsc-root' }, e('div', { className: 'xsc-empty' }, '请先打开一个主会话。'));
+        }
+
+        return e(
+          'div',
+          { className: 'xsc-root', onKeyDown: handleRootKeyDown },
+          // 顶部栏
+          e(
+            'div',
+            { className: 'xsc-header' },
+            e('span', { className: 'xsc-badge' }, '临时侧聊'),
+            e(
+              'div',
+              { className: 'xsc-model-wrap' },
+              e(
+                'button',
+                {
+                  type: 'button',
+                  className: 'xsc-model-trigger',
+                  disabled: s.running || totalModelsCount === 0,
+                  title: modelLabel(catalog, s.selectedModel),
+                  onClick: () => setModelMenuOpen((v) => !v),
+                },
+                e('span', { className: 'xsc-model-label' }, modelLabel(catalog, s.selectedModel)),
+                e('span', { 'aria-hidden': 'true' }, '▾'),
+              ),
+              modelMenuOpen
+                ? e(
+                    'div',
+                    { className: 'xsc-popover', role: 'listbox' },
+                    e('input', {
+                      type: 'text',
+                      className: 'xsc-search',
+                      placeholder: '搜索模型或服务商…',
+                      value: modelSearch,
+                      autoFocus: true,
+                      onChange: (ev) => setModelSearch(ev.target.value),
+                    }),
+                    e(
+                      'div',
+                      { className: 'xsc-model-list' },
+                      availableGroups.length === 0
+                        ? e('div', { className: 'xsc-empty' }, '无匹配模型')
+                        : availableGroups.map((group) =>
+                            e(
+                              'div',
+                              { key: group.id },
+                              e('div', { className: 'xsc-group-title' }, group.name ?? group.id),
+                              group.models.map((model) =>
+                                e(
+                                  'button',
+                                  {
+                                    key: `${group.id}:${model.id}`,
+                                    type: 'button',
+                                    className: 'xsc-model-item',
+                                    'data-active': sameModel(s.selectedModel, { provider: group.id, model: model.id }),
+                                    onClick: () => void handlePickModel(group.id, model.id),
+                                  },
+                                  e('span', null, model.name ?? model.id),
+                                  e('span', { className: 'xsc-model-sub' }, `${group.id} / ${model.id}`),
+                                ),
+                              ),
+                            ),
+                          ),
+                    ),
+                  )
+                : null,
+            ),
+            e(
+              'div',
+              { className: 'xsc-menu-wrap' },
+              e(
+                'button',
+                {
+                  type: 'button',
+                  className: 'xsc-icon-btn',
+                  'aria-label': '更多操作',
+                  onClick: () => setMoreMenuOpen((v) => !v),
+                },
+                '⋯',
+              ),
+              moreMenuOpen
+                ? e(
+                    'div',
+                    { className: 'xsc-menu', role: 'menu' },
+                    e(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'xsc-menu-item',
+                        disabled: !hasPendingOrActive(s) && s.messages.length === 0,
+                        onClick: () => {
+                          setMoreMenuOpen(false);
+                          if (s.sideSessionId || s.messages.length > 0 || s.quotes.length > 0 || s.draft.trim() !== '') {
+                            setDiscardConfirm(true);
+                          } else {
+                            void handleDiscard();
+                          }
+                        },
+                      },
+                      '丢弃侧聊',
+                    ),
+                  )
+                : null,
+            ),
+            e(
+              'button',
+              {
+                type: 'button',
+                className: 'xsc-icon-btn',
+                onClick: () => {
+                  const id = tabInfo?.tab?.id ?? ctx.sidebarRight?.active?.()?.id;
+                  if (id) ctx.sidebarRight?.hide?.(id);
+                },
+              },
+              '收起',
+            ),
+          ),
+
+          // 对话主体
+          e(
+            'div',
+            { className: 'xsc-body' },
+            s.promotedFormalId
+              ? e(
+                  'div',
+                  { className: 'xsc-banner' },
+                  e('span', null, `已转为正式会话「${s.promotedTitle}」`),
+                  e(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'xsc-icon-btn',
+                      onClick: () => ctx.get?.('uiWorkspace')?.openSession?.(s.promotedFormalId),
+                    },
+                    '打开',
+                  ),
+                )
+              : null,
+            totalModelsCount === 0 && catalog
+              ? e('div', { className: 'xsc-banner' }, '当前实例没有可用模型，请先前往模型设置配置后再试。')
+              : null,
+            s.error
+              ? e(
+                  'div',
+                  { className: 'xsc-error', role: 'alert' },
+                  e('span', null, s.error),
+                  e(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'xsc-icon-btn',
+                      onClick: () => store.update(parentId, (prev) => ({ ...prev, error: '' })),
+                    },
+                    '关闭',
+                  ),
+                )
+              : null,
+            s.messages.length === 0
+              ? e('div', { className: 'xsc-empty' }, '选中左侧回复文本可引用到此处，或直接选择一个模型开始临时提问（无工具、不写默认模型、不注入记忆）。')
+              : s.messages.map((msg) =>
+                  e(
+                    'div',
+                    { key: msg.id, className: 'xsc-msg', 'data-role': msg.role },
+                    e(
+                      'div',
+                      { className: 'xsc-msg-meta' },
+                      e('span', null, msg.role === 'user' ? '你' : msg.role === 'assistant' ? '模型回复' : '状态'),
+                      msg.model ? e('span', null, `${msg.model.provider}/${msg.model.model}`) : null,
+                    ),
+                    e('div', null, msg.text),
+                  ),
+                ),
+            discardConfirm
+              ? e(
+                  'div',
+                  { className: 'xsc-modal-box' },
+                  e('div', null, '确定丢弃当前临时侧聊？主会话不受影响。'),
+                  e(
+                    'div',
+                    { className: 'xsc-actions' },
+                    e('button', { type: 'button', className: 'xsc-icon-btn', onClick: () => setDiscardConfirm(false) }, '取消'),
+                    e('button', { type: 'button', className: 'xsc-primary-btn', onClick: () => void handleDiscard() }, '确认丢弃'),
+                  ),
+                )
+              : null,
+            promoteConfirm
+              ? e(
+                  'div',
+                  { className: 'xsc-modal-box' },
+                  e('div', null, '转为正式会话（原生 fork 保留完整问答与模型；首版沿用侧聊无工具预设）：'),
+                  e('input', {
+                    type: 'text',
+                    className: 'xsc-input',
+                    value: promoteTitle,
+                    placeholder: '输入正式会话标题',
+                    onChange: (ev) => setPromoteTitle(ev.target.value),
+                  }),
+                  e(
+                    'div',
+                    { className: 'xsc-actions' },
+                    e('button', { type: 'button', className: 'xsc-icon-btn', onClick: () => setPromoteConfirm(false) }, '取消'),
+                    e(
+                      'button',
+                      { type: 'button', className: 'xsc-primary-btn', disabled: busyAction, onClick: () => void handlePromote() },
+                      busyAction ? '转正中…' : '确认转正',
+                    ),
+                  ),
+                )
+              : null,
+          ),
+
+          // 未发送引用卡
+          s.quotes.length > 0
+            ? e(
+                'div',
+                { className: 'xsc-quotes' },
+                s.quotes.map((q, index) =>
+                  e(
+                    'div',
+                    { key: q.id, className: 'xsc-quote-card' },
+                    e(
+                      'div',
+                      { className: 'xsc-quote-head' },
+                      e(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'xsc-icon-btn',
+                          'aria-expanded': Boolean(q.expanded),
+                          onClick: () =>
+                            store.update(parentId, (prev) => ({
+                              ...prev,
+                              quotes: prev.quotes.map((item) =>
+                                item.id === q.id ? { ...item, expanded: !item.expanded } : item,
+                              ),
+                            })),
+                        },
+                        `引用 ${index + 1}（${q.bytes} B）${q.expanded ? '收起' : '展开'}`,
+                      ),
+                      e(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'xsc-icon-btn',
+                          onClick: () =>
+                            store.update(parentId, (prev) => ({
+                              ...prev,
+                              quotes: prev.quotes.filter((item) => item.id !== q.id),
+                            })),
+                        },
+                        '移除',
+                      ),
+                    ),
+                    q.expanded ? e('div', { className: 'xsc-quote-body' }, q.text) : null,
+                  ),
+                ),
+              )
+            : null,
+
+          // 底部输入框与动作区
+          e(
+            'div',
+            { className: 'xsc-footer' },
+            e('textarea', {
+              className: 'xsc-textarea',
+              value: s.draft,
+              placeholder: '输入侧聊问题（Enter 发送，Shift+Enter 换行）…',
+              onCompositionStart: () => { composingRef.current = true; },
+              onCompositionEnd: () => { composingRef.current = false; },
+              onChange: (ev) => store.update(parentId, (prev) => ({ ...prev, draft: ev.target.value })),
+              onKeyDown: (ev) => {
+                if (ev.key === 'Enter' && !ev.shiftKey && !composingRef.current && !ev.nativeEvent?.isComposing) {
+                  ev.preventDefault();
+                  void handleSend();
+                }
+              },
+            }),
+            e(
+              'div',
+              { className: 'xsc-actions' },
+              hasCompletedReply
+                ? e(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'xsc-icon-btn',
+                      disabled: s.running || busyAction,
+                      title: s.running ? '生成中请先等待回复或停止' : '将本段侧聊转为左侧正式会话',
+                      onClick: openPromoteConfirm,
+                    },
+                    '转为正式会话',
+                  )
+                : e('span', null),
+              s.running
+                ? e(
+                    'button',
+                    { type: 'button', className: 'xsc-icon-btn', onClick: () => void handleStop() },
+                    '停止',
+                  )
+                : e(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'xsc-primary-btn',
+                      disabled: busyAction || totalModelsCount === 0 || !s.selectedModel || (!s.draft.trim() && s.quotes.length === 0),
+                      onClick: () => void handleSend(),
+                    },
+                    busyAction ? '发送中…' : '发送',
+                  ),
+            ),
+          ),
+        );
+      }
+
+      ctx.effect(() => ctx.slots.inject('conversation.session.header.utilities', () =>
+        ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'xlink-side-chat-open', order: 20 }, OpenSideChatButton),
+      ), 'xlink-side-chat: header button');
+
+      ctx.effect(() => ctx.uiConversation.interactions.register({
+        id: TAB_ID,
+        onInteraction(req) {
+          if (req?.trigger === 'selection' && req?.hasSelection) {
+            req.open();
+          }
+        },
+      }), 'xlink-side-chat: text interaction');
+
+      ctx.effect(() => ctx.slots.inject('conversation.chat.text-interaction', () =>
+        ctx.slots.register({ name: 'conversation.chat.text-interaction', key: TAB_ID }, SelectionAction),
+      ), 'xlink-side-chat: text interaction slot');
+
+      ctx.effect(() => ctx.sidebarRightTabs.register({
+        id: TAB_ID,
+        kind: TAB_KIND,
+        keepMounted: true,
+        title: () => '临时侧聊',
+        guide: [
+          {
+            id: 'side-chat',
+            order: 50,
+            title: () => '临时侧聊',
+            description: () => '在右侧用另一个模型临时提问，满意后再转为正式会话',
+          },
+        ],
+      }), 'xlink-side-chat: right tab');
+
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () =>
+        ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, SideChatTabBody),
+      ), 'xlink-side-chat: right tab body');
+
+      return {
+        MAX_QUOTE_BYTES,
+        MAX_TOTAL_QUOTES_BYTES,
+        validateQuoteAddition,
+        extractTitle,
+        parseEventsToMessages,
+      };
+    }
+
+    return {
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'uiConversation', 'sessions', 'workspaces'],
+      apply,
+      _test: {
+        MAX_QUOTE_BYTES,
+        MAX_TOTAL_QUOTES_BYTES,
+        utf8Bytes,
+        extractTitle,
+        validateQuoteAddition,
+        composePromptText,
+        parseEventsToMessages,
+      },
+    };
+  },
+});

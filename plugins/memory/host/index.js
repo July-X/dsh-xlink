@@ -91,6 +91,21 @@ const verificationLabel = (value) => VERIFICATION_LABELS[value] ?? String(value 
 /** 与 `plugins/memory/package.json` 的 `name`、接线行 id 三者同值。 */
 const PACKAGE_ID = 'xlink-memory';
 const name = PACKAGE_ID;
+const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
+
+/** 判断是否为侧聊专用 preset 会话；命中时跳过记忆注入、提取与工具调用。 */
+function isSideChatAgent(ctx, agent) {
+  if (!agent) return false;
+  try {
+    const presets = ctx?.get?.('agentPresets');
+    if (presets?.composedPreset?.(agent.ctx) === SIDE_CHAT_PRESET_ID) return true;
+    if (agent?.session?.header?.agentPreset === SIDE_CHAT_PRESET_ID) return true;
+    if (presets?.presetForSession?.(agent.session) === SIDE_CHAT_PRESET_ID) return true;
+  } catch {
+    return agent?.session?.header?.agentPreset === SIDE_CHAT_PRESET_ID;
+  }
+  return false;
+}
 
 /**
  * 插件版本：从**自身** `package.json` 读（P1 注入账本的 `plugin_version` 字段）。
@@ -669,6 +684,9 @@ function apply(ctx) {
   ctx.on('agent/created', ({ agent, source }) => {
     // **整个注册过程不许抛**（见模块注释）：这里任何异常都只降级成「本会话没有记忆」。
     try {
+      if (isSideChatAgent(ctx, agent)) {
+        return;
+      }
       if (typeof agent?.ctx?.systemPrompt?.context !== 'function') {
         ctx.logger?.warn?.(`${name}: 这个内核没有 agent 作用域的上下文注册面，本次不注入记忆`);
         return;
@@ -1093,6 +1111,9 @@ function registerTools(ctx, credentials, agentStates) {
    * 会话状态（box.experimentControl），不新增每次工具调用的 HTTP。
    */
   const assertExperimentAllowsMemory = (exec) => {
+    if (isSideChatAgent(ctx, exec?.agent)) {
+      throw new Error('侧聊会话不启用记忆工具。');
+    }
     const box = agentStates?.get(String(exec.agent?.session?.id ?? ''));
     if (box?.experimentControl) {
       throw new Error('本会话处于对照实验（control）：记忆不可用，实验期间不读也不写记忆。');

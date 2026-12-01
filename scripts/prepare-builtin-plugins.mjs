@@ -83,6 +83,12 @@ const BUILTINS = [
     // MiniMax 实例的 `plugins/`；`test/` 与 README 不进实例。
     entries: ['host', 'client', 'minimax', 'package.json'],
   },
+  {
+    id: 'side-chat',
+    // 侧边提问与会话转正：host 为零 peer 的底座（无工具预设、会话级模型路由、原生 fork 转正）；
+    // client 为工作台右栏临时侧聊标签、选区动作与头部按钮。默认关闭，仅 DSH 工作台。
+    entries: ['host', 'client', 'package.json'],
+  },
 ];
 
 function fail(message) {

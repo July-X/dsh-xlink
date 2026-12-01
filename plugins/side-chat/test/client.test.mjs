@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import test from 'node:test';
+
+const CLIENT_URL = new URL('../client/client.js', import.meta.url);
+const SOURCE = readFileSync(CLIENT_URL, 'utf8');
+
+function stripComments(code) {
+  return code
+    .replace(/\/\*[\s\S]*?\*\//gu, '')
+    .replace(/\/\/[^\n]*/gu, '');
+}
+
+function loadClientModule() {
+  let loaded = null;
+  const mockReact = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: () => {},
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useRef: (init) => ({ current: init }),
+  };
+  const sandbox = {
+    TextEncoder,
+    URL,
+    globalThis: null,
+    window: {
+      __ModuleLoader__: {
+        load(entry) {
+          loaded = entry;
+        },
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  // 连续求值两次：模拟 client-hmr 热重载，确认无顶层 const/let/class 冲突。
+  runInNewContext(SOURCE, sandbox);
+  runInNewContext(SOURCE, sandbox);
+  assert.ok(loaded && loaded.id === 'xlink-side-chat', '必须向 __ModuleLoader__ 注册 xlink-side-chat');
+  const mod = loaded.factory((id) => {
+    if (id === 'react') return mockReact;
+    throw new Error(`unexpected require(${id})`);
+  });
+  return { mod, mockReact };
+}
+
+test('client.js 遵守客户端单文件方言且绝不调用 Remote session/selectModel', () => {
+  const code = stripComments(SOURCE);
+  assert.doesNotMatch(code, /^\s*import\s/mu, '不得有顶层 ESM import');
+  assert.doesNotMatch(code, /^(const|let|class)\s/mu, '不得在 factory 外声明顶层 const/let/class');
+  assert.doesNotMatch(code, /session\/selectModel/u, '客户端绝不得调用 Remote session/selectModel');
+});
+
+test('apply(ctx) 注册右栏标签、选区交互与三个插槽，并暴露纯逻辑工具', () => {
+  const { mod } = loadClientModule();
+  assert.deepEqual(JSON.parse(JSON.stringify(mod.inject)), [
+    'slots',
+    'sidebarRight',
+    'sidebarRightTabs',
+    'uiConversation',
+    'sessions',
+    'workspaces',
+  ]);
+
+  const slotRegistrations = [];
+  const rightTabs = [];
+  const interactions = [];
+  const effects = [];
+
+  const ctx = {
+    slots: {
+      inject(name, factory) {
+        return factory();
+      },
+      register(meta, component) {
+        slotRegistrations.push({ meta, component });
+        return () => {};
+      },
+    },
+    sidebarRight: {
+      openTab() {},
+      hide() {},
+      active() { return null; },
+    },
+    sidebarRightTabs: {
+      register(def) {
+        rightTabs.push(def);
+        return () => {};
+      },
+    },
+    uiConversation: {
+      interactions: {
+        register(def) {
+          interactions.push(def);
+          return () => {};
+        },
+      },
+    },
+    sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
+    effect(fn) {
+      const cleanup = fn();
+      effects.push(cleanup);
+      return cleanup;
+    },
+    get() { return undefined; },
+  };
+
+  mod.apply(ctx);
+
+  assert.equal(rightTabs.length, 1);
+  assert.equal(rightTabs[0].id, 'xlink-side-chat');
+  assert.equal(rightTabs[0].kind, 'xlink-side-chat');
+  assert.equal(rightTabs[0].keepMounted, true);
+
+  assert.equal(interactions.length, 1);
+  assert.equal(interactions[0].id, 'xlink-side-chat');
+  let opened = false;
+  interactions[0].onInteraction({ trigger: 'selection', hasSelection: true, open: () => { opened = true; } });
+  assert.equal(opened, true);
+  let contextOpened = false;
+  interactions[0].onInteraction({ trigger: 'contextmenu', hasSelection: true, open: () => { contextOpened = true; } });
+  assert.equal(contextOpened, false);
+
+  const slotNames = slotRegistrations.map((r) => `${r.meta.name}:${r.meta.key ?? r.meta.id}`).sort();
+  assert.deepEqual(slotNames, [
+    'conversation.chat.text-interaction:xlink-side-chat',
+    'conversation.session.header.utilities:xlink-side-chat-open',
+    'sidebar.right.pane.tab:xlink-side-chat',
+  ]);
+});
+
+test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取与事件解析正确', () => {
+  const { mod } = loadClientModule();
+  const h = mod._test;
+
+  assert.equal(h.validateQuoteAddition([], '   ').ok, false);
+  const singleOver = 'a'.repeat(h.MAX_QUOTE_BYTES + 1);
+  assert.equal(h.validateQuoteAddition([], singleOver).ok, false);
+
+  const chunk = 'b'.repeat(8 * 1024);
+  const quotes = [{ text: chunk }, { text: chunk }, { text: chunk }];
+  assert.equal(h.validateQuoteAddition(quotes, 'x').ok, false, '合计超 24 KiB 必须拒绝');
+  assert.equal(h.validateQuoteAddition([{ text: 'hello' }], 'world').ok, true);
+
+  assert.equal(h.extractTitle('\n  第一行   标题 \n第二行'), '第一行 标题');
+  assert.match(h.composePromptText([{ text: '摘录' }], '问题'), /\[引用材料 1\]\n摘录\n\[\/引用材料\]\n\n问题/u);
+
+  const parsed = h.parseEventsToMessages([
+    { type: 'event', event: { type: 'request/header', seq: 0, data: { header: { config: { provider: 'fake-b', model: 'same-model' } } } } },
+    { type: 'event', event: { type: 'user/message', seq: 1, data: { id: 'u1', content: [{ type: 'text', text: '问' }] } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 2, data: { id: 'a1', content: [{ type: 'text', text: '答' }] } } },
+  ]);
+  assert.equal(parsed.messages.length, 2);
+  assert.deepEqual(JSON.parse(JSON.stringify(parsed.messages[1].model)), { provider: 'fake-b', model: 'same-model' });
+});

@@ -899,3 +899,35 @@ test('记忆字节预算先耗尽时，交接继续刷新也不能带回旧记�
     } finally { cleanup(); }
   }, () => snapshot);
 });
+
+test('侧聊专用 preset 会话不注册记忆上下文、不挂 pre-step、不请求记忆桥，工具亦拒绝调用', async () => {
+  await withStubBridge(async () => {
+    const { apply, ctx, tools, pluginHandlers, cleanup } = await loadAssembly();
+    try {
+      apply(ctx);
+      const contributions = [];
+      const preSteps = [];
+      const sideAgent = {
+        session: { id: 'side-chat-1', header: { cwd: '/repo/x', agentPreset: 'xlink-side-chat' } },
+        ctx: {
+          systemPrompt: { context(spec) { contributions.push(spec); } },
+          on(event, cb) { if (event === 'agent/pre-step') preSteps.push(cb); },
+        },
+      };
+      const beforeRequests = bridgeRequests.length;
+      pluginHandlers.get('agent/created')({ agent: sideAgent, source: 'startup' });
+      assert.equal(contributions.length, 0, '侧聊会话不得注册记忆上下文贡献');
+      assert.equal(preSteps.length, 0, '侧聊会话不得挂载 pre-step');
+      assert.equal(bridgeRequests.length, beforeRequests, '侧聊会话创建不得触发记忆桥请求');
+
+      const searchTool = tools.find((tool) => tool.name === 'memory_search');
+      await assert.rejects(
+        () => searchTool.execute({ query: '检查' }, { agent: sideAgent }),
+        /侧聊会话不启用记忆工具/,
+      );
+      assert.equal(bridgeRequests.length, beforeRequests, '侧聊会话调记忆工具被拦下时不得请求记忆桥');
+    } finally {
+      cleanup();
+    }
+  });
+});

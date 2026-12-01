@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   MODEL_ID,
+  P0_ITEMS,
   buildProfilePatch,
   compareVersions,
   evaluate,
@@ -30,8 +31,15 @@ test('在已安装目录里挑最高版本，忽略非版本目录', () => {
   assert.equal(newestKernel([]), null);
 });
 
-test('临时 profile 的 patch 挂两个同名模型路由，默认指向 fake-a', () => {
-  const patch = buildProfilePatch({ portA: 1111, portB: 2222 });
+test('临时 profile 的 patch 挂两个同名模型路由，默认指向 fake-a，并支持插入受管插件条目', () => {
+  const patch = buildProfilePatch({
+    portA: 1111,
+    portB: 2222,
+    pluginEntries: [
+      { id: 'xlink-memory', name: '../../extensions/builtin/memory/probe/host/index.js' },
+      { id: 'xlink-side-chat', name: '../../extensions/builtin/side-chat/probe/host/index.js' },
+    ],
+  });
   assert.match(patch, /provider: fake-a/u);
   assert.match(patch, /provider: fake-b/u);
   assert.match(patch, /baseURL: http:\/\/127\.0\.0\.1:1111\/v1/u);
@@ -39,9 +47,12 @@ test('临时 profile 的 patch 挂两个同名模型路由，默认指向 fake-a
   assert.match(patch, /apiKeyEnv: P0_FAKE_A_KEY/u);
   assert.equal(patch.split(`- id: ${MODEL_ID}`).length - 1, 2);
   assert.match(patch, /- id: agent-default-model\n  config:\n    provider: fake-a/u);
+  assert.match(patch, /- id: xlink-memory\n\s+name: "\.\.\/\.\.\/extensions\/builtin\/memory\/probe\/host\/index\.js"/u);
+  assert.match(patch, /- id: xlink-side-chat\n\s+name: "\.\.\/\.\.\/extensions\/builtin\/side-chat\/probe\/host\/index\.js"/u);
 });
 
-test('一条 P0 条目只要有任一断言不通过就整体不通过', () => {
+test('P0′ 定义了 6 组条目，且任一断言不通过就整体不通过', () => {
+  assert.deepEqual(Object.keys(P0_ITEMS), ['1', '2', '3', '4', '5', '6']);
   const passing = evaluate([
     { item: 1, ok: true, detail: 'a' },
     { item: 1, ok: true, detail: 'b' },
