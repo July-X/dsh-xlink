@@ -17,7 +17,7 @@
 
 | 任务 | 文档 |
 | --- | --- |
-| 侧边提问与会话转正 | [交互设计、开发闸门与验收](features/side-chat/design.md)（DSH 工作台优先；第 2 版合同 S2 实现与 P0′ 协议闸门已通过，`0.2.3-alpha.3`）；[P0 能力核对](features/side-chat/p0-findings.md)（2026-12-01 P0′ 6/6 全绿：S2 `origin: 'side'`、无工具 preset、原子 `send` 与幂等防重发、memory 跳过、原生 fork 转正与严格回查、43,279 文件只读快照；`npm run probe:side-chat` 可重跑）；[2026-12-01 实现复核](features/side-chat/review-2026-12-01.md)（已修复复核所列代码与协议问题，UI/真机 A10–A12 与真实模型 A11 仍待验收） |
+| 侧边提问与会话转正 | [交互设计、开发闸门与验收](features/side-chat/design.md)（DSH 工作台优先；第 2 版合同 S2 实现与 P0′ 协议闸门已通过，`0.2.3-alpha.3`）；[P0 能力核对](features/side-chat/p0-findings.md)（2026-12-01 P0′ 6/6 全绿：S2 `origin: 'side'`、无工具 preset、原子 `send` 与幂等防重发、memory 跳过、原生 fork 转正与严格回查、43,279 文件只读快照；`npm run probe:side-chat` 可重跑）；[2026-12-01 第一轮实现复核](features/side-chat/review-2026-12-01.md)（第一轮问题已整改，UI/真机 A10–A12 与真实模型 A11 仍待验收）；[第二轮整改复核](features/side-chat/review-2026-12-01-r2.md)（主路径通过 P0′；preset-only 身份、promoting 恢复、seeded 孤儿等剩余边界见文） |
 | Hook 消息交给 DeepSeek 分析 | [开发设计与验收合同](features/hooks/deepseek-analysis-design.md)、[三步交互图](features/hooks/analysis-ui.svg)（首版已实现：材料快照 + 草稿交接 + 交接记录，发送仍只在工作台；仅 DSH，MiniMax 与局域网广播不在本期；实机验收矩阵状态见文内「阶段 A 结论与首版实现状态」） |
 | 局域网 Hook、素材入箱与后续处理扩展 | [设计契约](features/hooks/lan-inbox-design.md)、[开发计划](features/hooks/development-plan.md)、[局域网部署与发送指南](features/hooks/lan-deployment.md)、[可信局域网简易接入计划](features/hooks/lan-simple-plan.md)、[Jenkins Freestyle Groovy 接入](features/hooks/jenkins-groovy.md)（P0–P4 已实现：默认关闭、启用时明确选择可信内网地址（内网可按 IP 直接投递）；纯文本 + 图片/日志附件；收件箱 / 接入点 / 设置界面；HTTPS 反代、发送示例、Jenkins Notification 静态适配；两机 TLS 与真实 Jenkins 待验收；P5 待实施） |
 | 项目宣传站与界面图维护 | [宣传站说明](../website/README.md) |
