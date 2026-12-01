@@ -771,7 +771,7 @@ fn connect(
     let on_exit: super::rpc::ExitHook = Arc::new(move |reason| {
         on_agent_exit(&exit_app, &exit_state, &exit_id, generation, reason);
     });
-    let agent = match AgentChild::spawn(&program, &["acp"], &project, handler, on_exit) {
+    let agent = match AgentChild::spawn(&program, &super::CLI_ARGS, &project, handler, on_exit) {
         Ok(agent) => agent,
         Err(error) => {
             set_failure(&app, &state, &id, generation, "error", error);
@@ -1198,6 +1198,25 @@ fn cancelled_outcome() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
 }
 
+/// 自动取消权限请求时留一条可诊断的记录：只记原因与选项形状，不记工具输入。
+/// 静默取消会让用户和排障的人都看不出「为什么这次操作没发生」。
+fn note_permission_cancel(reason: &str, params: &Value) {
+    let kinds: Vec<&str> = params
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                .filter_map(|option| option.get("kind").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    crate::shell::shell_events::record(
+        "acp-permission",
+        &format!("权限请求已按「取消」处理：{reason}；options={kinds:?}"),
+    );
+}
+
 fn request_permission(
     app: &AppHandle,
     state: &AcpState,
@@ -1211,6 +1230,7 @@ fn request_permission(
         let mut guard = crate::lock(&state.inner);
         let inner = &mut *guard;
         let Some(live) = inner.live.get_mut(id) else {
+            note_permission_cancel("会话已不在连接表里", params);
             return Reply::Now(Ok(cancelled_outcome()));
         };
         if live.generation != generation
@@ -1218,6 +1238,7 @@ fn request_permission(
             || live.status == "closed"
             || live.agent.is_none()
         {
+            note_permission_cancel("连接已失效或正在停止", params);
             return Reply::Now(Ok(cancelled_outcome()));
         }
         if let (Some(expected), Some(actual)) = (
@@ -1225,6 +1246,7 @@ fn request_permission(
             params.get("sessionId").and_then(Value::as_str),
         ) {
             if expected != actual {
+                note_permission_cancel("请求的会话 ID 与当前连接不一致", params);
                 return Reply::Now(Ok(cancelled_outcome()));
             }
         }
@@ -1246,6 +1268,7 @@ fn request_permission(
         }
         // 缺一个能安全表达的一次性选项就打断，不伪造批准（设计稿 §5「审批」）。
         let (Some(allow), Some(reject)) = (allow, reject) else {
+            note_permission_cancel("缺少一次性允许或拒绝选项", params);
             return Reply::Now(Ok(cancelled_outcome()));
         };
         let mut title = String::from("工具调用");

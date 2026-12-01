@@ -81,7 +81,7 @@ pub(crate) fn handshake(program: &Path, cwd: &Path) -> Result<AgentHandshake, St
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
         _ => Reply::Later,
     });
-    let agent = AgentChild::spawn(program, &["acp"], cwd, handler, Arc::new(|_| {}))?;
+    let agent = AgentChild::spawn(program, &super::CLI_ARGS, cwd, handler, Arc::new(|_| {}))?;
     let response = match initialize(&agent) {
         Ok(response) => response,
         Err(error) => {

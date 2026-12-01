@@ -15,5 +15,11 @@ pub(crate) mod rpc;
 pub(crate) mod store;
 pub(crate) mod verify;
 
+/// 启动官方 CLI 的固定参数。`--sandbox` 是设计稿 §6 要求的文档化沙箱开关：
+/// 不提供 `auto` / `accept-edits` / `--dangerously-skip-permissions` 这类放宽项。
+pub(crate) const CLI_ARGS: [&str; 2] = ["acp", "--sandbox"];
+
+#[cfg(test)]
+mod live_tests;
 #[cfg(test)]
 mod stub_tests;
