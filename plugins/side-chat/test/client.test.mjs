@@ -24,6 +24,7 @@ function loadClientModule() {
     useRef: (init) => ({ current: init }),
   };
   const sandbox = {
+    CSS: { escape: (value) => value },
     TextEncoder,
     URL,
     globalThis: null,
@@ -64,7 +65,7 @@ test('client.js 遵守客户端单文件方言、绝不调用 Remote session/sel
   assert.match(code, /保存侧聊草稿失败/u, 'persistParentState 不得静默吞掉保存错误');
 });
 
-test('apply(ctx) 注册右栏标签、选区交互与三个插槽，并暴露纯逻辑工具', () => {
+test('apply(ctx) 注册右栏、原生会话消息和选区交互', () => {
   const { mod } = loadClientModule();
   assert.deepEqual(JSON.parse(JSON.stringify(mod.inject)), [
     'slots',
@@ -140,7 +141,24 @@ test('apply(ctx) 注册右栏标签、选区交互与三个插槽，并暴露纯
     'conversation.chat.text-interaction:xlink-side-chat',
     'conversation.session.header.utilities:xlink-side-chat-open',
     'sidebar.right.pane.tab:xlink-side-chat',
+    'xlink.side-chat.transcript:undefined',
   ]);
+  const tab = slotRegistrations.find((r) => r.meta.name === 'sidebar.right.pane.tab');
+  assert.equal(tab.meta.children['xlink.side-chat.transcript'].scope, 'session');
+  const transcript = slotRegistrations.find((r) => r.meta.name === 'xlink.side-chat.transcript');
+  let factory;
+  transcript.component({
+    t: () => '在新对话中分支',
+    renderFactorySlot(name, props, options) { factory = { name, props, options }; },
+  });
+  assert.equal(factory.name, 'conversation.content');
+  assert.equal(factory.props.variant, 'embedded');
+  factory.options.slots.views({
+    renderSlot(name, props) {
+      assert.equal(name, 'conversation.session');
+      assert.equal(props.view, 'chat');
+    },
+  });
 });
 
 test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧聊可恢复提供方默认', async () => {
@@ -355,17 +373,12 @@ test('会话状态和事件读同一序号，排队不能提前停轮询，空�
   }]);
 });
 
-test('独立的 DSML 工具调用保留原文并与正文分开，代码示例原样保留', () => {
+test('历史回退保留未闭合的 DSML 和后续正文', () => {
   const { mod } = loadClientModule();
-  const split = mod._test.splitReplyText;
-  const envelope = '<｜｜DSML｜｜function_calls>\n<｜｜DSML｜｜invoke name="example" />\n</｜｜DSML｜｜function_calls>';
-  const sample = `\`\`\`xml\n${envelope}\n\`\`\``;
-  const mixed = split(`## 正文\n${envelope}\n${sample}`);
-  assert.equal(mixed.text, `## 正文\n${sample}`);
-  assert.equal(mixed.protocol, envelope);
-  assert.equal(split('< | | DSML | | calls>\n半成品').text, '');
-  const onlyMention = '请解释 `<｜｜DSML｜｜function_calls>`';
-  assert.equal(split(onlyMention).text, onlyMention);
+  const text = '第一段\n\n<｜｜DSML｜｜function_calls>\n\n后续正文';
+  const reply = mod._test.AssistantReply({ message: { text } });
+  const markdown = reply.children.find((child) => child?.type === 'native-markdown');
+  assert.equal(markdown.props.text, text);
 });
 
 test('排队期间保留未落盘的本地消息，空状态响应不抛错且保留 reasoningEffort', async () => {

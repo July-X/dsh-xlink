@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
 
     const TAB_ID = 'xlink-side-chat';
     const TAB_KIND = 'xlink-side-chat';
+    const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
     const ROUTE_PATH = '/api/xlink-side-chat';
     const STYLE_ID = 'xlink-side-chat-style';
@@ -240,6 +241,13 @@ window.__ModuleLoader__.load({
         flex-direction: column;
         gap: 16px;
       }
+      .xsc-body-native { overflow: hidden; padding: 0; }
+      .xsc-body-native > :is(.xsc-banner, .xsc-error, .xsc-modal-box) { margin: 0 16px; }
+      .xsc-body-native > :first-child:is(.xsc-banner, .xsc-error, .xsc-modal-box) { margin-top: 16px; }
+      [data-xsc-native-transcript] { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+      [data-xsc-native-transcript] [data-composer-seat],
+      [data-xsc-native-transcript] [data-chat-flow-kind="context"],
+      [data-xsc-native-transcript] [data-chat-flow-kind="request-prompt"] { display: none; }
       .xsc-empty {
         opacity: 0.72;
         font-size: 12px;
@@ -258,7 +266,6 @@ window.__ModuleLoader__.load({
         font-size: 12px;
       }
       .xsc-disclosure summary { cursor: pointer; }
-      .xsc-disclosure pre { white-space: pre-wrap; overflow-wrap: anywhere; }
       .xsc-disclosure > div { margin: 6px 0 0 10px; }
       .xsc-reply-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .xsc-copy {
@@ -487,29 +494,6 @@ window.__ModuleLoader__.load({
       return [modelName, providerName, effortLabel(model?.reasoning, selection.reasoningEffort)].filter(Boolean).join(' · ');
     }
 
-    // A provider can emit its DSML tool envelope as literal text. Keep the original inspectable.
-    function splitReplyText(text) {
-      const body = [];
-      const protocol = [];
-      let fence = '';
-      let inProtocol = false;
-      for (const line of text.split('\n')) {
-        const tag = /^ {0,3}<(\/?)\s*[|｜]\s*[|｜]\s*DSML\s*[|｜]\s*[|｜]\s*(?:function_)?calls\s*>\s*$/u.exec(line);
-        if (inProtocol || (!fence && tag && !tag[1])) {
-          protocol.push(line);
-          inProtocol = !tag?.[1];
-          continue;
-        }
-        const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
-        if (marker) {
-          if (!fence) fence = marker[1];
-          else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
-        }
-        body.push(line);
-      }
-      return { text: body.join('\n'), protocol: protocol.join('\n') };
-    }
-
     function assistantText(blocks, kind) {
       return (blocks ?? [])
         .filter((block) => (block?.kind ?? block?.type) === kind && typeof block.text === 'string')
@@ -517,23 +501,33 @@ window.__ModuleLoader__.load({
         .join('\n');
     }
 
-    function AssistantReply({ message, streaming = false }) {
-      const { text, protocol } = React.useMemo(() => splitReplyText(message.text), [message.text]);
+    function AssistantReply({ message: { text, reasoning } }) {
       const { copied, onCopy } = useClipboardCopy(text);
       return e('article', { className: 'xsc-reply', 'aria-label': '模型回复' },
-        message.reasoning ? e('details', { className: 'xsc-disclosure' },
-          e('summary', null, streaming && !text ? '正在思考…' : '思考过程'),
-          e(MarkdownText, { text: message.reasoning, streaming, labels: MARKDOWN_LABELS, variant: 'compact' }),
+        reasoning ? e('details', { className: 'xsc-disclosure' },
+          e('summary', null, '思考过程'),
+          e(MarkdownText, { text: reasoning, labels: MARKDOWN_LABELS, variant: 'compact' }),
         ) : null,
-        text.trim() ? e(MarkdownText, { text, streaming, labels: MARKDOWN_LABELS }) : null,
-        protocol ? e('details', { className: 'xsc-disclosure' },
-          e('summary', null, '模型返回了工具调用文本，未执行'),
-          e('pre', null, protocol),
+        text.trim() ? e(MarkdownText, { text, labels: MARKDOWN_LABELS }) : null,
+        text.trim() ? e('div', { className: 'xsc-reply-meta' },
+          e('button', { type: 'button', className: 'xsc-copy', onClick: onCopy }, copied ? '已复制' : '复制回复'),
         ) : null,
-        !streaming && (text.trim() || message.model) ? e('div', { className: 'xsc-reply-meta' },
-          text.trim() ? e('button', { type: 'button', className: 'xsc-copy', onClick: onCopy }, copied ? '已复制' : '复制回复') : null,
-          message.model ? e('span', null, `${message.model.provider}/${message.model.model}`) : null,
-        ) : null,
+      );
+    }
+
+    function FixedChatView({ renderSlot }) {
+      return renderSlot('conversation.session', { view: 'chat' });
+    }
+
+    function NativeTranscript({ renderFactorySlot, t }) {
+      // The Side Chat composer and promotion flow own sending and branching for this session.
+      const branch = globalThis.CSS.escape(t('message.branch'));
+      return e('div', { 'data-xsc-native-transcript': '' },
+        e('style', null, `[data-xsc-native-transcript] [data-clock] button[aria-label="${branch}"] { display: none; }`),
+        renderFactorySlot('conversation.content', {
+          variant: 'embedded', phase: 'active', hero: false,
+          onWorkspaceSelected: async () => {},
+        }, { slots: { views: FixedChatView } }),
       );
     }
 
@@ -748,7 +742,15 @@ window.__ModuleLoader__.load({
         return () => listeners.delete(fn);
       };
 
-      return { get, update, subscribe, emptyState };
+      const isSideSession = (sessionId) => {
+        if (!sessionId) return false;
+        for (const state of states.values()) {
+          if (state.sideSessionId === sessionId) return true;
+        }
+        return false;
+      };
+
+      return { get, update, subscribe, emptyState, isSideSession };
     }
 
     function apply(ctx, options = {}) {
@@ -876,7 +878,7 @@ window.__ModuleLoader__.load({
         const [promoteTitle, setPromoteTitle] = React.useState('');
         const [busyAction, setBusyAction] = React.useState(false);
         const [selectingModel, setSelectingModel] = React.useState(false);
-        const [liveReply, setLiveReply] = React.useState(null);
+        const [nativeReference, setNativeReference] = React.useState(null);
         const [panelVisible, setPanelVisible] = React.useState(() => {
           const docVisible = globalThis.document?.visibilityState !== 'hidden';
           const mountedSnap = ctx.sidebarRight?.mounted?.getSnapshot?.();
@@ -1050,6 +1052,11 @@ window.__ModuleLoader__.load({
         }, [parentId, syncSideEvents]);
 
         const transcriptVisible = panelVisible && (tabInfo?.tab?.visible ?? true);
+        const hasNativeTranscript = typeof props.SessionProvider === 'function'
+          && typeof props.renderSlot === 'function'
+          && (ctx.slots.snapshot?.('factory:conversation.content')?.length ?? 0) > 0;
+        const showNativeTranscript = transcriptVisible && !!s.sideSessionId
+          && nativeReference?.sessionId === s.sideSessionId && hasNativeTranscript;
         React.useEffect(() => {
           if (transcriptVisible && s.hydrated && !busyAction && s.status !== 'promoting') {
             composerRef.current?.focus();
@@ -1057,40 +1064,29 @@ window.__ModuleLoader__.load({
         }, [transcriptVisible, parentId, s.hydrated, busyAction, s.status]);
 
         React.useEffect(() => {
-          if (!transcriptVisible || !s.sideSessionId || !ctx.sessions?.retain || !ctx.uiConversation?.binding) return undefined;
-          const sideSessionId = s.sideSessionId;
+          if (!hasNativeTranscript || !transcriptVisible || !s.sideSessionId || !ctx.sessions?.retain) return undefined;
           let reference;
-          let unsubscribe;
           let disposed = false;
           try {
-            setLiveReply(null);
-            reference = ctx.sessions.retain(sideSessionId, { source: 'xlink-side-chat', facets: { conversation: true } });
-            void reference.ready.then((binding) => {
-              if (disposed) return;
-              const chat = ctx.uiConversation.binding(binding).target('chat');
-              const update = () => {
-                const partial = chat.getSnapshot()?.legacy?.partial;
-                // The live window can settle just before the durable history read returns.
-                if (partial) setLiveReply({ sideSessionId, ...partial });
-              };
-              unsubscribe = chat.subscribe(update);
-              update();
+            reference = ctx.sessions.retain(s.sideSessionId, { source: 'xlink-side-chat', facets: { conversation: true } });
+            void reference.ready.then(() => {
+              if (!disposed) setNativeReference(reference);
             }).catch(() => {});
           } catch {
             // Committed history still loads through the existing RPC path.
           }
           return () => {
             disposed = true;
-            unsubscribe?.();
+            setNativeReference((current) => current === reference ? null : current);
             reference?.release();
           };
-        }, [transcriptVisible, s.sideSessionId]);
+        }, [transcriptVisible, s.sideSessionId, hasNativeTranscript]);
 
         React.useEffect(() => {
-          if (transcriptVisible && followBottom.current && scrollRef.current) {
+          if (!showNativeTranscript && transcriptVisible && followBottom.current && scrollRef.current) {
             scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
           }
-        }, [transcriptVisible, parentId, s.messages, s.running, liveReply]);
+        }, [showNativeTranscript, transcriptVisible, parentId, s.messages, s.running]);
 
         React.useEffect(() => {
           if (!parentId || !s.sideSessionId || !s.running || !transcriptVisible) return undefined;
@@ -1122,13 +1118,6 @@ window.__ModuleLoader__.load({
 
         const totalModelsCount = (catalog?.groups ?? []).reduce((sum, g) => sum + (g.models?.length ?? 0), 0);
         const hasCompletedReply = s.messages.some((m) => m.role === 'assistant' && m.text);
-        const partial = s.running && liveReply?.sideSessionId === s.sideSessionId
-          && !s.messages.some((m) => m.role === 'assistant' && m.turn === liveReply.turn && m.step === liveReply.step)
-          ? liveReply : null;
-        const streamingMessage = partial ? {
-          text: assistantText(partial.blocks, 'text'),
-          reasoning: assistantText(partial.blocks, 'reasoning'),
-        } : null;
         const selectedEntry = catalogModel(catalog, s.selectedModel);
         const reasoning = selectedEntry?.reasoning;
         const selectedEffort = s.selectedModel?.reasoningEffort;
@@ -1190,7 +1179,6 @@ window.__ModuleLoader__.load({
           }
           cancelScheduledDraft(parentId);
           followBottom.current = true;
-          setLiveReply(null);
           setBusyAction(true);
           const reqId = s.pendingRequest?.text === promptText && s.pendingRequest?.requestId
             ? s.pendingRequest.requestId
@@ -1556,7 +1544,7 @@ window.__ModuleLoader__.load({
           e(
             'div',
             {
-              className: 'xsc-body',
+              className: showNativeTranscript ? 'xsc-body xsc-body-native' : 'xsc-body',
               ref: scrollRef,
               onScroll: (event) => {
                 const scroller = event.currentTarget;
@@ -1679,19 +1667,14 @@ window.__ModuleLoader__.load({
                   ),
                 )
               : null,
-            !s.running && s.messages.length === 0
-              ? e('div', { className: 'xsc-empty' }, '输入问题，或从主会话添加引用。')
-              : s.messages.map((msg) => {
-                  if (msg.role === 'user') return e(UserMessageBubble, { key: msg.id, className: 'xsc-user' }, msg.text);
-                  if (msg.role === 'assistant') {
-                    const key = msg.turn === undefined ? msg.id : `reply-${msg.turn}-${msg.step}`;
-                    return e(AssistantReply, { key, message: msg });
-                  }
-                  return e('div', { key: msg.id, className: 'xsc-turn-status', role: 'status' }, msg.text);
-                }),
-            streamingMessage && (streamingMessage.text || streamingMessage.reasoning)
-              ? e(AssistantReply, { key: `reply-${partial.turn}-${partial.step}`, message: streamingMessage, streaming: true })
-              : s.running ? e('div', { className: 'xsc-turn-status', role: 'status' }, '正在生成回复…') : null,
+            showNativeTranscript ? null : s.messages.map((msg) => {
+              if (msg.role === 'user') return e(UserMessageBubble, { key: msg.id, className: 'xsc-user' }, msg.text);
+              if (msg.role === 'assistant') return e(AssistantReply, { key: msg.id, message: msg });
+              return e('div', { key: msg.id, className: 'xsc-turn-status', role: 'status' }, msg.text);
+            }),
+            showNativeTranscript ? null : s.running
+              ? e('div', { className: 'xsc-turn-status', role: 'status' }, '正在生成回复…')
+              : s.messages.length === 0 ? e('div', { className: 'xsc-empty' }, '输入问题，或从主会话添加引用。') : null,
             discardConfirm
               ? e(
                   'div',
@@ -1728,6 +1711,9 @@ window.__ModuleLoader__.load({
                     ),
                   ),
                 )
+              : null,
+            showNativeTranscript
+              ? e(props.SessionProvider, { key: s.sideSessionId, session: nativeReference }, props.renderSlot(TRANSCRIPT_SLOT, {}))
               : null,
           ),
 
@@ -1878,7 +1864,7 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.uiConversation.interactions.register({
         id: TAB_ID,
         onInteraction(req) {
-          if (req?.trigger === 'selection' && req?.hasSelection) {
+          if (req?.trigger === 'selection' && req?.hasSelection && !store.isSideSession(req.sessionId)) {
             req.open();
           }
         },
@@ -1904,8 +1890,15 @@ window.__ModuleLoader__.load({
       }), 'xlink-side-chat: right tab');
 
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () =>
-        ctx.slots.register({ name: 'sidebar.right.pane.tab', key: TAB_ID }, SideChatTabBody),
+        ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: TAB_ID,
+          children: { [TRANSCRIPT_SLOT]: { kind: 'single', scope: 'session' } },
+        }, SideChatTabBody),
       ), 'xlink-side-chat: right tab body');
+      ctx.effect(() => ctx.slots.inject(TRANSCRIPT_SLOT, () =>
+        ctx.slots.register({ name: TRANSCRIPT_SLOT, locale: 'chat' }, NativeTranscript),
+      ), 'xlink-side-chat: native transcript');
 
       return {
         MAX_QUOTE_BYTES,
@@ -1925,6 +1918,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'uiConversation', 'sessions', 'workspaces'],
       apply,
       _test: {
+        AssistantReply,
         MAX_QUOTE_BYTES,
         MAX_TOTAL_QUOTES_BYTES,
         MAX_DRAFT_BYTES,
@@ -1940,7 +1934,6 @@ window.__ModuleLoader__.load({
         resolveRpcClient,
         readSideExecution,
         mergePendingLocalMessages,
-        splitReplyText,
       },
     };
   },
