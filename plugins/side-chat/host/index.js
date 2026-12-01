@@ -268,29 +268,36 @@ async function findLiveOrphanSideSession(ctx, registry, parentSessionId, allSess
 
 async function resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd }) {
   const workspaceRegistry = ctx.get('workspaceRegistry');
+  const hasExplicitWorkspaceId = typeof workspaceId === 'string' && workspaceId.trim() !== '';
   let rawCwd;
-  if (typeof workspaceId === 'string' && workspaceId.trim() !== '') {
+  if (hasExplicitWorkspaceId) {
     rawCwd = workspaceRegistry?.get?.(workspaceId)?.path;
-  }
-  if (!rawCwd && parentHeader?.id && typeof workspaceRegistry?.list === 'function') {
-    const ownerWs = workspaceRegistry.list().find((ws) => Array.isArray(ws?.sessionIds) && ws.sessionIds.includes(parentHeader.id));
-    rawCwd = ownerWs?.path;
-  }
-  if (!rawCwd && typeof parentHeader?.cwd === 'string' && parentHeader.cwd.trim() !== '') {
-    rawCwd = parentHeader.cwd;
-  }
-  if (!rawCwd && typeof cwd === 'string' && cwd.trim() !== '') {
-    rawCwd = cwd.trim();
-  }
-  if (!rawCwd) {
-    if (typeof workspaceId === 'string' && workspaceId.trim() !== '') {
-      const err = new Error(`workspace "${workspaceId}" has no resolvable path`);
+    if (!rawCwd) {
+      const err = new Error(`workspace "${workspaceId}" not found or has no resolvable path`);
       err.code = 'side-chat/workspace-missing';
       err.details = { workspaceId };
       throw err;
     }
-    // 没有工作区也没有 cwd：保留原生未归类状态，不猜 process.cwd()。
-    return undefined;
+  } else {
+    if (parentHeader?.id && typeof workspaceRegistry?.list === 'function') {
+      const ownerWs = workspaceRegistry.list().find((ws) => Array.isArray(ws?.sessionIds) && ws.sessionIds.includes(parentHeader.id));
+      rawCwd = ownerWs?.path;
+    }
+    if (!rawCwd && typeof parentHeader?.cwd === 'string' && parentHeader.cwd.trim() !== '') {
+      rawCwd = parentHeader.cwd;
+    }
+    if (!rawCwd && typeof cwd === 'string' && cwd.trim() !== '') {
+      rawCwd = cwd.trim();
+    }
+  }
+  if (!rawCwd) {
+    const err = new Error('side-chat requires a resolvable workspace or parent cwd');
+    err.code = 'side-chat/workspace-missing';
+    err.details = {
+      ...(hasExplicitWorkspaceId ? { workspaceId } : {}),
+      parentSessionId: parentHeader?.id ?? null,
+    };
+    throw err;
   }
   const fsSvc = ctx.get('fs');
   const resolved = fsSvc && typeof fsSvc.resolve === 'function' ? await fsSvc.resolve(rawCwd) : rawCwd;
@@ -349,7 +356,7 @@ async function createSideChatSession(ctx, { parentSessionId, workspaceId, cwd, m
     sessionId: sideSessionId,
     agentOptions,
     meta: {
-      ...(canonicalCwd ? { cwd: canonicalCwd } : {}),
+      cwd: canonicalCwd,
       origin: 'side',
       parentSession: parentSessionId,
       agentPreset: SIDE_CHAT_PRESET_ID,

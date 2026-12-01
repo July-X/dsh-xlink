@@ -8,7 +8,11 @@ import {
   SIDE_CHAT_PRESET_ID,
   apply,
 } from '../host/index.js';
-import { createSideChatRegistry, resolveRegistryPath } from '../host/registry.js';
+import {
+  MAX_SEND_BYTES,
+  createSideChatRegistry,
+  resolveRegistryPath,
+} from '../host/registry.js';
 
 async function withTempRoot(fn) {
   const root = mkdtempSync(join(tmpdir(), 'side-chat-host-test-'));
@@ -828,17 +832,58 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       assert.equal(renames[0].title, '临时侧聊：首问标题');
       assert.equal(prompts.length, 1);
 
-      // 超过 56 KiB 的发送内容必须在 host 层拒绝，且不投递 prompt
+      // 满额合法引用（3 × 8 KiB）+ 满额草稿（32 KiB）带包装标头仍应放行，不超过 58 KiB 兜底
+      const wrappedFullPrompt = [
+        `[引用材料 1]\n${'a'.repeat(8 * 1024)}\n[/引用材料]`,
+        `[引用材料 2]\n${'b'.repeat(8 * 1024)}\n[/引用材料]`,
+        `[引用材料 3]\n${'c'.repeat(8 * 1024)}\n[/引用材料]`,
+        'd'.repeat(32 * 1024),
+      ].join('\n\n');
+      assert.ok(Buffer.byteLength(wrappedFullPrompt, 'utf8') <= MAX_SEND_BYTES);
+      const sendFullWrapped = await h.callRoute('send', {
+        parentSessionId: 'parent-1',
+        sideSessionId: sideId,
+        requestId: 'req-full-wrapped',
+        content: [{ type: 'text', text: wrappedFullPrompt }],
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(sendFullWrapped.ok, true);
+      assert.equal(prompts.length, 2);
+
+      // 超过 58 KiB（含包装余量）的发送内容必须在 host 层拒绝，且不投递 prompt
       const oversized = await h.callRoute('send', {
         parentSessionId: 'parent-1',
         sideSessionId: sideId,
         requestId: 'req-oversized',
-        content: [{ type: 'text', text: 'x'.repeat(56 * 1024 + 1) }],
+        content: [{ type: 'text', text: 'x'.repeat(MAX_SEND_BYTES + 1) }],
         model: { provider: 'fake-b', model: 'same-model' },
       });
       assert.equal(oversized.ok, false);
       assert.equal(oversized.error.code, 'side-chat/content-too-large');
-      assert.equal(prompts.length, 1);
+      assert.equal(prompts.length, 2);
+
+      // 显式传已删除/不存在的 workspaceId 时必须立即报错，即使父会话有 cwd 也不得回退
+      sessions.set('parent-missing-ws', { header: { id: 'parent-missing-ws', isSeeded: false, agentPreset: 'standard', cwd: root }, events: [] });
+      sessions.set('parent-nocwd', { header: { id: 'parent-nocwd', isSeeded: false, agentPreset: 'standard' }, events: [] });
+      const missingWs = await h.callRoute('send', {
+        parentSessionId: 'parent-missing-ws',
+        workspaceId: 'ws-deleted',
+        requestId: 'req-deleted-ws',
+        content: [{ type: 'text', text: '无效工作区' }],
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(missingWs.ok, false);
+      assert.equal(missingWs.error.code, 'side-chat/workspace-missing');
+
+      // 无 workspace 且父会话本身缺少 cwd 时，不得创建 cwd: undefined 的会话
+      const noCwdParent = await h.callRoute('send', {
+        parentSessionId: 'parent-nocwd',
+        requestId: 'req-nocwd-parent',
+        content: [{ type: 'text', text: '缺 cwd 父会话' }],
+        model: { provider: 'fake-b', model: 'same-model' },
+      });
+      assert.equal(noCwdParent.ok, false);
+      assert.equal(noCwdParent.error.code, 'side-chat/workspace-missing');
 
       const attachment = await h.callRoute('send', {
         parentSessionId: 'parent-1',
@@ -849,7 +894,7 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       });
       assert.equal(attachment.ok, false);
       assert.equal(attachment.error.code, 'gateway/bad-request');
-      assert.equal(prompts.length, 1);
+      assert.equal(prompts.length, 2);
 
       // 相同 requestId 重发必须走“先查后不重发”幂等返回
       const retrySame = await h.callRoute('send', {
@@ -861,7 +906,7 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
       });
       assert.equal(retrySame.ok, true);
       assert.equal(retrySame.value.alreadyAdmitted, true);
-      assert.equal(prompts.length, 1, '已接收的 requestId 禁止重复投递 prompt');
+      assert.equal(prompts.length, 2, '已接收的 requestId 禁止重复投递 prompt');
 
       // 登记表丢失后，getForParent 应按 origin==='side' && parentSession 自动恢复孤儿侧聊
       const cleared = await h.callRoute('registry', { action: 'clear' });

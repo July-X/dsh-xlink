@@ -55,6 +55,8 @@ test('client.js 遵守客户端单文件方言、绝不调用 Remote session/sel
   assert.match(code, /前往模型设置/u, '无可用模型时必须提供前往模型设置按钮');
   assert.match(code, /entriesOfSlot\?\.\(['"]sidebar\.settings['"]\)/u, '应通过真实 slots API 查找设置面板');
   assert.match(code, /openSection\(['"]models['"]\)/u, '应支持直达 models 设置分区');
+  assert.match(code, /hydrateForParent\(true\)/u, 'already-formal 时必须强制水合解除 promoting 卡死');
+  assert.match(code, /保存侧聊草稿失败/u, 'persistParentState 不得静默吞掉保存错误');
 });
 
 test('apply(ctx) 注册右栏标签、选区交互与三个插槽，并暴露纯逻辑工具', () => {
@@ -150,7 +152,9 @@ test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取�
   assert.equal(h.validateQuoteAddition([{ text: 'hello' }], 'world').ok, true);
 
   assert.equal(h.MAX_DRAFT_BYTES, 32 * 1024);
-  assert.equal(h.MAX_PROMPT_BYTES, 56 * 1024);
+  assert.equal(h.MAX_PROMPT_BYTES, 58 * 1024);
+  const maxPrompt = h.composePromptText(quotes, 'd'.repeat(32 * 1024));
+  assert.ok(h.utf8Bytes(maxPrompt) <= h.MAX_PROMPT_BYTES, '满额引用+满额草稿不得因包装标签被总上限误拒');
   assert.equal(h.isKnownPromoteFailure('side-chat/session-running'), true);
   assert.equal(h.isKnownPromoteFailure('side-chat/formal-missing'), false);
   assert.equal(h.isKnownPromoteFailure('network-error'), false);
@@ -167,9 +171,11 @@ test('引用字节上限校验（单段 8 KiB / 合计 24 KiB）、标题提取�
     { type: 'event', event: { type: 'user/message', seq: 3, data: { id: 'inj-2', source: { kind: 'model-selection' }, content: [{ type: 'text', text: '模型切换通知' }] } } },
     { type: 'event', event: { type: 'user/message', seq: 4, data: { id: 'inj-3', content: [{ type: 'text', text: '缺少source的注入' }] } } },
     { type: 'event', event: { type: 'user/message', seq: 5, surfaceOp: 'replace', data: { id: 'inj-4', source: { kind: 'user' }, content: [{ type: 'text', text: '替换消息' }] } } },
-    { type: 'event', event: { type: 'assistant/message', seq: 6, data: { id: 'a1', content: [{ type: 'text', text: '答' }] } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 6, surfaceOp: 'replace', data: { id: 'a-rep', content: [{ type: 'text', text: '被替换旧答' }] } } },
+    { type: 'event', event: { type: 'assistant/message', seq: 7, data: { id: 'a1', content: [{ type: 'text', text: '答' }] } } },
   ]);
   assert.equal(parsed.messages.length, 2);
   assert.equal(parsed.messages[0].text, '问');
+  assert.equal(parsed.messages[1].text, '答');
   assert.deepEqual(JSON.parse(JSON.stringify(parsed.messages[1].model)), { provider: 'fake-b', model: 'same-model' });
 });

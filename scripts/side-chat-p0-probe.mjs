@@ -645,7 +645,7 @@ async function main() {
       parentSessionId: parent.sessionId,
       sideSessionId,
       requestId: randomUUID(),
-      content: [{ type: 'text', text: 'x'.repeat(56 * 1024 + 1) }],
+      content: [{ type: 'text', text: 'x'.repeat(58 * 1024 + 1) }],
       model: { provider: 'fake-b', model: MODEL_ID },
     });
     record(1, oversized.ok === false && oversized.error?.code === 'side-chat/content-too-large',

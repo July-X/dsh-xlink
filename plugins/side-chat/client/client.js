@@ -20,7 +20,8 @@ window.__ModuleLoader__.load({
     const MAX_QUOTE_BYTES = 8 * 1024;
     const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
     const MAX_DRAFT_BYTES = 32 * 1024;
-    const MAX_PROMPT_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES;
+    const MAX_QUOTE_WRAPPER_BYTES = 2 * 1024;
+    const MAX_PROMPT_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES + MAX_QUOTE_WRAPPER_BYTES;
     const KNOWN_PROMOTE_FAILURES = new Set([
       'side-chat/session-running',
       'session/fork-unavailable',
@@ -442,6 +443,7 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (ev.type === 'assistant/message') {
+          if (ev.surfaceOp === 'replace') continue;
           const text = (ev.data?.content ?? [])
             .filter((part) => part?.type === 'text' && typeof part.text === 'string')
             .map((part) => part.text)
@@ -560,9 +562,21 @@ window.__ModuleLoader__.load({
       const catalogCache = { value: null };
       const draftTimers = new Map();
 
-      const persistParentState = (targetParentId, patch) => {
-        if (!targetParentId) return Promise.resolve();
-        return rpc.sideChat('saveDraft', { parentSessionId: targetParentId, ...patch }).catch(() => {});
+      const persistParentState = async (targetParentId, patch, { throwOnError = false } = {}) => {
+        if (!targetParentId) return;
+        try {
+          await rpc.sideChat('saveDraft', { parentSessionId: targetParentId, ...patch });
+          store.update(targetParentId, (prev) =>
+            prev.error.startsWith('保存侧聊草稿失败') ? { ...prev, error: '' } : prev,
+          );
+        } catch (error) {
+          const msg = `保存侧聊草稿失败（刷新后可能丢失）：${String(error?.message ?? error)}`;
+          store.update(targetParentId, (prev) => ({
+            ...prev,
+            error: prev.error || msg,
+          }));
+          if (throwOnError) throw error;
+        }
       };
 
       const scheduleDraftPersist = (targetParentId, draftText) => {
@@ -717,14 +731,14 @@ window.__ModuleLoader__.load({
           return isRunning;
         }, [parentId]);
 
-        const hydrateForParent = React.useCallback(async () => {
+        const hydrateForParent = React.useCallback(async (force = false) => {
           if (!parentId) return;
           const seq = ++hydrateSeqRef.current;
           store.update(parentId, (prev) => ({ ...prev, hydrateError: '' }));
           const cat = await refreshCatalog();
           if (hydrateSeqRef.current !== seq) return;
           const current = store.get(parentId);
-          if (current.hydrated && current.sideSessionId) {
+          if (!force && current.hydrated && current.sideSessionId) {
             await syncSideEvents(current.sideSessionId).catch(() => {});
             return;
           }
@@ -746,11 +760,11 @@ window.__ModuleLoader__.load({
                 ...prev,
                 sideSessionId: active.sideSessionId,
                 status: realStatus,
-                draft: prev.draft || restoredDraft,
-                quotes: prev.quotes.length > 0 ? prev.quotes : restoredQuotes,
-                pendingRequest: prev.pendingRequest ?? restoredPending,
-                promotedFormalId: prev.promotedFormalId ?? restoredFormalId,
-                promotedTitle: prev.promotedTitle || restoredFormalTitle,
+                draft: force ? restoredDraft : (prev.draft || restoredDraft),
+                quotes: force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes),
+                pendingRequest: force ? restoredPending : (prev.pendingRequest ?? restoredPending),
+                promotedFormalId: force ? restoredFormalId : (prev.promotedFormalId ?? restoredFormalId),
+                promotedTitle: force ? restoredFormalTitle : (prev.promotedTitle || restoredFormalTitle),
                 hydrateError: '',
                 hydrated: true,
               }));
@@ -768,18 +782,19 @@ window.__ModuleLoader__.load({
             } else {
               const canPreselect = Boolean(lastModel && cat && modelInCatalog(cat, lastModel));
               store.update(parentId, (prev) => {
-                const draft = prev.draft || restoredDraft;
-                const quotes = prev.quotes.length > 0 ? prev.quotes : restoredQuotes;
+                const draft = force ? restoredDraft : (prev.draft || restoredDraft);
+                const quotes = force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes);
                 const hasLocalDraft = draft.trim() !== '' || quotes.length > 0;
                 return {
                   ...prev,
                   sideSessionId: null,
                   status: hasLocalDraft ? 'draft' : prev.status === 'formal' || restoredFormalId ? 'formal' : 'empty',
+                  ...(force ? { messages: [], running: false, hasRenamed: false } : {}),
                   draft,
                   quotes,
-                  pendingRequest: prev.pendingRequest ?? restoredPending,
-                  promotedFormalId: prev.promotedFormalId ?? restoredFormalId,
-                  promotedTitle: prev.promotedTitle || restoredFormalTitle,
+                  pendingRequest: force ? restoredPending : (prev.pendingRequest ?? restoredPending),
+                  promotedFormalId: force ? restoredFormalId : (prev.promotedFormalId ?? restoredFormalId),
+                  promotedTitle: force ? restoredFormalTitle : (prev.promotedTitle || restoredFormalTitle),
                   selectedModel: prev.selectedModel ?? (canPreselect ? lastModel : null),
                   hydrateError: '',
                   hydrated: true,
@@ -931,11 +946,15 @@ window.__ModuleLoader__.load({
             }
             const loc = resolveParentLocation();
             const titleText = extractTitle(s.draft.trim() || s.quotes[0]?.text || '');
-            await persistParentState(parentId, {
-              draft: s.draft,
-              quotes: s.quotes,
-              pendingRequest,
-            });
+            await persistParentState(
+              parentId,
+              {
+                draft: s.draft,
+                quotes: s.quotes,
+                pendingRequest,
+              },
+              { throwOnError: true },
+            );
             const res = await rpc.sideChat('send', {
               parentSessionId: parentId,
               ...(s.sideSessionId ? { sideSessionId: s.sideSessionId } : {}),
@@ -1062,8 +1081,8 @@ window.__ModuleLoader__.load({
               error: `转为正式会话失败：${String(error?.message ?? error)}`,
             }));
             if (error?.code === 'side-chat/already-formal') {
-              // 另一个窗口/上一次请求已完成转正：重新水合，拿到正式会话横幅与状态。
-              void hydrateForParent();
+              // 另一个窗口/上一次请求已完成转正：强制重新水合，拿到正式会话横幅与状态并退出 promoting。
+              void hydrateForParent(true);
             }
           } finally {
             setBusyAction(false);

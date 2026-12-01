@@ -40,8 +40,10 @@ export function resolveRegistryPath(env = process.env) {
 export const MAX_DRAFT_BYTES = 32 * 1024;
 export const MAX_QUOTE_BYTES = 8 * 1024;
 export const MAX_TOTAL_QUOTES_BYTES = 24 * 1024;
-/** 发送内容的硬上限：草稿上限 + 新引用合计上限，由 host 兜底。 */
-export const MAX_SEND_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES;
+/** 引用卡片格式包装（`[引用材料 N]\n...\n[/引用材料]\n\n`）的固定开销余量，避免满额引用+满额草稿被误拒。 */
+export const MAX_QUOTE_WRAPPER_BYTES = 2 * 1024;
+/** 发送内容的硬上限：草稿上限 + 新引用合计上限 + 引用包装余量，由 host 兜底。 */
+export const MAX_SEND_BYTES = MAX_DRAFT_BYTES + MAX_TOTAL_QUOTES_BYTES + MAX_QUOTE_WRAPPER_BYTES;
 
 function utf8Bytes(value) {
   return Buffer.byteLength(String(value ?? ''), 'utf8');
