@@ -114,6 +114,8 @@ Antigravity / Gemini
 
 **已落地**：`src-tauri/src/acp/`（`rpc` 行分隔 JSON-RPC 与进程组回收、`verify` 绝对路径与 `initialize` 握手、`store` 配置/会话缓存、`broker` 会话状态机与事件路由、`cmd` 命令面）、15 条 `acp_*` 命令与主面板 ACL、测试桩 `src-tauri/tests/fixtures/acp_stub_agent.mjs`、会话页 Gemini 视图与设置页「实验」开关。入口只在实验开关打开时出现在侧栏「会话」，空态给出新建 Gemini 会话；失败 / 中断后的「重新连接」按同一份本地记录重建连接并换新代次（判据 `broken_sessions_reconnect_instead_of_returning_the_stale_view`）。
 
+**重新检测会做一次发现**：保存的路径不可用（首次使用，或重装换了安装位置）时，扫合并后的 `PATH` 与 `~/.local/bin`、`~/bin`、`/usr/local/bin`、`/opt/homebrew/bin`；找到的绝对路径只作为候选显示（「使用此路径」），点了才写入配置并握手——不执行用户没确认过的路径（判据 `discovery_skips_non_executable_files_and_directories`）。
+
 **自动验收（测试桩，无网络、无真实账号）**：握手与能力协商、新建会话、流式分块（含跨块 UTF-8 与 CRLF）、工具进度、`session/request_permission` 一次性允许、`session/cancel`、`session/load` 重放两条同文提问、配置变更、坏帧显式失败、关闭后进程组回收。判据在 `src-tauri/src/acp/stub_tests.rs` 与同模块单元测试；本轮不引入真实 CLI 与账号。
 
 **实机验收（2026-12-01，macOS，agy 1.5.21，`agy acp --sandbox`）**：本仓客户端完成真实握手（ACP v1，agent「Antigravity ACP Server」1.5.21，`loadSession`/`resume`/`close` 全支持）；在「中文 + 空格」的临时目录跑通 `session/new`、两轮不同文本的 `session/prompt`（均 `end_turn`）、流式分块、工具进度、`session/request_permission` 的「拒绝」与「允许一次」、在途 `session/cancel`（界面显示「已停止」），以及关闭和进程异常退出后的进程组回收（`pgrep` 无残留 `agy acp`）。壳内实跑用独立 `DSH_XLINK_HOME` + `CFFIXED_USER_HOME`，模型与命令只在临时项目上跑。只读探针：`DSH_ACP_CLI=<agy 绝对路径> cargo test --lib acp::live_tests -- --ignored --nocapture`。

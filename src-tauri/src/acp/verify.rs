@@ -40,6 +40,32 @@ pub(crate) fn check_program(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// 在一组目录里找可执行的 CLI。只做文件校验：不执行，也不判断来源。
+pub(crate) fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|path| check_program(&path.to_string_lossy()).is_ok())
+}
+
+/// 「重新检测」找不到已保存的路径时做一次发现：先查合并后的 PATH，再查常见安装位。
+/// 返回的只是候选——启动官方 CLI 仍然要用户点一下确认（设计稿 §2.1）。
+pub(crate) fn locate() -> Option<PathBuf> {
+    use std::ffi::OsStr;
+
+    let name = if cfg!(windows) { "agy.exe" } else { "agy" };
+    let mut dirs: Vec<PathBuf> =
+        std::env::split_paths(OsStr::new(crate::shell::env::merged_path())).collect();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let home = PathBuf::from(home);
+        // GUI 壳从 launchd 拿 PATH，`~/.local/bin` 通常不在里面。
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join("bin"));
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    find_in(&dirs, name)
+}
+
 /// `--version` 首行，截断到 120 字符。取不到就返回 `None`——版本号只是显示信息，
 /// 不能拿来判断来源，也不该因为探测失败把可用路径判死。
 pub(crate) fn version(program: &Path) -> Option<String> {
@@ -195,6 +221,37 @@ mod tests {
         assert!(check_program("/definitely/not/here").is_err());
         #[cfg(unix)]
         assert!(check_program("/bin/sh").is_ok());
+    }
+
+    /// 发现只认「可执行文件」：没有执行权限的同名文件、目录都不算候选。
+    #[test]
+    fn discovery_skips_non_executable_files_and_directories() {
+        let root =
+            std::env::temp_dir().join(format!("dsh-xlink-acp-locate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).expect("temp dir");
+        std::fs::create_dir_all(bin.join("agy")).expect("decoy dir");
+        let program = bin.join("agy-real");
+        std::fs::write(&program, "#!/bin/sh\nexit 0\n").expect("write");
+        let dirs = [bin.clone()];
+        assert!(find_in(&dirs, "agy").is_none(), "目录不算候选");
+        assert!(
+            find_in(&dirs, "agy-real").is_none(),
+            "没有执行权限的文件不算候选"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            assert_eq!(
+                find_in(&dirs, "agy-real").as_deref(),
+                Some(program.as_path())
+            );
+        }
+        assert!(find_in(&[root.join("missing")], "agy-real").is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

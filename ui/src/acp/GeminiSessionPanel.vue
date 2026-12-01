@@ -5,7 +5,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { QuestionFilled } from '@element-plus/icons-vue';
 import {
   acpStore, acpStateLabel, acpSessionStatusLabel, acpToolStatusLabel,
-  loadAcpStatus, loadSessions, setEnabled, chooseCliPath, clearCliPath, check,
+  loadAcpStatus, loadSessions, setEnabled, chooseCliPath, clearCliPath, check, useDetectedPath,
   newSession, resumeSession, sendPrompt, stopTurn, answerPermission, setConfigOption,
   closeSession, deleteSession, setDraft,
 } from './acp.js';
@@ -19,7 +19,7 @@ const CLI_NOTE = '本壳只启动你从 Google 官方渠道安装的 Antigravity
 
 const STATE_HINTS = {
   disabled: '默认关闭；开启并选择官方 CLI 后才建立连接。',
-  missing: '尚未选择 CLI 路径。',
+  missing: '尚未选择 CLI 路径；「重新检测」会扫描 PATH 与常见安装位置。',
   unchecked: '路径已保存，但还没有完成一次真实握手。',
   needs_login: '请先在官方 CLI 中完成登录，再点「重新检测」。',
   incompatible: '当前 CLI 与 ACP v1 不兼容。',
@@ -198,6 +198,17 @@ onMounted(() => {
             :disabled="!status?.cliPath"
             @click="clearCliPath"
           >清除</el-button>
+        </div>
+        <!-- 新装的 CLI 不一定在壳的 PATH 里：检测到候选时给一键确认，不默默启动。 -->
+        <div v-if="status?.candidate" class="gemini-status__row">
+          <span class="gemini-status__label">检测到</span>
+          <span class="gemini-status__path" :title="status.candidate">{{ tildePath(status.candidate) }}</span>
+          <el-button
+            size="small"
+            type="primary"
+            :loading="isLoading('acpDetected')"
+            @click="useDetectedPath"
+          >使用此路径</el-button>
         </div>
         <p v-if="statusDetail" class="gemini-status__detail">{{ statusDetail }}</p>
         <p v-if="acpStore.statusError" class="gemini-status__detail gemini-status__detail--error">{{ acpStore.statusError }}</p>

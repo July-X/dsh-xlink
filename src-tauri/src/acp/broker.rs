@@ -49,6 +49,8 @@ struct Inner {
     live: HashMap<String, Live>,
     loaded: bool,
     probe: Option<Probe>,
+    /// 「重新检测」发现的候选 CLI 路径：只提示，不执行，等用户点确认。
+    candidate: Option<String>,
 }
 
 #[derive(Clone)]
@@ -173,6 +175,8 @@ pub(crate) struct StatusView {
     state: String,
     detail: Option<String>,
     agent: Option<AgentInfoView>,
+    /// 已在本机找到、尚未被用户确认的 CLI 候选路径。
+    candidate: Option<String>,
     sessions: Vec<SessionSummary>,
     max_live: usize,
 }
@@ -409,6 +413,7 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             state: state_name,
             detail,
             agent,
+            candidate: inner.candidate.clone(),
             sessions,
             max_live: MAX_LIVE,
         }
@@ -496,6 +501,7 @@ pub(crate) fn set_enabled(app: &AppHandle, enabled: bool) -> Result<StatusView, 
                 .filter_map(|(_, live)| live.agent)
                 .collect();
             inner.probe = None;
+            inner.candidate = None;
         }
         store::save_config(&inner.config)
     })?;
@@ -521,6 +527,7 @@ pub(crate) fn set_cli_path(app: &AppHandle, path: Option<String>) -> Result<Stat
         inner.config.cli_path = path;
         inner.config.cli_version = version;
         inner.probe = None;
+        inner.candidate = None;
         store::save_config(&inner.config)
     })?;
     Ok(status(app))
@@ -528,51 +535,81 @@ pub(crate) fn set_cli_path(app: &AppHandle, path: Option<String>) -> Result<Stat
 
 /// 重新检测：路径校验 + --version + 一次真实 initialize。耗时可到十几秒，
 /// 调用方必须放进 spawn_blocking。
+///
+/// 没有可用路径（首次使用，或换了安装位置）时顺手做一次发现：只把找到的绝对
+/// 路径作为候选返回，**不执行**——启动官方 CLI 仍要用户点确认（设计稿 §2.1）。
 pub(crate) fn check(app: &AppHandle) -> StatusView {
     let state = state_of(app);
     let (enabled, path) = with_inner(&state, |inner| {
         ensure_loaded(inner);
         (inner.config.enabled, inner.config.cli_path.clone())
     });
-    let Some(raw) = path.filter(|_| enabled) else {
+    if !enabled {
         return status(app);
-    };
-    let probe = match verify::check_program(&raw) {
-        Err(error) => Probe {
-            state: "missing".to_string(),
-            detail: Some(error),
-            handshake: None,
-        },
-        Ok(program) => {
-            let version = verify::version(&program);
-            let cwd = std::env::temp_dir();
-            match verify::handshake(&program, &cwd) {
-                Err(error) => Probe {
-                    state: "incompatible".to_string(),
-                    detail: Some(format!("无法完成 ACP 握手：{error}")),
-                    handshake: None,
-                },
-                Ok(handshake) if !handshake.compatible => Probe {
-                    state: "incompatible".to_string(),
-                    detail: Some(format!(
-                        "CLI 报告的 ACP 协议版本是 {}，本壳只支持 v1",
-                        handshake.protocol_version
-                    )),
-                    handshake: Some(handshake),
-                },
-                Ok(handshake) => Probe {
-                    state: "ready".to_string(),
-                    detail: version,
-                    handshake: Some(handshake),
-                },
+    }
+    let mut candidate = None;
+    let probe = match path.as_deref() {
+        None => {
+            candidate = locate_candidate(None);
+            Probe {
+                state: "missing".to_string(),
+                detail: Some(
+                    "请选择从 Google 官方渠道安装的 Antigravity CLI（agy）绝对路径".to_string(),
+                ),
+                handshake: None,
             }
         }
+        Some(raw) => match verify::check_program(raw) {
+            Err(error) => {
+                candidate = locate_candidate(Some(raw));
+                Probe {
+                    state: "missing".to_string(),
+                    detail: Some(error),
+                    handshake: None,
+                }
+            }
+            Ok(program) => {
+                let version = verify::version(&program);
+                let cwd = std::env::temp_dir();
+                match verify::handshake(&program, &cwd) {
+                    Err(error) => Probe {
+                        state: "incompatible".to_string(),
+                        detail: Some(format!("无法完成 ACP 握手：{error}")),
+                        handshake: None,
+                    },
+                    Ok(handshake) if !handshake.compatible => Probe {
+                        state: "incompatible".to_string(),
+                        detail: Some(format!(
+                            "CLI 报告的 ACP 协议版本是 {}，本壳只支持 v1",
+                            handshake.protocol_version
+                        )),
+                        handshake: Some(handshake),
+                    },
+                    Ok(handshake) => Probe {
+                        state: "ready".to_string(),
+                        detail: version,
+                        handshake: Some(handshake),
+                    },
+                }
+            }
+        },
     };
     with_inner(&state, |inner| {
         inner.probe = Some(probe);
+        inner.candidate = candidate;
     });
     status(app)
 }
+
+/// 发现候选 CLI：排除刚被判为不可用的那条，只做文件校验，不启动。
+fn locate_candidate(avoid: Option<&str>) -> Option<String> {
+    let found = verify::locate()?.to_string_lossy().to_string();
+    if Some(found.as_str()) == avoid {
+        return None;
+    }
+    Some(found)
+}
+
 struct Opened {
     program: PathBuf,
     project: PathBuf,

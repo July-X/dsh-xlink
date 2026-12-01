@@ -238,6 +238,23 @@ export function clearCliPath() {
   });
 }
 
+// 「重新检测」发现的候选：用户点一下才写入配置并真正握手。不默认启动未确认的路径。
+export async function useDetectedPath() {
+  const path = acpStore.status?.candidate;
+  if (!path) return false;
+  const ok = await withLoading('acpDetected', async () => {
+    try {
+      applyStatus(await invoke('acp_set_cli_path', { path }));
+      acpStore.statusError = '';
+      return true;
+    } catch (error) {
+      toastActionError('使用检测到的路径失败', error, '请用「选择」手动指定 agy 可执行文件');
+      return false;
+    }
+  });
+  return ok ? check() : false;
+}
+
 export function check() {
   return withLoading('acpCheck', async () => {
     try {
