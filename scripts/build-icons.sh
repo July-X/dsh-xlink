@@ -67,12 +67,15 @@ done
 # （1.01 × 0.86 ≈ 0.87，实测逐档与 32x32.png 对齐到 ±1px）。101 > 100 表示
 # 母版画布比底板略大，墨水仍在底板内，多出的透明边在合成时按底板裁掉。
 # 第五个参数是底板颜色（默认白）。运行期深色图标传 '#222b34'：鲸体由 sed 换成
-# 白色、鲸腹/嘴斑仍是洞，透出深色底板。
+# 白色、鲸腹/嘴斑仍是洞，透出深色底板。第六个参数是底板占画布的比例（默认
+# 824/1024，bundle 用）；运行期窗口图标传 1024：任务栏按钮按 ~32px 渲染，
+# bundle 那圈留白会让鲸鱼比邻图标小一圈。
 # 衬底/画布都显式标 TrueColorAlpha：`xc:white` 是灰度图，灰度会把合成结果整体
 # 拉成灰度，红眼会静默变成灰点。
 plate_rounded() {
   local src="$1" size="$2" dst="$3" inset_pct="${4:-90}" plate_color="${5:-white}"
-  local tile=$(( size * 824 / 1024 ))
+  local tile_pct="${6:-824}"
+  local tile=$(( size * tile_pct / 1024 ))
   local radius=$(( size * 18 / 100 ))
   local inset=$(( tile * inset_pct / 100 ))
   magick -size "${tile}x${tile}" xc:none \
@@ -154,8 +157,10 @@ rsvg-convert -w "$SUPER" -h "$SUPER" "$TMP/whale-dark-small.svg" -o "$TMP/dark-s
 rsvg-convert -w 512 -h 512 "$TMP/whale-dark.svg" -o "$TMP/dark-master-512.png"
 magick "$TMP/dark-small-super.png" -filter LanczosSharp -resize 96x96 \
   -define png:color-type=6 "$TMP/dark-small-96.png"
-plate_rounded "$TMP/small-96.png" 96 "$ICONS/window-light.png"
-plate_rounded "$TMP/dark-small-96.png" 96 "$ICONS/window-dark.png" 90 '#222b34'
+# 窗口图标走满画布（1024）+ 鲸鱼 100%：任务栏按钮只有 ~32px，bundle 的 824
+# 留白会让鲸鱼比邻图标小一圈。直接拿 1024 超采样图缩放，别再经 96px 二次放大。
+plate_rounded "$TMP/small-super.png" 96 "$ICONS/window-light.png" 100 white 1024
+plate_rounded "$TMP/dark-small-super.png" 96 "$ICONS/window-dark.png" 100 '#222b34' 1024
 plate_rounded "$TMP/dark-master-512.png" 512 "$ICONS/icon-dark.png" 90 '#222b34'
 
 # 这里曾经还出一张 ui/public/whale-mark.png（同一张 128 渲染，黑色鲸身染成

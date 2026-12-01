@@ -353,7 +353,7 @@ mod tests {
         }
         assert_ne!(WINDOW_ICON_LIGHT.rgba(), WINDOW_ICON_DARK.rgba());
         let plate_pixel = |icon: &tauri::image::Image<'static>| {
-            let offset = (12 * 96 + 48) * 4;
+            let offset = (2 * 96 + 48) * 4;
             let rgba = icon.rgba();
             [
                 rgba[offset],
@@ -364,6 +364,27 @@ mod tests {
         };
         assert_eq!(plate_pixel(&WINDOW_ICON_LIGHT), [255, 255, 255, 255]);
         assert_eq!(plate_pixel(&WINDOW_ICON_DARK), [0x22, 0x2b, 0x34, 255]);
+    }
+
+    /// 底板占满画布、鲸鱼几乎铺满：任务栏按钮按 ~32px 渲染，留白一大就比邻图标小一圈。
+    #[test]
+    fn window_icon_whale_fills_the_plate() {
+        let ink_span = |icon: &tauri::image::Image<'static>, plate: [u8; 3]| {
+            let width = icon.width() as usize;
+            let (min, max) = icon
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, pixel)| pixel[3] > 0 && (0..3).any(|c| pixel[c] != plate[c]))
+                .fold((width, 0), |(min, max), (index, _)| {
+                    (min.min(index % width), max.max(index % width))
+                });
+            (max + 1).saturating_sub(min)
+        };
+        assert!(ink_span(&WINDOW_ICON_LIGHT, [255, 255, 255]) >= 90);
+        assert!(ink_span(&WINDOW_ICON_DARK, [0x22, 0x2b, 0x34]) >= 90);
     }
 
     /// 任务栏按钮要的大图标：两套都能建出 HICON，同一档只建一次（窗口引用它）。
