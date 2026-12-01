@@ -384,6 +384,39 @@ test('历史回退保留未闭合的 DSML 和后续正文', () => {
   assert.equal(markdown.props.text, text);
 });
 
+test('原生流式显示期间跳过历史请求，空闲后一次补齐结束事件与下一轮回复', async () => {
+  const { mod } = loadClientModule();
+  const { readSideExecution } = mod._test;
+  let state = { cursor: 3, running: false, queue: [] };
+  let reads = 0;
+  const events = [
+    { seq: 4, type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TRANSPORT', message: 'terminated' } } } },
+    { seq: 8, type: 'assistant/message', data: { message: { id: 'a2', content: [{ type: 'text', text: '第二轮回复' }] } } },
+    { seq: 9, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+  ];
+  const rpc = { async remote(method, { request }) {
+    if (method === 'session/state') return state;
+    reads += 1;
+    return { records: events.filter(({ seq }) => seq <= request.throughSeq) };
+  } };
+  const before = await readSideExecution(rpc, 'side');
+  state = { cursor: 7, running: true, queue: [] };
+  const live = await readSideExecution(rpc, 'side', before, true);
+  assert.equal(reads, 1);
+  assert.equal(live.cursor, 3);
+  assert.equal(live.running, true);
+  assert.equal(live.messages, before.messages);
+  const fallback = await readSideExecution(rpc, 'side', live);
+  assert.equal(fallback.messages[0].text, 'terminated');
+  state = { cursor: 9, running: false, queue: [] };
+  const settled = await readSideExecution(rpc, 'side', live, true);
+  assert.equal(reads, 3);
+  assert.equal(settled.running, false);
+  assert.deepEqual(Array.from(settled.messages, ({ role, text }) => [role, text]), [
+    ['notice', 'terminated'], ['assistant', '第二轮回复'],
+  ]);
+});
+
 test('排队期间保留未落盘的本地消息，空状态响应不抛错且保留 reasoningEffort', async () => {
   const { mod } = loadClientModule();
   const { mergePendingLocalMessages, parseEventsToMessages, readSideExecution } = mod._test;

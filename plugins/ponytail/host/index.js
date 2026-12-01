@@ -80,6 +80,7 @@ import { HOOK_SCRIPTS, hookPayload, runHookScript } from "./hooks.js";
 /** 与 `plugins/ponytail/package.json` 的 `name`、接线行 id 三者同值。 */
 const PACKAGE_ID = "xlink-ponytail";
 const name = PACKAGE_ID;
+const SIDE_CHAT_PRESET_ID = "xlink-side-chat";
 /** 技能注册必需；hook 的 `agents` / `workingDirectory` 由 `ctx.inject` 按需拿。 */
 const inject = ["skills"];
 /** 插件根（物化目录），`${CLAUDE_PLUGIN_ROOT}` 替换成它。 */
@@ -139,7 +140,7 @@ function attachHooks(ctx) {
 
   /** 跑一个上游 hook；返回要注入的文本，任何失败都返回空串。 */
   const run = async (event, agent, extra, signal) => {
-    if (!agent) return "";
+    if (!agent || agent.session?.header?.agentPreset === SIDE_CHAT_PRESET_ID) return "";
     const script = join(hooksDir, HOOK_SCRIPTS[event]);
     if (!existsSync(script)) {
       warnOnce(event, `缺少 ${script}（上游尚未同步或改过了文件名）`);
