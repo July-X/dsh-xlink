@@ -11,7 +11,8 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     const React = require('react');
     const {
-      Button, IconChevronDownOutlineRegular, IconStopFillRegular, MarkdownText, UserMessageBubble, useClipboardCopy,
+      Button, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconStopFillRegular,
+      MarkdownText, Menu, Tooltip, UserMessageBubble, useClipboardCopy,
     } = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const e = React.createElement;
     const SideComposer = React.createContext(null);
@@ -113,86 +114,50 @@ window.__ModuleLoader__.load({
         min-width: 0;
       }
       .xsc-model-trigger {
+        display: flex;
+        align-items: center;
         max-width: 100%;
         gap: 4px;
-        font-size: 12px;
+        height: 28px;
+        padding: 0 4px 0 8px;
+        border: none;
+        border-radius: var(--dsw-radius-sm);
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        font: 400 13px/20px var(--dsw-font-family);
+        cursor: pointer;
       }
-      .xsc-model-label {
+      .xsc-model-trigger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+      .xsc-model-trigger:focus-visible {
+        outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+      }
+      .xsc-model-trigger:disabled { color: var(--dsw-alias-label-dimmed); cursor: default; }
+      .xsc-model-label, .xsc-model-effort, .xsc-model-menu-value {
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .xsc-model-trigger svg { flex-shrink: 0; }
-      .xsc-popover {
-        position: absolute;
-        bottom: calc(100% + 4px);
-        right: 0;
-        width: min(100%, 320px);
-        z-index: 30;
-        max-height: 280px;
-        display: flex;
-        flex-direction: column;
-        border-radius: 9px;
-        border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
-        color: inherit;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-        overflow: hidden;
+      .xsc-model-effort { color: var(--dsw-alias-label-caption); flex-shrink: 1000; }
+      .xsc-model-trigger svg, .xsc-model-menu-line svg {
+        flex-shrink: 0;
+        color: var(--dsw-alias-label-caption);
       }
-      .xsc-search {
-        padding: 7px 9px;
-        border: none;
-        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-        background: transparent;
-        color: inherit;
-        font-size: 12px;
-        outline: none;
+      .xsc-model-trigger[aria-expanded="true"] svg { transform: rotate(180deg); }
+      div.xsc-model-menu[data-anchor-side="top"] {
+        min-width: min(240px, calc(100vw - 24px));
+        max-width: min(420px, calc(100vw - 24px));
+        max-height: min(360px, calc(100dvh - 96px));
       }
-      .xsc-effort {
+      .xsc-model-menu-line {
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: 8px;
-        padding: 6px 8px;
-        border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-        font-size: 12px;
       }
-      .xsc-effort > span { flex: none; }
-      .xsc-effort select {
-        min-width: 0;
-        padding: 3px 6px;
-        border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-        border-radius: 6px;
-        background: var(--dsw-bg-elevated, var(--dsw-bg-primary, Canvas));
-        color: inherit;
-        font: inherit;
+      .xsc-model-menu-value {
+        margin-inline-start: auto;
+        color: var(--dsw-alias-label-caption);
       }
-      .xsc-model-list { overflow-y: auto; padding: 4px; }
-      .xsc-group-title {
-        font-size: 11px;
-        opacity: 0.65;
-        padding: 5px 7px 2px;
-        font-weight: 600;
-      }
-      .xsc-model-item {
-        width: 100%;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        padding: 5px 8px;
-        border: none;
-        border-radius: 6px;
-        background: transparent;
-        color: inherit;
-        font-size: 12px;
-        cursor: pointer;
-        text-align: left;
-      }
-      .xsc-model-item:hover, .xsc-model-item[data-active="true"] {
-        background: color-mix(in srgb, currentColor 10%, transparent);
-      }
-      .xsc-model-sub { font-size: 11px; opacity: 0.65; }
       .xsc-icon-btn {
         padding: 4px 8px;
         border-radius: 7px;
@@ -357,13 +322,14 @@ window.__ModuleLoader__.load({
         .xsc-composer-actions { gap: 4px; }
       }
       .xsc-send {
+        corner-shape: round;
         flex: none;
         width: 32px;
         height: 32px;
         display: grid;
         place-items: center;
         padding: 0;
-        border-radius: 50%;
+        border-radius: 999px;
         border: none;
         background: var(--dsw-alias-button-info-fill);
         color: var(--dsw-alias-label-on-color);
@@ -371,6 +337,7 @@ window.__ModuleLoader__.load({
       }
       .xsc-send:hover:not(:disabled) { background: var(--dsw-alias-button-info-hover); }
       .xsc-send:disabled { opacity: 0.4; cursor: default; }
+      .xsc-send[aria-busy="true"] { opacity: 1; cursor: progress; }
       .xsc-primary-btn {
         padding: 5px 12px;
         border-radius: 7px;
@@ -505,12 +472,10 @@ window.__ModuleLoader__.load({
       return level ? `默认（${level.name}）` : '提供方默认';
     }
 
-    function modelLabel(catalog, selection, model) {
-      if (!selection) return '选择模型';
-      const group = catalog?.groups?.find((g) => g.id === selection.provider);
-      const providerName = group?.name ?? selection.provider;
-      const modelName = model?.name ?? selection.model;
-      return [modelName, providerName, effortLabel(model?.reasoning, selection.reasoningEffort)].filter(Boolean).join(' · ');
+    function modelMenuLine(label, value) {
+      return e('span', { className: 'xsc-model-menu-line' },
+        label, e('span', { className: 'xsc-model-menu-value' }, value), e(IconChevronRightOutlineRegular, { size: 12 }),
+      );
     }
 
     function assistantText(blocks, kind) {
@@ -1042,7 +1007,7 @@ window.__ModuleLoader__.load({
         const s = useThreadState(stateKey);
         const persistState = (patch, options) => persistThreadState(parentId, threadId, patch, options);
         const [catalog, setCatalog] = React.useState(catalogCache.value);
-        const [modelMenuOpen, setModelMenuOpen] = React.useState(false);
+        const [modelPane, setModelPane] = React.useState(null);
         const [modelSearch, setModelSearch] = React.useState('');
         const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
         const [savedThreads, setSavedThreads] = React.useState(null);
@@ -1243,6 +1208,12 @@ window.__ModuleLoader__.load({
         }, [transcriptVisible, showNativeTranscript, parentId, s.hydrated, busyAction, s.status]);
 
         React.useEffect(() => {
+          if (transcriptVisible) return;
+          setModelPane(null);
+          setModelSearch('');
+        }, [transcriptVisible]);
+
+        React.useEffect(() => {
           if (!hasNativeTranscript || !transcriptVisible || !s.sideSessionId || !ctx.sessions?.retain) return undefined;
           let reference;
           let disposed = false;
@@ -1300,7 +1271,10 @@ window.__ModuleLoader__.load({
         const selectedEntry = catalogModel(catalog, s.selectedModel);
         const reasoning = selectedEntry?.reasoning;
         const selectedEffort = s.selectedModel?.reasoningEffort;
-        const currentModelLabel = modelLabel(catalog, s.selectedModel, selectedEntry);
+        const modelName = selectedEntry?.name ?? s.selectedModel?.model ?? '选择模型';
+        const currentEffort = effortLabel(reasoning, selectedEffort ?? reasoning?.defaultEffort);
+        const providerName = catalog?.groups?.find((group) => group.id === s.selectedModel?.provider)?.name
+          ?? s.selectedModel?.provider;
         const finished = s.status === 'closed' || Boolean(threadId && s.status === 'formal');
         const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting' || finished;
         const hasQuestion = s.draft.trim() !== '' || s.quotes.some((quote) => quote.id !== PARENT_CONTEXT_QUOTE_ID);
@@ -1320,10 +1294,14 @@ window.__ModuleLoader__.load({
           else ctx.sidebarRight?.openTab?.(TAB_KIND);
         };
 
+        const closeModelMenu = () => {
+          setModelPane(null);
+          setModelSearch('');
+        };
+
         const handlePickModel = async (selection) => {
           if (modelLocked) return;
-          setModelMenuOpen(false);
-          setModelSearch('');
+          closeModelMenu();
           if (sameRoute(s.selectedModel, selection) && selectedEffort === selection.reasoningEffort) return;
           setSelectingModel(true);
           try {
@@ -1583,9 +1561,8 @@ window.__ModuleLoader__.load({
 
         const handleRootKeyDown = (ev) => {
           if (ev.key !== 'Escape') return;
-          if (modelMenuOpen || moreMenuOpen || discardConfirm || promoteConfirm) {
+          if (moreMenuOpen || discardConfirm || promoteConfirm) {
             ev.stopPropagation();
-            setModelMenuOpen(false);
             setMoreMenuOpen(false);
             setDiscardConfirm(false);
             setPromoteConfirm(false);
@@ -1596,93 +1573,59 @@ window.__ModuleLoader__.load({
           return e('div', { className: 'xsc-root' }, e('div', { className: 'xsc-empty' }, '请先打开一个主会话。'));
         }
 
-        const modelPicker = e(
-          'div',
-          { className: 'xsc-model-wrap' },
-          e(
-            Button,
-            {
-              type: 'button',
-              size: 'sm',
-              className: 'xsc-model-trigger',
-              disabled: modelLocked || totalModelsCount === 0,
-              'aria-expanded': modelMenuOpen,
-              title: currentModelLabel,
-              onClick: () => setModelMenuOpen((v) => !v),
-            },
-            e('span', { className: 'xsc-model-label' }, currentModelLabel),
-            e(IconChevronDownOutlineRegular, { size: 12 }),
-          ),
-          modelMenuOpen
-            ? e(
-                'div',
-                { className: 'xsc-popover', role: 'group', 'aria-label': '侧聊模型设置' },
-                e('input', {
-                  type: 'text',
-                  className: 'xsc-search',
-                  placeholder: '搜索模型或服务商…',
-                  value: modelSearch,
-                  autoFocus: true,
-                  onChange: (ev) => setModelSearch(ev.target.value),
-                }),
-                reasoning?.efforts?.length
-                  ? e(
-                      'label',
-                      { className: 'xsc-effort' },
-                      e('span', null, '思考强度'),
-                      e(
-                        'select',
-                        {
-                          value: selectedEffort ?? '',
-                          disabled: modelLocked,
-                          onChange: (ev) => {
-                            const { provider, model } = s.selectedModel;
-                            const effort = ev.target.value;
-                            void handlePickModel({ provider, model, ...(effort ? { reasoningEffort: effort } : {}) });
-                          },
-                        },
-                        e('option', { value: '' }, effortLabel(reasoning, undefined)),
-                        supportsEffort(selectedEntry, selectedEffort) ? null
-                          : e('option', { value: selectedEffort, disabled: true }, '当前档位不可用'),
-                        reasoning.efforts.map((level) => e('option', { key: level.id, value: level.id }, level.name)),
-                      ),
-                    )
-                  : null,
-                e(
-                  'div',
-                  { className: 'xsc-model-list' },
-                  availableGroups.length === 0
-                    ? e('div', { className: 'xsc-empty' }, '无匹配模型')
-                    : availableGroups.map((group) =>
-                        e(
-                          'div',
-                          { key: group.id },
-                          e('div', { className: 'xsc-group-title' }, group.name ?? group.id),
-                          group.models.map((model) =>
-                            e(
-                              Button,
-                              {
-                                key: `${group.id}:${model.id}`,
-                                type: 'button',
-                                className: 'xsc-model-item',
-                                disabled: modelLocked,
-                                'data-active': sameRoute(s.selectedModel, { provider: group.id, model: model.id }),
-                                onClick: () => {
-                                  const route = { provider: group.id, model: model.id };
-                                  const preserve = sameRoute(s.selectedModel, route) && supportsEffort(model, selectedEffort);
-                                  void handlePickModel(preserve ? s.selectedModel : route);
-                                },
-                              },
-                              e('span', null, model.name ?? model.id),
-                              e('span', { className: 'xsc-model-sub' }, `${group.id} / ${model.id}`),
-                            ),
-                          ),
-                        ),
-                      ),
-                ),
-              )
-            : null,
-        );
+        let modelItems = [];
+        if (modelPane === 'model') {
+          modelItems = availableGroups.flatMap((group) => [
+            { type: 'label', id: 'provider:' + group.id, text: group.name ?? group.id },
+            ...group.models.map((model) => {
+              const route = { provider: group.id, model: model.id };
+              const active = sameRoute(s.selectedModel, route);
+              const preserve = active && supportsEffort(model, selectedEffort);
+              return {
+                id: JSON.stringify([group.id, model.id]), label: model.name ?? model.id, active,
+                disabled: modelLocked, pick: () => void handlePickModel(preserve ? s.selectedModel : route),
+              };
+            }),
+          ]);
+        } else if (modelPane === 'effort' && reasoning?.efforts?.length) {
+          const { provider, model } = s.selectedModel;
+          modelItems = [{ name: effortLabel(reasoning, undefined) }, ...reasoning.efforts].map((level) => ({
+            id: level.id === undefined ? 'default' : 'effort:' + level.id,
+            label: level.name, active: level.id === selectedEffort, disabled: modelLocked,
+            pick: () => void handlePickModel({ provider, model, ...(level.id === undefined ? {} : { reasoningEffort: level.id }) }),
+          }));
+        } else if (modelPane === 'root') {
+          modelItems = [{
+            id: 'model', label: modelMenuLine('模型', modelName), pick: () => setModelPane('model'),
+          }];
+          if (reasoning?.efforts?.length) modelItems.push({
+            id: 'effort', label: modelMenuLine('思考强度', currentEffort), pick: () => setModelPane('effort'),
+          });
+        }
+        const modelMenuOpen = transcriptVisible && modelPane !== null;
+        const modelPicker = e(Menu, {
+          className: 'xsc-model-wrap', listClassName: 'xsc-model-menu',
+          side: 'top', align: 'end', portal: true, autoFocus: true,
+          open: modelMenuOpen,
+          items: modelItems,
+          selectedId: modelItems.find((item) => item.active)?.id,
+          search: modelPane === 'model' ? {
+            label: '搜索模型…', clearLabel: '清除搜索', emptyMessage: '无匹配模型', value: modelSearch, onChange: setModelSearch,
+          } : undefined,
+          onClose: closeModelMenu,
+          onSelect: (id) => modelItems.find((item) => item.id === id)?.pick?.(),
+          anchor: e('button', {
+            type: 'button', className: 'xsc-model-trigger', 'aria-haspopup': 'menu', 'aria-expanded': modelMenuOpen,
+            disabled: modelLocked || totalModelsCount === 0,
+            'aria-label': s.selectedModel ? `选择模型，当前 ${[modelName, providerName, currentEffort].filter(Boolean).join('，')}` : '选择模型',
+            title: [modelName, providerName, currentEffort].filter(Boolean).join(' · '),
+            onClick: () => modelMenuOpen ? closeModelMenu() : setModelPane(selectedEntry ? 'root' : 'model'),
+          }, e('span', { className: 'xsc-model-label' }, modelName),
+          currentEffort ? e('span', { className: 'xsc-model-effort' }, currentEffort) : null,
+          e(IconChevronDownOutlineRegular, { size: 12 })),
+        });
+        const sendLabel = s.running ? '停止生成' : '发送';
+        const primaryDisabled = !s.running && (sendDisabled || totalModelsCount === 0 || !s.selectedModel);
         const composer = e('div', { className: 'xsc-footer' },
           s.quotes.length > 0
             ? e(
@@ -1788,24 +1731,19 @@ window.__ModuleLoader__.load({
                   )
                 : null,
               modelPicker,
-              s.running
-                ? e(
-                    'button',
-                    { type: 'button', className: 'xsc-send', 'aria-label': '停止生成', title: '停止生成', onClick: () => void handleStop() },
-                    e(IconStopFillRegular, { size: 16 }),
-                  )
-                : e(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'xsc-send',
-                      'aria-label': '发送',
-                      title: '发送 · Enter',
-                      disabled: sendDisabled || totalModelsCount === 0 || !s.selectedModel,
-                      onClick: () => void handleSend(),
-                    },
-                    busyAction ? '…' : '↑',
-                  ),
+              e(Tooltip, {
+                label: sendLabel, side: 'top', delayMs: 500, portal: true, disabled: primaryDisabled,
+              }, e('button', {
+                type: 'button', className: 'xsc-send', 'aria-label': sendLabel,
+                'aria-busy': !s.running && busyAction,
+                disabled: primaryDisabled,
+                onMouseDown: (event) => event.preventDefault(),
+                onClick: () => s.running ? void handleStop() : void handleSend(),
+              }, s.running ? e(IconStopFillRegular, { size: 16 }) : busyAction ? '…' :
+                e('svg', { width: 16, height: 16, viewBox: '0 0 16 16', 'aria-hidden': true },
+                  e('path', { d: 'M8 14V2.5M2.5 8 8 2.5 13.5 8', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+                ),
+              )),
             ),
           ),
         );
