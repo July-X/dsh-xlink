@@ -18,6 +18,7 @@ function loadClientModule() {
   const mockReact = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     createContext: () => ({ Provider: 'context-provider' }),
+    useContext: () => null,
     useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
     useEffect: () => {},
     useCallback: (fn) => fn,
@@ -47,7 +48,7 @@ function loadClientModule() {
     if (id === '@deepseek-ai/dsh-client-ui-primitives/client') return {
       Button: 'native-button',
       Menu: 'native-menu',
-      MarkdownText: 'native-markdown', UserMessageBubble: 'native-user-bubble',
+      MarkdownText: 'native-markdown', UserMessageBubble: 'native-user-bubble', UserTextRun: 'native-text-run',
       useClipboardCopy: () => ({ copied: false, onCopy() {} }),
     };
     throw new Error(`unexpected require(${id})`);
@@ -69,7 +70,7 @@ test('client.js 遵守客户端单文件方言、绝不调用 Remote session/sel
 });
 
 test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async () => {
-  const { mod } = loadClientModule();
+  const { mod, mockReact } = loadClientModule();
   assert.deepEqual(JSON.parse(JSON.stringify(mod.inject)), [
     'slots',
     'sidebarRight',
@@ -78,6 +79,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     'workspaces',
     'inputTriggers',
     'shortcuts',
+    'uiConversation',
   ]);
 
   const slotRegistrations = [];
@@ -87,6 +89,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
   const openedTabs = [];
   let source;
   let shortcut;
+  let quoteRule;
 
   const ctx = {
     slots: {
@@ -119,6 +122,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
     inputTriggers: { registerSource(value) { source = value; } },
     shortcuts: { register(value) { shortcut = value; } },
+    uiConversation: { userText: { register(rule) { quoteRule = rule; } } },
     effect(fn) {
       const cleanup = fn();
       effects.push(cleanup);
@@ -151,10 +155,24 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     'conversation.chat.text-interaction:quote',
     'conversation.input.dock:xlink-side-chat-composer',
     'conversation.session.header.utilities:xlink-side-chat-open',
+    'conversation.user.text.node:xlink-side-chat-quotes',
     'sidebar.right.pane.tab.title:xlink-side-chat',
     'sidebar.right.pane.tab:xlink-side-chat',
     'xlink.side-chat.transcript:undefined',
   ]);
+  const rawQuotes = '[引用材料 1]\r\n第一段\r\n[/引用材料]\r\n接着引用\r\n[/引用材料]\r\n\r\n' +
+    '[引用材料 2]\r\n第二段\r\n[/引用材料]\r\n\r\n我的问题';
+  const quoteNode = quoteRule.match(rawQuotes, 0);
+  assert.equal(quoteNode.id, 'xlink-side-chat-quotes');
+  assert.deepEqual(Array.from(quoteNode.data.quotes), ['第一段\r\n[/引用材料]\r\n接着引用', '第二段']);
+  assert.equal(rawQuotes.slice(quoteNode.end), '我的问题');
+  assert.equal(quoteRule.match('普通消息\n' + rawQuotes, 0), undefined);
+  assert.equal(quoteRule.match('[引用材料 1]\n缺少结束标签', 0), undefined);
+  const sentQuotes = slotRegistrations.find((r) => r.meta.name === 'conversation.user.text.node');
+  const raw = rawQuotes.slice(0, quoteNode.end);
+  assert.equal(sentQuotes.component({ node: quoteNode, raw, interactive: true }).props.text, raw);
+  mockReact.useContext = () => true;
+  assert.equal(sentQuotes.component({ node: quoteNode, raw, interactive: true }).props.quotes, quoteNode.data.quotes);
   const tab = slotRegistrations.find((r) => r.meta.name === 'sidebar.right.pane.tab');
   assert.equal(tab.meta.children['xlink.side-chat.transcript'].scope, 'session');
   const transcript = slotRegistrations.find((r) => r.meta.name === 'xlink.side-chat.transcript');

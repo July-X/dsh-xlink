@@ -12,10 +12,11 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const {
       Button, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconStopFillRegular,
-      MarkdownText, Menu, Tooltip, UserMessageBubble, useClipboardCopy,
+      MarkdownText, Menu, Tooltip, UserMessageBubble, UserTextRun, useClipboardCopy,
     } = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const e = React.createElement;
     const SideComposer = React.createContext(null);
+    const SideTranscript = React.createContext(false);
     const MARKDOWN_LABELS = { footnotes: '脚注', code: { copyLabel: '复制代码', copiedLabel: '已复制' } };
 
     const TAB_ID = 'xlink-side-chat';
@@ -24,6 +25,7 @@ window.__ModuleLoader__.load({
     const TAB_RESOURCE_PREFIX = `dsh-resource://${TAB_KIND}/`;
     const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
     const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
+    const SENT_QUOTES_NODE = 'xlink-side-chat-quotes';
     const PARENT_CONTEXT_QUOTE_ID = 'xlink-side-chat:parent-context';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
     const ROUTE_PATH = '/api/xlink-side-chat';
@@ -264,8 +266,17 @@ window.__ModuleLoader__.load({
         justify-content: space-between;
         gap: 8px;
       }
-      .xsc-quotes { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 6px; flex-shrink: 0; }
+      .xsc-quotes {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 0 12px 6px;
+        max-height: min(160px, 24dvh);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
       .xsc-quote-card {
+        flex: none;
         border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
         border-radius: 8px;
         padding: 6px 8px;
@@ -274,6 +285,20 @@ window.__ModuleLoader__.load({
       }
       .xsc-quote-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
       .xsc-quote-body { margin-top: 5px; white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; opacity: 0.88; }
+      .xsc-sent-quotes { display: block; margin-block-end: 4px; min-width: 0; text-align: start; }
+      .xsc-sent-quotes [aria-expanded="true"] svg { transform: rotate(180deg); }
+      .xsc-sent-quote-body {
+        display: block;
+        max-height: min(160px, 24dvh);
+        overflow: auto;
+        overscroll-behavior: contain;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        margin-block: 4px 8px;
+        padding-inline-start: 8px;
+        border-inline-start: 2px solid var(--dsw-alias-border-l2);
+        color: var(--dsw-alias-label-secondary);
+      }
       .xsc-footer {
         padding: 8px 8px 30px;
         display: flex;
@@ -447,6 +472,44 @@ window.__ModuleLoader__.load({
       return trimmedDraft ? `${blocks.join('\n\n')}\n\n${trimmedDraft}` : blocks.join('\n\n');
     }
 
+    function readSentQuotes(text) {
+      const prefix = /\[引用材料(?: \d+)?\]\r?\n([\s\S]*?)\r?\n\[\/引用材料\](?:\r?\n\r?\n|$)/uy;
+      const quotes = [];
+      let end = 0;
+      for (let match; quotes.length < MAX_QUOTE_COUNT && (match = prefix.exec(text));) {
+        quotes.push(match[1]);
+        end = prefix.lastIndex;
+      }
+      return { quotes, end };
+    }
+
+    function matchSentQuotes(text, from) {
+      if (from !== 0) return undefined;
+      const { quotes, end } = readSentQuotes(text);
+      if (end) return { id: SENT_QUOTES_NODE, start: 0, end, data: { quotes } };
+    }
+
+    function SentQuotes({ quotes, interactive = true }) {
+      const [open, setOpen] = React.useState(false);
+      const previewId = React.useId();
+      const label = `引用上下文 · ${quotes.length} 段`;
+      return e('span', { className: 'xsc-sent-quotes' },
+        interactive ? e(Button, {
+          type: 'button', size: 'sm', 'aria-expanded': open,
+          'aria-controls': open ? previewId : undefined, onClick: () => setOpen((value) => !value),
+        }, label, e(IconChevronDownOutlineRegular, { size: 12 })) : label,
+        open && interactive ? e('span', {
+          id: previewId, className: 'xsc-sent-quote-body', role: 'region', 'aria-label': label, tabIndex: 0,
+        }, quotes.join('\n\n')) : null,
+      );
+    }
+
+    function NativeSentQuotes({ node, raw, interactive }) {
+      return React.useContext(SideTranscript)
+        ? e(SentQuotes, { quotes: node.data.quotes, interactive })
+        : e(UserTextRun, { text: raw });
+    }
+
     function isKnownPromoteFailure(code) {
       return typeof code === 'string' && KNOWN_PROMOTE_FAILURES.has(code);
     }
@@ -510,12 +573,14 @@ window.__ModuleLoader__.load({
     function NativeTranscript({ renderFactorySlot, t }) {
       // The Side Chat composer and promotion flow own sending and branching for this session.
       const branch = globalThis.CSS.escape(t('message.branch'));
-      return e('div', { 'data-xsc-native-transcript': '' },
-        e('style', null, `[data-xsc-native-transcript] [data-clock] button[aria-label="${branch}"] { display: none; }`),
-        renderFactorySlot('conversation.content', {
-          variant: 'embedded', phase: 'active', hero: false,
-          onWorkspaceSelected: async () => {},
-        }, { slots: { views: FixedChatView } }),
+      return e(SideTranscript.Provider, { value: true },
+        e('div', { 'data-xsc-native-transcript': '' },
+          e('style', null, `[data-xsc-native-transcript] [data-clock] button[aria-label="${branch}"] { display: none; }`),
+          renderFactorySlot('conversation.content', {
+            variant: 'embedded', phase: 'active', hero: false,
+            onWorkspaceSelected: async () => {},
+          }, { slots: { views: FixedChatView } }),
+        ),
       );
     }
 
@@ -1960,7 +2025,12 @@ window.__ModuleLoader__.load({
                 )
               : null,
             showNativeTranscript ? null : s.messages.map((msg) => {
-              if (msg.role === 'user') return e(UserMessageBubble, { key: msg.id, className: 'xsc-user' }, msg.text);
+              if (msg.role === 'user') {
+                const { quotes, end } = readSentQuotes(msg.text);
+                return e(UserMessageBubble, { key: msg.id, className: 'xsc-user' },
+                  end ? e(SentQuotes, { quotes }) : null, msg.text.slice(end),
+                );
+              }
               if (msg.role === 'assistant') return e(AssistantReply, { key: msg.id, message: msg });
               return e('div', { key: msg.id, className: 'xsc-turn-status', role: 'status' }, msg.text);
             }),
@@ -2112,6 +2182,12 @@ window.__ModuleLoader__.load({
       ctx.effect(() => ctx.slots.inject(TRANSCRIPT_SLOT, () =>
         ctx.slots.register({ name: TRANSCRIPT_SLOT, locale: 'chat' }, NativeTranscript),
       ), 'xlink-side-chat: native transcript');
+      ctx.effect(() => ctx.uiConversation?.userText?.register({
+        id: SENT_QUOTES_NODE, order: -20, match: matchSentQuotes,
+      }), 'xlink-side-chat: sent quotes rule');
+      ctx.effect(() => ctx.slots.inject('conversation.user.text.node', () =>
+        ctx.slots.register({ name: 'conversation.user.text.node', key: SENT_QUOTES_NODE }, NativeSentQuotes),
+      ), 'xlink-side-chat: sent quotes');
 
       return {
         MAX_QUOTE_BYTES,
@@ -2128,7 +2204,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts', 'uiConversation'],
       apply,
       _test: {
         AssistantReply,
