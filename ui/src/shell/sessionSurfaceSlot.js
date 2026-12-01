@@ -10,6 +10,13 @@ export function sessionSlotRequest(kind, rect, viewport) {
   return width > 0 && height > 0 ? { kind, bounds: { x, y, width, height } } : HIDDEN_SESSION_SLOT;
 }
 
+export function sessionSlotClipPath({ kind, bounds }) {
+  if (kind !== 'harness' && kind !== 'mcode-workbench') return '';
+  const { x, y, width, height } = bounds;
+  const left = `${x}px`, top = `${y}px`, right = `${x + width}px`, bottom = `${y + height}px`;
+  return `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${left} ${top}, ${left} ${bottom}, ${right} ${bottom}, ${right} ${top}, ${left} ${top})`;
+}
+
 // 侧栏动画和缩放会连续产生坐标。每次只发一条 IPC，在途时只保留最新的意图，
 // 以免切页、关闭或换会话之后，旧坐标又把原生层显示出来。
 export function createSessionSlotWriter(send) {

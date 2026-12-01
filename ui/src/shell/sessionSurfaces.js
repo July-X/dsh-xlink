@@ -3,7 +3,7 @@ import { mcodeExperience } from '../kernel/experience.js';
 import { hasBridge, invoke } from './bridge.js';
 import { withLoading } from './loading.js';
 import { formatActionError, toastError } from './notify.js';
-import { createSessionSlotWriter, HIDDEN_SESSION_SLOT, sessionSlotRequest } from './sessionSurfaceSlot.js';
+import { createSessionSlotWriter, HIDDEN_SESSION_SLOT, sessionSlotClipPath, sessionSlotRequest } from './sessionSurfaceSlot.js';
 
 const SURFACES = [
   { kind: 'harness', label: 'DSH 工作台' },
@@ -69,7 +69,11 @@ export function toggleSessionPlacement() {
   });
 }
 
-const writeSlot = createSessionSlotWriter((slot) => invoke('set_session_surface_slot', slot));
+const writeSlot = createSessionSlotWriter(async (slot) => {
+  await invoke('set_session_surface_slot', slot);
+  // shortcut: 旧版 WKWebView 会替重叠视图设置光标（#315425）；支持版本均修复后可移除裁剪。
+  if (/Macintosh/.test(navigator.userAgent)) document.documentElement.style.clipPath = sessionSlotClipPath(slot);
+});
 
 export function hideSessionSlot() {
   if (hasBridge()) writeSlot(HIDDEN_SESSION_SLOT);
