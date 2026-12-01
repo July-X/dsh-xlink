@@ -433,14 +433,18 @@ window.__ModuleLoader__.load({
       for (const ev of list) {
         if (!ev || typeof ev !== 'object') continue;
         if (ev.type === 'model/selection') {
-          const { provider, model } = ev.data ?? {};
-          if (provider && model) selectedModel = { provider, model };
+          const { provider, model, reasoningEffort } = ev.data ?? {};
+          if (provider && model) {
+            selectedModel = reasoningEffort ? { provider, model, reasoningEffort } : { provider, model };
+          }
           continue;
         }
         if (ev.type === 'request/header') {
           const cfg = ev.data?.header?.config ?? ev.data?.config;
           if (cfg?.provider && cfg?.model) {
-            lastHeaderModel = { provider: cfg.provider, model: cfg.model };
+            lastHeaderModel = cfg.reasoningEffort
+              ? { provider: cfg.provider, model: cfg.model, reasoningEffort: cfg.reasoningEffort }
+              : { provider: cfg.provider, model: cfg.model };
             selectedModel = lastHeaderModel;
           }
           continue;
@@ -532,16 +536,31 @@ window.__ModuleLoader__.load({
       return createRpcClient(typeof options?.fetch === 'function' ? options.fetch : undefined);
     }
 
+    function mergePendingLocalMessages(prevMessages, parsedMessages, running) {
+      if (!running) return parsedMessages;
+      const pendingLocals = prevMessages.filter(
+        (m) => m?.role === 'user' && typeof m.id === 'string' && m.id.startsWith('local-'),
+      );
+      if (pendingLocals.length === 0) return parsedMessages;
+      const prevUsers = prevMessages.filter((m) => m?.role === 'user').length;
+      const parsedUsers = parsedMessages.filter((m) => m?.role === 'user').length;
+      if (parsedUsers >= prevUsers) return parsedMessages;
+      return [...parsedMessages, ...pendingLocals.slice(-(prevUsers - parsedUsers))];
+    }
+
     async function readSideExecution(rpc, sessionId) {
       // 先取会话状态，再按同一个日志截点读取事件：不能拿较旧的事件页搭配
       // 较新的「已空闲」状态，否则轮询可能在看到最终回复前就停止。
       const state = await rpc.remote('session/state', { request: { sessionId } });
       const page = await rpc.remote('session/events', {
-        request: { address: { kind: 'session', sessionId }, throughSeq: state.cursor },
+        request: {
+          address: { kind: 'session', sessionId },
+          ...(state?.cursor === undefined ? {} : { throughSeq: state.cursor }),
+        },
       });
       return {
-        ...parseEventsToMessages(page.records),
-        running: state.running === true || Boolean(state.queue?.length),
+        ...parseEventsToMessages(page?.records),
+        running: state?.running === true || Boolean(state?.queue?.length),
       };
     }
 
@@ -757,7 +776,7 @@ window.__ModuleLoader__.load({
             if (prev.sideSessionId !== sideSessionId) return prev;
             return {
               ...prev,
-              messages: parsed.messages,
+              messages: mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running),
               running: parsed.running,
               selectedModel: prev.selectedModel ?? rowSelection,
               error: parsed.turnError || prev.error,
@@ -1652,6 +1671,7 @@ window.__ModuleLoader__.load({
         parseEventsToMessages,
         resolveRpcClient,
         readSideExecution,
+        mergePendingLocalMessages,
       },
     };
   },

@@ -259,3 +259,27 @@ test('会话状态和事件读同一序号，排队不能提前停轮询，空�
     id: 'a1', role: 'assistant', text: '最终回复', model: { provider: 'fake-b', model: 'same-model' },
   }]);
 });
+
+test('排队期间保留未落盘的本地消息，空状态响应不抛错且保留 reasoningEffort', async () => {
+  const { mod } = loadClientModule();
+  const { mergePendingLocalMessages, parseEventsToMessages, readSideExecution } = mod._test;
+
+  const localMsg = { id: 'local-r1', role: 'user', text: '排队中的问题' };
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [], true)), [localMsg]);
+  assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [{ id: 'u1', role: 'user', text: '排队中的问题' }], true)), [
+    { id: 'u1', role: 'user', text: '排队中的问题' },
+  ]);
+  assert.deepEqual(plain(mergePendingLocalMessages([localMsg], [], false)), []);
+
+  const emptyRes = await readSideExecution({ remote: async () => undefined }, 'side');
+  assert.equal(emptyRes.running, false);
+  assert.deepEqual(plain(emptyRes.messages), []);
+
+  const parsed = parseEventsToMessages([
+    { event: { type: 'model/selection', seq: 1, data: { provider: 'fake-a', model: 'm1', reasoningEffort: 'high' } } },
+  ]);
+  assert.deepEqual(plain(parsed.selectedModel), {
+    provider: 'fake-a', model: 'm1', reasoningEffort: 'high',
+  });
+});
