@@ -74,7 +74,7 @@ WebDriver 拉起的窗口在后台，不调度 `requestAnimationFrame`，`App.vu
 
 发布回归分两层记录，不能混写：
 
-- **debug 集成层**：`npm run e2e`（launcher）带 WebDriver，覆盖隔离首次启动、面板切换、真实 IPC；`e2e/specs/hooks.spec.mjs` 另跑通 Hook 收件箱的界面创建接入点、服务开关、真实 HTTP 投递、图片预览与 Jenkins FINALIZED 通知；关闭/托盘/退出/停止失败路径在 release 人工门禁验证（debug E2E 未覆盖：窗口隐藏后 WebDriver 的 execute 返回 null，不能自动恢复）。
+- **debug 集成层**：`npm run e2e`（launcher）带 WebDriver，覆盖隔离首次启动、面板切换、真实 IPC；`e2e/specs/hooks.spec.mjs` 另跑通 Hook 收件箱的界面创建接入点、服务开关、真实 HTTP 投递、图片预览与 Jenkins FINALIZED 通知；关闭/托盘/退出/停止失败路径在 release 人工门禁验证（debug E2E 未覆盖：窗口隐藏后 WebDriver 的 execute 返回 null，不能自动恢复）。当前还有一个已实测的驱动限制：`open_harness` 创建 `harness` 子 webview 后内嵌 WebDriver 的窗口表变空（`No window could be found`，驱动进程仍活着），工作台页面无法用 WebDriver 操作；侧聊 A10–A12 因此未有页面级证据，详情与后续路径见 [侧聊实机验收尝试](../features/side-chat/acceptance-2026-12-01.md)。
 - **release 安装产物层**：不启用 WebDriver、不增加控制端口；在 Windows 与 Intel macOS 用同一候选 commit 的安装产物做人工门禁（隔离首次启动、面板切换与 IPC、关闭/托盘恢复/退出、停止失败提示、内置插件源码/内嵌资源/物化摘要一致）。CI runner 没有原生桌面会话时只跑自动可执行部分，人工门禁未做就记 `not_run`；fail / skip / not_run 都不计入完成，证据必须对应同一候选 commit 与产物。
 
 ### CSS 静态检查的语法边界与真实布局
