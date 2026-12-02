@@ -53,6 +53,16 @@ pub async fn acp_set_cli_path(app: AppHandle, path: Option<String>) -> Result<Va
     blocking(move || broker::set_cli_path(&app, path).and_then(to_value)).await
 }
 
+/// 清除「记住此项目」的项目列表；当前壳里已经允许的会话不受影响。
+#[tauri::command]
+pub async fn acp_forget_projects(app: AppHandle) -> Result<Value, String> {
+    blocking(move || {
+        broker::forget_remembered_projects(&app)?;
+        to_value(broker::status(&app))
+    })
+    .await
+}
+
 /// 原生目录选择器：只返回用户亲手选中的目录，不接受前端拼出的路径。
 #[tauri::command]
 pub async fn acp_pick_project(app: AppHandle) -> Result<Option<String>, String> {

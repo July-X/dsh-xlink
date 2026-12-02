@@ -24,6 +24,8 @@ pub(crate) struct Config {
     pub(crate) enabled: bool,
     pub(crate) cli_path: Option<String>,
     pub(crate) cli_version: Option<String>,
+    /// 用户在项目确认框里明确选择“记住”的项目；只用于免去重复确认。
+    pub(crate) approved_projects: Vec<String>,
 }
 
 impl Default for Config {
@@ -33,6 +35,7 @@ impl Default for Config {
             enabled: false,
             cli_path: None,
             cli_version: None,
+            approved_projects: Vec::new(),
         }
     }
 }

@@ -78,15 +78,19 @@ fn validate(turn: &Turn) -> Option<PathBuf> {
         .then_some(canonical)
 }
 
-fn confirm(app: &AppHandle, title: &str, message: String) -> bool {
+fn confirm_with(app: &AppHandle, title: &str, message: String, ok: &str, cancel: &str) -> bool {
     app.dialog()
         .message([title, "", &message].join("\n"))
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
-            "同意并继续".into(),
-            "取消".into(),
+            ok.into(),
+            cancel.into(),
         ))
         .blocking_show()
+}
+
+fn confirm(app: &AppHandle, title: &str, message: String) -> bool {
+    confirm_with(app, title, message, "同意并继续", "取消")
 }
 
 fn prepare(
@@ -101,7 +105,8 @@ fn prepare(
             .get(binding)
             .is_some_and(|path| path == project)
     };
-    if authorized() && broker::configured_program(app).is_some() {
+    let remembered = broker::project_remembered(app, project);
+    if (authorized() || remembered) && broker::configured_program(app).is_some() {
         return Ok(());
     }
     let _guard = CONFIRMING.try_lock().map_err(|_| "busy")?;
@@ -125,7 +130,7 @@ fn prepare(
         let path = candidate.to_str().ok_or("cli_missing")?.to_owned();
         broker::set_cli_path(app, Some(path)).map_err(|_| "cannot_save_cli")?;
     }
-    if !authorized() {
+    if !authorized() && !remembered {
         let message = [format!("项目：{}", display_path(project)), String::new(),
             "官方 Antigravity 会在此项目下运行，可能读取或修改文件、执行命令，并把内容发送给 Google。工作台无法逐次拦截 CLI 自行允许的操作；请只选没有敏感数据、可以丢弃的项目。".into()].join("\n");
         if !confirm(app, "允许 Antigravity 使用此项目？", message) {
@@ -133,6 +138,17 @@ fn prepare(
         }
         if shutdown.load(Ordering::SeqCst) {
             return Err("disabled");
+        }
+        let remember = confirm_with(app, "记住此项目？", [format!("项目：{}", display_path(project)), String::new(),
+            "记住后，下次启动不再弹出项目确认；官方 Antigravity 仍可能读取或修改此项目。可在「设置 → 实验 → Gemini · Antigravity」里清除。".into()].join("\n"),
+            "记住此项目", "仅本次");
+        if remember {
+            if let Err(error) = broker::remember_project(app, project) {
+                crate::shell::shell_events::record(
+                    "acp-native",
+                    &format!("记住 Gemini 项目授权失败：{error}"),
+                );
+            }
         }
         crate::lock(projects).insert(binding.to_owned(), project.to_path_buf());
     }

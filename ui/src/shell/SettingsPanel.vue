@@ -14,7 +14,7 @@
 import PageHeadIcon from './PageHeadIcon.vue';
 import { mcode, refreshMcodeStatus, saveMcodePorts } from '../kernel/mcode.js';
 import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
-import { acpStore, acpStateLabel, check as checkAcp, refreshAcpSettings, setEnabled as setAcpEnabled } from '../acp/acp.js';
+import { acpStore, acpStateLabel, check as checkAcp, forgetProjects, refreshAcpSettings, setEnabled as setAcpEnabled } from '../acp/acp.js';
 import { invoke } from './bridge.js';
 import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -133,6 +133,16 @@ const acpStateWord = computed(() => {
   if (acpStore.status.enabled && isLoading('acpCheck')) return '检测中…';
   return acpStateLabel(acpStore.status.state);
 });
+
+async function forgetApprovedProjects() {
+  const confirmed = await confirmDialog(
+    '清除已记住的项目授权？',
+    '之后每个项目会重新弹出 Antigravity 项目确认。',
+    '清除',
+  );
+  if (!confirmed) return;
+  await forgetProjects();
+}
 
 async function checkSettingsCli() {
   const path = acpStore.status?.candidatePath;
@@ -399,6 +409,10 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
               @change="setAcpEnabled"
             />
           </span>
+        </div>
+        <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
+          <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>
+          <el-button text size="small" :loading="isLoading('acpForget')" @click="forgetApprovedProjects">清除</el-button>
         </div>
         <fieldset class="settings-port-group">
           <legend><span class="deepseek-wordmark">DeepSeek</span> <span class="settings-port-kind">稳定内核</span></legend>
@@ -762,6 +776,7 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
    表单的 12px 行距，不另起一张卡。 */
 .settings-experience { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-experience__name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-5); }
+.settings-acp-approved { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--text-secondary); font-size: var(--fs-3); }
 .settings-experience__action { display: inline-flex; align-items: center; gap: 8px; }
 /* Gemini 与会话页共用同一份开关；横线把它与上面的 MiniMax 体验分开。 */
 .settings-acp { padding-top: 8px; border-top: 1px solid var(--border-soft); }

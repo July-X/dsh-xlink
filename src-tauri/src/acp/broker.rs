@@ -9,7 +9,7 @@
 //! - 用户输入、工具标题与目录一律按非可信文本处理，只做 JSON 往返，不做执行或求值。
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -189,6 +189,7 @@ pub(crate) struct StatusView {
     detail: Option<String>,
     agent: Option<AgentInfoView>,
     sessions: Vec<SessionSummary>,
+    approved_projects: Vec<String>,
     max_live: usize,
 }
 
@@ -426,6 +427,7 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             detail,
             agent,
             sessions,
+            approved_projects: inner.config.approved_projects.clone(),
             max_live: MAX_LIVE,
         }
     })
@@ -550,6 +552,47 @@ pub(crate) fn check(app: &AppHandle, confirmed_path: Option<String>) -> Result<S
     let state = state_of(app);
     check_cli(&state, confirmed_path.as_deref(), verify::discover_program)?;
     Ok(status(app))
+}
+
+/// 项目确认是否已被用户明确记住（跨壳重启复用）。
+pub(super) fn project_remembered(app: &AppHandle, project: &Path) -> bool {
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        let key = project.to_string_lossy();
+        inner
+            .config
+            .approved_projects
+            .iter()
+            .any(|remembered| remembered == &*key)
+    })
+}
+
+pub(super) fn remember_project(app: &AppHandle, project: &Path) -> Result<(), String> {
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        let key = project.to_string_lossy().to_string();
+        if inner
+            .config
+            .approved_projects
+            .iter()
+            .any(|remembered| remembered == &key)
+        {
+            return Ok(());
+        }
+        inner.config.approved_projects.push(key);
+        store::save_config(&inner.config)
+    })
+}
+
+pub(super) fn forget_remembered_projects(app: &AppHandle) -> Result<(), String> {
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        inner.config.approved_projects.clear();
+        store::save_config(&inner.config)
+    })
 }
 
 pub(super) fn configured_program(app: &AppHandle) -> Option<PathBuf> {

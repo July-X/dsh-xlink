@@ -222,6 +222,19 @@ export async function setEnabled(enabled) {
   return updated;
 }
 
+export function forgetProjects() {
+  return withLoading('acpForget', async () => {
+    try {
+      applyStatus(await invoke('acp_forget_projects'));
+      acpStore.statusError = '';
+      return true;
+    } catch (error) {
+      toastActionError('清除已记住的项目失败', error, '可稍后重试；已记住的项目不会被改动');
+      return false;
+    }
+  });
+}
+
 export function chooseCliPath() {
   return withLoading('acpChooseCli', async () => {
     try {
