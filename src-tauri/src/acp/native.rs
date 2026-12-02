@@ -43,7 +43,14 @@ enum Action {
         text: String,
         model: Option<String>,
         thought: Option<String>,
+        mode: Option<String>,
     },
+}
+
+struct TurnChoice<'a> {
+    model: Option<&'a str>,
+    thought: Option<&'a str>,
+    mode: Option<&'a str>,
 }
 
 fn validate(turn: &Turn) -> Option<PathBuf> {
@@ -58,6 +65,7 @@ fn validate(turn: &Turn) -> Option<PathBuf> {
                 text,
                 model,
                 thought,
+                mode,
             } => {
                 text.trim().is_empty()
                     || text.len() > 64 * 1024
@@ -65,6 +73,9 @@ fn validate(turn: &Turn) -> Option<PathBuf> {
                         .as_deref()
                         .is_some_and(|value| value.is_empty() || value.len() > 512)
                     || thought
+                        .as_deref()
+                        .is_some_and(|value| value.is_empty() || value.len() > 64)
+                    || mode
                         .as_deref()
                         .is_some_and(|value| value.is_empty() || value.len() > 64)
             }
@@ -232,13 +243,17 @@ pub(crate) fn serve(
                 text,
                 model,
                 thought,
+                mode,
             } => run_turn(
                 stream,
                 app,
                 &binding,
                 text,
-                model.as_deref(),
-                thought.as_deref(),
+                TurnChoice {
+                    model: model.as_deref(),
+                    thought: thought.as_deref(),
+                    mode: mode.as_deref(),
+                },
                 shutdown,
             )
             .map(|stop| json!({"stop": stop})),
@@ -305,8 +320,7 @@ fn run_turn(
     app: &AppHandle,
     id: &str,
     text: &str,
-    model: Option<&str>,
-    thought: Option<&str>,
+    choice: TurnChoice<'_>,
     shutdown: &AtomicBool,
 ) -> Option<String> {
     http::write_stream_start(stream, "application/x-ndjson").ok()?;
@@ -325,7 +339,13 @@ fn run_turn(
         match status.as_str() {
             "opening" | "prompting" => {}
             "idle" if !started => {
-                let updates = match broker::native_updates(app, id, model, thought) {
+                let updates = match broker::native_updates(
+                    app,
+                    id,
+                    choice.model,
+                    choice.thought,
+                    choice.mode,
+                ) {
                     Ok(updates) => updates,
                     Err(error) => {
                         crate::shell::shell_events::record("acp-native", &error);
@@ -394,6 +414,11 @@ mod tests {
         wire.as_object_mut().unwrap().remove("text");
         wire["action"] = json!({"action":"prompt","text":"hello"});
         assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["action"] = json!({"action":"prompt","text":"hello","mode":"plan"});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["action"] = json!({"action":"prompt","text":"hello","mode":""});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_none());
+        wire["action"] = json!({"action":"prompt","text":"hello"});
         wire["cwd"] = json!(".");
         assert!(validate(&serde_json::from_value(wire).unwrap()).is_none());
         std::fs::remove_dir(dir).unwrap();

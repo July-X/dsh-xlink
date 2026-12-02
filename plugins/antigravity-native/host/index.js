@@ -5,9 +5,10 @@ import { Readable } from "node:stream";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
-export const inject = ["llm", "agentPresets"];
+export const inject = ["llm", "agentPresets", "connection", "sessionController"];
 const label = "Gemini · Antigravity";
 const catalogFile = new URL("./catalog.json", import.meta.url);
+const modePath = "/api/xlink-antigravity-mode";
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -21,7 +22,7 @@ export function apply(ctx) {
   const bind = (agent) => {
     const existing = agents.get(agent.session.id);
     if (existing) return existing;
-    const binding = { agent, input: undefined };
+    const binding = { agent, input: undefined, mode: undefined };
     agents.set(agent.session.id, binding);
     try {
       agent.ctx.tools.restrict({ allow: [] });
@@ -29,6 +30,10 @@ export function apply(ctx) {
     return binding;
   };
   ctx.llm.registerAdapter([name], adapter);
+  ctx.effect(() => ctx.connection.fetch.register({
+    kind: "exact", path: modePath, methods: ["POST"], requestBody: "buffered",
+    fetch: (request) => handleMode(request, ctx, adapter, agents),
+  }));
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
   }));
@@ -94,7 +99,7 @@ const errors = {
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
   needs_login: "请先在官方 agy 登录，再重试。",
-  model_unavailable: "请先选择 Gemini 模型与思考等级；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
+  model_unavailable: "请先选择 Gemini 模型、思考等级或模式；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
 };
 
@@ -109,16 +114,55 @@ async function checkedJson(response) {
     thoughts: Array.isArray(result.thoughts)
       ? result.thoughts.map((thought) => ({ id: String(thought.id), name: String(thought.name ?? thought.id) }))
       : [],
+    modes: Array.isArray(result.modes)
+      ? result.modes.map((mode) => ({ id: String(mode.id), name: String(mode.name ?? mode.id) }))
+      : [],
+    mode: typeof result.mode === "string" ? result.mode : "",
   };
 }
 
 function readCatalog() {
+  const empty = { models: [], thoughts: [], modes: [], mode: "" };
   try {
     const parsed = JSON.parse(readFileSync(catalogFile, "utf8"));
-    if (!Array.isArray(parsed?.models)) return { models: [], thoughts: [] };
-    return { models: parsed.models, thoughts: Array.isArray(parsed.thoughts) ? parsed.thoughts : [] };
+    if (!Array.isArray(parsed?.models)) return empty;
+    return {
+      models: parsed.models,
+      thoughts: Array.isArray(parsed.thoughts) ? parsed.thoughts : [],
+      modes: Array.isArray(parsed.modes) ? parsed.modes : [],
+      mode: typeof parsed.mode === "string" ? parsed.mode : "",
+    };
   } catch {
-    return { models: [], thoughts: [] };
+    return empty;
+  }
+}
+
+async function handleMode(request, ctx, adapter, agents) {
+  try {
+    const body = await request.json();
+    if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
+        || (body.action !== "modes" && body.action !== "set")) {
+      return Response.json({ error: "请求无效" }, { status: 400 });
+    }
+    const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
+    if (!agent || ctx.agentPresets.presetForSession(agent.session) !== name
+        || agent.session.header.origin || agent.session.header.isSeeded) {
+      return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
+    }
+    const binding = agents.get(agent.session.id);
+    if (!binding) return Response.json({ error: "Gemini 会话尚未绑定" }, { status: 409 });
+    if (body.action === "set") {
+      if (typeof body.mode !== "string" || !body.mode || body.mode.length > 64) {
+        return Response.json({ error: "模式无效" }, { status: 400 });
+      }
+      binding.mode = body.mode;
+    }
+    return Response.json({
+      modes: adapter.catalog.modes ?? [],
+      mode: binding.mode ?? adapter.catalog.mode ?? "",
+    });
+  } catch {
+    return Response.json({ error: "无法读取 Gemini 模式" }, { status: 500 });
   }
 }
 
@@ -203,7 +247,7 @@ class AntigravityAdapter extends LlmAdapter {
       ? this.parentContext?.(binding.agent.session) : null;
     const prompt = typeof sideContext === "string" && sideContext.trim() ? `${sideContext}\n\n${text}` : text;
     const response = await this.request(binding.agent.session, "prompt",
-      { text: prompt, model: options.model, thought: options.reasoningEffort }, options.signal, options.messages);
+      { text: prompt, model: options.model, thought: options.reasoningEffort, mode: binding.mode }, options.signal, options.messages);
     if (!response.ok || !response.body) await checkedJson(response);
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();

@@ -2381,6 +2381,14 @@ fn thought_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
     })
 }
 
+fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
+    options.iter().find(|option| {
+        option.kind == "select"
+            && !option.values.is_empty()
+            && (option.category.as_deref() == Some("mode") || option.id == "mode")
+    })
+}
+
 pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> {
     with_inner(&state_of(app), |inner| {
         let live = inner
@@ -2398,10 +2406,22 @@ pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> 
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        let mode = mode_option(&live.config_options);
+        let modes = mode
+            .map(|option| {
+                option
+                    .values
+                    .iter()
+                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         Ok(json!({
             "models": model.values.iter().map(|(id, name)|
                 json!({"id": id, "name": name})).collect::<Vec<_>>(),
             "thoughts": thoughts,
+            "modes": modes,
+            "mode": mode.map(|option| option.current_value.clone()).unwrap_or_default(),
         }))
     })
 }
@@ -2411,6 +2431,7 @@ fn native_updates_for(
     live: &Live,
     model: Option<&str>,
     thought: Option<&str>,
+    mode: Option<&str>,
 ) -> Result<Vec<(String, String)>, &'static str> {
     let mut updates = Vec::new();
     if let Some(model) = model {
@@ -2434,6 +2455,15 @@ fn native_updates_for(
             }
         }
     }
+    if let Some(mode) = mode {
+        let option = mode_option(&live.config_options).ok_or("当前 CLI 未返回模式列表")?;
+        if !option.values.iter().any(|(value, _)| value == mode) {
+            return Err("选中的模式已不可用，请重新选择");
+        }
+        if option.current_value != mode {
+            updates.push((option.id.clone(), mode.to_string()));
+        }
+    }
     Ok(updates)
 }
 
@@ -2442,6 +2472,7 @@ pub(super) fn native_updates(
     id: &str,
     model: Option<&str>,
     thought: Option<&str>,
+    mode: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
     Ok(with_inner(
         &state_of(app),
@@ -2451,7 +2482,7 @@ pub(super) fn native_updates(
                 .get(id)
                 .filter(|live| live.status == "idle")
                 .ok_or("Antigravity 会话未就绪")?;
-            let updates = native_updates_for(live, model, thought)?;
+            let updates = native_updates_for(live, model, thought, mode)?;
             if thought.is_some() && thought_option(&live.config_options).is_none() {
                 crate::shell::shell_events::record(
                     "acp-native",
@@ -2700,9 +2731,16 @@ mod tests {
                     {"value": "high", "name": "High"},
                     {"value": "xhigh", "name": "Extra"}
                  ]},
+                {"id": "mode", "category": "mode", "type": "select", "name": "Mode",
+                 "currentValue": "default", "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "accept-edits", "name": "Accept Edits"},
+                    {"value": "auto", "name": "Auto"},
+                    {"value": "plan", "name": "Plan"}
+                 ]},
             ])));
             assert_eq!(
-                native_updates_for(live, Some("carbon"), Some("xhigh")),
+                native_updates_for(live, Some("carbon"), Some("xhigh"), None),
                 Ok(vec![
                     ("model".to_string(), "carbon".to_string()),
                     ("thought_level".to_string(), "xhigh".to_string())
@@ -2710,16 +2748,29 @@ mod tests {
             );
             // 已经是这两个值时不再重复调用 set_config。
             assert_eq!(
-                native_updates_for(live, Some("neon"), Some("high")),
+                native_updates_for(live, Some("neon"), Some("high"), None),
                 Ok(Vec::new())
             );
             assert_eq!(
-                native_updates_for(live, Some("retired"), None),
+                native_updates_for(live, Some("retired"), None, None),
                 Err("选中的 Gemini 模型已不可用，请重新选择")
             );
             assert_eq!(
-                native_updates_for(live, None, Some("max")),
+                native_updates_for(live, None, Some("max"), None),
                 Err("思考等级已不可用，请重新选择")
+            );
+            // 模式只在本轮显式选择时下发；非法值拒绝整轮，而不是静默回退。
+            assert_eq!(
+                native_updates_for(live, None, None, Some("plan")),
+                Ok(vec![("mode".to_string(), "plan".to_string())])
+            );
+            assert_eq!(
+                native_updates_for(live, None, None, Some("bogus")),
+                Err("选中的模式已不可用，请重新选择")
+            );
+            assert_eq!(
+                native_updates_for(live, None, None, Some("default")),
+                Ok(Vec::new())
             );
             // CLI 没返回 thought_level 时按默认发送，不拒绝整轮。
             live.config_options = parse_config_options(Some(&json!([
@@ -2727,16 +2778,19 @@ mod tests {
                  "currentValue": "neon", "options": [{"value": "neon", "name": "Neon"}]},
             ])));
             assert_eq!(
-                native_updates_for(live, Some("neon"), Some("high")),
+                native_updates_for(live, Some("neon"), Some("high"), None),
                 Ok(Vec::new())
             );
             live.config_options.clear();
             assert_eq!(
-                native_updates_for(live, Some("neon"), None),
+                native_updates_for(live, Some("neon"), None, None),
                 Err("当前 CLI 未返回模型列表")
             );
             // 连 thought_level 配置项都没有时也只跳过思考等级，模型照常发送。
-            assert_eq!(native_updates_for(live, None, Some("high")), Ok(Vec::new()));
+            assert_eq!(
+                native_updates_for(live, None, Some("high"), None),
+                Ok(Vec::new())
+            );
         });
     }
 
