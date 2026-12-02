@@ -1996,12 +1996,15 @@ fn native_updates_for(
         }
     }
     if let Some(thought) = thought {
-        let option = thought_option(&live.config_options).ok_or("当前 CLI 未返回思考等级")?;
-        if !option.values.iter().any(|(value, _)| value == thought) {
-            return Err("思考等级已不可用，请重新选择");
-        }
-        if option.current_value != thought {
-            updates.push((option.id.clone(), thought.to_string()));
+        // CLI 偶尔在 session/new 或 resume 的 configOptions 里不带 thought_level；
+        // 思考等级只是偏好，按 CLI 默认发送，不因为这一次缺失把整轮拒绝。
+        if let Some(option) = thought_option(&live.config_options) {
+            if !option.values.iter().any(|(value, _)| value == thought) {
+                return Err("思考等级已不可用，请重新选择");
+            }
+            if option.current_value != thought {
+                updates.push((option.id.clone(), thought.to_string()));
+            }
         }
     }
     Ok(updates)
@@ -2013,14 +2016,24 @@ pub(super) fn native_updates(
     model: Option<&str>,
     thought: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
-    Ok(with_inner(&state_of(app), |inner| {
-        let live = inner
-            .live
-            .get(id)
-            .filter(|live| live.status == "idle")
-            .ok_or("Antigravity 会话未就绪")?;
-        native_updates_for(live, model, thought)
-    })?)
+    Ok(with_inner(
+        &state_of(app),
+        |inner| -> Result<Vec<(String, String)>, &'static str> {
+            let live = inner
+                .live
+                .get(id)
+                .filter(|live| live.status == "idle")
+                .ok_or("Antigravity 会话未就绪")?;
+            let updates = native_updates_for(live, model, thought)?;
+            if thought.is_some() && thought_option(&live.config_options).is_none() {
+                crate::shell::shell_events::record(
+                    "acp-native",
+                    "CLI 未提供 thought_level，本轮按 CLI 默认思考等级发送",
+                );
+            }
+            Ok(updates)
+        },
+    )?)
 }
 
 pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
@@ -2281,15 +2294,22 @@ mod tests {
                 native_updates_for(live, None, Some("max")),
                 Err("思考等级已不可用，请重新选择")
             );
+            // CLI 没返回 thought_level 时按默认发送，不拒绝整轮。
+            live.config_options = parse_config_options(Some(&json!([
+                {"id": "model", "category": "model", "type": "select", "name": "Model",
+                 "currentValue": "neon", "options": [{"value": "neon", "name": "Neon"}]},
+            ])));
+            assert_eq!(
+                native_updates_for(live, Some("neon"), Some("high")),
+                Ok(Vec::new())
+            );
             live.config_options.clear();
             assert_eq!(
                 native_updates_for(live, Some("neon"), None),
                 Err("当前 CLI 未返回模型列表")
             );
-            assert_eq!(
-                native_updates_for(live, None, Some("high")),
-                Err("当前 CLI 未返回思考等级")
-            );
+            // 连 thought_level 配置项都没有时也只跳过思考等级，模型照常发送。
+            assert_eq!(native_updates_for(live, None, Some("high")), Ok(Vec::new()));
         });
     }
 
