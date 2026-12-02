@@ -1,4 +1,4 @@
-import { LlmAdapter, LlmError, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -171,7 +171,9 @@ class AntigravityAdapter extends LlmAdapter {
 
   async *stream(options) {
     const binding = this.agents.get(options.sessionId);
-    if (!binding || options.purpose || !isAgentLoopRequest(options) || !binding.input
+    // DSH 在注入 developer 消息（例如本轮记忆）后会以 reason: "change" 重发同一轮；
+    // 它仍是本轮的用户输入，不能按“后台请求”拒绝。只认绑定里本轮的用户文本。
+    if (!binding || options.purpose || !binding.input
         || !options.messages.some(message => message.id === binding.input.id)) {
       throw new LlmError("Antigravity 仅接收单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
     }
