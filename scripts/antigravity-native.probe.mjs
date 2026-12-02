@@ -145,7 +145,22 @@ try {
     { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh" },
   ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
-  console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊和取消；只转发当前文本与原生项目。");
+  // 普通会话没有专属预置，靠本轮选中的 Gemini 模型补绑；这条路径不能依赖 agent/created。
+  const { sessionId: plain } = await api.call("session/create", { request: { workspaceId } });
+  await api.call("session/selectModel", { request: { sessionId: plain, provider: preset, model: "gemini-pro", reasoningEffort: "xhigh" } });
+  await api.call("session/prompt", { request: { sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: "plain session" }] } });
+  await until(async () => {
+    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId: plain } } });
+    const replies = (page.records ?? page.events ?? page.items).map(entry => entry.event ?? entry)
+      .filter(event => event.type === "assistant/message");
+    return replies.length === 1 && JSON.stringify(replies[0]).includes("原生回复");
+  }, "普通会话的 Gemini 回复未写入 DSH 会话");
+  await until(() => requests.length === 5, "普通会话的请求未到桥");
+  assert.deepEqual(requests.at(-1), {
+    sessionId: plain, cwd: requests[0].cwd, resume: false,
+    action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh" },
+  });
+  console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊、取消和普通会话选 Gemini；只转发当前文本与原生项目。");
 } finally {
   await kernel?.stop();
   bridge.closeAllConnections();

@@ -52,7 +52,9 @@ export function apply(ctx) {
   ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection }, next) => {
     let binding = agents.get(agent.session.id);
     if (!binding) {
-      if (ctx.agentPresets.presetForSession(agent.session) !== name) return next();
+      // 普通会话切到 Gemini、或预置切换重建 Agent 时，agent/created 不会再触发；
+      // 以本轮实际选中的模型为准补绑，不能只认创建时的预置投影。
+      if (modelSelection.provider !== name) return next();
       binding = bind(agent);
       if (adapter.catalog.models.length === 0) {
         await adapter.refreshCatalog(agent.session).catch(() => {});
@@ -171,7 +173,7 @@ class AntigravityAdapter extends LlmAdapter {
     const binding = this.agents.get(options.sessionId);
     if (!binding || options.purpose || !isAgentLoopRequest(options) || !binding.input
         || !options.messages.some(message => message.id === binding.input.id)) {
-      throw new LlmError("Antigravity 仅接收专属预设中的单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
+      throw new LlmError("Antigravity 仅接收单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
     }
     if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length) {
       throw new LlmError("Antigravity 不支持 DSH 生成参数；模型和思考等级请在会话的模型菜单里选择", "INVALID_REQUEST");
