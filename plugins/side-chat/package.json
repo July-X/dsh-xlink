@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "dsh-xlink 侧边提问与会话转正：右侧临时侧聊、无工具隔离、会话级模型路由与原生 fork 转正。",
+  "description": "dsh-xlink 侧边提问与会话转正，使用原生权限审批、会话级模型路由与原生 fork。",
   "main": "host/index.js",
   "exports": {
     ".": "./host/index.js",
@@ -16,6 +16,7 @@
       "inject": [
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-shortcuts",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-chat",

@@ -562,17 +562,27 @@ test('selectModel 只调 agent.model.select，不写 profile 默认，并在无�
   }
 });
 
-test('仅加载内部预设时仍可注册无工具预设，普通会话不受影响', () => {
+test('预设只给有权限服务的临时侧聊开放工作区工具，转正与普通会话保持各自范围', () => {
   const restrictCalls = [];
   const sections = [];
+  const permissionWrites = [];
   let suppressed = 0;
   let definition;
   let onCreated;
+  let permissionsAvailable = true;
+  const services = {
+    approval: {}, sandboxPolicy: {}, fs: { sandboxMode: 'workspace-write' }, shell: {},
+    permissionPresets: {
+      resolve: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
+      set: (session, value) => permissionWrites.push([session, value]),
+    },
+  };
   applyPreset({
     agentPresets: {
       register(value) { definition = value; },
       composedPreset(agentCtx) { return agentCtx.__preset; },
     },
+    get: (key) => permissionsAvailable ? services[key] : undefined,
     effect(fn) { fn(); },
     on(event, fn) {
       assert.equal(event, 'agent/created');
@@ -580,14 +590,17 @@ test('仅加载内部预设时仍可注册无工具预设，普通会话不受�
     },
   });
   assert.equal(definition.id, SIDE_CHAT_PRESET_ID);
-  assert.deepEqual(definition.plugins, []);
-  for (const [agentPreset, origin] of [[SIDE_CHAT_PRESET_ID, 'side'], [SIDE_CHAT_PRESET_ID, undefined], ['standard', undefined]]) {
+  assert.ok(definition.plugins.some(({ name }) => name === '@deepseek-ai/dsh-tool-fs'));
+  const create = (agentPreset, origin, permissionEvents = [], cwd = 'workspace') => {
     onCreated({
       agent: {
-        session: { header: { agentPreset, origin } },
+        session: { header: { agentPreset, origin, cwd }, snapshotEvents: () => permissionEvents },
         ctx: {
           __preset: agentPreset,
-          tools: { restrict(filter) { restrictCalls.push({ agentPreset, filter }); } },
+          tools: {
+            getAll: () => ['read', 'write', 'memory_search', 'bash', 'pwsh'].map((name) => ({ name })),
+            restrict(filter) { restrictCalls.push(filter.allow); },
+          },
           systemPrompt: {
             section(section) { sections.push(section); },
             suppressRuntimeContext() { suppressed += 1; },
@@ -595,11 +608,19 @@ test('仅加载内部预设时仍可注册无工具预设，普通会话不受�
         },
       },
     });
-  }
-  assert.deepEqual(restrictCalls, Array.from({ length: 2 }, () => ({ agentPreset: SIDE_CHAT_PRESET_ID, filter: { allow: [] } })));
-  assert.equal(sections.length, 2);
-  assert.match(sections[0].text, /You have no tools/u);
-  assert.equal(suppressed, 1);
+  };
+  create(SIDE_CHAT_PRESET_ID, 'side');
+  create(SIDE_CHAT_PRESET_ID, 'side', [{ type: 'permission/preset' }, { type: 'permission/preset' }]);
+  create(SIDE_CHAT_PRESET_ID, 'side', [], '');
+  create(SIDE_CHAT_PRESET_ID);
+  create('standard');
+  permissionsAvailable = false;
+  create(SIDE_CHAT_PRESET_ID, 'side');
+  assert.deepEqual(restrictCalls, [['read', 'write'], ['read', 'write'], [], [], []]);
+  assert.deepEqual(permissionWrites.map(([, value]) => value), ['workspace-write']);
+  assert.match(sections[0].text, /within the current session permissions/u);
+  assert.match(sections.at(-1).text, /You have no tools/u);
+  assert.equal(suppressed, 4);
 });
 
 test('promote 支持正常 fork 转正（传递最近 turn/end atSeq、拒绝运行中）、重复调用幂等，以及严格谱系/前缀回查', async () => {
