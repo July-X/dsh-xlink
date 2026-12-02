@@ -126,8 +126,8 @@ fn prepare(
         broker::set_cli_path(app, Some(path)).map_err(|_| "cannot_save_cli")?;
     }
     if !authorized() {
-        let message = [format!("项目：{}", project.display()), String::new(),
-            "官方 Antigravity 可能按自身规则读取或修改文件、运行命令，并将内容发送给 Google。工作台无法逐次拦截 CLI 自行允许的操作。请只选择没有敏感数据、可以丢弃的项目。".into()].join("\n");
+        let message = [format!("项目：{}", display_path(project)), String::new(),
+            "官方 Antigravity 会在此项目下运行，可能读取或修改文件、执行命令，并把内容发送给 Google。工作台无法逐次拦截 CLI 自行允许的操作；请只选没有敏感数据、可以丢弃的项目。".into()].join("\n");
         if !confirm(app, "允许 Antigravity 使用此项目？", message) {
             return Err("consent_denied");
         }
@@ -137,6 +137,18 @@ fn prepare(
         crate::lock(projects).insert(binding.to_owned(), project.to_path_buf());
     }
     Ok(())
+}
+
+/** Windows canonicalize 会带 `\\?\` 前缀；弹窗给人看，去掉它。 */
+fn display_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        text.into_owned()
+    }
 }
 
 pub(crate) fn serve(
@@ -336,6 +348,22 @@ fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consent_dialogs_hide_windows_verbatim_prefixes() {
+        assert_eq!(
+            super::display_path(Path::new(r"\\?\C:\workdir\dsh-xlink")),
+            r"C:\workdir\dsh-xlink"
+        );
+        assert_eq!(
+            super::display_path(Path::new(r"\\?\UNC\server\share")),
+            r"\\server\share"
+        );
+        assert_eq!(
+            super::display_path(Path::new(r"C:\workdir\dsh-xlink")),
+            r"C:\workdir\dsh-xlink"
+        );
+    }
 
     #[test]
     fn selects_only_absolute_existing_projects_and_excludes_prompt_fields_from_model_requests() {
