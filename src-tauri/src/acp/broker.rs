@@ -1385,6 +1385,28 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
                 }
                 return;
             }
+            if kind == "tool_call_update" {
+                if let Some(text) = tool_result_text(&update) {
+                    append_agent_chunk(live, id, format!("\n> 结果：{text}\n"));
+                    live.updated_at = now();
+                }
+                return;
+            }
+            if kind == "agent_thought_chunk" {
+                let text = chunk_text(&update);
+                if !text.is_empty() {
+                    append_agent_chunk(live, id, format!("\n> 思考：{text}\n"));
+                    live.updated_at = now();
+                }
+                return;
+            }
+            if kind == "plan" {
+                if let Some(text) = plan_text(&update) {
+                    append_agent_chunk(live, id, format!("\n> 计划：\n> {text}\n"));
+                    live.updated_at = now();
+                }
+                return;
+            }
             if kind != "agent_message_chunk"
                 || live.status != "prompting"
                 || live.acp_session_id.as_deref() != params.get("sessionId").and_then(Value::as_str)
@@ -1471,6 +1493,41 @@ fn cancelled_outcome() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
 }
 
+fn truncate_text(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push_str("\n…（已截断）");
+    }
+    out
+}
+
+fn tool_result_text(update: &Value) -> Option<String> {
+    let content = update.get("content")?.as_array()?;
+    let mut parts = Vec::new();
+    for item in content {
+        if let Some(text) = item
+            .get("content")
+            .and_then(|content| content.get("text"))
+            .and_then(Value::as_str)
+        {
+            parts.push(text.to_string());
+        } else if let Some(text) = item.get("text").and_then(Value::as_str) {
+            parts.push(text.to_string());
+        }
+    }
+    let text = parts.join("\n").trim().to_string();
+    (!text.is_empty()).then(|| truncate_text(&text, 4000))
+}
+
+fn plan_text(update: &Value) -> Option<String> {
+    let entries = update.get("entries")?.as_array()?;
+    let lines: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.get("content").and_then(Value::as_str))
+        .map(|content| format!("- {content}"))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n> "))
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NativeToolPermission {
     ReadOnly,
@@ -2743,6 +2800,13 @@ mod tests {
         assert!(super::project_write_file(&root, &outside.to_string_lossy()).is_err());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(outside);
+    }
+    #[test]
+    fn native_tool_results_and_plans_are_plain_text() {
+        let result = json!({"content": [{"type": "content", "content": {"type": "text", "text": "hello\r\n"}}]});
+        assert_eq!(super::tool_result_text(&result).as_deref(), Some("hello"));
+        let plan = json!({"entries": [{"content": "a"}, {"content": "b"}]});
+        assert_eq!(super::plan_text(&plan).as_deref(), Some("- a\n> - b"));
     }
     fn restored_connection(transcript: Vec<Entry>) -> AcpState {
         let state = AcpState::default();
