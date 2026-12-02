@@ -17,15 +17,24 @@ export function apply(ctx) {
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
   const adapter = new AntigravityAdapter(url, token, agents);
+  /** 恢复的会话可能在插件加载前就已创建，agent/created 会漏；pre-step 里按需补绑。 */
+  const bind = (agent) => {
+    const existing = agents.get(agent.session.id);
+    if (existing) return existing;
+    const binding = { agent, input: undefined };
+    agents.set(agent.session.id, binding);
+    try {
+      agent.ctx.tools.restrict({ allow: [] });
+    } catch {}
+    return binding;
+  };
   ctx.llm.registerAdapter([name], adapter);
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
   }));
   ctx.on("agent/created", ({ agent }) => {
-    const { id } = agent.session;
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
-    agents.set(id, { agent, input: undefined });
-    agent.ctx.tools.restrict({ allow: [] });
+    bind(agent);
     // 恢复的会话保留自己的模型与思考等级；只有新会话才落到 CLI 默认项。
     const restored = (agent.session.snapshotEvents?.() ?? []).some((event) => event.type === "model/selection");
     if (!restored) agent.model.select(route);
@@ -41,8 +50,15 @@ export function apply(ctx) {
     if (agents.get(agent.session.id)?.agent === agent) agents.delete(agent.session.id);
   });
   ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection }, next) => {
-    const binding = agents.get(agent.session.id);
-    if (!binding) return next();
+    let binding = agents.get(agent.session.id);
+    if (!binding) {
+      if (ctx.agentPresets.presetForSession(agent.session) !== name) return next();
+      binding = bind(agent);
+      if (adapter.catalog.models.length === 0) {
+        await adapter.refreshCatalog(agent.session).catch(() => {});
+        ctx.emit?.("llm/models-updated", name);
+      }
+    }
     if (agent.session.header.origin || agent.session.header.isSeeded
         || modelSelection.provider !== name) return { kind: "reject" };
     const entry = userText(messages);
