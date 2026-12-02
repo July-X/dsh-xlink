@@ -455,9 +455,6 @@ fn summary_of_record(inner: &Inner, record: &SessionRecord) -> SessionSummary {
 }
 
 fn probe_state(inner: &Inner) -> (String, Option<String>, Option<AgentInfoView>) {
-    if !inner.config.enabled {
-        return ("disabled".to_string(), None, None);
-    }
     match &inner.probe {
         None if inner.config.cli_path.is_none() => (
             "missing".to_string(),
@@ -1226,6 +1223,9 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
         Frame::Request { method, params, .. } if method == "fs/read_text_file" => {
             read_text_file(state, id, generation, params)
         }
+        Frame::Request { method, params, .. } if method == "fs/write_text_file" => {
+            write_text_file(state, id, generation, params)
+        }
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
         Frame::Response { .. } => Reply::Later,
     }
@@ -1583,6 +1583,107 @@ fn confirm_tool(app: &AppHandle, title: &str, detail: &str) -> bool {
         ))
         .blocking_show()
 }
+
+/// 写入工具同样只能落在项目内；新文件按父目录做边界，已有文件按 canonical 路径校验。
+fn project_write_file(project: &Path, raw: &str) -> Result<PathBuf, String> {
+    let mut raw = raw.trim().to_string();
+    if raw.starts_with('/') && raw.as_bytes().get(2) == Some(&b':') {
+        raw.remove(0);
+    }
+    let candidate = Path::new(&raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        project.join(candidate)
+    };
+    let root = project
+        .canonicalize()
+        .map_err(|error| format!("无法解析项目目录：{error}"))?;
+    let parent = joined
+        .parent()
+        .ok_or_else(|| "缺少文件父目录".to_string())?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| format!("无法解析文件父目录：{error}"))?;
+    if !parent.starts_with(&root) {
+        return Err("文件不在当前项目内，已拒绝写入。".into());
+    }
+    let name = joined.file_name().ok_or_else(|| "缺少文件名".to_string())?;
+    let file = parent.join(name);
+    if file.exists() {
+        let canonical = file
+            .canonicalize()
+            .map_err(|error| format!("无法解析目标文件：{error}"))?;
+        if !canonical.starts_with(&root) {
+            return Err("目标文件不在当前项目内，已拒绝写入。".into());
+        }
+        Ok(canonical)
+    } else {
+        Ok(file)
+    }
+}
+
+fn write_text_file(state: &AcpState, id: &str, generation: u64, params: &Value) -> Reply {
+    let live = with_inner(state, |inner| {
+        inner
+            .live
+            .get(id)
+            .filter(|live| live.generation == generation)
+            .map(|live| (live.project.clone(), live.acp_session_id.clone()))
+    });
+    let Some((project, expected)) = live else {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "会话已不在连接表里".into(),
+        }));
+    };
+    if let (Some(expected), Some(actual)) = (
+        expected.as_deref(),
+        params.get("sessionId").and_then(Value::as_str),
+    ) {
+        if expected != actual {
+            return Reply::Now(Err(RpcError {
+                code: -32000,
+                message: "请求的会话 ID 与当前连接不一致".into(),
+            }));
+        }
+    }
+    let Some(raw) = params.get("path").and_then(Value::as_str) else {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "缺少文件路径".into(),
+        }));
+    };
+    let Some(content) = params.get("content").and_then(Value::as_str) else {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "缺少写入内容".into(),
+        }));
+    };
+    if content.len() > 4 * 1024 * 1024 {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "文件过大，已拒绝写入".into(),
+        }));
+    }
+    let file = match project_write_file(&project, raw) {
+        Ok(file) => file,
+        Err(message) => {
+            return Reply::Now(Err(RpcError {
+                code: -32000,
+                message,
+            }))
+        }
+    };
+    match crate::shell::process::atomic_write(&file, content.as_bytes()) {
+        Ok(()) => Reply::Now(Ok(json!({}))),
+        Err(error) => Reply::Now(Err(RpcError {
+            code: -32000,
+            message: format!("写入文件失败：{error}"),
+        })),
+    }
+}
+
 /// CLI 读取工具只能落在当前会话项目内；路径按 ACP 的 `/C:/...` 形式归一化。
 fn project_file(project: &Path, raw: &str) -> Result<PathBuf, String> {
     let mut raw = raw.trim().to_string();
@@ -2625,6 +2726,21 @@ mod tests {
         assert!(super::project_file(&root, &slash).is_ok());
         assert!(super::project_file(&root, &outside.to_string_lossy()).is_err());
         assert!(super::project_file(&root, "../outside.txt").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(outside);
+    }
+    #[test]
+    fn fs_writes_stay_inside_the_project() {
+        let root = std::env::temp_dir().join(format!("acp-fsw-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(root.join("inside")).unwrap();
+        std::fs::write(root.join("inside/file.txt"), "old").unwrap();
+        assert!(super::project_write_file(&root, "inside/file.txt").is_ok());
+        assert!(super::project_write_file(&root, "inside/new.txt").is_ok());
+        assert!(super::project_write_file(&root, "../outside.txt").is_err());
+        let outside =
+            std::env::temp_dir().join(format!("acp-outw-{:016x}.txt", rand::random::<u64>()));
+        std::fs::write(&outside, "no").unwrap();
+        assert!(super::project_write_file(&root, &outside.to_string_lossy()).is_err());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(outside);
     }
