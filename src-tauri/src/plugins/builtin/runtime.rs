@@ -126,12 +126,7 @@ fn refresh_with_sources(
     {
         wire_internal(
             native,
-            &[
-                "dsh-agent-preset-registry",
-                "dsh-llm",
-                "dsh-client-ui-conversation",
-                "dsh-api-session-controller",
-            ],
+            &["dsh-agent-preset-registry", "dsh-llm"],
             sources,
             home,
             profile,
@@ -351,10 +346,10 @@ mod tests {
             super::super::materialize::find_materialized(&home.join(spec.instance_base_segment()));
         let entry = materialized.first().expect("内嵌插件应已物化");
         assert_eq!(
-            fs::read(entry.dir.join("client/client.js")).unwrap(),
-            fs::read(source.join("client/client.js")).unwrap()
+            fs::read(entry.dir.join("host/index.js")).unwrap(),
+            fs::read(source.join("host/index.js")).unwrap()
         );
-        // 内核版本脱离钉住的版本后摘线，不让工作台加载不兼容的客户端模块。
+        // 内核版本脱离钉住的版本后摘线，不让工作台加载不兼容的模块。
         fs::write(&dsh, r#"{"version":"1.0.0"}"#).unwrap();
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();

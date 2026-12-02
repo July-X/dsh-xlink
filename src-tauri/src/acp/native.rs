@@ -93,7 +93,6 @@ fn prepare(
     app: &AppHandle,
     binding: &str,
     project: &Path,
-    action: &Action,
     shutdown: &AtomicBool,
 ) -> Result<(), &'static str> {
     let projects = PROJECTS.get_or_init(Mutex::default);
@@ -104,9 +103,6 @@ fn prepare(
     };
     if authorized() && broker::configured_program(app).is_some() {
         return Ok(());
-    }
-    if !matches!(action, Action::Models { .. }) {
-        return Err("project_not_allowed");
     }
     let _guard = CONFIRMING.try_lock().map_err(|_| "busy")?;
     if broker::configured_program(app).is_none() {
@@ -189,7 +185,7 @@ pub(crate) fn serve(
         return;
     }
     let result = (|| {
-        prepare(app, &binding, &project, &turn.action, shutdown)?;
+        prepare(app, &binding, &project, shutdown)?;
         if disconnected(stream, shutdown) {
             return Err("disabled");
         }

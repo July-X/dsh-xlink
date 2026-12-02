@@ -1,14 +1,15 @@
 import { LlmAdapter, LlmError, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
-export const inject = ["llm", "agentPresets", "connection", "sessionController"];
+export const inject = ["llm", "agentPresets"];
 const route = { provider: name, model: "agy" };
 const label = "Gemini · Antigravity";
 const fallbackModelName = "自动（CLI 默认）";
-const modelPath = "/api/xlink-antigravity-models";
+const catalogFile = new URL("./catalog.json", import.meta.url);
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -17,10 +18,6 @@ export function apply(ctx) {
   const agents = new Map();
   const adapter = new AntigravityAdapter(url, token, agents);
   ctx.llm.registerAdapter([name], adapter);
-  ctx.effect(() => ctx.connection.fetch.register({
-    kind: "exact", path: modelPath, methods: ["POST"], requestBody: "buffered",
-    fetch: request => handleModels(request, ctx, adapter),
-  }));
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
   }));
@@ -32,6 +29,13 @@ export function apply(ctx) {
     // 恢复的会话保留自己的模型与思考等级；只有新会话才落到 CLI 默认项。
     const restored = (agent.session.snapshotEvents?.() ?? []).some((event) => event.type === "model/selection");
     if (!restored) agent.model.select(route);
+    // 目录在会话首次出现时自动拉取：CLI/项目确认都在聊天之外完成，工作台不再有加载按钮。
+    if (!restored || adapter.catalog.models.length === 0) {
+      adapter.refreshCatalog(agent.session).then(
+        () => ctx.emit?.("llm/models-updated", name),
+        (error) => ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`),
+      );
+    }
   });
   ctx.on("agent/disposed", ({ agent }) => {
     if (agents.get(agent.session.id)?.agent === agent) agents.delete(agent.session.id);
@@ -53,34 +57,11 @@ const errors = {
   cli_missing: "找不到官方 Antigravity CLI。请从 Google 官方渠道安装 agy，再重试。",
   cannot_save_cli: "无法保存已确认的 CLI 路径，请查看工作台日志。",
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
-  project_not_allowed: "请在当前会话点「加载 Gemini 模型」确认 CLI 与项目访问。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
-  needs_login: "请先在官方 agy 登录，再点「加载 Gemini 模型」。",
-  model_unavailable: "请先选择 Gemini 模型与思考等级；如果所选模型已失效，请重新加载并选择。未发送消息。",
+  needs_login: "请先在官方 agy 登录，再重试。",
+  model_unavailable: "请先选择 Gemini 模型与思考等级；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
 };
-
-async function handleModels(request, ctx, adapter) {
-  try {
-    const body = await request.json();
-    if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
-        || body.action !== "models") {
-      return Response.json({ error: "请求无效" }, { status: 400 });
-    }
-    const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
-    if (!agent || ctx.agentPresets.presetForSession(agent.session) !== name
-        || agent.session.header.origin || agent.session.header.isSeeded) {
-      return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
-    }
-    const response = await adapter.request(agent.session, "models", {}, request.signal);
-    const result = await checkedJson(response);
-    adapter.catalog = result;
-    ctx.emit?.("llm/models-updated", name);
-    return Response.json(result);
-  } catch (error) {
-    return Response.json({ error: error instanceof LlmError ? error.message : errors.cannot_open }, { status: 409 });
-  }
-}
 
 async function checkedJson(response) {
   const result = await response.json().catch(() => ({}));
@@ -96,18 +77,28 @@ async function checkedJson(response) {
   };
 }
 
+function readCatalog() {
+  try {
+    const parsed = JSON.parse(readFileSync(catalogFile, "utf8"));
+    if (!Array.isArray(parsed?.models)) return { models: [], thoughts: [] };
+    return { models: parsed.models, thoughts: Array.isArray(parsed.thoughts) ? parsed.thoughts : [] };
+  } catch {
+    return { models: [], thoughts: [] };
+  }
+}
+
 class AntigravityAdapter extends LlmAdapter {
   constructor(url, token, agents) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
     this.agents = agents;
-    this.catalog = { models: [], thoughts: [] };
+    this.catalog = readCatalog();
   }
 
   providerInfo() { return { id: name, name: label }; }
 
-  /** 原生模型选择器：CLI 默认项 + 上一次「加载 Gemini 模型」拿到的目录。 */
+  /** 原生模型选择器：CLI 默认项 + 上次自动拉到的目录。 */
   listModels(provider) {
     return [
       { provider, id: route.model, name: fallbackModelName, inputModalities: ["text"] },
@@ -122,7 +113,7 @@ class AntigravityAdapter extends LlmAdapter {
       ? undefined
       : this.catalog.models.find((item) => item.id === model);
     if (model !== route.model && entry === undefined) {
-      throw new LlmError("请先在 Gemini 会话里点「加载 Gemini 模型」，再从这个列表选择", "INVALID_MODEL_INFO");
+      throw new LlmError("Gemini 模型列表尚未就绪；请新建一个 Gemini 会话重新拉取", "INVALID_MODEL_INFO");
     }
     const efforts = this.catalog.thoughts;
     return {
@@ -131,6 +122,18 @@ class AntigravityAdapter extends LlmAdapter {
         ? { reasoning: { efforts: efforts.map((effort) => ({ id: effort.id, name: effort.name })) } }
         : {}),
     };
+  }
+
+  /** 用当前会话的项目拉一次 CLI 目录，落盘后供后续会话和重启复用。 */
+  async refreshCatalog(session, signal) {
+    const response = await this.request(session, "models", {}, signal);
+    const result = await checkedJson(response);
+    this.catalog = result;
+    try {
+      writeFileSync(catalogFile, JSON.stringify(result));
+    } catch {
+      // 目录只是提示信息；写不进去不影响选模与发送。
+    }
   }
 
   providerRetryPolicy() {

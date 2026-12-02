@@ -104,13 +104,13 @@ try {
   let api = await start();
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
-  const pick = async () => {
-    const response = await api.postJson("/api/xlink-antigravity-models", JSON.stringify({ sessionId, action: "models", cwd: "/must-not-be-forwarded" }));
-    assert.equal(response.status, 200, response.text);
-    return JSON.parse(response.text);
-  };
-  assert.deepEqual(await pick(), { models, thoughts });
-  const catalog = await api.call("session/modelCatalog", {});
+  // 目录由插件在会话首次出现时自动拉取，不再需要工作台里的加载按钮。
+  await until(() => requests.some(entry => entry.action.action === "models"), "会话创建后没有自动拉取模型");
+  let catalog;
+  await until(async () => {
+    catalog = await api.call("session/modelCatalog", {});
+    return catalog.groups.find(group => group.id === preset)?.models.length === models.length + 1;
+  }, "自动拉取的模型没有进入原生目录");
   const gemini = catalog.groups.find(group => group.id === preset);
   assert.deepEqual(gemini?.models.map(model => model.id), ["agy", ...models.map(model => model.id)]);
   assert.ok(gemini.models.find(model => model.id === "gemini-pro").reasoning.efforts
@@ -129,20 +129,23 @@ try {
   await waitForFlush(sessionId, persisted);
   await kernel.stop();
   api = await start();
-  assert.deepEqual(await pick(), { models, thoughts });
+  // 重启后插件从目录文件恢复，不需要再确认项目或拉取模型。
+  const resumedCatalog = await api.call("session/modelCatalog", {});
+  assert.ok(resumedCatalog.groups.some(group => group.id === preset), "重启后模型目录丢失");
   await send("second only");
   await completed(2);
   await send("cancel this turn");
-  await until(() => requests.length === 5, "未收到第三轮");
+  await until(() => requests.length === 4, "未收到第三轮");
   await api.call("session/cancel", { request: { sessionId } });
   await until(() => cancelled, "停止没有关闭请求");
   assert.deepEqual(requests, [
-    { action: "models" }, { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh" },
-    { action: "models" }, { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh" },
+    { action: "models" },
+    { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh" },
+    { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh" },
     { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh" },
   ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
-  console.log("通过：无实验配置；原生模型选择器、思考等级、两轮文本、重启续聊和取消；只转发当前文本与原生项目。");
+  console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊和取消；只转发当前文本与原生项目。");
 } finally {
   await kernel?.stop();
   bridge.closeAllConnections();
