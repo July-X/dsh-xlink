@@ -160,7 +160,7 @@ try {
     sessionId: plain, cwd: requests[0].cwd, resume: false,
     action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh" },
   });
-  console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊、取消和普通会话选 Gemini；只转发当前文本与原生项目。");
+  console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊、取消和普通会话选 Gemini；普通会话只转发当前文本，侧聊附带父会话快照。");
 } finally {
   await kernel?.stop();
   bridge.closeAllConnections();

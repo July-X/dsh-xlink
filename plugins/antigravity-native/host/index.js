@@ -16,7 +16,9 @@ export function apply(ctx) {
   const token = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
-  const adapter = new AntigravityAdapter(url, token, agents);
+  // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
+  const adapter = new AntigravityAdapter(url, token, agents,
+    (session) => ctx.get?.("xlinkSideChatParentContext")?.(session));
   /** 恢复的会话可能在插件加载前就已创建，agent/created 会漏；pre-step 里按需补绑。 */
   const bind = (agent) => {
     const existing = agents.get(agent.session.id);
@@ -61,8 +63,9 @@ export function apply(ctx) {
         ctx.emit?.("llm/models-updated", name);
       }
     }
-    if (agent.session.header.origin || agent.session.header.isSeeded
-        || modelSelection.provider !== name) return { kind: "reject" };
+    // 侧聊（origin: side）和转正会话也可能是用户主动选的 Gemini；
+    // 原生入口只转发当前文本，不因为会话来源拒绝整轮。
+    if (modelSelection.provider !== name) return { kind: "reject" };
     const entry = userText(messages);
     binding.input = step === 1 && entry ? entry : undefined;
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
@@ -106,11 +109,12 @@ function readCatalog() {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents) {
+  constructor(url, token, agents, parentContext) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
     this.agents = agents;
+    this.parentContext = parentContext;
     this.catalog = readCatalog();
   }
 
@@ -182,9 +186,12 @@ class AntigravityAdapter extends LlmAdapter {
     }
     const { text } = binding.input;
     binding.input = undefined;
+    const sideContext = binding.agent.session.header.origin === "side"
+      ? this.parentContext?.(binding.agent.session) : null;
+    const prompt = typeof sideContext === "string" && sideContext.trim() ? `${sideContext}\n\n${text}` : text;
     const model = options.model === route.model ? undefined : options.model;
     const response = await this.request(binding.agent.session, "prompt",
-      { text, model, thought: options.reasoningEffort }, options.signal, options.messages);
+      { text: prompt, model, thought: options.reasoningEffort }, options.signal, options.messages);
     if (!response.ok || !response.body) await checkedJson(response);
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();
