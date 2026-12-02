@@ -90,7 +90,7 @@ struct Live {
     replay: Option<Vec<Entry>>,
     title: String,
     updated_at: u64,
-    turn: u64,
+    turn: Option<u128>,
 }
 
 struct PendingPermission {
@@ -769,7 +769,7 @@ fn prepare_open(
                 replay: None,
                 title,
                 updated_at: now(),
-                turn: 0,
+                turn: None,
             },
         );
         match inner.records.iter_mut().find(|entry| entry.id == id) {
@@ -1209,6 +1209,46 @@ fn append_chunk(transcript: &mut Vec<Entry>, role: &str, text: &str) {
     });
 }
 
+fn turn_entry_id(id: &str, role: &str, turn: u128) -> String {
+    format!("{id}-{role}-{turn:032x}")
+}
+
+fn append_user_prompt(live: &mut Live, id: &str, text: String) -> (u128, Entry) {
+    // 新轮次 ID 会写入历史，重连、退出或重启后也不能从头编号。
+    let turn = rand::random::<u128>();
+    live.turn = Some(turn);
+    let entry = Entry {
+        id: turn_entry_id(id, "user", turn),
+        role: "user".to_string(),
+        text,
+        tool: None,
+        at: live.updated_at,
+    };
+    live.transcript.push(entry.clone());
+    (turn, entry)
+}
+
+fn append_agent_chunk(live: &mut Live, id: &str, text: String) -> Option<Entry> {
+    let entry_id = turn_entry_id(id, "agent", live.turn?);
+    if let Some(entry) = live
+        .transcript
+        .iter_mut()
+        .find(|entry| entry.id == entry_id)
+    {
+        entry.text.push_str(&text);
+        return Some(entry.clone());
+    }
+    let entry = Entry {
+        id: entry_id,
+        role: "agent".to_string(),
+        text,
+        tool: None,
+        at: now(),
+    };
+    live.transcript.push(entry.clone());
+    Some(entry)
+}
+
 fn upsert_tool(transcript: &mut Vec<Entry>, update: &Value) {
     let Some(call_id) = update.get("toolCallId").and_then(Value::as_str) else {
         return;
@@ -1296,12 +1336,10 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
         }
         match kind {
             "agent_message_chunk" => {
-                live.turn = live.turn.max(1);
                 let text = chunk_text(&update);
                 if text.is_empty() {
                     return;
                 }
-                let entry_id = format!("{id}-agent-{}", live.turn);
                 // shortcut: 原型按累计文本截住大输出；正式版改为有界增量队列。
                 if is_native(id)
                     && (live.error.is_some()
@@ -1316,29 +1354,10 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
                     live.error = Some("Antigravity 原型回复超过 1 MiB".into());
                     return;
                 }
-                let entry = match live
-                    .transcript
-                    .iter()
-                    .position(|entry| entry.id == entry_id)
-                {
-                    Some(position) => {
-                        live.transcript[position].text.push_str(&text);
-                        live.transcript[position].clone()
-                    }
-                    None => {
-                        let entry = Entry {
-                            id: entry_id,
-                            role: "agent".to_string(),
-                            text,
-                            tool: None,
-                            at: now(),
-                        };
-                        live.transcript.push(entry.clone());
-                        entry
-                    }
-                };
-                live.updated_at = now();
-                entry_event = Some(entry);
+                if let Some(entry) = append_agent_chunk(live, id, text) {
+                    live.updated_at = now();
+                    entry_event = Some(entry);
+                }
             }
             "tool_call" | "tool_call_update" => {
                 let before = live.transcript.len();
@@ -1578,7 +1597,7 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
     if text.is_empty() {
         return Err("不能发送空消息".to_string());
     }
-    let (agent, acp_session_id, generation, user_entry, view) =
+    let (agent, acp_session_id, generation, turn, user_entry, view) =
         with_inner(&state, |inner| -> Result<_, String> {
             let Some(live) = inner.live.get_mut(id) else {
                 return Err("该会话没有打开的连接；请从列表重新打开".to_string());
@@ -1604,23 +1623,15 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
             if !is_native(id) && (live.title.is_empty() || live.title == project_name(&project)) {
                 live.title = title_from(&text, &project);
             }
-            live.turn += 1;
             live.status = "prompting".to_string();
             live.stop_reason = None;
             live.error = None;
             live.updated_at = now();
             let generation = live.generation;
-            let entry = Entry {
-                id: format!("{id}-user-{}", live.turn),
-                role: "user".to_string(),
-                text: text.clone(),
-                tool: None,
-                at: now(),
-            };
-            live.transcript.push(entry.clone());
+            let (turn, entry) = append_user_prompt(live, id, text.clone());
             sync_record(inner, id);
             let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
-            Ok((agent, acp_session_id, generation, entry, view))
+            Ok((agent, acp_session_id, generation, turn, entry, view))
         })?;
     emit_entry(app, id, generation, &user_entry);
     emit_session_view(app, id, generation, &view);
@@ -1644,9 +1655,10 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
                 let Some(live) = inner.live.get_mut(&id_for_thread) else {
                     return;
                 };
-                if live.generation != generation {
+                if live.generation != generation || live.turn != Some(turn) {
                     return;
                 }
+                live.turn = None;
                 if let Some(agent) = live.agent.clone() {
                     cancelled_pending(live, &agent);
                 }
@@ -1697,9 +1709,26 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
     Ok(())
 }
 
+// 在同一把会话锁内校验停止对象并摘掉连接，迟到的计时器不能命中新一轮。
+fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
+    if live.generation != generation || live.turn != Some(turn) || live.status != "stopping" {
+        return false;
+    }
+    live.status = "interrupted".to_string();
+    live.error =
+        Some("停止请求未在限期内完成，已回收连接；停止前已经发生的写入不会自动撤销".to_string());
+    live.agent = None;
+    live.turn = None;
+    live.read_only = true;
+    live.pending.clear();
+    live.pending_order.clear();
+    live.updated_at = now();
+    true
+}
+
 pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
     let state = state_of(app);
-    let (agent, acp_session_id, generation, view) =
+    let (agent, acp_session_id, generation, turn, view) =
         with_inner(&state, |inner| -> Result<_, String> {
             let Some(live) = inner.live.get_mut(id) else {
                 return Err("该会话没有打开的连接".to_string());
@@ -1713,6 +1742,7 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
             let Some(acp_session_id) = live.acp_session_id.clone() else {
                 return Err("会话尚未建立".to_string());
             };
+            let turn = live.turn.ok_or_else(|| "当前没有在途请求".to_string())?;
             cancelled_pending(live, &agent);
             live.status = "stopping".to_string();
             live.stop_reason = None;
@@ -1720,7 +1750,7 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
             let generation = live.generation;
             sync_record(inner, id);
             let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
-            Ok((agent, acp_session_id, generation, view))
+            Ok((agent, acp_session_id, generation, turn, view))
         })?;
     emit_session_view(app, id, generation, &view);
     if let Err(error) = agent.notify("session/cancel", json!({ "sessionId": acp_session_id })) {
@@ -1745,40 +1775,22 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
         .name("acp-stop-watch".to_string())
         .spawn(move || {
             std::thread::sleep(STOP_GRACE);
-            let still_stopping = with_inner(&state_for_thread, |inner| {
-                inner
-                    .live
-                    .get(&id_for_thread)
-                    .map(|live| live.generation == generation && live.status == "stopping")
-                    .unwrap_or(false)
-            });
-            if !still_stopping {
-                return;
-            }
             let view = with_inner(&state_for_thread, |inner| {
                 let live = inner.live.get_mut(&id_for_thread)?;
-                if live.generation != generation {
+                if !expire_stop(live, generation, turn) {
                     return None;
                 }
-                live.status = "interrupted".to_string();
-                live.error = Some(
-                    "停止请求未在限期内完成，已回收连接；停止前已经发生的写入不会自动撤销"
-                        .to_string(),
-                );
-                live.agent = None;
-                live.pending.clear();
-                live.pending_order.clear();
-                live.updated_at = now();
                 sync_record(inner, &id_for_thread);
                 view_of(inner, &id_for_thread)
             });
+            let Some(view) = view else {
+                return;
+            };
             // 先把连接从会话上摘掉再杀进程：读线程的退出回调看到 agent 为空，
             // 不会把「我们自己回收」误报成又一个故障。
             agent_for_watch.close();
             persist(&state_for_thread);
-            if let Some(view) = view {
-                emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
-            }
+            emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
         })
         .map_err(|error| format!("无法启动停止看护线程：{error}"))?;
     Ok(())
@@ -2034,6 +2046,108 @@ fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    fn restored_connection(transcript: Vec<Entry>) -> AcpState {
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.config.enabled = true;
+            // 只走 prepare_open 的校验和状态分配，不启动任何子进程。
+            inner.config.cli_path = Some(
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            inner.records.push(SessionRecord {
+                id: "s1".into(),
+                acp_session_id: Some("acp-1".into()),
+                project: std::env::temp_dir().to_string_lossy().into_owned(),
+                transcript,
+                ..SessionRecord::default()
+            });
+        });
+        assert!(matches!(
+            prepare_open(&state, None, Some("s1".into()), None).unwrap(),
+            OpenOutcome::Started(_)
+        ));
+        state
+    }
+
+    #[test]
+    fn resumed_transcript_keeps_legacy_and_new_turns_separate() {
+        let legacy = vec![
+            Entry {
+                id: "s1-user-1".into(),
+                role: "user".into(),
+                text: "旧问题".into(),
+                ..Entry::default()
+            },
+            Entry {
+                id: "s1-agent-1".into(),
+                role: "agent".into(),
+                text: "旧回答".into(),
+                ..Entry::default()
+            },
+        ];
+        let state = restored_connection(legacy);
+        let saved = with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            append_user_prompt(live, "s1", "第二问".into());
+            append_agent_chunk(live, "s1", "第二答".into());
+            // 模拟落盘再读取：从已保存的记录重建连接，不沿用当前连接中的轮次。
+            sync_record(inner, "s1");
+            inner.records[0].transcript.clone()
+        });
+        let state = restored_connection(saved);
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            assert!(live.turn.is_none());
+            append_user_prompt(live, "s1", "第三问".into());
+            let first_chunk = append_agent_chunk(live, "s1", "第三".into()).unwrap();
+            let second_chunk = append_agent_chunk(live, "s1", "答".into()).unwrap();
+            assert_eq!(first_chunk.id, second_chunk.id);
+            let texts: Vec<_> = live
+                .transcript
+                .iter()
+                .map(|entry| entry.text.as_str())
+                .collect();
+            assert_eq!(
+                texts,
+                ["旧问题", "旧回答", "第二问", "第二答", "第三问", "第三答"]
+            );
+            let ids: std::collections::HashSet<_> =
+                live.transcript.iter().map(|entry| &entry.id).collect();
+            assert_eq!(ids.len(), live.transcript.len());
+        });
+    }
+
+    #[test]
+    fn stop_timeout_only_interrupts_its_exact_active_turn() {
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            let generation = live.generation;
+            let (previous, _) = append_user_prompt(live, "s1", "第一问".into());
+            let (current, _) = append_user_prompt(live, "s1", "第二问".into());
+            live.status = "stopping".into();
+            assert!(!expire_stop(live, generation, previous));
+            assert!(!expire_stop(live, generation + 1, current));
+            assert_eq!(live.status, "stopping");
+            assert!(live.error.is_none());
+
+            // 已返回终态的同一轮也不能被超时回收。
+            live.status = "idle".into();
+            assert!(!expire_stop(live, generation, current));
+
+            live.status = "stopping".into();
+            assert!(expire_stop(live, generation, current));
+            assert_eq!(live.status, "interrupted");
+            assert!(live.turn.is_none(), "迟到的原 prompt 结果不得覆盖超时状态");
+            assert!(live.read_only);
+            assert!(!expire_stop(live, generation, current));
+        });
+    }
+
     #[test]
     fn config_options_handle_flat_and_grouped_lists() {
         let raw = json!([
@@ -2228,7 +2342,7 @@ mod tests {
                     replay: None,
                     title: "旧会话".to_string(),
                     updated_at: 1,
-                    turn: 0,
+                    turn: None,
                 },
             );
         });
