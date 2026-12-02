@@ -40,20 +40,32 @@ pub(crate) fn check_program(raw: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 先查官方安装器的默认目录，再查 GUI 壳的 PATH。这里只找文件，确认前不执行。
+/// 先查官方安装目录，再查 GUI 壳的 PATH 与常见目录。确认前不执行。
 pub(super) fn discover_program() -> Option<PathBuf> {
-    let (root, install_dir) = if cfg!(windows) {
-        ("LOCALAPPDATA", "agy")
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let default = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("agy/bin"))
     } else {
-        ("HOME", ".local")
+        home.as_ref().map(|dir| dir.join(".local/bin"))
     };
-    let default =
-        std::env::var_os(root).map(|dir| PathBuf::from(dir).join(install_dir).join("bin"));
-    find_program_in(
-        default
-            .into_iter()
-            .chain(std::env::split_paths(crate::shell::env::merged_path())),
-    )
+    let mut dirs: Vec<_> = default
+        .into_iter()
+        .chain(std::env::split_paths(crate::shell::env::merged_path()))
+        .collect();
+    if let Some(home) = home {
+        if cfg!(windows) {
+            dirs.push(home.join(".local/bin"));
+        }
+        dirs.push(home.join("bin"));
+    }
+    #[cfg(unix)]
+    dirs.extend([
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/homebrew/bin"),
+    ]);
+    find_program_in(dirs.into_iter())
 }
 
 fn find_program_in(dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
@@ -240,7 +252,8 @@ mod tests {
         std::fs::copy(&program, &fallback).unwrap();
         let dirs = || [PathBuf::from("."), bin.clone(), root.clone()].into_iter();
         assert_eq!(find_program_in(dirs()), Some(program.clone()));
-        std::fs::remove_file(program).unwrap();
+        std::fs::remove_file(&program).unwrap();
+        std::fs::create_dir(program).unwrap();
         assert_eq!(find_program_in(dirs()), Some(fallback));
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -100,6 +100,19 @@ pub(crate) const OFFICIAL_CHAT: &str = "official-chat";
 /// 内置侧边提问与会话转正的 id 常量（默认关闭，仅 DSH 工作台 0.2.3-alpha.3+）。
 pub(crate) const SIDE_CHAT: &str = "side-chat";
 
+pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
+    id: "antigravity-native",
+    row_id: "xlink-antigravity-native",
+    entries: &["host", "package.json"],
+    peers: &[PeerSpec::required("dsh-llm")],
+    entry: "host/index.js",
+    display_name: "",
+    summary: "",
+    note: "",
+    has_account_card: false,
+    upstream: None,
+};
+
 /// 侧聊历史使用的预设由独立 host 注册，随曾启用侧聊的 profile 保留。
 pub(crate) const SIDE_CHAT_PRESET: BuiltinSpec = BuiltinSpec {
     id: "side-chat-preset",

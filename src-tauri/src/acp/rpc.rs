@@ -192,7 +192,7 @@ pub(crate) struct AgentChild {
 
 impl AgentChild {
     /// 启动 CLI 并接入 stdio。`args` 由调用方给定（本仓固定 `agy acp`），
-    /// 环境变量不额外注入，工作目录是用户选定的项目根。
+    /// 工作目录是用户选定的项目根；API key 不随子进程继承，避免替代个人套餐登录。
     pub(crate) fn spawn(
         program: &Path,
         args: &[&str],
@@ -204,11 +204,15 @@ impl AgentChild {
         command
             .args(args)
             .current_dir(cwd)
+            .env_remove("GEMINI_API_KEY")
+            .env_remove("GOOGLE_API_KEY")
+            .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::shell::process::quiet(&mut command);
         crate::shell::process::isolate_process(&mut command);
+        crate::shell::node_options::apply_to(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| format!("无法启动 CLI（{}）：{error}", program.display()))?;

@@ -1,0 +1,8 @@
+{
+  "name": "xlink-antigravity-native",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "host/index.js",
+  "engines": { "dsh": "0.2.3-alpha.3" }
+}

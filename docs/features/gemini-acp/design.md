@@ -40,7 +40,7 @@ Gemini 会话
   [输入问题]                             [发送 / 停止]
 ```
 
-- 「重新检测」优先复用已确认且仍有效的 CLI 路径。首次使用或原路径失效时，先查 Windows 的 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 macOS 的 `~/.local/bin/agy`，再查壳合并后的 PATH 中的绝对目录。找到后显示完整路径，用户点「确认并检测」才运行版本探测和 ACP 握手并保存路径。自定义安装可手动选择。
+- 「重新检测」优先复用已确认且仍有效的 CLI 路径。首次使用或原路径失效时，依次查官方默认安装目录（Windows 的 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 macOS 的 `~/.local/bin/agy`）、壳合并后的 PATH，以及常见安装目录（用户目录下的 `bin`，Windows 另查用户目录下的 `.local/bin`，macOS 另查 `/usr/local/bin` 和 `/opt/homebrew/bin`）。扫描仅检查绝对路径。找到后显示完整路径，用户点「确认并检测」才运行版本探测和 ACP 握手并保存路径。自定义安装可手动选择。
 - 初次只做壳的「会话」内嵌视图，标识 Gemini 来源。首页、独立 DSH/MiniMax 窗口、官网对话及默认模型不变。隐藏或切页不会偷偷开新会话；已有流仍按壳的后台约定继续，停止或关闭插件另有明确动作。
 - 建立会话才启动进程。使用原生目录选择器，显示规范化项目根；重开默认沿用原目录，不自动回退到用户主目录。ACL／目录不存在时先让用户恢复原目录；改项目应新建会话。首次成功后可记住上次选择的项目，用户仍能切换。
 - 模型和思考强度由当前会话返回的 `configOptions` 决定，显示实际生效值；选项不可用时隐藏或提示，不能写死套餐模型表。模型或思考强度只改当前会话，发送中暂不可切换。选项变更须等服务端确认，拒绝时恢复显示并保留草稿。模型从列表消失时不静默换模型后发送。
@@ -115,6 +115,8 @@ Antigravity / Gemini
 
 **已落地**：`src-tauri/src/acp/`（`rpc` 行分隔 JSON-RPC 与进程组回收、`verify` 绝对路径与 `initialize` 握手、`store` 配置/会话缓存、`broker` 会话状态机与事件路由、`cmd` 命令面）、15 条 `acp_*` 命令与主面板 ACL、测试桩 `src-tauri/tests/fixtures/acp_stub_agent.mjs`、会话页 Gemini 视图与设置页「实验」开关。入口只在实验开关打开时出现在侧栏「会话」，空态给出新建 Gemini 会话；失败 / 中断后的「重新连接」按同一份本地记录重建连接并换新代次（判据 `broken_sessions_reconnect_instead_of_returning_the_stale_view`）。
 
+**CLI 发现的自动验收**：`discovery_uses_the_first_executable_in_absolute_directories` 断言查找顺序，并覆盖同名目录和 Unix 上无执行权限的文件；`rescan_requires_confirmation_before_using_a_discovered_cli` 覆盖确认前的配置、失效候选和确认后的路径保存。
+
 **自动验收（测试桩，无网络、无真实账号）**：握手与能力协商、新建会话、流式分块（含跨块 UTF-8 与 CRLF）、工具进度、`session/request_permission` 一次性允许、`session/cancel`、`session/load` 重放两条同文提问、配置变更、坏帧显式失败、关闭后进程组回收。判据在 `src-tauri/src/acp/stub_tests.rs` 与同模块单元测试；本轮不引入真实 CLI 与账号。
 
 **Windows x64 已实测 CLI 发现与握手。** 2026-12-02 在隔离壳启用实验开关后，从会话页点「重新检测」找到了本机的 `agy.exe`。确认前已保存路径和版本均为空。点「确认并检测」后显示「可用」，真实 CLI 报告版本 1.5.21，握手返回 ACP v1，复扫复用了同一路径。另在隔离的默认安装目录放入仅供发现的同名文件，验证其优先于 PATH 且扫描不会执行它。本轮没有创建模型会话。
@@ -143,3 +145,13 @@ Antigravity / Gemini
 4. **CLI stderr 只收集不展示**：可能含令牌或授权 URL 查询串，前端与日志都不出现原文，只给「连接已断开」这类可理解状态。
 5. **首版未做**：图片/附件、斜杠命令、运行中插话、导入其他客户端会话、独立「清除本地记录」入口；并发上限（每壳 2 个）达到时直接提示先关闭，不排队。
 6. **CLI 来源确认**：用户可在文件选择器选择绝对路径，也可确认壳找到的具体文件。扫描仅读取文件元数据。用户确认后才执行，版本用于显示和排障。§2.1 的签名或官方摘要自动校验仍待实现。
+
+## 10. 原生工作台原型
+
+仅开发构建、DSH `0.2.3-alpha.3`，默认关闭。沿用「设置 → 实验」的 ACP 开关与已确认的官方 CLI 路径。启动独立开发壳时设置 `DSH_XLINK_ACP_NATIVE=1`、`DSH_XLINK_ACP_NATIVE_PROJECT=<专用临时项目绝对路径>`，并按[开发验证](../../operations/development.md#数据与浏览器档案隔离)隔离。重启工作台后，在原生新建会话里选择同一个项目及「Gemini · Antigravity（原生实验）」预设；不用在模型菜单里手动切模型。撤去变量并重启可停用，不删旧面板或任一方历史。
+
+在专属预设中，只转发一条新用户文本，不把 DSH 的历史、后台模型请求或工具发给 `agy acp --sandbox`。DSH 显示回复并保留本地历史；Broker 的 `native-bindings.json` 与旧面板会话文件分开，按实例和 DSH 会话 ID 找回原 ACP 会话，重连只用 `session/resume`。原型每轮结束即回收子进程，单轮限时 120 秒。绑定缺失的已有会话不会回放历史或另开会话。
+
+只验证纯文本，不桥接附件、ACP 选模、工具轨迹或互动审批；CLI 实际发出的权限请求一律取消，这不等于禁止 CLI 按自身规则读写。只用不含敏感文件的临时目录，不在真实项目开启。用于测试的机上额度与 Windows / Intel macOS 写入隔离仍待实机确认。
+
+可复验：`node scripts/antigravity-native.probe.mjs <已安装内核目录>` 用隔离的真实 DSH 内核和假回环桥验证两轮答复落入原生会话、重启后继续同一 DSH 会话、停止关闭在途请求，并断言不外发历史。Rust 侧另有 ACP 测试桩；两项不代替新原型从桌面壳到真实 `agy` 的端到端验收。

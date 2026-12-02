@@ -11,6 +11,7 @@
 
 pub(crate) mod broker;
 pub(crate) mod cmd;
+pub(crate) mod native;
 pub(crate) mod rpc;
 pub(crate) mod store;
 pub(crate) mod verify;

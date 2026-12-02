@@ -118,7 +118,7 @@ export const P0_ITEMS = {
   6: 'P0′-6 集成方式：仅以受管插件与临时 profile 跑通，不改动已安装内核目录',
 };
 
-async function freePort() {
+export async function freePort() {
   const server = createServer();
   await new Promise((resolvePort) => server.listen(0, '127.0.0.1', resolvePort));
   const { port } = server.address();
@@ -351,10 +351,10 @@ async function snapshotDirectory(rootDir) {
 }
 
 /** 启动内核 web profile，等到它打印带 token 的入口地址。 */
-async function startKernel({ kernelDir, home, workspace, port, bridge }) {
+export async function startKernel({ kernelDir, home, workspace, port, bridge, extraEnv = {} }) {
   const bin = join(kernelDir, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
   // 探针必须自成一体：通过环境白名单隔绝真实密钥与真实家目录。
-  const env = buildProbeEnv({ baseEnv: process.env, home, bridge });
+  const env = { ...buildProbeEnv({ baseEnv: process.env, home, bridge }), ...extraEnv };
   const child = spawn(process.execPath, [bin, 'web', '--no-open', '--port', String(port)], {
     cwd: workspace,
     env,
@@ -388,7 +388,7 @@ async function startKernel({ kernelDir, home, workspace, port, bridge }) {
 }
 
 /** 用入口 token 换浏览器 Cookie，再按内核的 client-request 信封调 Remote 与 exact route 方法。 */
-async function connect(baseUrl, getKernelOutput) {
+export async function connect(baseUrl, getKernelOutput) {
   const exchange = await fetch(baseUrl, {
     redirect: 'manual',
     headers: { connection: 'close' },

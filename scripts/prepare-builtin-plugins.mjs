@@ -44,6 +44,7 @@ const BUILTINS = [
   // 锚点；client 在工作台里完成「找/建工作空间 → 建会话 → 追加材料引用块」。
   { id: 'hook-analysis', entries: ['host', 'client', 'package.json'] },
   { id: 'side-chat-preset', entries: ['host', 'package.json'] },
+  { id: 'antigravity-native', entries: ['host', 'package.json'] },
   {
     id: 'openai-oauth',
     // host/ + 工作台账户卡 + 中英文案 + 清单。test/ 与 README 不进实例。

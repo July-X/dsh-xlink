@@ -29,6 +29,11 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 /// 停止后等待原 session/prompt 返回终态的上限；过了就回收连接并标「中断」。
 const STOP_GRACE: Duration = Duration::from_secs(15);
+pub(super) const NATIVE_PREFIX: &str = "native-";
+
+pub(super) fn is_native(id: &str) -> bool {
+    id.starts_with(NATIVE_PREFIX)
+}
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -209,6 +214,9 @@ fn emit(app: &AppHandle, payload: Value) {
 }
 
 fn emit_session_view(app: &AppHandle, id: &str, generation: u64, view: &SessionView) {
+    if is_native(id) {
+        return;
+    }
     emit(
         app,
         json!({
@@ -221,6 +229,9 @@ fn emit_session_view(app: &AppHandle, id: &str, generation: u64, view: &SessionV
 }
 
 fn emit_entry(app: &AppHandle, id: &str, generation: u64, entry: &Entry) {
+    if is_native(id) {
+        return;
+    }
     emit(
         app,
         json!({
@@ -233,7 +244,9 @@ fn emit_entry(app: &AppHandle, id: &str, generation: u64, entry: &Entry) {
 }
 
 fn emit_closed(app: &AppHandle, id: &str) {
-    emit(app, json!({ "sessionId": id, "kind": "closed" }));
+    if !is_native(id) {
+        emit(app, json!({ "sessionId": id, "kind": "closed" }));
+    }
 }
 fn view_of(inner: &Inner, id: &str) -> Option<SessionView> {
     if let Some(live) = inner.live.get(id) {
@@ -323,7 +336,11 @@ fn sync_record(inner: &mut Inner, id: &str) {
         title: live.title.clone(),
         updated_at: live.updated_at,
         config_values: live.config_values.clone(),
-        transcript: live.transcript.clone(),
+        transcript: if is_native(id) {
+            Vec::new()
+        } else {
+            live.transcript.clone()
+        },
     };
     match inner.records.iter_mut().find(|record| record.id == id) {
         Some(record) => *record = snapshot,
@@ -331,16 +348,18 @@ fn sync_record(inner: &mut Inner, id: &str) {
     }
 }
 
-fn persist(state: &AcpState) {
-    let records = with_inner(state, |inner| {
+fn persist(state: &AcpState) -> bool {
+    let outcome = with_inner(state, |inner| {
         inner
             .records
             .sort_by_key(|record| std::cmp::Reverse(record.updated_at));
-        inner.records.clone()
+        store::save_sessions(&inner.records)
     });
-    if let Err(error) = store::save_sessions(&records) {
+    if let Err(error) = outcome {
         crate::shell::shell_events::record("acp-cache", &error);
+        return false;
     }
+    true
 }
 
 fn new_id() -> String {
@@ -380,10 +399,11 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
         let snapshots: Vec<SessionRecord> = inner.records.clone();
         let mut sessions: Vec<SessionSummary> = snapshots
             .iter()
+            .filter(|record| !is_native(&record.id))
             .map(|record| summary_of_record(inner, record))
             .collect();
         for (id, live) in &inner.live {
-            if !sessions.iter().any(|session| &session.id == id) {
+            if !is_native(id) && !sessions.iter().any(|session| &session.id == id) {
                 sessions.push(SessionSummary {
                     id: id.clone(),
                     title: live.title.clone(),
@@ -605,6 +625,7 @@ fn check_cli(
         Ok(())
     })
 }
+
 struct Opened {
     program: PathBuf,
     project: PathBuf,
@@ -630,6 +651,7 @@ fn prepare_open(
     state: &AcpState,
     project: Option<String>,
     session_id: Option<String>,
+    native_id: Option<&str>,
 ) -> Result<OpenOutcome, String> {
     with_inner(state, |inner| -> Result<OpenOutcome, String> {
         ensure_loaded(inner);
@@ -642,6 +664,11 @@ fn prepare_open(
             .clone()
             .ok_or_else(|| "尚未选择 Antigravity CLI 路径".to_string())?;
         let program = verify::check_program(&raw)?;
+        if let Some(id) = native_id {
+            if inner.live.contains_key(id) {
+                return Err("该 Antigravity 会话仍在运行或回收，请稍候".into());
+            }
+        }
         // 只数「真的占着连接或正在建连接」的会话：失败的会话没有进程，
         // 不该继续挡住用户新建。
         let active = inner
@@ -700,7 +727,7 @@ fn prepare_open(
         let id = record
             .as_ref()
             .map(|record| record.id.clone())
-            .unwrap_or_else(new_id);
+            .unwrap_or_else(|| native_id.map(str::to_owned).unwrap_or_else(new_id));
         let title = record
             .as_ref()
             .map(|record| record.title.clone())
@@ -765,8 +792,44 @@ pub(crate) fn open(
     project: Option<String>,
     session_id: Option<String>,
 ) -> Result<SessionView, String> {
+    if session_id.as_deref().is_some_and(is_native) {
+        return Err("此会话只由 DSH 工作台管理".into());
+    }
+    start_open(app, project, session_id, None)
+}
+
+pub(super) fn open_native(
+    app: &AppHandle,
+    id: &str,
+    project: String,
+    resume: bool,
+) -> Result<(), String> {
     let state = state_of(app);
-    let outcome = prepare_open(&state, project, session_id)?;
+    let bound = with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        match inner.records.iter().find(|record| record.id == id) {
+            Some(record)
+                if std::path::Path::new(&record.project) != std::path::Path::new(&project) =>
+            {
+                Err("Antigravity 绑定的实验目录已变化，请新建 DSH 会话".to_string())
+            }
+            record => Ok(record.is_some_and(|record| record.acp_session_id.is_some())),
+        }
+    })?;
+    if resume && !bound {
+        return Err("原 Antigravity 会话绑定不可用；不会另开会话或重放历史".into());
+    }
+    start_open(app, Some(project), bound.then(|| id.to_string()), Some(id)).map(|_| ())
+}
+
+fn start_open(
+    app: &AppHandle,
+    project: Option<String>,
+    session_id: Option<String>,
+    native_id: Option<&str>,
+) -> Result<SessionView, String> {
+    let state = state_of(app);
+    let outcome = prepare_open(&state, project, session_id, native_id)?;
     let opened = match outcome {
         OpenOutcome::Running(view) => return Ok(view),
         OpenOutcome::Started(opened) => opened,
@@ -785,7 +848,7 @@ pub(crate) fn open(
     let app_for_thread = app.clone();
     let state_for_thread = state.clone();
     let id_for_thread = id.clone();
-    std::thread::Builder::new()
+    let result = std::thread::Builder::new()
         .name("acp-open".to_string())
         .spawn(move || {
             connect(
@@ -797,8 +860,15 @@ pub(crate) fn open(
                 record,
                 program,
             );
-        })
-        .map_err(|error| format!("无法启动连接线程：{error}"))?;
+        });
+    if let Err(error) = result {
+        let detail = format!("无法启动连接线程：{error}");
+        set_failure(app, &state, &id, generation, "error", detail.clone());
+        if is_native(&id) {
+            let _ = close_session(app, &id);
+        }
+        return Err(detail);
+    }
     Ok(view)
 }
 
@@ -878,7 +948,7 @@ fn connect(
             json!({ "sessionId": acp_session_id, "cwd": project, "mcpServers": [] }),
             Some(OPEN_TIMEOUT),
         ),
-        Some(acp_session_id) if handshake.load_session => {
+        Some(acp_session_id) if handshake.load_session && !is_native(&id) => {
             with_inner(&state, |inner| {
                 if let Some(live) = inner.live.get_mut(&id) {
                     live.replay = Some(Vec::new());
@@ -913,7 +983,27 @@ fn connect(
             let acp_session_id = response
                 .get("sessionId")
                 .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
                 .map(str::to_string);
+            if is_native(&id)
+                && (record
+                    .acp_session_id
+                    .as_ref()
+                    .zip(acp_session_id.as_ref())
+                    .is_some_and(|(old, new)| old != new)
+                    || (record.acp_session_id.is_none() && acp_session_id.is_none()))
+            {
+                set_failure(
+                    &app,
+                    &state,
+                    &id,
+                    generation,
+                    "error",
+                    "Antigravity 会话标识无效".into(),
+                );
+                agent.close();
+                return;
+            }
             let options = parse_config_options(response.get("configOptions"));
             let applied = with_inner(&state, |inner| {
                 let Some(live) = inner.live.get_mut(&id) else {
@@ -938,7 +1028,6 @@ fn connect(
                         live.transcript = replay;
                     }
                 }
-                live.status = "idle".to_string();
                 live.error = None;
                 live.read_only = false;
                 live.updated_at = now();
@@ -949,7 +1038,27 @@ fn connect(
                 agent.close();
                 return;
             }
-            persist(&state);
+            if !persist(&state) && is_native(&id) {
+                set_failure(
+                    &app,
+                    &state,
+                    &id,
+                    generation,
+                    "error",
+                    "无法保存 Antigravity 会话绑定".into(),
+                );
+                agent.close();
+                return;
+            }
+            with_inner(&state, |inner| {
+                if let Some(live) = inner
+                    .live
+                    .get_mut(&id)
+                    .filter(|live| live.generation == generation && live.status == "opening")
+                {
+                    live.status = "idle".into();
+                }
+            });
             if let Some(view) = with_inner(&state, |inner| view_of(inner, &id)) {
                 emit_session_view(&app, &id, generation, &view);
             }
@@ -1055,6 +1164,9 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
             method,
             params,
         } if method == "session/request_permission" => {
+            if is_native(id) {
+                return Reply::Now(Ok(cancelled_outcome()));
+            }
             request_permission(app, state, id, generation, request_id.clone(), params)
         }
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
@@ -1165,6 +1277,14 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if is_native(id)
+            && (kind != "agent_message_chunk"
+                || live.status != "prompting"
+                || live.acp_session_id.as_deref()
+                    != params.get("sessionId").and_then(Value::as_str))
+        {
+            return;
+        }
         if let Some(buffer) = live.replay.as_mut() {
             match kind {
                 "user_message_chunk" => append_chunk(buffer, "user", &chunk_text(&update)),
@@ -1182,6 +1302,20 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
                     return;
                 }
                 let entry_id = format!("{id}-agent-{}", live.turn);
+                // shortcut: 原型按累计文本截住大输出；正式版改为有界增量队列。
+                if is_native(id)
+                    && (live.error.is_some()
+                        || live
+                            .transcript
+                            .last()
+                            .filter(|entry| entry.role == "agent")
+                            .map_or(0, |entry| entry.text.len())
+                            + text.len()
+                            > 1024 * 1024)
+                {
+                    live.error = Some("Antigravity 原型回复超过 1 MiB".into());
+                    return;
+                }
                 let entry = match live
                     .transcript
                     .iter()
@@ -1249,6 +1383,25 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
 
 fn cancelled_outcome() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
+}
+
+pub(super) fn native_state(app: &AppHandle, id: &str) -> (String, String, Option<String>) {
+    with_inner(&state_of(app), |inner| {
+        let Some(live) = inner.live.get(id) else {
+            return ("closed".into(), String::new(), None);
+        };
+        let text = live
+            .transcript
+            .last()
+            .filter(|entry| entry.role == "agent")
+            .map(|entry| entry.text.clone())
+            .unwrap_or_default();
+        let stop = live
+            .stop_reason
+            .clone()
+            .or_else(|| (live.status == "needs_login").then(|| "needs_login".into()));
+        (live.status.clone(), text, stop)
+    })
 }
 
 /// 自动取消权限请求时留一条可诊断的记录：只记原因与选项形状，不记工具输入。
@@ -1448,7 +1601,7 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
                 return Err("会话尚未建立；请重新连接".to_string());
             };
             let project = live.project.to_string_lossy().to_string();
-            if live.title.is_empty() || live.title == project_name(&project) {
+            if !is_native(id) && (live.title.is_empty() || live.title == project_name(&project)) {
                 live.title = title_from(&text, &project);
             }
             live.turn += 1;
@@ -1502,9 +1655,18 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
                         let reason = response
                             .get("stopReason")
                             .and_then(Value::as_str)
-                            .unwrap_or("end_turn")
+                            .unwrap_or(if is_native(&id_for_thread) {
+                                "error"
+                            } else {
+                                "end_turn"
+                            })
                             .to_string();
-                        live.stop_reason = Some(reason.clone());
+                        live.stop_reason =
+                            Some(if is_native(&id_for_thread) && live.error.is_some() {
+                                "error".into()
+                            } else {
+                                reason.clone()
+                            });
                         live.status = "idle".to_string();
                         live.error = if reason == "refusal" {
                             Some("模型拒绝了本轮请求".to_string())
@@ -1705,7 +1867,11 @@ pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
             title: live.title.clone(),
             updated_at: now(),
             config_values: live.config_values.clone(),
-            transcript: live.transcript.clone(),
+            transcript: if is_native(id) {
+                Vec::new()
+            } else {
+                live.transcript.clone()
+            },
         });
         let live = inner.live.remove(id)?;
         if let Some(snapshot) = snapshot {
@@ -2067,7 +2233,7 @@ mod tests {
             );
         });
         let outcome =
-            prepare_open(&state, None, Some("s1".to_string())).expect("重新连接应当重建连接");
+            prepare_open(&state, None, Some("s1".to_string()), None).expect("重新连接应当重建连接");
         match outcome {
             OpenOutcome::Started(opened) => {
                 assert_eq!(opened.id, "s1");

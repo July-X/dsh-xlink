@@ -9,6 +9,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::broker::is_native;
 use crate::shell::paths::ShellMode;
 
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -131,15 +132,24 @@ pub(crate) fn save_config(config: &Config) -> Result<(), String> {
 }
 
 pub(crate) fn load_sessions() -> Vec<SessionRecord> {
-    let path = sessions_file();
-    let raw = match std::fs::read_to_string(&path) {
+    let mut records = load_records(&sessions_file());
+    if super::native::enabled() {
+        records.extend(load_records(
+            &sessions_file().with_file_name("native-bindings.json"),
+        ));
+    }
+    records
+}
+
+fn load_records(path: &Path) -> Vec<SessionRecord> {
+    let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
         Err(_) => return Vec::new(),
     };
     match serde_json::from_str::<SessionsFile>(&raw) {
         Ok(file) => file.sessions,
         Err(error) => {
-            quarantine_corrupt(&path, &error.to_string());
+            quarantine_corrupt(path, &error.to_string());
             Vec::new()
         }
     }
@@ -147,10 +157,34 @@ pub(crate) fn load_sessions() -> Vec<SessionRecord> {
 
 pub(crate) fn save_sessions(records: &[SessionRecord]) -> Result<(), String> {
     let path = sessions_file();
-    ensure_parent(&path)?;
-    let mut trimmed: Vec<SessionRecord> = records.to_vec();
+    save_records(
+        &path,
+        records
+            .iter()
+            .filter(|record| !is_native(&record.id))
+            .cloned()
+            .collect(),
+    )?;
+    if super::native::enabled() {
+        save_records(
+            &path.with_file_name("native-bindings.json"),
+            records
+                .iter()
+                .filter(|record| is_native(&record.id))
+                .cloned()
+                .collect(),
+        )?;
+    }
+    Ok(())
+}
+
+fn save_records(path: &Path, mut trimmed: Vec<SessionRecord>) -> Result<(), String> {
+    ensure_parent(path)?;
     trimmed.sort_by_key(|record| std::cmp::Reverse(record.updated_at));
-    trimmed.truncate(MAX_SESSIONS);
+    // 面板只有缓存，原生绑定则是恢复原会话的唯一索引，不能按缓存上限驱逐。
+    if path == sessions_file() {
+        trimmed.truncate(MAX_SESSIONS);
+    }
     for record in &mut trimmed {
         trim_transcript(&mut record.transcript);
     }
@@ -160,7 +194,7 @@ pub(crate) fn save_sessions(records: &[SessionRecord]) -> Result<(), String> {
     };
     let bytes = serde_json::to_vec_pretty(&file)
         .map_err(|error| format!("序列化 ACP 会话失败：{error}"))?;
-    crate::shell::process::atomic_write(&path, &bytes)
+    crate::shell::process::atomic_write(path, &bytes)
         .map_err(|error| format!("写入 ACP 会话失败（{}）：{error}", path.display()))
 }
 
