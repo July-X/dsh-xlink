@@ -1895,8 +1895,6 @@ pub(crate) fn set_config(
     view.ok_or_else(|| "会话已关闭".to_string())
 }
 
-const NATIVE_SELECTION: &str = "xlink:requested-model";
-
 fn model_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
     options.iter().find(|option| {
         option.kind == "select"
@@ -1905,32 +1903,12 @@ fn model_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
     })
 }
 
-/// 落盘的选模只在 CLI 当前列表里仍然存在时才算有效。
-fn selected_native_model(live: &Live) -> Option<String> {
-    let option = model_option(&live.config_options)?;
-    live.config_values
-        .get(NATIVE_SELECTION)
-        .filter(|model| option.values.iter().any(|(id, _)| id == *model))
-        .cloned()
-}
-
-/// 取本次要用的模型：显式选择优先，否则沿用上一次；返回 (配置 id, 值, CLI 是否已是该值)。
-fn native_selection(
-    live: &Live,
-    selection: Option<&str>,
-) -> Result<(String, String, bool), &'static str> {
-    let option = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
-    let wanted = selection
-        .or_else(|| live.config_values.get(NATIVE_SELECTION).map(String::as_str))
-        .ok_or("请先选择 Gemini 模型")?;
-    if !option.values.iter().any(|(value, _)| value == wanted) {
-        return Err("选中的 Gemini 模型已不可用，请重新选择");
-    }
-    Ok((
-        option.id.clone(),
-        wanted.to_owned(),
-        option.current_value == wanted,
-    ))
+fn thought_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
+    options.iter().find(|option| {
+        option.kind == "select"
+            && !option.values.is_empty()
+            && (option.category.as_deref() == Some("thought_level") || option.id == "thought_level")
+    })
 }
 
 pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> {
@@ -1940,44 +1918,66 @@ pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> 
             .get(id)
             .filter(|live| live.status == "idle")
             .ok_or("Antigravity 会话未就绪")?;
-        let option = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
-        let selected = selected_native_model(live);
-        Ok(
-            json!({"selected": selected, "models": option.values.iter().map(|(id, name)|
-            json!({"id": id, "name": name})).collect::<Vec<_>>() }),
-        )
+        let model = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
+        let thoughts = thought_option(&live.config_options)
+            .map(|option| {
+                option
+                    .values
+                    .iter()
+                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(json!({
+            "models": model.values.iter().map(|(id, name)|
+                json!({"id": id, "name": name})).collect::<Vec<_>>(),
+            "thoughts": thoughts,
+        }))
     })
 }
 
-pub(super) fn select_native_model(
+/// 本轮要改的 CLI 配置：只返回与当前值不同的项。纯判断，便于单测。
+fn native_updates_for(
+    live: &Live,
+    model: Option<&str>,
+    thought: Option<&str>,
+) -> Result<Vec<(String, String)>, &'static str> {
+    let mut updates = Vec::new();
+    if let Some(model) = model {
+        let option = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
+        if !option.values.iter().any(|(value, _)| value == model) {
+            return Err("选中的 Gemini 模型已不可用，请重新选择");
+        }
+        if option.current_value != model {
+            updates.push((option.id.clone(), model.to_string()));
+        }
+    }
+    if let Some(thought) = thought {
+        let option = thought_option(&live.config_options).ok_or("当前 CLI 未返回思考等级")?;
+        if !option.values.iter().any(|(value, _)| value == thought) {
+            return Err("思考等级已不可用，请重新选择");
+        }
+        if option.current_value != thought {
+            updates.push((option.id.clone(), thought.to_string()));
+        }
+    }
+    Ok(updates)
+}
+
+pub(super) fn native_updates(
     app: &AppHandle,
     id: &str,
-    selection: Option<&str>,
-) -> Result<(), String> {
-    let state = state_of(app);
-    let (config_id, wanted, unchanged) = with_inner(&state, |inner| {
+    model: Option<&str>,
+    thought: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    Ok(with_inner(&state_of(app), |inner| {
         let live = inner
             .live
             .get(id)
             .filter(|live| live.status == "idle")
             .ok_or("Antigravity 会话未就绪")?;
-        native_selection(live, selection)
-    })?;
-    if !unchanged {
-        set_config(app, id, &config_id, &wanted)?;
-    }
-    if selection.is_some() {
-        with_inner(&state, |inner| {
-            let live = inner.live.get_mut(id).ok_or("Antigravity 会话已关闭")?;
-            live.config_values.insert(NATIVE_SELECTION.into(), wanted);
-            sync_record(inner, id);
-            Ok::<_, &str>(())
-        })?;
-        if !persist(&state) {
-            return Err("无法保存 Gemini 模型选择，请查看工作台日志".into());
-        }
-    }
-    Ok(())
+        native_updates_for(live, model, thought)
+    })?)
 }
 
 pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
@@ -2077,9 +2077,6 @@ fn parse_config_options(raw: Option<&Value>) -> Vec<ConfigOption> {
         .iter()
         .filter_map(|value| {
             let id = value.get("id").and_then(Value::as_str)?.to_string();
-            if id == NATIVE_SELECTION {
-                return None;
-            }
             let name = value
                 .get("name")
                 .and_then(Value::as_str)
@@ -2165,10 +2162,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_catalog_uses_acp_model_category_and_never_adopts_reserved_selection() {
+    fn native_catalog_uses_the_acp_model_category() {
         let options = parse_config_options(Some(&json!([
-            {"id": NATIVE_SELECTION, "category": "model", "type": "select", "name": "bad",
-             "currentValue": "bad", "options": [{"value": "bad", "name": "Bad"}]},
+            {"id": "mode", "category": "mode", "type": "select", "name": "Mode",
+             "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
             {"id": "provider-model", "category": "model", "type": "select", "name": "Model",
              "currentValue": "fast", "options": [{"value": "fast", "name": "Gemini Fast"}]},
         ])));
@@ -2178,7 +2175,7 @@ mod tests {
     }
 
     #[test]
-    fn native_model_choice_restores_from_the_saved_record_and_rejects_stale_values() {
+    fn native_turn_applies_only_the_requested_model_and_thought() {
         let state = AcpState::default();
         with_inner(&state, |inner| {
             inner.loaded = true;
@@ -2192,10 +2189,6 @@ mod tests {
                 id: "native-test".into(),
                 acp_session_id: Some("acp-1".into()),
                 project: std::env::temp_dir().to_string_lossy().into_owned(),
-                config_values: std::collections::BTreeMap::from([(
-                    NATIVE_SELECTION.to_string(),
-                    "carbon".to_string(),
-                )]),
                 ..SessionRecord::default()
             });
         });
@@ -2218,26 +2211,42 @@ mod tests {
                     {"value": "neon", "name": "Neon"},
                     {"value": "carbon", "name": "Carbon"}
                  ]},
+                {"id": "thought_level", "category": "thought_level", "type": "select",
+                 "name": "Thinking", "currentValue": "high", "options": [
+                    {"value": "low", "name": "Low"},
+                    {"value": "high", "name": "High"},
+                    {"value": "xhigh", "name": "Extra"}
+                 ]},
             ])));
-            // CLI 重开会回到默认模型，所以存档必须在每轮发送前重新生效。
-            assert_eq!(selected_native_model(live).as_deref(), Some("carbon"));
             assert_eq!(
-                native_selection(live, None),
-                Ok(("model".to_string(), "carbon".to_string(), false))
+                native_updates_for(live, Some("carbon"), Some("xhigh")),
+                Ok(vec![
+                    ("model".to_string(), "carbon".to_string()),
+                    ("thought_level".to_string(), "xhigh".to_string())
+                ])
+            );
+            // 已经是这两个值时不再重复调用 set_config。
+            assert_eq!(
+                native_updates_for(live, Some("neon"), Some("high")),
+                Ok(Vec::new())
             );
             assert_eq!(
-                native_selection(live, Some("missing")),
+                native_updates_for(live, Some("retired"), None),
                 Err("选中的 Gemini 模型已不可用，请重新选择")
             );
-            live.config_values
-                .insert(NATIVE_SELECTION.into(), "retired".into());
-            assert_eq!(selected_native_model(live), None);
             assert_eq!(
-                native_selection(live, None),
-                Err("选中的 Gemini 模型已不可用，请重新选择")
+                native_updates_for(live, None, Some("max")),
+                Err("思考等级已不可用，请重新选择")
             );
-            live.config_values.remove(NATIVE_SELECTION);
-            assert_eq!(native_selection(live, None), Err("请先选择 Gemini 模型"));
+            live.config_options.clear();
+            assert_eq!(
+                native_updates_for(live, Some("neon"), None),
+                Err("当前 CLI 未返回模型列表")
+            );
+            assert_eq!(
+                native_updates_for(live, None, Some("high")),
+                Err("当前 CLI 未返回思考等级")
+            );
         });
     }
 

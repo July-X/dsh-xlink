@@ -18,7 +18,7 @@ const preset = "xlink-antigravity-native";
 const token = randomUUID();
 const requests = [];
 const models = [{ id: "gemini-fast", name: "Gemini Fast" }, { id: "gemini-pro", name: "Gemini Pro" }];
-const selected = new Map();
+const thoughts = [{ id: "low", name: "Low" }, { id: "high", name: "High" }, { id: "xhigh", name: "Extra" }];
 let kernel, cancelled = false;
 const bridge = createServer(async (req, res) => {
   if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
@@ -27,14 +27,10 @@ const bridge = createServer(async (req, res) => {
   const turn = JSON.parse(Buffer.concat(chunks));
   requests.push(turn);
   if (turn.action.action !== "prompt") {
-    if (turn.action.action === "select") {
-      assert.ok(models.some(model => model.id === turn.action.model));
-      selected.set(turn.sessionId, turn.action.model);
-    }
+    assert.equal(turn.action.action, "models");
     return res.writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ models, selected: selected.get(turn.sessionId) ?? null }));
+      .end(JSON.stringify({ models, thoughts }));
   }
-  if (!selected.has(turn.sessionId)) return res.writeHead(409).end(JSON.stringify({ error: "model_unavailable" }));
   res.writeHead(200, { "content-type": "application/x-ndjson" });
   const write = event => res.write(JSON.stringify(event) + String.fromCharCode(10));
   write({ text: "原生" });
@@ -108,13 +104,18 @@ try {
   let api = await start();
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
-  const pick = async (action, model) => {
-    const response = await api.postJson("/api/xlink-antigravity-models", JSON.stringify({ sessionId, action, model, cwd: "/must-not-be-forwarded" }));
+  const pick = async () => {
+    const response = await api.postJson("/api/xlink-antigravity-models", JSON.stringify({ sessionId, action: "models", cwd: "/must-not-be-forwarded" }));
     assert.equal(response.status, 200, response.text);
     return JSON.parse(response.text);
   };
-  assert.deepEqual(await pick("models"), { models, selected: null });
-  assert.deepEqual(await pick("select", "gemini-pro"), { models, selected: "gemini-pro" });
+  assert.deepEqual(await pick(), { models, thoughts });
+  const catalog = await api.call("session/modelCatalog", {});
+  const gemini = catalog.groups.find(group => group.id === preset);
+  assert.deepEqual(gemini?.models.map(model => model.id), ["agy", ...models.map(model => model.id)]);
+  assert.ok(gemini.models.find(model => model.id === "gemini-pro").reasoning.efforts
+    .some(effort => effort.id === "xhigh"), "思考等级没有进入原生模型目录");
+  await api.call("session/selectModel", { request: { sessionId, provider: preset, model: "gemini-pro", reasoningEffort: "xhigh" } });
   const send = text => api.call("session/prompt", { request: { sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }] } });
   const completed = count => until(async () => {
     const page = await api.call("session/events", { request: { address: { kind: "session", sessionId } } });
@@ -128,21 +129,20 @@ try {
   await waitForFlush(sessionId, persisted);
   await kernel.stop();
   api = await start();
-  assert.deepEqual(await pick("models"), { models, selected: "gemini-pro" });
-  assert.deepEqual(await pick("select", "gemini-fast"), { models, selected: "gemini-fast" });
+  assert.deepEqual(await pick(), { models, thoughts });
   await send("second only");
   await completed(2);
   await send("cancel this turn");
-  await until(() => requests.length === 7, "未收到第三轮");
+  await until(() => requests.length === 5, "未收到第三轮");
   await api.call("session/cancel", { request: { sessionId } });
   await until(() => cancelled, "停止没有关闭请求");
   assert.deepEqual(requests, [
-    { action: "models" }, { action: "select", model: "gemini-pro" }, { action: "prompt", text: "first only" },
-    { action: "models" }, { action: "select", model: "gemini-fast" },
-    { action: "prompt", text: "second only" }, { action: "prompt", text: "cancel this turn" },
-  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 2 })));
+    { action: "models" }, { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh" },
+    { action: "models" }, { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh" },
+    { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh" },
+  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
-  console.log("通过：无实验配置；原生 DSH 选模、两轮文本、重启续聊和取消；只转发当前文本与原生项目。");
+  console.log("通过：无实验配置；原生模型选择器、思考等级、两轮文本、重启续聊和取消；只转发当前文本与原生项目。");
 } finally {
   await kernel?.stop();
   bridge.closeAllConnections();

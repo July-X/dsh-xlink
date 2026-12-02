@@ -1,11 +1,13 @@
 import { LlmAdapter, LlmError, isAgentLoopRequest } from "@deepseek-ai/dsh-llm";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
 export const inject = ["llm", "agentPresets", "connection", "sessionController"];
 const route = { provider: name, model: "agy" };
 const label = "Gemini · Antigravity";
+const fallbackModelName = "自动（CLI 默认）";
 const modelPath = "/api/xlink-antigravity-models";
 
 export function apply(ctx) {
@@ -27,7 +29,9 @@ export function apply(ctx) {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
     agents.set(id, { agent, input: undefined });
     agent.ctx.tools.restrict({ allow: [] });
-    agent.model.select(route);
+    // 恢复的会话保留自己的模型与思考等级；只有新会话才落到 CLI 默认项。
+    const restored = (agent.session.snapshotEvents?.() ?? []).some((event) => event.type === "model/selection");
+    if (!restored) agent.model.select(route);
   });
   ctx.on("agent/disposed", ({ agent }) => {
     if (agents.get(agent.session.id)?.agent === agent) agents.delete(agent.session.id);
@@ -36,10 +40,9 @@ export function apply(ctx) {
     const binding = agents.get(agent.session.id);
     if (!binding) return next();
     if (agent.session.header.origin || agent.session.header.isSeeded
-        || modelSelection.provider !== name || modelSelection.model !== route.model) return { kind: "reject" };
-    const text = userText(messages);
-    binding.input = step === 1 && text !== undefined
-      ? { id: messages[0].id, text } : undefined;
+        || modelSelection.provider !== name) return { kind: "reject" };
+    const entry = userText(messages);
+    binding.input = step === 1 && entry ? entry : undefined;
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
     return next();
   });
@@ -53,7 +56,7 @@ const errors = {
   project_not_allowed: "请在当前会话点「加载 Gemini 模型」确认 CLI 与项目访问。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
   needs_login: "请先在官方 agy 登录，再点「加载 Gemini 模型」。",
-  model_unavailable: "请先选择 Gemini 模型；如果所选模型已失效，请重新加载并选择。未发送消息。",
+  model_unavailable: "请先选择 Gemini 模型与思考等级；如果所选模型已失效，请重新加载并选择。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
 };
 
@@ -61,7 +64,7 @@ async function handleModels(request, ctx, adapter) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
-        || !(body.action === "models" || body.action === "select" && typeof body.model === "string" && body.model.length > 0 && body.model.length <= 512)) {
+        || body.action !== "models") {
       return Response.json({ error: "请求无效" }, { status: 400 });
     }
     const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
@@ -69,9 +72,10 @@ async function handleModels(request, ctx, adapter) {
         || agent.session.header.origin || agent.session.header.isSeeded) {
       return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
     }
-    const response = await adapter.request(agent.session, body.action, body.action === "select" ? { model: body.model } : {}, request.signal);
+    const response = await adapter.request(agent.session, "models", {}, request.signal);
     const result = await checkedJson(response);
-    if (body.action === "select") agent.model.select(route);
+    adapter.catalog = result;
+    ctx.emit?.("llm/models-updated", name);
     return Response.json(result);
   } catch (error) {
     return Response.json({ error: error instanceof LlmError ? error.message : errors.cannot_open }, { status: 409 });
@@ -84,15 +88,12 @@ async function checkedJson(response) {
     throw new LlmError(Object.hasOwn(errors, result.error) ? errors[result.error] : errors.cannot_open,
       result.error === "needs_login" ? "AUTH" : "INVALID_REQUEST");
   }
-  return { models: result.models, selected: result.selected };
-}
-
-function userText(messages) {
-  if (messages.length !== 1) return;
-  const message = messages[0];
-  if (message.source?.kind !== "user" || !message.source.rpcId || message.source.principal
-      || message.content.some(block => block.type !== "text")) return;
-  return message.content.map(block => block.text).join("").trim() || undefined;
+  return {
+    models: result.models.map((model) => ({ id: String(model.id), name: String(model.name ?? model.id) })),
+    thoughts: Array.isArray(result.thoughts)
+      ? result.thoughts.map((thought) => ({ id: String(thought.id), name: String(thought.name ?? thought.id) }))
+      : [],
+  };
 }
 
 class AntigravityAdapter extends LlmAdapter {
@@ -101,13 +102,37 @@ class AntigravityAdapter extends LlmAdapter {
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
     this.agents = agents;
+    this.catalog = { models: [], thoughts: [] };
   }
 
   providerInfo() { return { id: name, name: label }; }
-  async resolveModel(provider, model) {
-    if (model !== route.model) throw new LlmError("请在 Gemini 模型列表中选择模型", "INVALID_MODEL_INFO");
-    return { provider, id: model, name: label };
+
+  /** 原生模型选择器：CLI 默认项 + 上一次「加载 Gemini 模型」拿到的目录。 */
+  listModels(provider) {
+    return [
+      { provider, id: route.model, name: fallbackModelName, inputModalities: ["text"] },
+      ...this.catalog.models.map((model) => ({
+        provider, id: model.id, name: model.name, inputModalities: ["text"],
+      })),
+    ];
   }
+
+  async resolveModel(provider, model) {
+    const entry = model === route.model
+      ? undefined
+      : this.catalog.models.find((item) => item.id === model);
+    if (model !== route.model && entry === undefined) {
+      throw new LlmError("请先在 Gemini 会话里点「加载 Gemini 模型」，再从这个列表选择", "INVALID_MODEL_INFO");
+    }
+    const efforts = this.catalog.thoughts;
+    return {
+      provider, id: model, name: entry?.name ?? fallbackModelName, inputModalities: ["text"],
+      ...(efforts.length > 0
+        ? { reasoning: { efforts: efforts.map((effort) => ({ id: effort.id, name: effort.name })) } }
+        : {}),
+    };
+  }
+
   providerRetryPolicy() {
     return { mode: "normal", maxRetries: 0, retryableCodes: [], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0 };
   }
@@ -129,12 +154,14 @@ class AntigravityAdapter extends LlmAdapter {
         || !options.messages.some(message => message.id === binding.input.id)) {
       throw new LlmError("Antigravity 仅接收专属预设中的单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
     }
-    if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length || options.reasoningEffort) {
-      throw new LlmError("Antigravity 不支持 DSH 生成参数，请在会话内选择 Gemini 模型", "INVALID_REQUEST");
+    if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length) {
+      throw new LlmError("Antigravity 不支持 DSH 生成参数；模型和思考等级请在会话的模型菜单里选择", "INVALID_REQUEST");
     }
     const { text } = binding.input;
     binding.input = undefined;
-    const response = await this.request(binding.agent.session, "prompt", { text }, options.signal, options.messages);
+    const model = options.model === route.model ? undefined : options.model;
+    const response = await this.request(binding.agent.session, "prompt",
+      { text, model, thought: options.reasoningEffort }, options.signal, options.messages);
     if (!response.ok || !response.body) await checkedJson(response);
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();

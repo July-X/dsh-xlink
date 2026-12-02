@@ -15,13 +15,15 @@ window.__ModuleLoader__.load({
       const [result, setResult] = useState(null);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState("");
-      const update = async (action, model) => {
+      const load = async () => {
         if (busy || running) return;
         setBusy(true);
         setError("");
         try {
-          const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ sessionId, action, model }) });
+          const response = await fetch(path, {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sessionId, action: "models" }),
+          });
           const data = await response.json();
           if (!response.ok || !Array.isArray(data.models)) throw new Error(data.error ?? "无法加载 Gemini 模型");
           setResult(data);
@@ -32,12 +34,9 @@ window.__ModuleLoader__.load({
         }
       };
       return e("div", { key: sessionId },
-        e("button", { type: "button", disabled: busy || running, onClick: () => update("models") },
-          busy ? "连接 Antigravity…" : result ? "刷新 Gemini 模型" : "加载 Gemini 模型"),
-        result && e("select", { "aria-label": "Gemini 模型", disabled: busy || running, value: result.selected ?? "",
-          onChange: event => update("select", event.target.value) },
-          e("option", { value: "", disabled: true }, "选择 Gemini 模型"),
-          ...result.models.map(model => e("option", { key: model.id, value: model.id }, model.name))),
+        e("button", { type: "button", disabled: busy || running, onClick: load },
+          busy ? "连接 Antigravity…" : result ? `刷新 Gemini 模型（${result.models.length}）` : "加载 Gemini 模型"),
+        result && e("span", { role: "status" }, "已加载，请在模型菜单选择"),
         error && e("span", { role: "alert" }, error));
     }
 

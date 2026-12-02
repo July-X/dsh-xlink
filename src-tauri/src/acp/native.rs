@@ -39,8 +39,11 @@ struct Turn {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Models {},
-    Select { model: String },
-    Prompt { text: String },
+    Prompt {
+        text: String,
+        model: Option<String>,
+        thought: Option<String>,
+    },
 }
 
 fn validate(turn: &Turn) -> Option<PathBuf> {
@@ -51,8 +54,20 @@ fn validate(turn: &Turn) -> Option<PathBuf> {
         || turn.cwd.chars().any(char::is_control)
         || match &turn.action {
             Action::Models {} => false,
-            Action::Select { model } => model.is_empty() || model.len() > 512,
-            Action::Prompt { text } => text.trim().is_empty() || text.len() > 64 * 1024,
+            Action::Prompt {
+                text,
+                model,
+                thought,
+            } => {
+                text.trim().is_empty()
+                    || text.len() > 64 * 1024
+                    || model
+                        .as_deref()
+                        .is_some_and(|value| value.is_empty() || value.len() > 512)
+                    || thought
+                        .as_deref()
+                        .is_some_and(|value| value.is_empty() || value.len() > 64)
+            }
         }
     {
         return None;
@@ -189,10 +204,21 @@ pub(crate) fn serve(
             "cannot_open"
         })?;
         let outcome = match &turn.action {
-            Action::Prompt { text } => {
-                run_turn(stream, app, &binding, text, shutdown).map(|stop| json!({"stop": stop}))
-            }
-            action => Some(model_request(stream, app, &binding, action, shutdown)),
+            Action::Prompt {
+                text,
+                model,
+                thought,
+            } => run_turn(
+                stream,
+                app,
+                &binding,
+                text,
+                model.as_deref(),
+                thought.as_deref(),
+                shutdown,
+            )
+            .map(|stop| json!({"stop": stop})),
+            Action::Models {} => Some(model_request(stream, app, &binding, shutdown)),
         };
         let closed = broker::close_session(app, &binding);
         if let Err(error) = &closed {
@@ -229,7 +255,6 @@ fn model_request(
     stream: &TcpStream,
     app: &AppHandle,
     binding: &str,
-    action: &Action,
     shutdown: &AtomicBool,
 ) -> Value {
     let deadline = Instant::now() + Duration::from_secs(90);
@@ -238,12 +263,7 @@ fn model_request(
             "opening" => {}
             "needs_login" => return json!({"error":"needs_login"}),
             "idle" => {
-                let result = if let Action::Select { model } = action {
-                    broker::select_native_model(app, binding, Some(model))
-                        .and_then(|()| broker::native_models(app, binding))
-                } else {
-                    broker::native_models(app, binding)
-                };
+                let result = broker::native_models(app, binding);
                 if let Err(error) = &result {
                     crate::shell::shell_events::record("acp-native", error);
                 }
@@ -261,6 +281,8 @@ fn run_turn(
     app: &AppHandle,
     id: &str,
     text: &str,
+    model: Option<&str>,
+    thought: Option<&str>,
     shutdown: &AtomicBool,
 ) -> Option<String> {
     http::write_stream_start(stream, "application/x-ndjson").ok()?;
@@ -279,8 +301,18 @@ fn run_turn(
         match status.as_str() {
             "opening" | "prompting" => {}
             "idle" if !started => {
-                if broker::select_native_model(app, id, None).is_err() {
-                    return Some("model_unavailable".into());
+                let updates = match broker::native_updates(app, id, model, thought) {
+                    Ok(updates) => updates,
+                    Err(error) => {
+                        crate::shell::shell_events::record("acp-native", &error);
+                        return Some("model_unavailable".into());
+                    }
+                };
+                for (config_id, value) in updates {
+                    if let Err(error) = broker::set_config(app, id, &config_id, &value) {
+                        crate::shell::shell_events::record("acp-native", &error);
+                        return Some("model_unavailable".into());
+                    }
                 }
                 if disconnected(stream, shutdown) {
                     break;
