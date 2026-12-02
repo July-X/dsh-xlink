@@ -1576,6 +1576,7 @@ window.__ModuleLoader__.load({
         };
 
         const openPromoteConfirm = () => {
+          setMoreMenuOpen(false);
           const firstUser = s.messages.find((m) => m.role === 'user');
           setPromoteTitle(extractPromoteTitle(firstUser?.text ?? '正式会话'));
           setPromoteConfirm(true);
@@ -1844,19 +1845,6 @@ window.__ModuleLoader__.load({
                 ? e(Button, { type: 'button', size: 'sm', disabled: modelLocked, onClick: () => void preparePermissions() },
                     e(PermissionIconWorkspaceWriteMedium), '审核权限')
                 : null),
-              hasCompletedReply
-                ? e(
-                    Button,
-                    {
-                      type: 'button',
-                      size: 'sm',
-                      disabled: s.running || busyAction || selectingModel,
-                      title: s.running ? '生成中请先等待回复或停止' : '将本段侧聊转为左侧正式会话',
-                      onClick: openPromoteConfirm,
-                    },
-                    '转为正式会话',
-                  )
-                : null,
               modelPicker,
               e(Tooltip, {
                 label: sendLabel, side: 'top', delayMs: 500, portal: true, disabled: primaryDisabled,
@@ -1892,6 +1880,8 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'xsc-icon-btn',
                   'aria-label': '更多操作',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': moreMenuOpen,
                   onClick: openMoreMenu,
                 },
                 '⋯',
@@ -1900,6 +1890,13 @@ window.__ModuleLoader__.load({
                 ? e(
                     'div',
                     { className: 'xsc-menu', role: 'menu' },
+                    hasCompletedReply ? e('button', {
+                      type: 'button',
+                      className: 'xsc-menu-item',
+                      disabled: modelLocked,
+                      title: s.running ? '生成中请先等待回复或停止' : undefined,
+                      onClick: openPromoteConfirm,
+                    }, '转为正式会话') : null,
                     e(
                       'button',
                       {
@@ -1934,20 +1931,6 @@ window.__ModuleLoader__.load({
             e('button', {
               type: 'button', className: 'xsc-icon-btn', 'aria-label': '新建侧聊', title: '新建侧聊', onClick: openNewThread,
             }, '+'),
-            e(
-              'button',
-              {
-                type: 'button',
-                className: 'xsc-icon-btn',
-                'aria-label': '返回主会话',
-                onClick: () => {
-                  const id = tabInfo?.tab?.id ?? ctx.sidebarRight?.active?.()?.id;
-                  if (id) ctx.sidebarRight?.hide?.(id);
-                  sessionInput(ctx.sessions?.scope?.(parentId))?.focus();
-                },
-              },
-              '回主会话',
-            ),
           ),
           e('div', { className: parentRunning ? 'xsc-parent-status' : undefined, role: 'status' },
             parentRunning ? '主会话仍在运行' : null,
