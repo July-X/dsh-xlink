@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// 数据库 schema 版本。只允许向前迁移；更高版本一律拒绝打开。
-pub(crate) const DB_SCHEMA_VERSION: i64 = 5;
+pub(crate) const DB_SCHEMA_VERSION: i64 = 6;
 
 /// 上传租约：超过这个时间仍是 uploading 的附件可以被下一次上传接管。
 pub(crate) const UPLOAD_LEASE_MS: i64 = 120 * 1000;
@@ -118,6 +118,8 @@ UPDATE events SET content_bytes = 1024 + length(CAST(title AS BLOB)) + length(CA
 /// 升级前的历史事件为 NULL，面板如实显示「IP 未记录」。
 const SCHEMA_V5: &str = "ALTER TABLE events ADD COLUMN source_ip TEXT;";
 
+const SCHEMA_V6: &str = "ALTER TABLE endpoints ADD COLUMN mcp_enabled INTEGER NOT NULL DEFAULT 0;";
+
 const MAX_AUDIT_ROWS: i64 = 2000;
 
 #[derive(Debug)]
@@ -163,6 +165,7 @@ pub(crate) struct EndpointRow {
     pub name: String,
     pub adapter: String,
     pub enabled: bool,
+    pub mcp_enabled: bool,
     pub allowed_kinds: Vec<String>,
     pub created_at: i64,
     pub last_event_at: Option<i64>,
@@ -177,6 +180,7 @@ pub(crate) struct EndpointRow {
 pub(crate) struct EndpointAuth {
     pub id: String,
     pub enabled: bool,
+    pub mcp_enabled: bool,
     pub allowed_kinds: Vec<String>,
     pub deleted: bool,
 }
@@ -348,57 +352,26 @@ pub(crate) fn open_if_exists(path: &Path) -> Result<Option<Connection>, StoreErr
 
 fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    match version {
-        0 => {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA_V1)?;
-            tx.execute_batch(SCHEMA_V2)?;
-            tx.execute_batch(SCHEMA_V3)?;
-            tx.execute_batch(SCHEMA_V4)?;
-            tx.execute_batch(SCHEMA_V5)?;
-            tx.pragma_update(None, "user_version", DB_SCHEMA_VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        1 => {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA_V2)?;
-            tx.execute_batch(SCHEMA_V3)?;
-            tx.execute_batch(SCHEMA_V4)?;
-            tx.execute_batch(SCHEMA_V5)?;
-            tx.pragma_update(None, "user_version", DB_SCHEMA_VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        2 => {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA_V3)?;
-            tx.execute_batch(SCHEMA_V4)?;
-            tx.execute_batch(SCHEMA_V5)?;
-            tx.pragma_update(None, "user_version", DB_SCHEMA_VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        3 => {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA_V4)?;
-            tx.execute_batch(SCHEMA_V5)?;
-            tx.pragma_update(None, "user_version", DB_SCHEMA_VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        4 => {
-            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(SCHEMA_V5)?;
-            tx.pragma_update(None, "user_version", DB_SCHEMA_VERSION)?;
-            tx.commit()?;
-            Ok(())
-        }
-        DB_SCHEMA_VERSION => Ok(()),
-        newer => Err(StoreError::Unavailable(format!(
-            "Hook 收件箱数据库版本 {newer} 高于本版本支持的 {DB_SCHEMA_VERSION}；             请升级应用或备份后移除该数据库（不会自动删除现有数据）"
-        ))),
+    if version == DB_SCHEMA_VERSION {
+        return Ok(());
     }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // 锁内复核，多个请求可能同时首次打开旧数据库。
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if !(0..=DB_SCHEMA_VERSION).contains(&version) {
+        return Err(StoreError::Unavailable(format!(
+            "Hook 收件箱数据库版本 {version} 超出本版本支持范围（最高 {DB_SCHEMA_VERSION}）；请升级应用"
+        )));
+    }
+    let migrations = [
+        SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+    ];
+    for migration in &migrations[version as usize..] {
+        tx.execute_batch(migration)?;
+    }
+    tx.pragma_update(None, "user_version", DB_SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn endpoint_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EndpointRow> {
@@ -417,6 +390,7 @@ fn endpoint_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EndpointRow> {
         error_count: row.get(7)?,
         bytes: row.get::<_, i64>(8)?.max(0) as u64,
         notification_enabled: row.get::<_, i64>(9)? != 0,
+        mcp_enabled: row.get(10)?,
     })
 }
 
@@ -426,7 +400,7 @@ const ENDPOINT_COLUMNS: &str =
      WHERE e.endpoint_id = endpoints.id
        AND (a.state <> 'failed' OR a.storage_rel IS NOT NULL)) +
     (SELECT COALESCE(SUM(content_bytes), 0) FROM events WHERE endpoint_id = endpoints.id),
-    (notification_token_hash IS NOT NULL)";
+    (notification_token_hash IS NOT NULL), mcp_enabled";
 
 pub(crate) fn create_endpoint(
     connection: &Connection,
@@ -480,6 +454,7 @@ fn auth_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EndpointAuth> {
         enabled: row.get(1)?,
         allowed_kinds,
         deleted: deleted_at.is_some(),
+        mcp_enabled: row.get(4)?,
     })
 }
 
@@ -490,7 +465,7 @@ fn auth_by_hash(
     token_hash: &str,
 ) -> Result<Option<EndpointAuth>, StoreError> {
     let mut statement = connection.prepare(&format!(
-        "SELECT id, enabled, allowed_kinds, deleted_at FROM endpoints WHERE {column} = ?1"
+        "SELECT id, enabled, allowed_kinds, deleted_at, mcp_enabled FROM endpoints WHERE {column} = ?1"
     ))?;
     Ok(statement
         .query_row(params![token_hash], auth_from_row)
@@ -516,6 +491,18 @@ pub(crate) fn set_endpoint_enabled(
     if changed == 0 {
         return Err(StoreError::NotFound);
     }
+    endpoint_by_id(connection, id)?.ok_or(StoreError::NotFound)
+}
+
+pub(crate) fn set_endpoint_mcp_enabled(
+    connection: &Connection,
+    id: &str,
+    enabled: bool,
+) -> Result<EndpointRow, StoreError> {
+    connection.execute(
+        "UPDATE endpoints SET mcp_enabled = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, enabled],
+    )?;
     endpoint_by_id(connection, id)?.ok_or(StoreError::NotFound)
 }
 
@@ -2334,6 +2321,10 @@ mod tests {
         let home = TempHome::new("migrate-v1");
         let connection = Connection::open(home.db()).expect("直接建库");
         connection.execute_batch(SCHEMA_V1).expect("v1 schema");
+        connection.execute(
+            "INSERT INTO endpoints (id, name, adapter, enabled, token_hash, allowed_kinds, created_at) VALUES ('ep_old','old','generic',1,'old-hash','[]',0)",
+            [],
+        ).unwrap();
         connection
             .pragma_update(None, "user_version", 1)
             .expect("版本 1");
@@ -2359,6 +2350,18 @@ mod tests {
             )
             .expect("通知凭据列");
         assert_eq!(notification_column, 1);
+        assert!(
+            !endpoint_by_id(&connection, "ep_old")
+                .unwrap()
+                .unwrap()
+                .mcp_enabled
+        );
+        assert!(
+            !auth_by_token_hash(&connection, "old-hash")
+                .unwrap()
+                .unwrap()
+                .mcp_enabled
+        );
     }
 
     #[test]

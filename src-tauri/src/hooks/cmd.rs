@@ -198,6 +198,19 @@ pub async fn hooks_set_endpoint_enabled(id: String, enabled: bool) -> Result<End
 }
 
 #[tauri::command]
+pub async fn hooks_set_endpoint_mcp_enabled(
+    id: String,
+    enabled: bool,
+) -> Result<EndpointRow, String> {
+    crate::commands::blocking(move || {
+        let connection = open_for_write()?;
+        store::set_endpoint_mcp_enabled(&connection, &id, enabled)
+            .map_err(|error| store_error("更新 MCP 接入权限", error))
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn hooks_rotate_endpoint_token(id: String) -> Result<CreatedEndpoint, String> {
     crate::commands::blocking(move || -> Result<CreatedEndpoint, String> {
         let connection = open_for_write()?;

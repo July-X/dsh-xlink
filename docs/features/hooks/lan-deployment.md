@@ -121,6 +121,24 @@
 
 `scripts/hooks-send-example.mjs` 仍保留为合成数据演示，不替代正式发送工具。发送方负责脱敏，不能把凭据、敏感日志直接写进配置/仓库/构建日志；现有 v1 事件与上传接口保持兼容。
 
+## 远程 AI 客户端通过 MCP 投递
+
+在「Hook → 接入点」新建普通来源，保存一次性令牌，然后开启该行「允许 MCP 调用」。接收服务和来源都启用后即可复制 MCP 地址。使用 Streamable HTTP 和接入点的 Bearer 令牌。客户端需要能访问 XLink 所选私网 IP，跨不可信链路时使用 HTTPS 反代并单独放行 `/mcp/hooks/<接入点 ID>`。代理按本指南约束真实来源并改写 Host。原生客户端请求不带 Origin。
+
+Codex 可以直接粘贴面板的「复制 Codex 配置」。在启动客户端的环境中将 `DSH_HOOK_TOKEN` 设置为此来源的令牌，配置文件只保存变量名。例如：
+
+```toml
+[mcp_servers.xlink_hooks]
+url = "http://192.168.1.50:17890/mcp/hooks/ep_example"
+bearer_token_env_var = "DSH_HOOK_TOKEN"
+```
+
+将示例地址替换为面板显示的值。对 AI 说「把 Win64 第 128 次构建的失败摘要发到 XLink」，客户端发现 `hook_submit` 并提交一个稳定的 `external_id`、RFC 3339 格式的 `occurred_at` 和 `text`。可以同时传 `title` 和 `parameters` 对象。`ready` 表示内容已经完整入箱。响应丢失时重放相同 ID、时间和内容，即可取得原事件号。询问「这条消息送到了吗」时，`hook_receipt` 用事件号查询本来源的状态及接收时间。
+
+本版把 Hook 数据库迁移到 schema 6，已有接入点默认关闭 MCP。如需保留降级能力，升级前按本文备份步骤完全退出壳并保存整个 Hook 目录。
+
+关闭 MCP 开关只撤销 MCP 访问。轮换 Bearer 或停用整个接入点会同时影响该来源的 v1 请求。每个助手使用单独来源，凭据配置在客户端的密钥环境里。收件箱历史、附件与凭据管理继续由桌面面板操作。[工具与权限契约](remote-mcp-design.md)
+
 ## 5. Jenkins 接入
 
 新接入在界面选择「Jenkins」，或从已有来源打开「Jenkins 接入指导」，即可查看步骤并复制已填地址的完整脚本（不含令牌）。推荐使用 [Freestyle Groovy 固定脚本与手册](jenkins-groovy.md)：不依赖 Node.js 或 Notification 插件，只配置地址、凭据 ID、消息、workspace 文件和日志策略。它发送的是构建后状态与日志快照，并非严格最终状态。

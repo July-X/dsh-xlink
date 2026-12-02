@@ -8,6 +8,8 @@
 //! 停止语义：置取消旗标 → 非阻塞 accept 退出 → shutdown 跟踪中的连接 → join
 //! 线程。退出时不留下仍在监听的线程或半截请求。
 
+mod mcp;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Write};
@@ -654,6 +656,9 @@ impl Failure {
 }
 
 enum Route {
+    Mcp {
+        endpoint_id: String,
+    },
     Create {
         endpoint_id: String,
     },
@@ -679,7 +684,8 @@ enum Route {
 impl Route {
     fn endpoint_id(&self) -> &str {
         match self {
-            Route::Create { endpoint_id }
+            Route::Mcp { endpoint_id }
+            | Route::Create { endpoint_id }
             | Route::Notification { endpoint_id }
             | Route::Commit { endpoint_id, .. }
             | Route::Receipt { endpoint_id, .. }
@@ -690,6 +696,11 @@ impl Route {
 
 fn parse_route(method: &str, path: &str) -> Option<Route> {
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if let ["mcp", "hooks", endpoint_id] = segments.as_slice() {
+        return (!endpoint_id.is_empty()).then(|| Route::Mcp {
+            endpoint_id: endpoint_id.to_string(),
+        });
+    }
     if segments.len() < 5
         || segments[0] != "hooks"
         || segments[1] != "v1"
@@ -738,6 +749,9 @@ fn dispatch(
     validate_host(&head, state)?;
     let route = parse_route(&head.method, &head.path).ok_or_else(Failure::not_found)?;
 
+    if matches!(route, Route::Mcp { .. }) && head.headers.contains_key("origin") {
+        return Err(Failure::new(403, "forbidden", "MCP 入口仅允许原生客户端"));
+    }
     let endpoint = match &route {
         Route::Notification { .. } => notification_endpoint(connection, &head)?,
         _ => {
@@ -758,6 +772,12 @@ fn dispatch(
     }
 
     match route {
+        Route::Mcp { .. } => {
+            if !endpoint.mcp_enabled {
+                return Err(Failure::new(403, "mcp_disabled", "请先在此接入点启用 MCP"));
+            }
+            mcp::handle(stream, state, connection, &endpoint, &head, peer_ip)
+        }
         Route::Create { .. } => create_event(stream, state, connection, &endpoint, &head, peer_ip),
         Route::Notification { .. } => {
             jenkins_notification(stream, state, connection, &endpoint, &head, peer_ip)
@@ -1037,6 +1057,25 @@ fn create_event(
     let request: CreateEventRequest = serde_json::from_slice(&body).map_err(|error| {
         Failure::invalid(format!("JSON 请求体无法解析：{error}")).with_endpoint(&endpoint.id)
     })?;
+    let (row, created) = persist_event(connection, endpoint, request, body.len(), peer_ip)?;
+    let attachments = created_attachments(connection, &row.id, &endpoint.id)?;
+    let response = protocol::EventStatusResponse {
+        event_id: row.id.clone(),
+        state: row.state,
+        attachments,
+        expires_at: row.expires_at,
+        receipt_url: protocol::receipt_url(&endpoint.id, &row.id),
+    };
+    Ok(Response::json(if created { 201 } else { 200 }, &response))
+}
+
+fn persist_event(
+    connection: &mut Connection,
+    endpoint: &EndpointAuth,
+    request: CreateEventRequest,
+    body_size: usize,
+    peer_ip: IpAddr,
+) -> Result<(store::EventRow, bool), Failure> {
     let event = protocol::normalize(request)
         .map_err(|error| protocol_failure(error, &endpoint.id, None))?;
     if !event.text.is_empty() && !endpoint.allowed_kinds.iter().any(|kind| kind == "text") {
@@ -1086,21 +1125,13 @@ fn create_event(
         connection,
         &endpoint.id,
         new_event.external_id,
-        body.len() as u64,
+        body_size as u64,
     )?;
     let (row, created, evicted) =
         store::create_event_evicting(connection, &endpoint.id, &new_event, now)
             .map_err(|error| store_failure(error, Some(&endpoint.id), None, "event_conflict"))?;
     remove_evicted_attachments(evicted);
-    let attachments = created_attachments(connection, &row.id, &endpoint.id)?;
-    let response = protocol::EventStatusResponse {
-        event_id: row.id.clone(),
-        state: row.state,
-        attachments,
-        expires_at: row.expires_at,
-        receipt_url: protocol::receipt_url(&endpoint.id, &row.id),
-    };
-    Ok(Response::json(if created { 201 } else { 200 }, &response))
+    Ok((row, created))
 }
 
 fn commit_event(
@@ -1193,10 +1224,7 @@ fn receipt(
     endpoint: &EndpointAuth,
     event_id: &str,
 ) -> Result<Response, Failure> {
-    let now = crate::shell::process::epoch_millis() as i64;
-    let row = store::receipt_event(connection, &endpoint.id, event_id, now).map_err(|error| {
-        store_failure(error, Some(&endpoint.id), Some(event_id), "state_conflict")
-    })?;
+    let row = receipt_row(connection, endpoint, event_id)?;
     let attachments = store::event_attachments(connection, &row.id).map_err(|error| {
         store_failure(error, Some(&endpoint.id), Some(event_id), "state_conflict")
     })?;
@@ -1209,6 +1237,16 @@ fn receipt(
         expires_at: row.expires_at,
     };
     Ok(Response::json(200, &response))
+}
+
+fn receipt_row(
+    connection: &Connection,
+    endpoint: &EndpointAuth,
+    event_id: &str,
+) -> Result<store::EventRow, Failure> {
+    let now = crate::shell::process::epoch_millis() as i64;
+    store::receipt_event(connection, &endpoint.id, event_id, now)
+        .map_err(|error| store_failure(error, Some(&endpoint.id), Some(event_id), "state_conflict"))
 }
 
 fn upload_attachment(
@@ -2326,6 +2364,119 @@ mod tests {
             "commit": commit,
         })
         .to_string()
+    }
+
+    #[test]
+    fn mcp_enforces_source_and_preserves_delivery_across_retries() {
+        let (home, _guard, handle, endpoint, token) = setup("mcp");
+        let mut db = store::open(&home.db()).unwrap();
+        let post = |ep: &str,
+                    token: &str,
+                    method: &str,
+                    params: serde_json::Value,
+                    extra: &[(&str, &str)]| {
+            let auth = format!("Bearer {token}");
+            let mut headers = vec![
+                ("Authorization", auth.as_str()),
+                ("Content-Type", "application/json"),
+                ("Accept", "application/json, text/event-stream"),
+                ("MCP-Protocol-Version", "2025-11-25"),
+            ];
+            headers.extend_from_slice(extra);
+            let body = serde_json::json!({"jsonrpc":"2.0","id":7,"method":method,"params":params})
+                .to_string();
+            let (status, _, response) = request(
+                &handle,
+                "POST",
+                &format!("/mcp/hooks/{ep}"),
+                &headers,
+                Some(body.as_bytes()),
+            );
+            (
+                status,
+                serde_json::from_str::<serde_json::Value>(&response).unwrap(),
+            )
+        };
+        let empty = serde_json::json!({});
+        assert_eq!(
+            post(&endpoint, &token, "tools/list", empty.clone(), &[]).0,
+            403
+        );
+        store::set_endpoint_mcp_enabled(&db, &endpoint, true).unwrap();
+        assert_eq!(
+            post(
+                &endpoint,
+                &token,
+                "tools/list",
+                empty.clone(),
+                &[("Origin", "null")]
+            )
+            .0,
+            403
+        );
+        assert_eq!(
+            post(&endpoint, "wrong", "tools/list", empty.clone(), &[]).0,
+            401
+        );
+        let list = post(&endpoint, &token, "tools/list", empty.clone(), &[]);
+        assert_eq!(list.1["result"]["tools"].as_array().unwrap().len(), 2);
+        let mut submit = serde_json::json!({"name":"hook_submit","arguments":{
+            "external_id":"mcp-1","occurred_at":"2026-12-02T06:00:00Z","text":"delivered","parameters":{"ok":true}
+        }});
+        let send = |p| post(&endpoint, &token, "tools/call", p, &[]).1["result"].clone();
+        let (first, second) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| send(submit.clone()));
+            (send(submit.clone()), other.join().unwrap())
+        });
+        let saved = &first["structuredContent"];
+        assert_eq!(saved["state"], "ready");
+        assert_eq!(first, second);
+        let id = saved["event_id"].as_str().unwrap();
+        let r = serde_json::json!({"name":"hook_receipt","arguments":{"event_id":id}});
+        let receipt = &send(r.clone())["structuredContent"];
+        assert_eq!(receipt["event_id"], id);
+        assert_eq!(receipt["state"], "ready");
+        let row = store::event_detail(&db, id).unwrap().unwrap();
+        assert_eq!(receipt["received_at"], row.received_at);
+        assert_eq!(row.body_text, "delivered");
+        assert_eq!(row.event_type, "ai.message");
+        assert_eq!(row.source_ip.as_deref(), Some("127.0.0.1"));
+        db.execute(
+            "UPDATE events SET content_bytes = ?1 WHERE id = ?2",
+            rusqlite::params![store::STORAGE_BUDGET_BYTES as i64 + 1, id],
+        )
+        .unwrap();
+        store::cleanup_content(&mut db, row.received_at).unwrap();
+        assert_eq!(
+            send(submit.clone())["structuredContent"]["state"],
+            "evicted"
+        );
+        assert_eq!(send(r.clone())["structuredContent"]["state"], "evicted");
+        submit["arguments"]["text"] = serde_json::json!("changed");
+        assert!(send(submit.clone())["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("event_conflict"));
+        let (other, other_token) = store::create_endpoint(&db, "other", &["text".into()]).unwrap();
+        store::set_endpoint_mcp_enabled(&db, &other.id, true).unwrap();
+        assert_eq!(
+            post(&other.id, &token, "tools/list", empty.clone(), &[]).0,
+            404
+        );
+        let other_call =
+            |args| post(&other.id, &other_token, "tools/call", args, &[]).1["result"].clone();
+        assert!(other_call(r)["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not_found"));
+        assert_eq!(other_call(submit)["isError"], true);
+        let (_, rotated) = store::rotate_endpoint_token(&db, &endpoint).unwrap();
+        assert_eq!(
+            post(&endpoint, &token, "tools/list", empty.clone(), &[]).0,
+            401
+        );
+        store::set_endpoint_mcp_enabled(&db, &endpoint, false).unwrap();
+        assert_eq!(post(&endpoint, &rotated, "tools/list", empty, &[]).0, 403);
     }
 
     fn mixed_body(external_id: &str, image_size: usize, log_size: usize) -> String {

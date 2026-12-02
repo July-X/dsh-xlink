@@ -611,3 +611,19 @@ test('Hook 三个页签均带装饰图标，新消息标记可读，网卡选项
   assert.match(styles, /is-hovering\)\s*\{ background: var\(--surface-subtle\)/);
   assert.match(styles, /is-selected\)\s*\{ background: var\(--accent-soft\)/);
 });
+
+test('MCP 开关只更新来源权限，运行中且已启用才能复制地址', async () => {
+  const h = setup();
+  const ep = { id: 'ep_test', enabled: true, mcp_enabled: false };
+  h.hookStore.endpoints = [ep];
+  h.hookStore.status = { running: true, lan_ip: '10.1.2.3', config: { port: 17890 } };
+  h.handlers.hooks_set_endpoint_mcp_enabled = ({ id, enabled }) => ({ ...ep, id, mcp_enabled: enabled });
+  assert.equal(h.mcpAddress(ep), '');
+  await h.setEndpointMcpEnabled(ep.id, true);
+  const row = h.hookStore.endpoints[0];
+  assert.equal(h.mcpAddress(row), 'http://10.1.2.3:17890/mcp/hooks/ep_test');
+  assert.equal(h.mcpAddress({ ...row, enabled: false }), '');
+  h.hookStore.status.running = false;
+  assert.equal(h.mcpAddress(row), '');
+  assert.deepEqual(h.calls, [{ cmd: 'hooks_set_endpoint_mcp_enabled', args: { id: ep.id, enabled: true } }]);
+});

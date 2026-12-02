@@ -108,11 +108,20 @@ export function inboxEmptyText(status, filtersActive) {
 
 /// 发送方要填的地址由服务实际绑定的内网 IP、端口与接入点 ID 拼出，不含令牌。
 /// 未运行或地址不可用时返回空串，不允许复制不可用占位符。
-export function endpointAddress(endpoint) {
+function receiverAddress() {
   const port = hookStore.status?.config?.port;
   const host = hookStore.status?.lan_ip;
-  if (!endpoint || !port || !host || !hookStore.status?.running) return '';
-  return 'http://' + host + ':' + port + '/hooks/v1/endpoints/' + endpoint.id;
+  return host && port && hookStore.status?.running ? 'http://' + host + ':' + port : '';
+}
+
+export function endpointAddress(endpoint) {
+  const base = receiverAddress();
+  return base && endpoint ? base + '/hooks/v1/endpoints/' + endpoint.id : '';
+}
+
+export function mcpAddress(endpoint) {
+  const base = receiverAddress();
+  return base && endpoint?.enabled && endpoint.mcp_enabled ? base + '/mcp/hooks/' + endpoint.id : '';
 }
 
 /// Jenkins Notification 的入口地址；Basic 密码不走 URL，由调用方另存。
@@ -396,13 +405,21 @@ export function createEndpoint(name, kinds) {
 }
 
 export function setEndpointEnabled(id, enabled) {
+  return updateEndpointAccess(id, () => invoke('hooks_set_endpoint_enabled', { id, enabled }), '更新接入点状态失败');
+}
+
+export function setEndpointMcpEnabled(id, enabled) {
+  return updateEndpointAccess(id, () => invoke('hooks_set_endpoint_mcp_enabled', { id, enabled }), '更新 MCP 权限失败');
+}
+
+function updateEndpointAccess(id, update, message) {
   return withLoading('hooksEndpoint:' + id, async () => {
     try {
-      const row = await invoke('hooks_set_endpoint_enabled', { id, enabled });
+      const row = await update();
       endpointsSeq += 1;
       hookStore.endpoints = hookStore.endpoints.map((item) => (item.id === row.id ? row : item));
     } catch (e) {
-      toastActionError(enabled ? '启用接入点失败' : '暂停接入点失败', e, '刷新接入点列表后重试');
+      toastActionError(message, e, '刷新接入点列表后重试');
       throw e;
     }
   });

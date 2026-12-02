@@ -18,6 +18,8 @@ import {
   createEndpoint,
   deleteEndpoint,
   setEndpointEnabled,
+  setEndpointMcpEnabled,
+  mcpAddress,
   rotateEndpointToken,
   rotateNotificationToken,
   clearCreatedEndpoint,
@@ -116,9 +118,9 @@ function closeCreated() {
 }
 
 // --- 接入点动作 ---------------------------------------------------------
-async function toggleEndpoint(row, enabled) {
+async function toggleEndpoint(row, enabled, update = setEndpointEnabled) {
   try {
-    await setEndpointEnabled(row.id, enabled);
+    await update(row.id, enabled);
   } catch {
     // store 已 toast，列表保持原状态。
   }
@@ -157,6 +159,11 @@ async function removeEndpoint(row) {
 function copyAddress(row) {
   const address = endpointAddress(row);
   if (address) copyText(address, '发送地址');
+}
+
+function copyMcpConfig(row) {
+  const url = mcpAddress(row);
+  if (url) copyText('[mcp_servers.xlink_hooks]\nurl = "' + url + '"\nbearer_token_env_var = "DSH_HOOK_TOKEN"', 'Codex MCP 配置');
 }
 
 function copyToken() {
@@ -391,6 +398,20 @@ onUnmounted(() => {
                 <el-button v-if="!row.notification_enabled" text :disabled="!endpointAddress(row)" @click="copyTest(row, 'powershell')">PowerShell 测试</el-button>
                 <el-button v-if="!row.notification_enabled" text :disabled="!endpointAddress(row)" @click="copyTest(row, 'bash')">Bash 测试</el-button>
               </div>
+              <div class="hook-endpoint__address">
+                <el-switch
+                  size="small" active-text="允许 MCP 调用"
+                  :aria-label="'允许 MCP 调用 ' + row.name"
+                  :model-value="row.mcp_enabled" :loading="isLoading('hooksEndpoint:' + row.id)"
+                  @change="toggleEndpoint(row, $event, setEndpointMcpEnabled)"
+                />
+              </div>
+              <div v-if="row.mcp_enabled" class="hook-endpoint__address">
+                <code class="hook-mono">{{ mcpAddress(row) || '启用接入点和接收服务后可复制地址' }}</code>
+                <el-button text :disabled="!mcpAddress(row)" @click="copyText(mcpAddress(row), 'MCP 地址')">复制 MCP 地址</el-button>
+                <el-button text :disabled="!mcpAddress(row)" @click="copyMcpConfig(row)">复制 Codex 配置</el-button>
+              </div>
+              <p v-if="row.mcp_enabled" class="hook-note">客户端选择 Streamable HTTP，使用本来源的 Bearer 令牌。令牌也可用于本来源的 v1 投递。直连 HTTP 明文传输。</p>
             </div>
             <div class="hook-endpoint__actions">
               <el-switch
