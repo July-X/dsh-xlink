@@ -26,7 +26,6 @@ window.__ModuleLoader__.load({
     const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
     const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
     const SENT_QUOTES_NODE = 'xlink-side-chat-quotes';
-    const PARENT_CONTEXT_QUOTE_ID = 'xlink-side-chat:parent-context';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
     const ROUTE_PATH = '/api/xlink-side-chat';
     const STYLE_ID = 'xlink-side-chat-style';
@@ -781,6 +780,8 @@ window.__ModuleLoader__.load({
         saveWarning: '',
         hydrateError: '',
         contextStatus: '',
+        parentContext: undefined,
+        parentContextUsed: null,
         promotedFormalId: null,
         promotedTitle: '',
         hasRenamed: false,
@@ -875,6 +876,7 @@ window.__ModuleLoader__.load({
 
       const hasPendingOrActive = (s) =>
         Boolean(s.sideSessionId && s.status !== 'formal') ||
+        Boolean(s.parentContext) ||
         s.quotes.length > 0 ||
         s.draft.trim() !== '';
 
@@ -887,10 +889,7 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'xsc-open-btn',
             title: '在右侧新建临时侧聊',
-            onClick: () => {
-              const tab = openNewSideTab(sessionId);
-              if (tab) void captureParentContext(sessionId, threadIdForTab(tab));
-            },
+            onClick: () => openNewSideTab(sessionId),
           },
           '侧边提问',
         );
@@ -929,28 +928,6 @@ window.__ModuleLoader__.load({
         if (!isCurrentParent(parentId)) return null;
         ctx.sidebarRight.openTab(TAB_KIND);
         return currentSideTab(parentId);
-      }
-
-      async function captureParentContext(parentId, threadId) {
-        const key = stateKeyFor(parentId, threadId);
-        store.update(key, { contextStatus: 'loading' });
-        try {
-          const { text } = await rpc.sideChat('getParentContext', { parentSessionId: parentId });
-          const next = store.update(key, (prev) => {
-            if (prev.contextStatus !== 'loading') return prev;
-            if (!text) return { ...prev, contextStatus: '' };
-            const result = validateQuoteAddition(prev.quotes, text);
-            if (!result.ok) return { ...prev, contextStatus: 'failed' };
-            const quote = { id: PARENT_CONTEXT_QUOTE_ID, text, bytes: result.bytes, expanded: false };
-            return { ...prev, status: 'draft', quotes: [quote, ...prev.quotes] };
-          });
-          if (next.contextStatus === 'loading') {
-            await persistThreadState(parentId, threadId, { quotes: next.quotes });
-            store.update(key, { contextStatus: '' });
-          }
-        } catch {
-          store.update(key, (prev) => prev.contextStatus === 'loading' ? { ...prev, contextStatus: 'failed' } : prev);
-        }
       }
 
       async function openSideEntry(parentId) {
@@ -1017,9 +994,10 @@ window.__ModuleLoader__.load({
             ...prev,
             status: prev.sideSessionId ? prev.status : 'draft',
             quotes: [...prev.quotes, quote],
+            ...(prev.sideSessionId ? {} : { parentContext: null, contextStatus: '' }),
             error: '',
           }));
-          void persistThreadState(parentId, threadId, { quotes: updated.quotes });
+          void persistThreadState(parentId, threadId, { quotes: updated.quotes, dropParentContext: !updated.sideSessionId });
         }
         props.clearSelection?.();
         props.dismiss?.();
@@ -1075,6 +1053,7 @@ window.__ModuleLoader__.load({
         const [modelPane, setModelPane] = React.useState(null);
         const [modelSearch, setModelSearch] = React.useState('');
         const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
+        const [parentContextOpen, setParentContextOpen] = React.useState(false);
         const [savedThreads, setSavedThreads] = React.useState(null);
         const [discardConfirm, setDiscardConfirm] = React.useState(false);
         const [promoteConfirm, setPromoteConfirm] = React.useState(false);
@@ -1142,16 +1121,19 @@ window.__ModuleLoader__.load({
         const hydrateForParent = React.useCallback(async (force = false) => {
           if (!parentId) return;
           const seq = ++hydrateSeqRef.current;
-          store.update(stateKey, (prev) => ({ ...prev, hydrateError: '' }));
-          const cat = await refreshCatalog();
-          if (hydrateSeqRef.current !== seq) return;
           const current = store.get(stateKey);
           if (!force && current.hydrated && current.sideSessionId) {
             await syncSideEvents(current.sideSessionId).catch(() => {});
             return;
           }
+          store.update(stateKey, {
+            hydrateError: '',
+            contextStatus: current.parentContext === undefined || current.contextStatus === 'failed' ? 'loading' : '',
+          });
+          const catalogTask = refreshCatalog();
           try {
-            const info = await rpc.sideChat('getForParent', { parentSessionId: parentId, threadId });
+            const info = await rpc.sideChat('getForParent', { parentSessionId: parentId, threadId, includeParentContext: true });
+            const cat = await catalogTask;
             if (hydrateSeqRef.current !== seq) return;
             const active = info?.active ?? null;
             const lastModel = info?.lastModel ?? null;
@@ -1162,6 +1144,7 @@ window.__ModuleLoader__.load({
             const restoredPending = pState?.pendingRequest ?? null;
             const restoredFormalId = pState?.promotedFormalId ?? null;
             const restoredFormalTitle = typeof pState?.promotedTitle === 'string' ? pState.promotedTitle : '';
+            const restoredContext = pState?.parentContext ?? null;
 
             if (active?.sideSessionId) {
               const realStatus = active.status === 'promoting' ? 'promoting' : 'active';
@@ -1178,6 +1161,9 @@ window.__ModuleLoader__.load({
                 pendingRequest: force ? restoredPending : (prev.pendingRequest ?? restoredPending),
                 promotedFormalId: force ? restoredFormalId : (prev.promotedFormalId ?? restoredFormalId),
                 promotedTitle: force ? restoredFormalTitle : (prev.promotedTitle || restoredFormalTitle),
+                parentContext: restoredContext,
+                parentContextUsed: active.parentContextUsed ?? null,
+                contextStatus: '',
                 hydrateError: '',
                 hydrated: true,
               }));
@@ -1197,7 +1183,9 @@ window.__ModuleLoader__.load({
               store.update(stateKey, (prev) => {
                 const draft = force ? restoredDraft : (prev.draft || restoredDraft);
                 const quotes = force ? restoredQuotes : (prev.quotes.length > 0 ? prev.quotes : restoredQuotes);
-                const hasLocalDraft = draft.trim() !== '' || quotes.length > 0;
+                const optedOut = !force && prev.parentContext === null && prev.contextStatus !== 'loading';
+                const parentContext = optedOut ? null : restoredContext;
+                const hasLocalDraft = draft.trim() !== '' || quotes.length > 0 || Boolean(parentContext);
                 return {
                   ...prev,
                   sideSessionId: null,
@@ -1205,6 +1193,9 @@ window.__ModuleLoader__.load({
                   ...(force ? { messages: [], running: false, hasRenamed: false } : {}),
                   draft,
                   quotes,
+                  parentContext,
+                  parentContextUsed: null,
+                  contextStatus: info?.contextError && !optedOut ? 'failed' : '',
                   pendingRequest: force ? restoredPending : (prev.pendingRequest ?? restoredPending),
                   promotedFormalId: force ? restoredFormalId : (prev.promotedFormalId ?? restoredFormalId),
                   promotedTitle: force ? restoredFormalTitle : (prev.promotedTitle || restoredFormalTitle),
@@ -1219,6 +1210,7 @@ window.__ModuleLoader__.load({
             store.update(stateKey, (prev) => ({
               ...prev,
               hydrated: false,
+              contextStatus: '',
               hydrateError: `读取侧聊状态失败：${String(error?.message ?? error)}`,
             }));
           }
@@ -1342,7 +1334,7 @@ window.__ModuleLoader__.load({
           ?? s.selectedModel?.provider;
         const finished = s.status === 'closed' || Boolean(threadId && s.status === 'formal');
         const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting' || finished;
-        const hasQuestion = s.draft.trim() !== '' || s.quotes.some((quote) => quote.id !== PARENT_CONTEXT_QUOTE_ID);
+        const hasQuestion = s.draft.trim() !== '' || s.quotes.length > 0;
         const sendDisabled = modelLocked || Boolean(s.contextStatus) || !hasQuestion;
 
         const openMoreMenu = () => {
@@ -1473,6 +1465,8 @@ window.__ModuleLoader__.load({
                 status: 'active',
                 draft: '',
                 quotes: [],
+                parentContext: null,
+                parentContextUsed: res.parentContextUsed ?? prev.parentContextUsed,
                 pendingRequest: null,
                 running: true,
                 hasRenamed: true,
@@ -1516,6 +1510,7 @@ window.__ModuleLoader__.load({
             await persistState({
               draft: '',
               quotes: [],
+                dropParentContext: true,
               pendingRequest: null,
               selectedModel: null,
               promotedFormalId: null,
@@ -1691,11 +1686,36 @@ window.__ModuleLoader__.load({
         });
         const sendLabel = s.running ? '停止生成' : '发送';
         const primaryDisabled = !s.running && (sendDisabled || totalModelsCount === 0 || !s.selectedModel);
+        const removeParentContext = async () => {
+          try {
+            await persistState({ dropParentContext: true }, { throwOnError: true });
+            store.update(stateKey, { parentContext: null, contextStatus: '' });
+            setParentContextOpen(false);
+          } catch { /* persistState reports the failure and the snapshot remains visible. */ }
+        };
+        const contextCaption = (turns, summary, truncated) =>
+          `主会话上下文 · ${turns ? `${turns} 轮` : '摘要'}${turns && summary ? '及摘要' : ''}${truncated ? ' · 已裁剪' : ''}`;
         const composer = e('div', { className: 'xsc-footer' },
-          s.quotes.length > 0
+          s.parentContext || s.quotes.length > 0
             ? e(
                 'div',
                 { className: 'xsc-quotes' },
+                s.parentContext ? e('div', { className: 'xsc-quote-card' },
+                  e('div', { className: 'xsc-quote-head' },
+                    e(Button, {
+                      type: 'button', size: 'sm', 'aria-expanded': parentContextOpen,
+                      onClick: () => setParentContextOpen((open) => !open),
+                    }, contextCaption(s.parentContext.totalTurns, s.parentContext.summary, s.parentContext.truncated)),
+                    e(Button, {
+                      type: 'button', size: 'sm', disabled: busyAction || s.running,
+                      onClick: () => void removeParentContext(),
+                    }, '移除'),
+                  ),
+                  parentContextOpen ? e('div', { className: 'xsc-quote-body', tabIndex: 0 },
+                    [...(s.parentContext.previewTruncated ? ['此处仅预览部分历史。'] : []),
+                      s.parentContext.summary, ...s.parentContext.turns].filter(Boolean).join('\n\n'),
+                  ) : null,
+                ) : null,
                 s.quotes.map((q, index) =>
                   e(
                     'div',
@@ -1717,7 +1737,7 @@ window.__ModuleLoader__.load({
                               ),
                             })),
                         },
-                        `${q.id === PARENT_CONTEXT_QUOTE_ID ? '主会话上下文' : `引用 ${index + 1}`}（${q.bytes} B）${q.expanded ? '收起' : '展开'}`,
+                        `引用 ${index + 1}（${q.bytes} B）${q.expanded ? '收起' : '展开'}`,
                       ),
                       e(
                         'button',
@@ -1904,9 +1924,13 @@ window.__ModuleLoader__.load({
             },
             s.contextStatus ? e('div', { className: 'xsc-banner', role: 'status' },
               s.contextStatus === 'loading' ? '正在读取主会话上下文…' : '读取主会话上下文失败。',
-              s.contextStatus === 'failed' ? e(Button, {
-                type: 'button', size: 'sm', onClick: () => void captureParentContext(parentId, threadId),
-              }, '重试') : null,
+              s.contextStatus === 'failed' ? e('div', { className: 'xsc-actions' },
+                e(Button, { type: 'button', size: 'sm', onClick: () => void hydrateForParent(true) }, '重试'),
+                e(Button, { type: 'button', size: 'sm', onClick: () => void removeParentContext() }, '不带上下文'),
+              ) : null,
+            ) : null,
+            s.parentContextUsed ? e('div', { className: 'xsc-parent-status' },
+              contextCaption(s.parentContextUsed.turns, s.parentContextUsed.summary, s.parentContextUsed.truncated),
             ) : null,
             s.hydrateError
               ? e(

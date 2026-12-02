@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { apply as applyPreset } from '../../side-chat-preset/host/index.js';
+import { contextForModel } from '../host/context.js';
 import {
   FETCH_ROUTE_PATH,
   SIDE_CHAT_PRESET_ID,
@@ -110,44 +111,57 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
   return { registeredRoutes, callRoute, cleanup };
 }
 
-test('主会话上下文只截取最近完成的可见问答，并按 UTF-8 裁切长回复', async () => {
+test('主会话上下文冻结有效文本、保留摘要，按模型窗口优先保留最近轮次', async () => {
   const user = (text, kind = 'user') => ({
     type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text }] },
   });
   const assistant = (text) => ({
     type: 'assistant/message', data: { message: { content: [{ kind: 'reasoning', text: '内部推理' }, { kind: 'text', text }] } },
   });
-  const start = { type: 'turn/start' };
-  const end = (kind) => ({ type: 'turn/end', data: { reason: { kind } } });
-  let disposed = false;
-  const harness = createHarness({ extraServices: {
-    sessionQuery: {
-      async observeSession(id, options) {
-        assert.equal(id, 'parent');
-        assert.equal(options.projectionMode, 'none');
-        return { events: [
-          start, user('旧问题'), assistant('旧回复'), end('completed'),
-          start, user('对比两个方案'), user('隐藏提示', 'system'),
-          { type: 'tool/result', data: { text: '工具输出' } },
-          assistant('A 方案：调整资源。' + '中文🙂'.repeat(2000)), end('completed'),
-          start, user('中止的问题'), assistant('中止的回复'), end('aborted'),
-          start, user('生成中的问题'), assistant('生成中的回复'),
-        ], [Symbol.dispose]() { disposed = true; } };
+  const events = [
+    user('旧总结', 'compact-checkpoint'),
+    user('更早的选项'), assistant('早期回答'.repeat(1000)),
+    user('对比两个方案'), user('隐藏提示', 'runtime-context'),
+    { type: 'tool/result', data: { text: '工具输出' } },
+    assistant('A 方案：调整资源。' + '中文🙂'.repeat(100)),
+  ];
+  await withTempRoot(async (root) => {
+    let reads = 0;
+    const harness = createHarness({ dshHome: root, extraServices: {
+      sessionQuery: {
+        async listSessions() { return []; },
+        async readSurface(id) {
+          assert.equal(id, 'parent');
+          reads++;
+          return { session: { id }, capturedThroughSeq: events.length, events: [...events] };
+        },
       },
-    },
-  } });
-  try {
-    const result = await harness.callRoute('getParentContext', { parentSessionId: 'parent' });
-    assert.equal(result.ok, true);
-    assert.equal(disposed, true);
-    const { text } = result.value;
-    assert.match(text, /主会话提问：\n对比两个方案\n\n主会话回复：\nA 方案/u);
-    assert.match(text, /内容已截断/u);
-    assert.doesNotMatch(text, /旧问题|旧回复|隐藏提示|工具输出|内部推理|中止的|生成中的|�/u);
-    assert.ok(Buffer.byteLength(text) <= 8 * 1024);
-  } finally {
-    harness.cleanup();
-  }
+    } });
+    const address = { parentSessionId: 'parent', threadId: '00000000-0000-4000-8000-000000000003', includeParentContext: true };
+    try {
+      const result = await harness.callRoute('getForParent', address);
+      assert.equal(result.ok, true);
+      const { parentContext } = result.value.parentState;
+      assert.equal(parentContext.turns.length, 2);
+      assert.match(parentContext.summary, /旧总结/u);
+      assert.doesNotMatch(JSON.stringify(parentContext), /隐藏提示|工具输出|内部推理/u);
+      assert.equal(contextForModel(parentContext, 32768, 256).truncated, false);
+      const fitted = contextForModel(parentContext, 4096, 256);
+      assert.equal(fitted.truncated, true);
+      assert.equal(fitted.turns, 1);
+      assert.match(fitted.text, /对比两个方案/u);
+      assert.doesNotMatch(fitted.text, /更早的选项|�/u);
+      events.push(user('创建侧聊后才出现的消息'));
+      const reopened = await harness.callRoute('getForParent', address);
+      assert.equal(reads, 1);
+      assert.deepEqual(reopened.value.parentState.parentContext, parentContext);
+      await harness.callRoute('saveDraft', { ...address, dropParentContext: true });
+      assert.equal((await harness.callRoute('getForParent', address)).value.parentState.parentContext, null);
+      assert.equal(reads, 1);
+    } finally {
+      harness.cleanup();
+    }
+  });
 });
 
 test('resolveRegistryPath 严格依赖 DSH_HOME 或显式覆盖，缺失时返回 null', () => {

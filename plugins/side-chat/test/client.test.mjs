@@ -136,10 +136,6 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     async sideChat(method, payload) {
       if (method === 'saveDraft') drafts.push(payload);
       if (method === 'listForParent') return { threads: [] };
-      if (method === 'getParentContext') {
-        assert.equal(payload.parentSessionId, 'parent');
-        return { text: '主会话提问与回复' };
-      }
     },
   } });
 
@@ -223,13 +219,12 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
   action('追加引用', '引用到当前侧聊');
   assert.equal(openedTabs.length, 3);
   assert.deepEqual(Array.from(drafts.at(-1).quotes, (quote) => quote.text), ['第一段引用', '追加引用']);
+  assert.equal(drafts.at(-1).dropParentContext, true);
 
   const header = slotRegistrations.find((r) => r.meta.name === 'conversation.session.header.utilities');
   header.component(parent).props.onClick();
   await new Promise(setImmediate);
   assert.equal(openedTabs.length, 4);
-  assert.match(drafts.at(-1).threadId, /000000000004$/u);
-  assert.equal(drafts.at(-1).quotes[0].text, '主会话提问与回复');
 });
 
 test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧聊可恢复提供方默认', async () => {

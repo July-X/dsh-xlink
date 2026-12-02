@@ -7,7 +7,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { MAX_QUOTE_BYTES, MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
+import { MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
+import { captureTextSurface, contextForModel, LEGACY_PARENT_QUOTE_ID, PARENT_CONTEXT_SERVICE, previewParentState } from './context.js';
 import { createFetchRouteHandler } from './rpc.js';
 
 export const name = 'xlink-side-chat';
@@ -360,48 +361,6 @@ function findLastTurnEnd(events) {
   return null;
 }
 
-function latestParentExchange(events) {
-  let complete = false;
-  let reply = '';
-  for (let idx = events.length - 1; idx >= 0; idx--) {
-    const event = events[idx];
-    if (event.type === 'turn/end') {
-      const reason = event.data?.reason?.kind;
-      complete = reason !== 'error' && reason !== 'aborted';
-      reply = '';
-      continue;
-    }
-    if (event.type === 'turn/start') {
-      complete = false;
-      continue;
-    }
-    if (!complete || event.surfaceOp === 'replace' || event.surfaceOp?.op === 'replace') continue;
-    if (event.type === 'assistant/message' && !reply) {
-      reply = (event.data?.message?.content ?? [])
-        .filter((part) => (part.kind ?? part.type) === 'text' && typeof part.text === 'string')
-        .map((part) => part.text).join('\n').trim();
-    }
-    if (event.type !== 'user/message' || event.data?.source?.kind !== 'user') continue;
-    if (!reply) continue;
-    const question = (event.data.content ?? [])
-      .filter((part) => part.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text).join('\n').trim();
-    if (!question) return trimContext(reply, MAX_QUOTE_BYTES);
-    const heading = `主会话提问：\n${trimContext(question, MAX_QUOTE_BYTES / 4)}\n\n主会话回复：\n`;
-    return heading + trimContext(reply, MAX_QUOTE_BYTES - Buffer.byteLength(heading));
-  }
-  return '';
-}
-
-function trimContext(text, byteLimit) {
-  const bytes = Buffer.from(text);
-  if (bytes.length <= byteLimit) return text;
-  const suffix = '\n（内容已截断）';
-  let end = byteLimit - Buffer.byteLength(suffix);
-  while ((bytes[end] & 0xc0) === 0x80) end--;
-  return bytes.toString('utf8', 0, end) + suffix;
-}
-
 /**
  * 装配侧聊 Host 底座服务。
  *
@@ -426,7 +385,15 @@ export function apply(ctx) {
     return filePath === null ? null : createSideChatRegistry({ filePath });
   };
 
-  const verifyAndSelectOnAgent = async (sessionId, selected, registry) => {
+  const pinnedContexts = new WeakMap();
+  ctx.provide?.(PARENT_CONTEXT_SERVICE, (session) => {
+    if (!pinnedContexts.has(session)) {
+      pinnedContexts.set(session, registryInstance()?.get(session.header.id)?.parentContextText ?? null);
+    }
+    return pinnedContexts.get(session);
+  });
+
+  const verifyAndSelectOnAgent = async (sessionId, selected, registry, beforeSelect) => {
     const sessionController = ctx.get('sessionController');
     const llm = ctx.get('llm');
     if (!sessionController || !llm) {
@@ -463,6 +430,7 @@ export function apply(ctx) {
         error: { code: 'session/not-found', message: `session "${sessionId}" not found`, details: { sessionId } },
       };
     }
+    beforeSelect?.(agent);
     // 只写本会话的 model/selection 事件，绝不调用 agentDefaultModel.saveSelection。
     agent.model.select(selected);
     try {
@@ -553,8 +521,36 @@ export function apply(ctx) {
             });
           }
         }
+        let parentState = registry.getParentState(parentSessionId, threadId);
+        let contextError;
+        if (payload.includeParentContext === true && !closed && !entry && parentState?.parentContext === undefined) {
+          try {
+            const legacy = parentState?.quotes.find((quote) => quote.id === LEGACY_PARENT_QUOTE_ID);
+            const explicit = parentState?.quotes.filter((quote) => quote.id !== LEGACY_PARENT_QUOTE_ID) ?? [];
+            let snapshot = null;
+            if (explicit.length === 0) {
+              if (legacy) {
+                snapshot = { turns: [legacy.text], summary: '', capturedThroughSeq: null, truncated: true };
+              } else {
+                const surface = await sessionQuery.readSurface(parentSessionId);
+                if (surface.session?.origin === 'side') return badRequest('a side chat cannot provide parent context');
+                snapshot = captureTextSurface(surface);
+              }
+            }
+            parentState = registry.getParentState(parentSessionId, threadId);
+            if (parentState?.parentContext === undefined) {
+              const quotes = parentState?.quotes.filter((quote) => quote.id !== LEGACY_PARENT_QUOTE_ID) ?? [];
+              parentState = registry.setParentState(parentSessionId, {
+                quotes, parentContext: quotes.length ? null : snapshot,
+              }, threadId);
+            }
+          } catch (error) {
+            contextError = String(error?.message ?? error);
+          }
+        }
         return { ok: true, value: {
-          active: entry, closed, lastModel: registry.getLastModel(), parentState: registry.getParentState(parentSessionId, threadId),
+          active: entry && { ...entry, parentContextText: undefined }, closed, lastModel: registry.getLastModel(),
+          parentState: previewParentState(parentState), ...(contextError ? { contextError } : {}),
         } };
       } catch (error) {
         return toRpcFailure(error, 'gateway/internal');
@@ -584,6 +580,7 @@ export function apply(ctx) {
     if ('quotes' in (payload ?? {}) && payload.quotes !== undefined) {
       patch.quotes = payload.quotes;
     }
+    if (payload?.dropParentContext === true) patch.parentContext = null;
     if ('pendingRequest' in (payload ?? {}) && payload.pendingRequest !== undefined) {
       patch.pendingRequest = payload.pendingRequest;
     }
@@ -594,7 +591,7 @@ export function apply(ctx) {
     }
     try {
       const parentState = registry.setParentState(parentSessionId, patch, threadId);
-      return { ok: true, value: { parentState } };
+      return { ok: true, value: { parentState: previewParentState(parentState) } };
     } catch (error) {
       return badRequest(error instanceof Error ? error.message : String(error));
     }
@@ -620,7 +617,7 @@ export function apply(ctx) {
       };
       const drafts = [[undefined, data.parentStates[parentSessionId]], ...Object.entries(data.threadStates[parentSessionId] ?? {})];
       for (const [threadId, draft] of drafts) {
-        if (draft?.draft || draft?.quotes?.length || draft?.pendingRequest || draft?.selectedModel) {
+        if (draft?.draft || draft?.quotes?.length || draft?.pendingRequest || draft?.selectedModel || draft?.parentContext) {
           add(threadId, String(draft.draft ?? '').trim().split(/\r?\n/u)[0].slice(0, 48) || '未发送的侧聊', draft.updatedAt);
         }
       }
@@ -804,6 +801,7 @@ export function apply(ctx) {
     }
 
     // 发前校验模型目录与调用配置，避免无效模型触发创建空白侧聊。
+    let callConfig;
     try {
       const available = await llm.isModelInCatalog(selected.provider, selected.model);
       if (!available) {
@@ -816,7 +814,7 @@ export function apply(ctx) {
           },
         };
       }
-      await llm.resolveCallConfig(selected);
+      callConfig = await llm.resolveCallConfig(selected);
     } catch (error) {
       return toRpcFailure(error, 'session/model-unavailable');
     }
@@ -934,14 +932,12 @@ export function apply(ctx) {
 
         const alreadyAdmitted = await hasPromptRequest(ctx, resolvedSideId, requestId);
         if (alreadyAdmitted) {
-          registry.setParentState(parentSessionId, {
-            draft: '',
-            quotes: [],
-            pendingRequest: null,
-            selectedModel: null,
-            promotedFormalId: null,
-            promotedTitle: '',
-          }, threadId);
+          registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextCommitted: true }, {
+            parentState: {
+              draft: '', quotes: [], pendingRequest: null, selectedModel: null,
+              promotedFormalId: null, promotedTitle: '', parentContext: null,
+            },
+          });
           return {
             ok: true,
             value: {
@@ -949,11 +945,29 @@ export function apply(ctx) {
               selected: { ...selected },
               accepted: true,
               alreadyAdmitted: true,
+              parentContextUsed: regEntry?.parentContextUsed ?? null,
             },
           };
         }
 
-        const selRes = await verifyAndSelectOnAgent(resolvedSideId, selected, registry);
+        let context;
+        const draft = registry.getParentState(parentSessionId, threadId);
+        const draftContext = !regEntry?.parentContextCommitted && !draft?.quotes.length && draft?.parentContext;
+        if (draftContext) {
+          const modelInfo = await llm.resolveModelInfo?.(selected.provider, selected.model);
+          context = contextForModel(draftContext, modelInfo?.context?.contextWindow, contentBytes, callConfig?.maxTokens);
+          if (!context) return badRequest('当前模型的上下文空间不足，请移除引用或缩短问题后重试。');
+        }
+        const contextUsed = context ? { turns: context.turns, summary: context.summary, truncated: context.truncated } : null;
+        const selRes = await verifyAndSelectOnAgent(resolvedSideId, selected, registry, (agent) => {
+          if (regEntry?.parentContextCommitted || (!context && !regEntry?.parentContextText)) return;
+          if (context && typeof agent.ctx?.systemPrompt?.context !== 'function') {
+            throw new Error('当前内核无法承载独立的主会话上下文，请移除上下文后重试。');
+          }
+          const text = context?.text ?? null;
+          registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextText: text, parentContextUsed: contextUsed });
+          pinnedContexts.set(agent.session, text);
+        });
         if (!selRes.ok) return selRes;
 
         if (!regEntry?.hasRenamed) {
@@ -980,6 +994,7 @@ export function apply(ctx) {
           ...(threadId ? { threadId } : {}),
           status: 'active',
           hasRenamed: true,
+          parentContextCommitted: true,
           ...(workspaceId ? { workspaceId } : {}),
           ...(!regEntry?.title ? { title: sideTitle } : {}),
         }, {
@@ -990,6 +1005,7 @@ export function apply(ctx) {
             selectedModel: null,
             promotedFormalId: null,
             promotedTitle: '',
+            parentContext: null,
           },
         });
 
@@ -1000,6 +1016,7 @@ export function apply(ctx) {
             selected: selRes.value.selected,
             accepted: true,
             alreadyAdmitted: false,
+            parentContextUsed: contextUsed ?? regEntry?.parentContextUsed ?? null,
           },
         };
       } catch (error) {
@@ -1045,7 +1062,7 @@ export function apply(ctx) {
         const identity = await assertSideChatSession(ctx, sideSessionId, registry, { allowArchived: true });
         if (!identity.ok) return identity;
         await workspaceRegistry.archiveSession(sideSessionId, { stopActivity: true });
-        registry.upsert(sideSessionId, { status: 'discarded' });
+        registry.upsert(sideSessionId, { status: 'discarded', parentContextText: null });
         if (existing.parentSessionId) {
           registry.setParentState(existing.parentSessionId, {
             draft: '',
@@ -1054,6 +1071,7 @@ export function apply(ctx) {
             selectedModel: null,
             promotedFormalId: null,
             promotedTitle: '',
+            parentContext: null,
           }, existing.threadId);
         }
         return { ok: true, value: { discarded: true } };
@@ -1126,6 +1144,7 @@ export function apply(ctx) {
             ...(threadId ? { threadId } : {}),
             formalSessionId,
             status: 'formal',
+            parentContextText: null,
             ...(title !== '' ? { title } : {}),
           }, {
             parentState: parentId && {
@@ -1339,12 +1358,6 @@ export function apply(ctx) {
         return await handleSelectModel(payload);
       case 'send':
         return await handleSend(payload);
-      case 'getParentContext': {
-        const { parentSessionId } = payload;
-        if (typeof parentSessionId !== 'string' || !parentSessionId.trim()) return badRequest('parentSessionId 必须是非空字符串');
-        const events = await readObservedEvents(ctx.get('sessionQuery'), parentSessionId, { projectionMode: 'none' });
-        return { ok: true, value: { text: latestParentExchange(events) } };
-      }
       case 'getForParent':
         return await handleGetForParent(payload);
       case 'listForParent':

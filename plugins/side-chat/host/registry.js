@@ -118,6 +118,16 @@ function normalizePendingRequest(value) {
   };
 }
 
+function normalizeParentContext(value) {
+  if (value === null) return null;
+  if (!Array.isArray(value?.turns) || typeof value.summary !== 'string'
+    || !value.turns.every((turn) => typeof turn === 'string')) return undefined;
+  return {
+    turns: value.turns, summary: value.summary, truncated: value.truncated === true,
+    capturedThroughSeq: Number.isSafeInteger(value.capturedThroughSeq) ? value.capturedThroughSeq : null,
+  };
+}
+
 function normalizeParentState(raw) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const draft = typeof raw.draft === 'string' && utf8Bytes(raw.draft) <= MAX_DRAFT_BYTES ? raw.draft : '';
@@ -141,10 +151,12 @@ function normalizeParentState(raw) {
     typeof raw.promotedFormalId === 'string' && raw.promotedFormalId.trim() !== '' ? raw.promotedFormalId : null;
   const promotedTitle = typeof raw.promotedTitle === 'string' ? raw.promotedTitle : '';
   const selectedModel = normalizeModel(raw.selectedModel);
+  const parentContext = normalizeParentContext(raw.parentContext);
   return {
     draft,
     quotes,
     pendingRequest,
+    ...(parentContext === undefined ? {} : { parentContext }),
     ...(selectedModel ? { selectedModel } : {}),
     promotedFormalId,
     promotedTitle,
@@ -277,6 +289,7 @@ export function createSideChatRegistry({ filePath }) {
     if ('quotes' in patch && patch.quotes !== undefined) {
       next.quotes = normalizeQuotes(patch.quotes);
     }
+    if ('parentContext' in patch) next.parentContext = normalizeParentContext(patch.parentContext);
     if ('pendingRequest' in patch) {
       next.pendingRequest = normalizePendingRequest(patch.pendingRequest);
     }
