@@ -1219,7 +1219,7 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
             params,
         } if method == "session/request_permission" => {
             if is_native(id) {
-                return Reply::Now(Ok(native_permission_outcome(params)));
+                return Reply::Now(Ok(native_permission_outcome(Some(app), params)));
             }
             request_permission(app, state, id, generation, request_id.clone(), params)
         }
@@ -1471,56 +1471,23 @@ fn cancelled_outcome() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
 }
 
-/// 原生工作台只自动允许只读工具（读取/搜索/列表）；写、删除、执行和未知工具拒绝。
-fn native_permission_outcome(params: &Value) -> Value {
-    let options = params.get("options").and_then(Value::as_array);
-    let option = |wanted: &str| {
-        options
-            .and_then(|list| {
-                list.iter()
-                    .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
-            })
-            .and_then(|option| option.get("optionId"))
-            .and_then(Value::as_str)
-    };
-    let read_only = params
-        .get("toolCall")
-        .map(native_tool_is_read_only)
-        .unwrap_or(false);
-    let title = params
-        .get("toolCall")
-        .and_then(|tool| tool.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or("工具调用");
-    crate::shell::shell_events::record(
-        "acp-native",
-        &format!(
-            "工具权限：{title}（{}）",
-            if read_only {
-                "只读，自动允许"
-            } else {
-                "非只读，已拒绝"
-            }
-        ),
-    );
-    let selected = if read_only {
-        option("allow_once")
-    } else {
-        option("reject_once")
-    };
-    match selected {
-        Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-        None => cancelled_outcome(),
-    }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NativeToolPermission {
+    ReadOnly,
+    Ask,
+    Deny,
 }
 
-fn native_tool_is_read_only(tool: &Value) -> bool {
+/// 只读工具自动放行；写/删除/执行/未知工具弹原生确认；没有工具信息时拒绝。
+fn native_tool_permission(tool: Option<&Value>) -> NativeToolPermission {
+    let Some(tool) = tool else {
+        return NativeToolPermission::Deny;
+    };
     let kind = tool.get("kind").and_then(Value::as_str).unwrap_or_default();
-    if matches!(kind, "read" | "search") {
-        return true;
-    }
-    if matches!(kind, "edit" | "delete" | "move" | "execute") {
-        return false;
+    match kind {
+        "read" | "search" => return NativeToolPermission::ReadOnly,
+        "edit" | "delete" | "move" | "execute" => return NativeToolPermission::Ask,
+        _ => {}
     }
     let title = tool
         .get("title")
@@ -1542,9 +1509,80 @@ fn native_tool_is_read_only(tool: &Value) -> bool {
     ]
     .iter()
     .any(|needle| text.contains(needle));
-    read && !write
+    if read && !write {
+        NativeToolPermission::ReadOnly
+    } else {
+        NativeToolPermission::Ask
+    }
 }
 
+fn native_permission_outcome(app: Option<&AppHandle>, params: &Value) -> Value {
+    let options = params.get("options").and_then(Value::as_array);
+    let option = |wanted: &str| {
+        options
+            .and_then(|list| {
+                list.iter()
+                    .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
+            })
+            .and_then(|option| option.get("optionId"))
+            .and_then(Value::as_str)
+    };
+    let tool = params.get("toolCall");
+    let title = tool
+        .and_then(|tool| tool.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("工具调用");
+    let allow = match native_tool_permission(tool) {
+        NativeToolPermission::ReadOnly => true,
+        NativeToolPermission::Ask => app
+            .map(|app| {
+                let detail = tool
+                    .and_then(|tool| describe_tool_input(tool.get("rawInput")))
+                    .unwrap_or_default();
+                confirm_tool(app, title, &detail)
+            })
+            .unwrap_or(false),
+        NativeToolPermission::Deny => false,
+    };
+    crate::shell::shell_events::record(
+        "acp-native",
+        &format!(
+            "工具权限：{title}（{}）",
+            if allow { "允许" } else { "拒绝" }
+        ),
+    );
+    let selected = if allow {
+        option("allow_once")
+    } else {
+        option("reject_once")
+    };
+    match selected {
+        Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+        None => cancelled_outcome(),
+    }
+}
+
+fn confirm_tool(app: &AppHandle, title: &str, detail: &str) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    app.dialog()
+        .message(
+            [
+                "允许 Antigravity 运行此工具？".to_string(),
+                String::new(),
+                format!("工具：{title}"),
+                detail.to_string(),
+                String::new(),
+                "它可能修改项目文件或执行命令。只在确认用途后允许。".to_string(),
+            ]
+            .join("\n"),
+        )
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "允许一次".into(),
+            "拒绝".into(),
+        ))
+        .blocking_show()
+}
 /// CLI 读取工具只能落在当前会话项目内；路径按 ACP 的 `/C:/...` 形式归一化。
 fn project_file(project: &Path, raw: &str) -> Result<PathBuf, String> {
     let mut raw = raw.trim().to_string();
@@ -2510,35 +2548,65 @@ mod tests {
     }
 
     #[test]
-    fn native_permission_only_allows_read_only_tools() {
+    fn native_permissions_auto_allow_reads_and_ask_for_writes() {
         let home = std::env::temp_dir().join(format!("acp-perm-{:016x}", rand::random::<u64>()));
         let _guard = crate::tests::scoped_xlink_home(&home);
-        let options = json!([
-            {"kind": "allow_once", "optionId": "allow"},
-            {"kind": "reject_once", "optionId": "deny"},
-        ]);
-        let outcome = |tool: Value| {
-            super::native_permission_outcome(&json!({ "toolCall": tool, "options": options }))
-        };
         assert_eq!(
-            outcome(json!({"kind": "read", "title": "File README.md"})),
-            json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+            super::native_tool_permission(Some(
+                &json!({"kind": "read", "title": "File README.md"})
+            )),
+            super::NativeToolPermission::ReadOnly
         );
         assert_eq!(
-            outcome(json!({
+            super::native_tool_permission(Some(&json!({
                 "kind": "other",
                 "title": "Run mcp_agy-fast_fast_batch_search",
                 "rawInput": {"queries": [{"type": "glob"}]}
-            })),
+            }))),
+            super::NativeToolPermission::ReadOnly
+        );
+        assert_eq!(
+            super::native_tool_permission(Some(&json!({"kind": "edit", "title": "Edit file"}))),
+            super::NativeToolPermission::Ask
+        );
+        assert_eq!(
+            super::native_tool_permission(Some(
+                &json!({"kind": "other", "title": "Run shell command"})
+            )),
+            super::NativeToolPermission::Ask
+        );
+        assert_eq!(
+            super::native_tool_permission(None),
+            super::NativeToolPermission::Deny
+        );
+        let payload = |tool: Value| {
+            json!({
+                "toolCall": tool,
+                "options": [
+                    {"kind": "allow_once", "optionId": "allow"},
+                    {"kind": "reject_once", "optionId": "deny"},
+                ]
+            })
+        };
+        assert_eq!(
+            super::native_permission_outcome(
+                None,
+                &payload(json!({"kind": "read", "title": "File README.md"}))
+            ),
             json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
         );
+        // 没有对话框（测试里的 None）时，需要询问的工具按拒绝处理。
         assert_eq!(
-            outcome(json!({"kind": "edit", "title": "Edit file"})),
+            super::native_permission_outcome(
+                None,
+                &payload(json!({"kind": "edit", "title": "Edit file"}))
+            ),
             json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
         );
+        let no_options = json!({"toolCall": {"kind": "read", "title": "File"}, "options": []});
         assert_eq!(
-            outcome(json!({"kind": "other", "title": "Run shell command"})),
-            json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+            super::native_permission_outcome(None, &no_options),
+            json!({"outcome": {"outcome": "cancelled"}})
         );
         let _ = std::fs::remove_dir_all(&home);
     }
