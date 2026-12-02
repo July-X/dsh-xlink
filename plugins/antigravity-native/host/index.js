@@ -220,11 +220,17 @@ class AntigravityAdapter extends LlmAdapter {
           textSoFar += event.text;
           yield { type: "text-delta", index: 0, text: event.text };
         } else if (event.stop) {
-          if (textSoFar) yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
           if (event.stop === "end_turn" || event.stop === "max_tokens") {
+            if (!textSoFar) {
+              throw new LlmError(
+                "Antigravity 本轮没有返回文本；模型可能只发起了工具或编排调用，而原生入口只转发文本。请换用文本模型或直接粘贴相关内容后重试。",
+                "INVALID_REQUEST");
+            }
+            yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
             yield { type: "finish", reason: { kind: event.stop === "end_turn" ? "stop" : "max-tokens" } };
             return;
           }
+          if (textSoFar) yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
           if (event.stop === "cancelled") {
             yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
             return;
