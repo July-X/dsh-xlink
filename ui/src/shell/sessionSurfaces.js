@@ -9,7 +9,6 @@ const SURFACES = [
   { kind: 'harness', label: 'DSH 工作台' },
   { kind: 'mcode-workbench', label: 'MiniMax 工作台' },
   { kind: 'official-chat', label: '官网网页版' },
-  { kind: 'gemini', label: 'Gemini · Antigravity' },
 ];
 
 const opened = reactive(new Set());
@@ -36,11 +35,6 @@ export function openSessionSurface(payload) {
   if (kind === 'mcode-workbench' && !mcodeExperience.value) return false;
   selectSessionSurface(kind);
   return true;
-}
-
-// Gemini 会话由 Vue 在面板内渲染，没有原生子 WebView；入口只负责把 surface 打开。
-export function openGeminiSession() {
-  return openSessionSurface('gemini');
 }
 
 export function applySessionPlacement(payload) {

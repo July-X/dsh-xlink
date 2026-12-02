@@ -19,7 +19,6 @@ import { globalBusy } from './loading.js';
 import { pluginStore } from '../plugins/plugins.js';
 import { skillStore } from '../skills/skills.js';
 import { theme, themeOptions, setTheme } from './theme.js';
-import { acpStore } from '../acp/acp.js';
 // 图标一律别名导入：面板里同时有 `el-tag` 组件与一排 `*.tag` 类名，光看
 // `<Tag />` 认不出说的是哪一个（见 AGENTS.md §图标）。
 import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon, Tag as TagIcon } from '@lucide/vue';
@@ -37,13 +36,11 @@ const MENU_GROUPS = [
     label: '工作台',
     items: [
       { id: 'overview', label: '概览', icon: PAGE_ICONS.overview },
-      // Gemini 的实验开关打开后也要露出「会话」：它的入口在这一页的空态里，
-      // 只在有 surface 时显示等于让设置页那句「启用后到会话页新建」无处可去。
       {
         id: 'sessions',
         label: '会话',
         icon: PAGE_ICONS.sessions,
-        show: () => visibleSessions.value.length > 0 || acpStore.status?.enabled === true,
+        show: () => visibleSessions.value.length > 0,
       },
       // 「用量分析」聚合套餐额度（云端）与本机模型 token 统计（2026-10-28 用户
       // 要求）：概览页只保留「今日用量」一个读数，详情集中到这一页。

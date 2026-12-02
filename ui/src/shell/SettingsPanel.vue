@@ -14,7 +14,7 @@
 import PageHeadIcon from './PageHeadIcon.vue';
 import { mcode, refreshMcodeStatus, saveMcodePorts } from '../kernel/mcode.js';
 import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
-import { acpStore, acpStateLabel, check as checkAcp, forgetProjects, refreshAcpSettings, setEnabled as setAcpEnabled } from '../acp/acp.js';
+import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, forgetProjects, refreshAcpSettings } from '../acp/acp.js';
 import { invoke } from './bridge.js';
 import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -126,11 +126,11 @@ function onSavePorts() {
 
 // 开关的语义只写在 ⓘ 里，面板上常驻的只有名称、状态词与开关。
 const EXPERIENCE_NOTE = '开启后显示 MiniMax 相关入口，不会自动安装或启停服务。';
-const ACP_NOTE = '调用你本机已安装的官方 Antigravity CLI，不读取或保存账号凭据。开启后可在「会话」页使用。';
+const ACP_NOTE = '调用你本机已安装的官方 Antigravity CLI，不读取或保存账号凭据。工作台里直接选用 Gemini 模型，无需在此启用。';
 const acpStateWord = computed(() => {
   if (acpStore.statusError) return '状态未知';
   if (!acpStore.status) return '读取中…';
-  if (acpStore.status.enabled && isLoading('acpCheck')) return '检测中…';
+  if (isLoading('acpCheck')) return '检测中…';
   return acpStateLabel(acpStore.status.state);
 });
 
@@ -395,19 +395,26 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
               @click="refreshAcpSettings"
             >重试</el-button>
             <el-button
-              v-else-if="acpStore.status?.enabled"
+              v-else-if="acpStore.status?.candidatePath"
               text
               size="small"
               :loading="isLoading('acpCheck')"
               @click="checkSettingsCli"
-            >{{ acpStore.status.candidatePath ? '确认路径' : '重新检测' }}</el-button>
-            <el-switch
-              :model-value="acpStore.status?.enabled === true"
-              :loading="isLoading('acpEnabled')"
-              :disabled="!acpStore.status || isLoading('acpEnabled')"
-              aria-label="Gemini · Antigravity 实验开关"
-              @change="setAcpEnabled"
-            />
+            >确认路径</el-button>
+            <el-button
+              v-else-if="acpStore.status"
+              text
+              size="small"
+              :loading="isLoading('acpCheck')"
+              @click="checkSettingsCli"
+            >重新检测</el-button>
+            <el-button
+              v-if="acpStore.status"
+              text
+              size="small"
+              :loading="isLoading('acpChooseCli')"
+              @click="chooseCliPath"
+            >选择 CLI</el-button>
           </span>
         </div>
         <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
