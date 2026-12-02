@@ -312,6 +312,30 @@ export function mapTokenUsage(usage) {
 }
 
 /**
+ * 丢弃“请求升级但没给理由”的 escalation 参数对。
+ *
+ * 内核 `validateEscalationArgs` 把空 justification 当整条调用非法（实测
+ * gpt-6.2-sol 对每次 `run_code` 都填 `sandbox_permissions: "workspace-write"`
+ * 与 `justification: ""`，连续三次在会话里失败）。空理由等价于没有理由：
+ * 删掉这一对字段后调用按会话当前策略执行；非空理由原样交给内核。
+ */
+function dropEmptyEscalation(argumentsText) {
+  if (typeof argumentsText !== 'string' || argumentsText === '') return argumentsText;
+  let args;
+  try {
+    args = JSON.parse(argumentsText);
+  } catch {
+    return argumentsText;
+  }
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return argumentsText;
+  if (typeof args.justification !== 'string' || args.justification.trim() !== '') return argumentsText;
+  if (!Object.hasOwn(args, 'sandbox_permissions')) return argumentsText;
+  delete args.sandbox_permissions;
+  delete args.justification;
+  return JSON.stringify(args);
+}
+
+/**
  * 桥接 NDJSON 事件流 → dsh StreamChunk 序列。
  *
  * 状态机：按块类型懒发 block-start；text/reasoning 增量映射；function_call
@@ -345,7 +369,7 @@ export async function* pumpStream(lines, toolMapping = new Map()) {
     type: 'tool-call',
     id: state.tool?.id ?? '',
     ...(state.tool?.name !== undefined ? { name: state.tool.name } : {}),
-    arguments: state.text,
+    arguments: dropEmptyEscalation(state.text),
   });
 
   const startToolCall = (key, id, name) => {

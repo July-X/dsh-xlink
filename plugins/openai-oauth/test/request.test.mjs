@@ -264,6 +264,38 @@ test('pump: 并行工具调用各自成块，参数从 arguments.done / output_i
   assert.equal(new Set(ends.map((end) => end.index)).size, 2);
 });
 
+test('pump: 空的 escalation 理由被丢弃，调用按当前策略执行', async () => {
+  // 现场（2026-12-02，session-3b8cbd37）：gpt-6.2-sol 对每次 run_code 都填
+  // sandbox_permissions 与 justification:""，内核连续三次拒绝空理由。
+  const args = JSON.stringify({
+    code: 'inspect(1)', description: '查看', sandbox_permissions: 'workspace-write', justification: '',
+  });
+  const lines = [
+    JSON.stringify({ type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_code', arguments: '' } }),
+    JSON.stringify({ type: 'response.output_item.done', item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'run_code', arguments: args } }),
+    JSON.stringify({ type: 'bridge.terminal', status: 'completed', replay: { response: { id: 'r_empty' } } }),
+  ];
+  const chunks = [];
+  for await (const chunk of pumpStream(lines)) chunks.push(chunk);
+  const end = chunks.find((chunk) => chunk.type === 'block-end' && chunk.block.type === 'tool-call');
+  assert.deepEqual(JSON.parse(end.block.arguments), { code: 'inspect(1)', description: '查看' });
+});
+
+test('pump: 非空 escalation 理由原样保留', async () => {
+  const args = JSON.stringify({
+    code: 'inspect(1)', description: '查看', sandbox_permissions: 'workspace-write', justification: '需要写工作区',
+  });
+  const lines = [
+    JSON.stringify({ type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'run_code', arguments: '' } }),
+    JSON.stringify({ type: 'response.output_item.done', item: { type: 'function_call', id: 'fc_2', call_id: 'call_2', name: 'run_code', arguments: args } }),
+    JSON.stringify({ type: 'bridge.terminal', status: 'completed', replay: { response: { id: 'r_keep' } } }),
+  ];
+  const chunks = [];
+  for await (const chunk of pumpStream(lines)) chunks.push(chunk);
+  const end = chunks.find((chunk) => chunk.type === 'block-end' && chunk.block.type === 'tool-call');
+  assert.deepEqual(JSON.parse(end.block.arguments), JSON.parse(args));
+});
+
 // —— 用量按内核的互斥桶口径映射（2026-10-19 会话实测口径） ——
 
 test('usage: 缓存输入从未缓存输入里减出，且满足内核的整条校验', () => {
