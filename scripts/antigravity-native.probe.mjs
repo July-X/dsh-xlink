@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +56,34 @@ async function until(check, label) {
   assert.fail(label);
 }
 
+/** 会话事件异步落盘；Windows 上 stop 是强杀，不等落盘会丢掉刚完成的回复。 */
+async function sessionLogSize(sessionId) {
+  const root = join(home, "sessions");
+  for (const dir of await readdir(root).catch(() => [])) {
+    const folder = join(root, dir, sessionId);
+    for (const name of await readdir(folder).catch(() => [])) {
+      if (name.startsWith("session.") && name.endsWith(".jsonl.zstd")) {
+        return (await stat(join(folder, name))).size;
+      }
+    }
+  }
+  return 0;
+}
+
+/** 等到会话日志停止增长（1 秒静默），再停内核，避免强杀带走最后一条回复。 */
+async function waitForFlush(sessionId, before) {
+  let last = before;
+  let quiet = 0;
+  for (let i = 0; i < 50; i++) {
+    const size = await sessionLogSize(sessionId);
+    if (size > last) { last = size; quiet = 0; }
+    else if (size > 0) quiet++;
+    if (quiet >= 5) return;
+    await delay(200);
+  }
+  assert.fail("会话日志未落盘，无法验证重启续聊");
+}
+
 try {
   await mkdir(workspace);
   await mkdir(profile, { recursive: true });
@@ -94,8 +122,10 @@ try {
       .filter(event => event.type === "assistant/message");
     return replies.length === count && JSON.stringify(replies.at(-1)).includes("原生回复");
   }, `第 ${count} 条回复未写入 DSH 会话`);
+  const persisted = await sessionLogSize(sessionId);
   await send("first only");
   await completed(1);
+  await waitForFlush(sessionId, persisted);
   await kernel.stop();
   api = await start();
   assert.deepEqual(await pick("models"), { models, selected: "gemini-pro" });
