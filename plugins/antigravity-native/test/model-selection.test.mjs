@@ -4,11 +4,14 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 const host = new URL("../host/index.js", import.meta.url);
+// 磁盘上的 catalog.json：默认有缓存；「新装 / 物化重建后」的用例把它置空。
+const cachedCatalog = {
+  models: [{ id: "cached" }, { id: "explicit" }], modes: [{ id: "plan" }, { id: "auto" }], mode: "default",
+};
+globalThis.__XLINK_CATALOG__ = cachedCatalog;
 const mocks = {
   "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
-  "node:fs": `export const readFileSync = () => ${JSON.stringify(JSON.stringify({
-    models: [{ id: "cached" }, { id: "explicit" }], modes: [{ id: "plan" }, { id: "auto" }], mode: "default",
-  }))}; export const writeFileSync = () => {};`,
+  "node:fs": "export const readFileSync = () => JSON.stringify(globalThis.__XLINK_CATALOG__ ?? {}); export const writeFileSync = () => {};",
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL === host.href && Object.hasOwn(mocks, specifier)) {
@@ -39,10 +42,12 @@ function harness(t, fetch) {
   process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = "test";
   const events = {};
   const prompts = [];
+  const live = new Map();
   let adapter, route, current;
   try {
     apply({
       llm: { registerAdapter: (_ids, value) => { adapter = value; } },
+      sessions: { get: (id) => live.get(id) },
       connection: { fetch: { register: (entry) => { route = entry.fetch; } } },
       sessionController: { resolveAgent: async () => ({ agent: current }), prompt: async (request) => prompts.push(request) },
       agentPresets: { register() {}, presetForSession: (session) => session.preset },
@@ -54,7 +59,7 @@ function harness(t, fetch) {
     else process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = previous;
   }
   return {
-    events, adapter, prompts,
+    events, adapter, prompts, live,
     route(agent, action) {
       current = agent;
       return route({ json: async () => ({ sessionId: agent.session.id, ...action }) });
@@ -68,6 +73,37 @@ function harness(t, fetch) {
 
 const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(frame)).join("\n"), {
   headers: { "content-type": "application/x-ndjson" },
+});
+
+async function settle() { await setImmediate(); await setImmediate(); }
+
+test("选到 Gemini 预设就先把模型目录拉好，菜单不必等首轮", async (t) => {
+  globalThis.__XLINK_CATALOG__ = {};
+  t.after(() => { globalThis.__XLINK_CATALOG__ = cachedCatalog; });
+  const requests = [];
+  const { events, adapter, live } = harness(t, (request) => {
+    requests.push(request.action.action);
+    return Response.json({ models: [{ id: "gemini-3-pro", name: "Gemini 3 Pro" }] });
+  });
+  const session = { id: "warm", preset: name, header: { cwd: "E:\\xlink" }, deriveMessages: () => [] };
+  live.set(session.id, session);
+  events["agent-preset/selected"](session.id, name);
+  await settle();
+  assert.deepEqual(requests, ["models"]);
+  assert.deepEqual((await adapter.listModels(name)).map(({ id }) => id), ["gemini-3-pro"]);
+  events["agent-preset/selected"](session.id, name);
+  await settle();
+  assert.deepEqual(requests, ["models"], "目录已有就不再打 CLI");
+});
+
+test("恢复的 Gemini 会话一创建就补齐模型目录", async (t) => {
+  globalThis.__XLINK_CATALOG__ = {};
+  t.after(() => { globalThis.__XLINK_CATALOG__ = cachedCatalog; });
+  const { events, adapter } = harness(t, () =>
+    Response.json({ models: [{ id: "gemini-3-flash", name: "Gemini 3 Flash" }] }));
+  events["session/created"]({ id: "restored", preset: name, header: { cwd: "E:\\xlink" }, deriveMessages: () => [] });
+  await settle();
+  assert.deepEqual((await adapter.listModels(name)).map(({ id }) => id), ["gemini-3-flash"]);
 });
 
 test("普通会话切回其他模型时首轮工具还在，旧输入不能误发给 Gemini", async (t) => {

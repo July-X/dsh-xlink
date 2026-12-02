@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
-export const inject = ["llm", "agentPresets", "connection", "sessionController", "attachments"];
+export const inject = ["llm", "agentPresets", "connection", "sessionController", "sessions", "attachments"];
 const label = "Gemini · Antigravity";
 const catalogFile = new URL("./catalog.json", import.meta.url);
 const modePath = "/api/xlink-antigravity-mode";
@@ -31,8 +31,8 @@ export function apply(ctx) {
     }
     return binding;
   };
-  const refresh = (binding) => {
-    const session = binding.agent.session;
+  const refresh = (binding, session = binding.agent?.session) => {
+    if (!session) return Promise.resolve(false);
     return binding.refresh ??= adapter.refreshCatalog(session).then(() => {
       ctx.emit?.("llm/models-updated", name);
       return true;
@@ -44,6 +44,20 @@ export function apply(ctx) {
       if (!binding.agent && binding.mode === undefined) agents.delete(session.id);
     });
   };
+  // 模型菜单只读缓存目录。等 agent/created 才拉会晚一步：新建的 Gemini 会话里
+  // 菜单一个 Gemini 模型都没有，首轮还会因为选不到模型被拒。选预设 / 恢复会话时先拉。
+  const warm = (session) => {
+    if (!session || ctx.agentPresets.presetForSession(session) !== name
+        || session.header.origin || session.header.isSeeded
+        || adapter.catalog.models.length > 0) return;
+    const binding = agents.get(session.id) ?? {};
+    agents.set(session.id, binding);
+    void refresh(binding, session);
+  };
+  ctx.on("agent-preset/selected", (sessionId, preset) => {
+    if (preset === name) warm(ctx.sessions.get(sessionId));
+  });
+  ctx.on("session/created", (session) => warm(session));
   ctx.llm.registerAdapter([name], adapter);
   ctx.effect(() => ctx.connection.fetch.register({
     kind: "exact", path: modePath, methods: ["POST"], requestBody: "buffered",
