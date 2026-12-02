@@ -247,6 +247,7 @@ watch(collapsed, (value) => {
   flex: 0 0 auto;
   width: 26px;
   height: 22px;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 0;
   background: transparent;

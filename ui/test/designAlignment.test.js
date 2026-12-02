@@ -861,6 +861,7 @@ test('侧栏主题单按钮循环切换三种模式，保留当前图标与切�
 test('底部控件行固定三个方形控件：收起 / 刷新 26×22', () => {
   assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'width'), '26px');
   assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'height'), '22px');
+  assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'padding'), '0');
   // 2026-11-30 用户要求「任务栏 icon 也扩大」：方钮图标 14 → 17px。主题按钮是
   // Lucide，size="1em" 跟同一档字号，不写第二个尺寸。
   assert.equal(effectiveDeclaration(['sidebar__icon-btn'], RULES, 'font-size'), 'var(--fs-8)');
@@ -2767,7 +2768,9 @@ test('侧栏菜单：展开与收起都用图标认项，两套主题共用 11.5
   assert.equal(effectiveDeclaration(['nav-item'], RULES, 'gap'), '10px');
   assert.equal(effectiveDeclaration(['sidebar__section-label'], RULES, 'font-size'), 'var(--fs-2)');
   const baseCss = stripComments(themeCss);
-  assert.match(baseCss.match(/\n\.nav-item \{([^}]*)\}/)[1], /font-size:\s*var\(--fs-5\)/);
+  const navItem = baseCss.match(/\n\.nav-item \{([^}]*)\}/)[1];
+  assert.match(navItem, /font-size:\s*var\(--fs-5\)/);
+  assert.match(navItem, /border-inline:\s*1px solid transparent/);
   // 编号索引整条删掉：`::before` 与计数器任一个回来都说明还想画序号。
   assert.doesNotMatch(baseCss, /\.nav-item::before/);
   assert.doesNotMatch(baseCss, /navnum/);
@@ -2801,21 +2804,17 @@ test('侧栏放大后，收起态与底部工具区都跟着调', () => {
   assert.equal(effectiveDeclaration(['sidebar'], RULES, 'width'), 'var(--sidebar-width)');
 });
 
-test('角标圆点从 18px 变 20px，跟上放大的菜单字', () => {
-  // **不能按主语查角标**：`.sidebar.is-collapsed .nav-item__badge` 的主语也是
-  // `.nav-item__badge`，`effectiveDeclaration(['nav-item__badge'], …)` 返回的
-  // 是**收起态**那个 8px / font-size:0 的小红点（祖先条件不参与主语判定，
-  // 这是 `effectiveDeclaration` 的已知边界，见本文件顶部注释）。所以这条读
-  // 剥掉注释后的规则文本，并把两条规则分开认——它们靠祖先条件区分，混在一起
-  // 比就会让收起态的红点盖掉展开态的尺寸。
+test('侧栏角标：展开时显示数字，手动收起和窄窗口时悬在右上角', () => {
   const css = stripComments(themeCss);
-  const expanded = css.match(/\.nav-item__badge \{([^}]*)\}/);
-  assert.ok(expanded, '找不到 .nav-item__badge 规则');
+  const expanded = css.match(/@media \(min-width: 900px\) \{\s*\.sidebar:not\(\.is-collapsed\) \.nav-item__badge \{([^}]*)\}/);
+  assert.ok(expanded, '数字角标只在宽窗展开态参与行布局');
+  assert.match(expanded[1], /position: static/);
   assert.match(expanded[1], /min-width: 20px/);
   assert.match(expanded[1], /height: 20px/);
   assert.match(expanded[1], /font-size: var\(--fs-5\)/);
-  const collapsed = css.match(/\.sidebar\.is-collapsed \.nav-item__badge \{([^}]*)\}/);
-  assert.ok(collapsed, '找不到收起态的角标规则');
+  const collapsed = css.match(/^\.nav-item__badge \{([^}]*)\}/m);
+  assert.ok(collapsed, '手动收起与窄窗共用默认的圆点角标');
+  assert.match(collapsed[1], /position: absolute/);
   assert.match(collapsed[1], /min-width: 8px/);
 });
 

@@ -809,7 +809,7 @@ body.platform-windows .brand__name__sub { font-size: 13px; }
   min-height: 34px;
   padding: 0 10px;
   border: none;
-  border-left: 1px solid transparent;
+  border-inline: 1px solid transparent;
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--text-secondary);
@@ -842,26 +842,21 @@ body.platform-windows .brand__name__sub { font-size: 13px; }
 .nav-item.is-active {
   background: var(--accent-fill);
   color: var(--text);
-  border-left-color: transparent;
   box-shadow: inset 2px 0 var(--accent);
   font-weight: 600;
 }
 
-/* 待更新数字角标：App 图标徽标那种红色数字圆点，不放文字——具体含义
-   在悬停 title 里（SideBar）。超过 99 由调用方显示 99+。 */
+/* 收起时把更新角标悬在右上角，避免它挤开居中的导航图标。 */
 .nav-item__badge {
-  margin-left: auto;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 6px;
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 8px;
+  height: 8px;
   border-radius: 999px;
   background: var(--danger);
   color: #fff;
-  font-size: var(--fs-5);
-  font-weight: 600;
-  line-height: 20px;
-  text-align: center;
-  white-space: nowrap;
+  font-size: 0;
 }
 
 /* 暗色珊瑚红上白字只有 1.96:1；红点角标改用深色文字，保持状态色不变。 */
@@ -869,15 +864,19 @@ html.dark .nav-item__badge {
   color: var(--canvas);
 }
 
-.sidebar.is-collapsed .nav-item__badge {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  margin-left: 0;
-  min-width: 8px;
-  height: 8px;
-  padding: 0;
-  font-size: 0;
+@media (min-width: 900px) {
+  .sidebar:not(.is-collapsed) .nav-item__badge {
+    position: static;
+    margin-left: auto;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    font-size: var(--fs-5);
+    font-weight: 600;
+    line-height: 20px;
+    text-align: center;
+    white-space: nowrap;
+  }
 }
 
 /* 侧栏底部工具区：两行。
