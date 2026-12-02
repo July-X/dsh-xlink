@@ -53,13 +53,13 @@ struct Inner {
 
 impl Inner {
     fn accepts_check(&self, confirmed_path: Option<&str>) -> bool {
-        self.config.enabled
-            && confirmed_path.is_none_or(|path| {
-                self.probe
-                    .as_ref()
-                    .and_then(|p| p.candidate_path.as_deref())
-                    == Some(path)
-            })
+        // 启用开关已随独立会话面板移除，检测不能再被它挡住，否则按钮静默无效。
+        confirmed_path.is_none_or(|path| {
+            self.probe
+                .as_ref()
+                .and_then(|p| p.candidate_path.as_deref())
+                == Some(path)
+        })
     }
 }
 
@@ -3288,9 +3288,9 @@ mod tests {
         std::fs::create_dir(&home).unwrap();
         let _guard = crate::tests::scoped_xlink_home(&home);
         let state = AcpState::default();
-        let no_scan = || panic!("已关闭、确认已失效或路径有效时不应搜索");
-        check_cli(&state, None, no_scan).unwrap();
-        with_inner(&state, |inner| inner.config.enabled = true);
+        let no_scan = || panic!("确认已失效或路径有效时不应搜索");
+        // 启用开关已随独立会话面板移除：默认未启用也必须能扫描。
+        assert!(!with_inner(&state, |inner| inner.config.enabled));
         let path = home.join("agy-test");
         std::fs::write(&path, "invalid binary").unwrap();
         #[cfg(unix)]
