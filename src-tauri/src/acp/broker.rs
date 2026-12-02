@@ -93,6 +93,7 @@ struct Live {
     title: String,
     updated_at: u64,
     turn: Option<u128>,
+    commands: Vec<Value>,
 }
 
 struct PendingPermission {
@@ -831,6 +832,7 @@ fn prepare_open(
                 title,
                 updated_at: now(),
                 turn: None,
+                commands: Vec::new(),
             },
         );
         match inner.records.iter_mut().find(|entry| entry.id == id) {
@@ -1421,6 +1423,23 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
         }
         return;
     }
+    if is_native(id) && params["update"]["sessionUpdate"] == "available_commands_update" {
+        let commands = params["update"]["availableCommands"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        with_inner(state, |inner| {
+            if let Some(live) = inner
+                .live
+                .get_mut(id)
+                .filter(|live| live.generation == generation)
+            {
+                live.commands = commands;
+                live.updated_at = now();
+            }
+        });
+        return;
+    }
     let mut entry_event: Option<Entry> = None;
     let mut session_event = false;
     with_inner(state, |inner| {
@@ -1949,6 +1968,21 @@ fn read_text_file(state: &AcpState, id: &str, generation: u64, params: &Value) -
     Reply::Now(Ok(json!({ "content": content })))
 }
 
+fn prompt_content(text: &str, images: &[NativeImage]) -> Vec<Value> {
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    for image in images {
+        content.push(json!({
+            "type": "image",
+            "data": &image.data,
+            "mimeType": &image.mime_type,
+        }));
+    }
+    content
+}
+
 pub(super) fn native_state(app: &AppHandle, id: &str) -> (String, String, Option<String>) {
     with_inner(&state_of(app), |inner| {
         let Some(live) = inner.live.get(id) else {
@@ -2140,9 +2174,27 @@ pub(crate) fn answer(
 }
 
 pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String> {
+    prompt_with_images(app, id, text, &[])
+}
+
+/// 原生附带的图片；`mime_type` 用 ACP 的 `mimeType` 字段。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NativeImage {
+    pub(crate) mime_type: String,
+    pub(crate) data: String,
+}
+
+pub(crate) fn prompt_with_images(
+    app: &AppHandle,
+    id: &str,
+    text: &str,
+    images: &[NativeImage],
+) -> Result<(), String> {
     let state = state_of(app);
     let text = text.trim().to_string();
-    if text.is_empty() {
+    let images = images.to_vec();
+    if text.is_empty() && images.is_empty() {
         return Err("不能发送空消息".to_string());
     }
     let (agent, acp_session_id, generation, turn, user_entry, view) =
@@ -2194,7 +2246,7 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
                 "session/prompt",
                 json!({
                     "sessionId": acp_session_id,
-                    "prompt": [{ "type": "text", "text": text }],
+                    "prompt": prompt_content(&text, &images),
                 }),
                 None,
             );
@@ -2499,6 +2551,7 @@ pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> 
             "thoughts": thoughts,
             "modes": modes,
             "mode": mode.map(|option| option.current_value.clone()).unwrap_or_default(),
+            "commands": live.commands,
         }))
     })
 }
@@ -2982,6 +3035,21 @@ mod tests {
     }
 
     #[test]
+    fn prompt_content_keeps_text_and_images_in_order() {
+        let images = vec![NativeImage {
+            mime_type: "image/png".into(),
+            data: "abc".into(),
+        }];
+        assert_eq!(
+            prompt_content("hi", &images),
+            vec![
+                json!({"type": "text", "text": "hi"}),
+                json!({"type": "image", "data": "abc", "mimeType": "image/png"}),
+            ]
+        );
+        assert_eq!(prompt_content("", &images).len(), 1);
+    }
+    #[test]
     fn native_tool_results_and_plans_are_plain_text() {
         let result = json!({"content": [{"type": "content", "content": {"type": "text", "text": "hello\r\n"}}]});
         assert_eq!(super::tool_result_text(&result).as_deref(), Some("hello"));
@@ -3315,6 +3383,7 @@ mod tests {
                     title: "旧会话".to_string(),
                     updated_at: 1,
                     turn: None,
+                    commands: Vec::new(),
                 },
             );
         });

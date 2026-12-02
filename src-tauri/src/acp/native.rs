@@ -44,6 +44,8 @@ enum Action {
         model: Option<String>,
         thought: Option<String>,
         mode: Option<String>,
+        #[serde(default)]
+        images: Vec<broker::NativeImage>,
     },
 }
 
@@ -51,6 +53,7 @@ struct TurnChoice<'a> {
     model: Option<&'a str>,
     thought: Option<&'a str>,
     mode: Option<&'a str>,
+    images: &'a [broker::NativeImage],
 }
 
 fn validate(turn: &Turn) -> Option<PathBuf> {
@@ -66,9 +69,19 @@ fn validate(turn: &Turn) -> Option<PathBuf> {
                 model,
                 thought,
                 mode,
+                images,
             } => {
-                text.trim().is_empty()
+                (text.trim().is_empty() && images.is_empty())
                     || text.len() > 64 * 1024
+                    || images.len() > 4
+                    || images.iter().any(|image| {
+                        image.data.is_empty()
+                            || image.data.len() > 8 * 1024 * 1024
+                            || !matches!(
+                                image.mime_type.as_str(),
+                                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                            )
+                    })
                     || model
                         .as_deref()
                         .is_some_and(|value| value.is_empty() || value.len() > 512)
@@ -193,7 +206,7 @@ pub(crate) fn serve(
     else {
         return reply(stream, 403, json!({"error": "disabled"}));
     };
-    let parsed = http::read_body(stream, request, 512 * 1024)
+    let parsed = http::read_body(stream, request, 24 * 1024 * 1024)
         .ok()
         .and_then(|body| serde_json::from_slice::<Turn>(&body).ok());
     let Some(turn) = parsed else {
@@ -244,6 +257,7 @@ pub(crate) fn serve(
                 model,
                 thought,
                 mode,
+                images,
             } => run_turn(
                 stream,
                 app,
@@ -253,6 +267,7 @@ pub(crate) fn serve(
                     model: model.as_deref(),
                     thought: thought.as_deref(),
                     mode: mode.as_deref(),
+                    images,
                 },
                 shutdown,
             )
@@ -361,7 +376,7 @@ fn run_turn(
                 if disconnected(stream, shutdown) {
                     break;
                 }
-                if broker::prompt(app, id, text).is_err() {
+                if broker::prompt_with_images(app, id, text, choice.images).is_err() {
                     break;
                 }
                 started = true;
@@ -414,6 +429,15 @@ mod tests {
         wire.as_object_mut().unwrap().remove("text");
         wire["action"] = json!({"action":"prompt","text":"hello"});
         assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["action"] = json!({"action":"prompt","text":"hello","images":[{"mimeType":"image/png","data":"abc"}]});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["action"] =
+            json!({"action":"prompt","text":"","images":[{"mimeType":"image/png","data":"abc"}]});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["action"] = json!({"action":"prompt","text":"","images":[]});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_none());
+        wire["action"] = json!({"action":"prompt","text":"hello","images":[{"mimeType":"image/bmp","data":"abc"}]});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_none());
         wire["action"] = json!({"action":"prompt","text":"hello","mode":"plan"});
         assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
         wire["action"] = json!({"action":"prompt","text":"hello","mode":""});

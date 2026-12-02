@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
-export const inject = ["llm", "agentPresets", "connection", "sessionController"];
+export const inject = ["llm", "agentPresets", "connection", "sessionController", "attachments"];
 const label = "Gemini · Antigravity";
 const catalogFile = new URL("./catalog.json", import.meta.url);
 const modePath = "/api/xlink-antigravity-mode";
@@ -20,7 +20,7 @@ export function apply(ctx) {
   const agents = new Map();
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
-    (session) => ctx.get?.("xlinkSideChatParentContext")?.(session));
+    (session) => ctx.get?.("xlinkSideChatParentContext")?.(session), ctx.attachments);
   const bind = (agent) => {
     const binding = agents.get(agent.session.id) ?? {};
     if (binding.agent !== agent) {
@@ -140,11 +140,16 @@ async function checkedJson(response) {
       ? result.modes.map((mode) => ({ id: String(mode.id), name: String(mode.name ?? mode.id) }))
       : [],
     mode: typeof result.mode === "string" ? result.mode : "",
+    commands: Array.isArray(result.commands)
+      ? result.commands
+          .filter((command) => typeof command?.name === "string" && command.name)
+          .map((command) => ({ name: String(command.name), description: String(command.description ?? "") }))
+      : [],
   };
 }
 
 function readCatalog() {
-  const empty = { models: [], thoughts: [], modes: [], mode: "" };
+  const empty = { models: [], thoughts: [], modes: [], mode: "", commands: [] };
   try {
     const parsed = JSON.parse(readFileSync(catalogFile, "utf8"));
     if (!Array.isArray(parsed?.models)) return empty;
@@ -153,6 +158,7 @@ function readCatalog() {
       thoughts: Array.isArray(parsed.thoughts) ? parsed.thoughts : [],
       modes: Array.isArray(parsed.modes) ? parsed.modes : [],
       mode: typeof parsed.mode === "string" ? parsed.mode : "",
+      commands: Array.isArray(parsed.commands) ? parsed.commands : [],
     };
   } catch {
     return empty;
@@ -163,7 +169,7 @@ async function handleMode(request, ctx, adapter, bind) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
-        || (body.action !== "modes" && body.action !== "set")) {
+        || !["modes", "set", "run"].includes(body.action)) {
       return Response.json({ error: "请求无效" }, { status: 400 });
     }
     const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
@@ -172,6 +178,21 @@ async function handleMode(request, ctx, adapter, bind) {
       return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
     }
     const binding = bind(agent);
+    if (body.action === "run") {
+      const command = (adapter.catalog.commands ?? []).find((item) => item.name === body.command);
+      if (!command) return Response.json({ error: "命令不可用" }, { status: 400 });
+      try {
+        await ctx.sessionController.prompt({
+          requestId: crypto.randomUUID(),
+          sessionId: agent.session.id,
+          mode: "queue",
+          content: [{ type: "text", text: `/${command.name}` }],
+        }, new AbortController().signal);
+      } catch {
+        return Response.json({ error: "命令启动失败" }, { status: 502 });
+      }
+      return Response.json({ ok: true });
+    }
     if (body.action === "set") {
       if (typeof body.mode !== "string" || !body.mode || body.mode.length > 64) {
         return Response.json({ error: "模式无效" }, { status: 400 });
@@ -181,6 +202,7 @@ async function handleMode(request, ctx, adapter, bind) {
     return Response.json({
       modes: adapter.catalog.modes ?? [],
       mode: binding.mode ?? adapter.catalog.mode ?? "",
+      commands: adapter.catalog.commands ?? [],
     });
   } catch {
     return Response.json({ error: "无法读取 Gemini 模式" }, { status: 500 });
@@ -188,12 +210,13 @@ async function handleMode(request, ctx, adapter, bind) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext) {
+  constructor(url, token, agents, parentContext, attachments) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
     this.agents = agents;
     this.parentContext = parentContext;
+    this.attachments = attachments;
     this.catalog = readCatalog();
   }
 
@@ -202,7 +225,7 @@ class AntigravityAdapter extends LlmAdapter {
   /** 原生模型选择器：只列 CLI 目录里的具体模型，没有「自动」项。 */
   listModels(provider) {
     return this.catalog.models.map((model) => ({
-      provider, id: model.id, name: model.name, inputModalities: ["text"],
+      provider, id: model.id, name: model.name, inputModalities: ["text", "image"],
     }));
   }
 
@@ -213,11 +236,11 @@ class AntigravityAdapter extends LlmAdapter {
     }
     // 旧会话存的是已删除的 "agy"；先让它能打开，agent/created 会换成目录里的具体模型。
     if (entry === undefined) {
-      return { provider, id: model, name: "请选择具体模型", inputModalities: ["text"] };
+      return { provider, id: model, name: "请选择具体模型", inputModalities: ["text", "image"] };
     }
     const efforts = this.catalog.thoughts;
     return {
-      provider, id: model, name: entry.name, inputModalities: ["text"],
+      provider, id: model, name: entry.name, inputModalities: ["text", "image"],
       ...(efforts.length > 0
         ? { reasoning: { efforts: efforts.map((effort) => ({ id: effort.id, name: effort.name })) } }
         : {}),
@@ -262,13 +285,24 @@ class AntigravityAdapter extends LlmAdapter {
     if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length) {
       throw new LlmError("Antigravity 不支持 DSH 生成参数；模型和思考等级请在会话的模型菜单里选择", "INVALID_REQUEST");
     }
-    const { text } = binding.input;
+    const { text, images: imageBlocks } = binding.input;
+    const { agent, mode } = binding;
     binding.input = undefined;
-    const sideContext = binding.agent.session.header.origin === "side"
-      ? this.parentContext?.(binding.agent.session) : null;
+    const images = [];
+    for (const block of imageBlocks ?? []) {
+      const target = this.imageRequestTarget(name, options.model, block.attachment);
+      const image = await this.attachments.readImageRequest(block.attachment, target, options.signal);
+      images.push({
+        mimeType: image.mediaType,
+        data: Buffer.from(image.data).toString("base64"),
+      });
+    }
+    if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
+    const sideContext = agent.session.header.origin === "side"
+      ? this.parentContext?.(agent.session) : null;
     const prompt = typeof sideContext === "string" && sideContext.trim() ? `${sideContext}\n\n${text}` : text;
-    const response = await this.request(binding.agent.session, "prompt",
-      { text: prompt, model: options.model, thought: options.reasoningEffort, mode: binding.mode }, options.signal, options.messages);
+    const response = await this.request(agent.session, "prompt",
+      { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, options.messages);
     if (!response.ok || !response.body) await checkedJson(response);
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();

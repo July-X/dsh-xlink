@@ -22,6 +22,7 @@ window.__ModuleLoader__.load({
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
       const [modes, setModes] = useState(fallbackModes);
       const [mode, setMode] = useState("default");
+      const [commands, setCommands] = useState([]);
       const [error, setError] = useState("");
       const send = async (payload) => {
         const response = await fetch(path, {
@@ -38,6 +39,7 @@ window.__ModuleLoader__.load({
           if (!alive) return;
           if (Array.isArray(data.modes) && data.modes.length) setModes(data.modes);
           if (typeof data.mode === "string" && data.mode) setMode(data.mode);
+          if (Array.isArray(data.commands)) setCommands(data.commands);
         }).catch((reason) => { if (alive) setError(reason?.message ?? "无法读取 Gemini 模式"); });
         return () => { alive = false; };
       }, [sessionId]);
@@ -51,20 +53,37 @@ window.__ModuleLoader__.load({
           setError(reason?.message ?? "无法切换模式");
         }
       };
-      return e("label", {
-        style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 },
-        title: "Antigravity CLI 模式：默认 / 接受编辑 / 自动 / 计划",
+      const runCommand = async (event) => {
+        const command = event.target.value;
+        if (!command) return;
+        event.target.value = "";
+        setError("");
+        try {
+          await send({ action: "run", command });
+        } catch (reason) {
+          setError(reason?.message ?? "无法运行命令");
+        }
+      };
+      const selectStyle = {
+        fontSize: 12, padding: "2px 4px", borderRadius: 6,
+        border: "1px solid var(--dsw-alias-border-secondary, #3a3f45)",
+        background: "transparent", color: "inherit",
+      };
+      const labelStyle = { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 };
+      const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
+      return e("span", {
+        style: { display: "inline-flex", alignItems: "center", gap: 10 },
+        title: "Antigravity CLI 模式与命令",
       },
-        e("span", { style: { color: "var(--dsw-alias-label-secondary, #8a8f98)" } }, "模式"),
-        e("select", {
-          value: mode, disabled: running, onChange: change,
-          style: {
-            fontSize: 12, padding: "2px 4px", borderRadius: 6,
-            border: "1px solid var(--dsw-alias-border-secondary, #3a3f45)",
-            background: "transparent", color: "inherit",
-          },
-        },
-          modes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item)))),
+        e("label", { style: labelStyle, title: "Antigravity CLI 模式：默认 / 接受编辑 / 自动 / 计划" },
+          e("span", { style: caption }, "模式"),
+          e("select", { value: mode, disabled: running, onChange: change, style: selectStyle },
+            modes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item))))),
+        commands.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 命令" },
+          e("span", { style: caption }, "命令"),
+          e("select", { value: "", disabled: running, onChange: runCommand, style: selectStyle },
+            e("option", { value: "" }, "运行命令…"),
+            commands.map((item) => e("option", { key: item.name, value: item.name, title: item.description }, `/${item.name}`)))),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
     }
 

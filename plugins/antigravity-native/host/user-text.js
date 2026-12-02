@@ -4,7 +4,13 @@ export function userText(messages) {
     && message.source.rpcId && !message.source.principal);
   if (user.length !== 1) return;
   const message = user[0];
-  if (message.content.some((block) => block.type !== "text")) return;
-  const text = message.content.map((block) => block.text).join("").trim();
-  return text ? { id: message.id, text } : undefined;
+  if (message.content.some((block) => block.type !== "text" && block.type !== "image")) return;
+  const images = message.content.filter((block) => block.type === "image");
+  const text = message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text)
+    .join("")
+    .trim();
+  if (!text && images.length === 0) return;
+  return { id: message.id, text, images };
 }

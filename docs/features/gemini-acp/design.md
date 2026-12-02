@@ -147,7 +147,7 @@ Antigravity / Gemini
 
 原生入口不桥接附件或终端。CLI 的权限请求只有协议明确标为 `read` / `search` 才自动允许；写、删除、执行和未知工具由原生对话框逐次确认。用户停止后，未处理的确认作废。`fs/read_text_file` 和 `fs/write_text_file` 由壳按会话项目边界执行；壳代写时按本次目标单独确认，拒绝不落盘。工具结果、计划与思考以引用文本回显，和正文合计限 1 MiB；只有回显而无正文时，本轮明确报错。
 
-输入栏右侧的「模式」选择 default / accept-edits / auto / plan：选择存在插件绑定里，逐轮经 `session/set_config_option` 下发；非法值拒绝整轮。命令由官方 CLI 自行执行，壳不代跑。按 CLI 自身规则已放行、没有发送权限请求的操作，不受壳确认保护；accept-edits / auto 下尤其如此，但壳代写仍需确认。只在无敏感数据的临时项目试用；真实账号套餐归因和 Windows / Intel macOS 的写入隔离仍待实机确认。
+输入栏右侧的「模式」选择 default / accept-edits / auto / plan：选择存在插件绑定里，逐轮经 `session/set_config_option` 下发；非法值拒绝整轮。图片附件经 `attachments.readImageRequest` 转 base64 后作为 ACP image content 发送，模型目录声明 image 模态；壳侧限 4 张、单张 base64 ≤8MB、请求体 24MB，仅接受 png/jpeg/webp/gif，纯图片消息也可发送。CLI 的 `available_commands_update` 存在连接上并随模型目录下发；输入栏的「命令」菜单选中后经 `sessionController.prompt` 发送 `/{name}` 文本，`/plan`、`/compact` 已在真实 CLI 验证，斜杠命令由 CLI 解释。命令由官方 CLI 自行执行，壳不代跑。按 CLI 自身规则已放行、没有发送权限请求的操作，不受壳确认保护；accept-edits / auto 下尤其如此，但壳代写仍需确认。只在无敏感数据的临时项目试用；真实账号套餐归因和 Windows / Intel macOS 的写入隔离仍待实机确认。
 
 `usage_update` 的 used/size 落到 `acp/native-usage.json`，在「用量分析」页单列最近 50 个原生会话的上下文占用；这是上下文窗口快照，不是累计 token 账单。
 
