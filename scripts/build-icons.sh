@@ -197,10 +197,18 @@ for s in 22 44; do
     "$ICONS/menubar-$s.png"
 done
 
-# Windows .ico：按尺寸分别提供帧，128 以下使用小尺寸变体。
-magick \
-  "$TMP/small-32-plate.png" "$TMP/small-16-plate.png" "$TMP/small-24-plate.png" \
-  "$TMP/small-48-plate.png" "$TMP/small-64-plate.png" "$TMP/master-256-plate.png" \
+# Windows .ico：与运行期窗口图标同一套满画布几何（底板铺满画布、鲸鱼 100%），
+# 而不是 bundle 那套 824 套板。Windows 对**已固定**的任务栏按钮画的是固定快捷
+# 方式的图标——也就是 exe 里这张 .ico——而不是窗口运行时 set_icon 设的位图；
+# 两边几何不同时，固定入口会比未固定的窗口小一圈（2026-12-02 实机：两个进
+# 程的 ICON_BIG 逐像素相同，任务栏却一边 28px、一边 36px 底板，比值正好是
+# 824/1024）。macOS 的 .icns / icon.png 不受影响，仍走 Apple 的 824 网格。
+for s in 16 24 32 48 64; do
+  plate_rounded "$TMP/small-$s.png" "$s" "$TMP/ico-$s.png" 100 white 1024
+done
+plate_rounded "$TMP/master-256.png" 256 "$TMP/ico-256.png" 100 white 1024
+magick "$TMP/ico-32.png" "$TMP/ico-16.png" "$TMP/ico-24.png" \
+  "$TMP/ico-48.png" "$TMP/ico-64.png" "$TMP/ico-256.png" \
   "$ICONS/icon.ico"
 
 # macOS .icns 通过 iconset 生成；retina @2x 帧复用上一档尺寸。

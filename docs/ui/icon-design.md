@@ -84,6 +84,8 @@ macOS Dock 不给图标加任何背景或蒙版（圆角是 artwork 自带的约
 
 三个反面教材：瓦片铺满画布 → 视觉上比其他 Dock 图标大一圈；角落压成白色 → 读作硬白方块；没有瓦片全透明 → 只剩黑色鲸鱼剪影。
 
+Windows 的 `icon.ico` 是这套套板规则的**唯一例外**：它按运行期窗口图标那套满画布几何生成（底板铺满 1024、鲸鱼 100%），不是 824。原因是 Windows 上**已固定**的任务栏按钮画的是固定快捷方式的图标（`dsh-xlink.lnk` 的目标是 exe、图标取 `,0`），也就是 exe 里这张 `.ico`，而不是运行时 `set_icon` / `WM_SETICON` 设的位图；两边几何不一致时，固定入口就会比未固定的窗口小一圈（2026-12-02 实机对比：两个进程的 `ICON_BIG` 逐像素相同，任务栏上固定项白板 28px、未固定项 36px，比值正是 824/1024）。`icon.icns` / `icon.png` / `128x128*.png` 不受影响，仍走 824 网格。改完 `.ico` 后已固定的按钮可能继续显示缓存旧图——重启 Explorer（`ie4uinit.exe -show`）或取消固定再固定。
+
 ## 运行中的窗口 / Dock 图标
 
 bundle 图标（`icon.ico` / `icon.icns`）是**构建期烘焙**的：Windows 的 exe 资源、桌面 / 开始菜单 / 启动器快捷方式、macOS Finder 都只认它，经典 Win32 桌面应用没有「按主题换 bundle 图标」的机制（只有 MSIX / UWP 有）。能跟着系统外观变的是**运行中的窗口**：
@@ -99,6 +101,7 @@ bundle 图标（`icon.ico` / `icon.icns`）是**构建期烘焙**的：Windows �
 - macOS 侧住在 `shell/appearance.rs`：`Window::set_icon` 在 macOS 上是 no-op（tao 的 `set_window_icon` 明确不实现窗口图标），所以走 AppKit 的 `setApplicationIconImage:`；注入的是 `icon.png`（浅色）与 `icon-dark.png`（深色），两者与 `icon.icns` 同一 824/1024 底板 + 90% 鲸鱼，切档不改几何。
 - 深色档 = 深色底板（`#222b34`）+ 白鲸：把母版里唯一的 `fill="#000"` 换成 `fill="#fff"`（鲸腹 / 嘴斑仍是洞，透出底板），底板颜色由 `plate_rounded` 的第五个参数传入。浅色任务栏用白瓦片、深色任务栏用深色瓦片，两种底色上瓦片都几乎与任务栏同色，读到的就是鲸鱼本身。
 - 限制：**启动器 / 开始菜单 / 资源管理器 / Finder 里的图标不会变**（bundle 图标是静态的）。高对比度主题、任务栏强调色下 `SystemUsesLightTheme` 可能与任务栏真实像素对不上（与上文托盘那节的已知边界同源）。
+- **已固定的任务栏按钮跟 exe 的 `icon.ico` 走**（只有浅色白板一套），不会随任务栏深色模式换成 `window-dark` 的深色底板；未固定的窗口和 dev 实例才用运行时那枚。两者几何已一致（见上节），深色下仍会差一个底板颜色。
 
 ## macOS 菜单栏图标
 
