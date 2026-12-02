@@ -2,6 +2,7 @@
 // 真相全在 Rust 侧（连接、缓存、权限答复）；这里只镜像视图，并按 generation 丢弃旧连接事件。
 import { reactive } from 'vue';
 import { invoke, listen } from '../shell/bridge.js';
+import { singleFlight } from '../shell/async.js';
 import { withLoading } from '../shell/loading.js';
 import { formatActionError, toastActionError } from '../shell/notify.js';
 
@@ -176,7 +177,7 @@ export function setDraft(text) {
   acpStore.draft = String(text ?? '');
 }
 
-export function loadAcpStatus() {
+export const loadAcpStatus = singleFlight(() => {
   return withLoading('acpStatus', async () => {
     try {
       const status = await invoke('acp_status');
@@ -187,10 +188,18 @@ export function loadAcpStatus() {
       return null;
     }
   });
+});
+
+function checkIfNeeded(status) {
+  if (status?.enabled && ['unchecked', 'missing'].includes(status.state)) return check();
 }
 
-export function setEnabled(enabled) {
-  return withLoading('acpEnabled', async () => {
+export async function refreshAcpSettings() {
+  await checkIfNeeded(await loadAcpStatus());
+}
+
+export async function setEnabled(enabled) {
+  const updated = await withLoading('acpEnabled', async () => {
     try {
       applyStatus(await invoke('acp_set_enabled', { enabled }));
       acpStore.statusError = '';
@@ -209,6 +218,8 @@ export function setEnabled(enabled) {
       return false;
     }
   });
+  if (updated && enabled) await checkIfNeeded(acpStore.status);
+  return updated;
 }
 
 export function chooseCliPath() {

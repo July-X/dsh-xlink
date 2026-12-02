@@ -1,4 +1,4 @@
-// ACP 会话事件折叠：旧连接代次丢弃、同 ID 覆盖、关闭置为本地缓存。
+// ACP 设置页检测与会话事件折叠：旧连接代次丢弃、同 ID 覆盖、关闭置为本地缓存。
 //
 // 这三条失效时不报错：症状分别是「旧连接的状态盖回新会话」「同一条回复渲染两遍」
 // 与「关掉的会话还能发送」。桥接必须在导入 store 之前就位（bridge.js 顶层读 window）。
@@ -19,7 +19,50 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
 });
 
-const { acpStore, applyAcpEvent } = await import('../src/acp/acp.js');
+const { acpStore, applyAcpEvent, loadAcpStatus, refreshAcpSettings, setEnabled } = await import('../src/acp/acp.js');
+
+test('冷启动只读取状态，进入设置才为已确认的路径补做握手', async (t) => {
+  let status = { enabled: true, state: 'unchecked', cliPath: '/installed/agy', cliVersion: '1.5.21' };
+  const calls = [];
+  t.mock.method(window.__TAURI__.core, 'invoke', async (command, args) => {
+    calls.push(command);
+    if (command === 'acp_check') {
+      assert.equal(args.confirmedPath, null);
+      status = { ...status, state: 'ready' };
+    }
+    return status;
+  });
+  await loadAcpStatus();
+  assert.deepEqual(calls, ['acp_status']);
+  calls.length = 0;
+  await Promise.all([loadAcpStatus(), refreshAcpSettings()]);
+  assert.deepEqual(calls, ['acp_status', 'acp_check']);
+  assert.equal(acpStore.status.state, 'ready');
+  calls.length = 0;
+  await refreshAcpSettings();
+  assert.deepEqual(calls, ['acp_status']);
+});
+
+test('关闭时不检测，首次启用只查找候选，再次进入设置仍等待用户确认', async (t) => {
+  let status = { enabled: false, state: 'disabled' };
+  const checks = [];
+  t.mock.method(window.__TAURI__.core, 'invoke', async (command, args) => {
+    if (command === 'acp_set_enabled') status = { enabled: args.enabled, state: args.enabled ? 'missing' : 'disabled' };
+    if (command === 'acp_check') {
+      checks.push(args.confirmedPath);
+      status = { enabled: true, state: 'detected', candidatePath: '/installed/agy', cliPath: null };
+    }
+    return status;
+  });
+  await refreshAcpSettings();
+  assert.deepEqual(checks, []);
+  await setEnabled(true);
+  await refreshAcpSettings();
+  assert.equal(acpStore.status.state, 'detected');
+  assert.equal(acpStore.status.cliPath, null);
+  await setEnabled(false);
+  assert.deepEqual(checks, [null]);
+});
 
 function view(generation, overrides = {}) {
   return {

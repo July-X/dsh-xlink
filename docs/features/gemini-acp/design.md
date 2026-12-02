@@ -24,6 +24,8 @@
 
 ## 3. UI 交互
 
+在设置页启用 ACP，或打开设置时发现已启用的 CLI 尚待检测，壳会发起一次检查。已确认的路径需在本次进程握手成功后才显示「可用」。新发现的路径可直接在该行核对并确认。普通启动读取开关和路径时只取状态。
+
 ```text
 插件 / Gemini · Antigravity（实验）
   [启用]   CLI：未检测到 / 已找到，待确认 / 需登录 / 不兼容 / 可用
@@ -120,6 +122,8 @@ Antigravity / Gemini
 **自动验收（测试桩，无网络、无真实账号）**：握手与能力协商、新建会话、流式分块（含跨块 UTF-8 与 CRLF）、工具进度、`session/request_permission` 一次性允许、`session/cancel`、`session/load` 重放两条同文提问、配置变更、坏帧显式失败、关闭后进程组回收。判据在 `src-tauri/src/acp/stub_tests.rs` 与同模块单元测试；本轮不引入真实 CLI 与账号。
 
 **Windows x64 已实测 CLI 发现与握手。** 2026-12-02 在隔离壳启用实验开关后，从会话页点「重新检测」找到了本机的 `agy.exe`。确认前已保存路径和版本均为空。点「确认并检测」后显示「可用」，真实 CLI 报告版本 1.5.21，握手返回 ACP v1，复扫复用了同一路径。另在隔离的默认安装目录放入仅供发现的同名文件，验证其优先于 PATH 且扫描不会执行它。本轮没有创建模型会话。
+
+同日在隔离壳预置已启用、已确认路径的配置。冷启动后打开设置，状态从「未检测」经「检测中…」变为「可用」。重新启用开关也完成了握手。清除路径后，设置页显示待确认的候选文件，取消保留空路径，确认后恢复「可用」。
 
 **实机验收（2026-12-01，macOS，agy 1.5.21，`agy acp --sandbox`）**：本仓客户端完成真实握手（ACP v1，agent「Antigravity ACP Server」1.5.21，`loadSession`/`resume`/`close` 全支持）；在「中文 + 空格」的临时目录跑通 `session/new`、两轮不同文本的 `session/prompt`（均 `end_turn`）、流式分块、工具进度、`session/request_permission` 的「拒绝」与「允许一次」、在途 `session/cancel`（界面显示「已停止」），以及关闭和进程异常退出后的进程组回收（`pgrep` 无残留 `agy acp`）。壳内实跑用独立 `DSH_XLINK_HOME` + `CFFIXED_USER_HOME`，模型与命令只在临时项目上跑。只读探针：`DSH_ACP_CLI=<agy 绝对路径> cargo test --lib acp::live_tests -- --ignored --nocapture`。
 

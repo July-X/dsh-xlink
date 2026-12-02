@@ -14,7 +14,7 @@
 import PageHeadIcon from './PageHeadIcon.vue';
 import { mcode, refreshMcodeStatus, saveMcodePorts } from '../kernel/mcode.js';
 import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
-import { acpStore, acpStateLabel, loadAcpStatus, setEnabled as setAcpEnabled } from '../acp/acp.js';
+import { acpStore, acpStateLabel, check as checkAcp, refreshAcpSettings, setEnabled as setAcpEnabled } from '../acp/acp.js';
 import { invoke } from './bridge.js';
 import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -130,8 +130,22 @@ const ACP_NOTE = '只启动你从 Google 官方渠道安装的 Antigravity CLI�
 const acpStateWord = computed(() => {
   if (acpStore.statusError) return '状态未知';
   if (!acpStore.status) return '读取中…';
+  if (acpStore.status.enabled && isLoading('acpCheck')) return '检测中…';
   return acpStateLabel(acpStore.status.state);
 });
+
+async function checkSettingsCli() {
+  const path = acpStore.status?.candidatePath;
+  if (path) {
+    const confirmed = await confirmDialog(
+      '确认 Antigravity CLI 路径',
+      `请确认这是你从 Google 官方渠道安装的 CLI。\n${path}`,
+      '确认并检测',
+    );
+    if (!confirmed) return;
+  }
+  await checkAcp(path);
+}
 
 // 关闭入口本身没有副作用，但「什么都不会发生」只在工作台没跑、也没有共享授权时
 // 成立：任一项读出来为真就说明仍可能生效；读不出来时按同一方向提示「无法确认」，
@@ -188,7 +202,7 @@ watch(
       refreshNotificationStatus();
       refreshAutostartStatus();
       refreshAvTrustStatus();
-      loadAcpStatus();
+      refreshAcpSettings();
     }
   },
   { immediate: true }
@@ -350,9 +364,6 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
             />
           </span>
         </div>
-        <!-- Gemini · Antigravity（实验）：本壳的 ACP 客户端，与会话页共用一个开关；
-             只启停官方 CLI 客户端，不改内核、不接管登录。状态短词原地显示，
-             CLI 路径与重新检测在会话页的状态区。 -->
         <div class="settings-experience settings-acp">
           <span class="settings-experience__name">
             Gemini · Antigravity
@@ -365,14 +376,21 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
             </el-tooltip>
           </span>
           <span class="settings-experience__action">
-            <span class="settings-acp-state">{{ acpStateWord }}</span>
+            <span class="settings-acp-state" aria-live="polite" :title="acpStore.statusError || acpStore.status?.detail">{{ acpStateWord }}</span>
             <el-button
               v-if="acpStore.statusError"
               text
               size="small"
               :loading="isLoading('acpStatus')"
-              @click="loadAcpStatus"
+              @click="refreshAcpSettings"
             >重试</el-button>
+            <el-button
+              v-else-if="acpStore.status?.enabled"
+              text
+              size="small"
+              :loading="isLoading('acpCheck')"
+              @click="checkSettingsCli"
+            >{{ acpStore.status.candidatePath ? '确认路径' : '重新检测' }}</el-button>
             <el-switch
               :model-value="acpStore.status?.enabled === true"
               :loading="isLoading('acpEnabled')"
