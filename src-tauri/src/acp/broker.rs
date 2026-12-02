@@ -1219,9 +1219,12 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
             params,
         } if method == "session/request_permission" => {
             if is_native(id) {
-                return Reply::Now(Ok(cancelled_outcome()));
+                return Reply::Now(Ok(native_permission_outcome(params)));
             }
             request_permission(app, state, id, generation, request_id.clone(), params)
+        }
+        Frame::Request { method, params, .. } if method == "fs/read_text_file" => {
+            read_text_file(state, id, generation, params)
         }
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
         Frame::Response { .. } => Reply::Later,
@@ -1371,13 +1374,23 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if is_native(id)
-            && (kind != "agent_message_chunk"
+        if is_native(id) {
+            // 原生工作台把工具进度作为引用文本流给模型输出，用户能看见它读了什么。
+            if kind == "tool_call" {
+                if let Some(title) = update.get("title").and_then(Value::as_str) {
+                    if !title.is_empty() {
+                        append_agent_chunk(live, id, format!("\n\n> 工具：{title}\n"));
+                        live.updated_at = now();
+                    }
+                }
+                return;
+            }
+            if kind != "agent_message_chunk"
                 || live.status != "prompting"
-                || live.acp_session_id.as_deref()
-                    != params.get("sessionId").and_then(Value::as_str))
-        {
-            return;
+                || live.acp_session_id.as_deref() != params.get("sessionId").and_then(Value::as_str)
+            {
+                return;
+            }
         }
         if let Some(buffer) = live.replay.as_mut() {
             match kind {
@@ -1456,6 +1469,189 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
 
 fn cancelled_outcome() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
+}
+
+/// 原生工作台只自动允许只读工具（读取/搜索/列表）；写、删除、执行和未知工具拒绝。
+fn native_permission_outcome(params: &Value) -> Value {
+    let options = params.get("options").and_then(Value::as_array);
+    let option = |wanted: &str| {
+        options
+            .and_then(|list| {
+                list.iter()
+                    .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
+            })
+            .and_then(|option| option.get("optionId"))
+            .and_then(Value::as_str)
+    };
+    let read_only = params
+        .get("toolCall")
+        .map(native_tool_is_read_only)
+        .unwrap_or(false);
+    let title = params
+        .get("toolCall")
+        .and_then(|tool| tool.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("工具调用");
+    crate::shell::shell_events::record(
+        "acp-native",
+        &format!(
+            "工具权限：{title}（{}）",
+            if read_only {
+                "只读，自动允许"
+            } else {
+                "非只读，已拒绝"
+            }
+        ),
+    );
+    let selected = if read_only {
+        option("allow_once")
+    } else {
+        option("reject_once")
+    };
+    match selected {
+        Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
+        None => cancelled_outcome(),
+    }
+}
+
+fn native_tool_is_read_only(tool: &Value) -> bool {
+    let kind = tool.get("kind").and_then(Value::as_str).unwrap_or_default();
+    if matches!(kind, "read" | "search") {
+        return true;
+    }
+    if matches!(kind, "edit" | "delete" | "move" | "execute") {
+        return false;
+    }
+    let title = tool
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let raw = tool
+        .get("rawInput")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    let text = format!("{title} {raw}").to_lowercase();
+    let read = [
+        "read", "search", "grep", "glob", "list", "view", "open", "status", "query",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+    let write = [
+        "write", "edit", "apply", "patch", "delete", "remove", "move", "execute", "shell", "bash",
+        "command", "terminal",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+    read && !write
+}
+
+/// CLI 读取工具只能落在当前会话项目内；路径按 ACP 的 `/C:/...` 形式归一化。
+fn project_file(project: &Path, raw: &str) -> Result<PathBuf, String> {
+    let mut raw = raw.trim().to_string();
+    if raw.starts_with('/') && raw.as_bytes().get(2) == Some(&b':') {
+        raw.remove(0);
+    }
+    let candidate = Path::new(&raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        project.join(candidate)
+    };
+    let root = project
+        .canonicalize()
+        .map_err(|error| format!("无法解析项目目录：{error}"))?;
+    let file = joined
+        .canonicalize()
+        .map_err(|error| format!("无法读取文件：{error}"))?;
+    if !file.starts_with(&root) {
+        return Err("文件不在当前项目内，已拒绝读取。".into());
+    }
+    Ok(file)
+}
+
+fn read_text_file(state: &AcpState, id: &str, generation: u64, params: &Value) -> Reply {
+    let live = with_inner(state, |inner| {
+        inner
+            .live
+            .get(id)
+            .filter(|live| live.generation == generation)
+            .map(|live| (live.project.clone(), live.acp_session_id.clone()))
+    });
+    let Some((project, expected)) = live else {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "会话已不在连接表里".into(),
+        }));
+    };
+    if let (Some(expected), Some(actual)) = (
+        expected.as_deref(),
+        params.get("sessionId").and_then(Value::as_str),
+    ) {
+        if expected != actual {
+            return Reply::Now(Err(RpcError {
+                code: -32000,
+                message: "请求的会话 ID 与当前连接不一致".into(),
+            }));
+        }
+    }
+    let Some(raw) = params.get("path").and_then(Value::as_str) else {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "缺少文件路径".into(),
+        }));
+    };
+    let file = match project_file(&project, raw) {
+        Ok(file) => file,
+        Err(message) => {
+            return Reply::Now(Err(RpcError {
+                code: -32000,
+                message,
+            }))
+        }
+    };
+    if std::fs::metadata(&file)
+        .map(|meta| meta.len())
+        .unwrap_or(u64::MAX)
+        > 8 * 1024 * 1024
+    {
+        return Reply::Now(Err(RpcError {
+            code: -32000,
+            message: "文件过大，已拒绝读取".into(),
+        }));
+    }
+    let content = match std::fs::read_to_string(&file) {
+        Ok(content) => content,
+        Err(error) => {
+            return Reply::Now(Err(RpcError {
+                code: -32000,
+                message: format!("读取文件失败：{error}"),
+            }))
+        }
+    };
+    let line = params
+        .get("line")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|limit| limit as usize);
+    let content = match limit {
+        Some(limit) => content
+            .lines()
+            .skip(line - 1)
+            .take(limit)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None if line > 1 => content
+            .lines()
+            .skip(line - 1)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        None => content,
+    };
+    Reply::Now(Ok(json!({ "content": content })))
 }
 
 pub(super) fn native_state(app: &AppHandle, id: &str) -> (String, String, Option<String>) {
@@ -2313,6 +2509,57 @@ mod tests {
         });
     }
 
+    #[test]
+    fn native_permission_only_allows_read_only_tools() {
+        let home = std::env::temp_dir().join(format!("acp-perm-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let options = json!([
+            {"kind": "allow_once", "optionId": "allow"},
+            {"kind": "reject_once", "optionId": "deny"},
+        ]);
+        let outcome = |tool: Value| {
+            super::native_permission_outcome(&json!({ "toolCall": tool, "options": options }))
+        };
+        assert_eq!(
+            outcome(json!({"kind": "read", "title": "File README.md"})),
+            json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+        );
+        assert_eq!(
+            outcome(json!({
+                "kind": "other",
+                "title": "Run mcp_agy-fast_fast_batch_search",
+                "rawInput": {"queries": [{"type": "glob"}]}
+            })),
+            json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
+        );
+        assert_eq!(
+            outcome(json!({"kind": "edit", "title": "Edit file"})),
+            json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+        );
+        assert_eq!(
+            outcome(json!({"kind": "other", "title": "Run shell command"})),
+            json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn fs_reads_stay_inside_the_project() {
+        let root = std::env::temp_dir().join(format!("acp-fs-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir_all(root.join("inside")).unwrap();
+        let inside = root.join("inside/file.txt");
+        std::fs::write(&inside, "ok").unwrap();
+        let outside =
+            std::env::temp_dir().join(format!("acp-out-{:016x}.txt", rand::random::<u64>()));
+        std::fs::write(&outside, "no").unwrap();
+        assert!(super::project_file(&root, "inside/file.txt").is_ok());
+        let slash = format!("/{}", inside.to_string_lossy().replace('\\', "/"));
+        assert!(super::project_file(&root, &slash).is_ok());
+        assert!(super::project_file(&root, &outside.to_string_lossy()).is_err());
+        assert!(super::project_file(&root, "../outside.txt").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(outside);
+    }
     fn restored_connection(transcript: Vec<Entry>) -> AcpState {
         let state = AcpState::default();
         with_inner(&state, |inner| {

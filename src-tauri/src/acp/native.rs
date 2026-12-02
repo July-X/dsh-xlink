@@ -312,8 +312,8 @@ fn run_turn(
     http::write_stream_start(stream, "application/x-ndjson").ok()?;
     let mut started = false;
     let mut sent = 0;
-    // shortcut: 固定轮次时限；正式版再区分握手与长任务超时。
-    let deadline = Instant::now() + Duration::from_secs(120);
+    // 工具型模型（Orchestrator 等）会连续读取/搜索项目，单轮放宽到 10 分钟；用户可随时停止。
+    let deadline = Instant::now() + Duration::from_secs(600);
     while !disconnected(stream, shutdown) && Instant::now() < deadline {
         let (status, output, reason) = broker::native_state(app, id);
         if let Some(delta) = output.get(sent..).filter(|s| !s.is_empty()) {

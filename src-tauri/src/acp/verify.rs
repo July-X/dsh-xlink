@@ -130,8 +130,8 @@ pub(crate) fn handshake(program: &Path, cwd: &Path) -> Result<AgentHandshake, St
     Ok(handshake)
 }
 
-/// 发送 `initialize`。会话连接与探针共用同一份参数：只声明实际支持的客户端能力
-/// （不声明文件系统与终端），服务端据此不会派发 `fs/*` / `terminal/*` 请求。
+/// 发送 `initialize`。会话连接与探针共用同一份参数：只声明只读文件系统能力
+/// （`fs/read_text_file` 由壳按会话项目边界实现），不声明写入与终端。
 pub(crate) fn initialize(agent: &AgentChild) -> Result<Value, String> {
     agent
         .request(
@@ -139,7 +139,7 @@ pub(crate) fn initialize(agent: &AgentChild) -> Result<Value, String> {
             json!({
                 "protocolVersion": 1,
                 "clientCapabilities": {
-                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "fs": { "readTextFile": true, "writeTextFile": false },
                     "terminal": false
                 },
                 "clientInfo": {
