@@ -4,53 +4,59 @@ window.__ModuleLoader__.load({
     const { createElement: e, useEffect, useState } = require("react");
     const preset = "xlink-antigravity-native";
     const path = "/api/xlink-antigravity-mode";
-    const fallbackModes = [
-      { id: "default", name: "默认" },
-      { id: "accept-edits", name: "接受编辑" },
-      { id: "auto", name: "自动" },
-      { id: "plan", name: "计划" },
-    ];
+    const pendingSaves = new Map();
     const labels = { "default": "默认", "accept-edits": "接受编辑", "auto": "自动", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
 
-    function ModePicker({ sessionId, useProjection, useSession }) {
-      if (useProjection("agentPreset") !== preset) return null;
-      return e(ModeSelect, { key: sessionId, sessionId, useSession });
+    function ModePicker({ sessionId, useProjection, useSession, blocks }) {
+      const agentPreset = useProjection("agentPreset");
+      const provider = useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
+      if (agentPreset !== preset || provider !== preset) return null;
+      return e(ModeSelect, { key: sessionId, sessionId, useSession, blocks });
     }
 
-    function ModeSelect({ sessionId, useSession }) {
+    function ModeSelect({ sessionId, useSession, blocks }) {
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
-      const [modes, setModes] = useState(fallbackModes);
-      const [mode, setMode] = useState("default");
-      const [commands, setCommands] = useState([]);
+      const [catalog, setCatalog] = useState(null);
       const [error, setError] = useState("");
-      const send = async (payload) => {
+      const [saving, setSaving] = useState(false);
+      const send = async (payload, signal) => {
         const response = await fetch(path, {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ sessionId, ...payload }),
+          signal,
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || data.error) throw new Error(data.error ?? "无法读取 Gemini 模式");
         return data;
       };
       useEffect(() => {
-        let alive = true;
-        send({ action: "modes" }).then((data) => {
-          if (!alive) return;
-          if (Array.isArray(data.modes) && data.modes.length) setModes(data.modes);
-          if (typeof data.mode === "string" && data.mode) setMode(data.mode);
-          if (Array.isArray(data.commands)) setCommands(data.commands);
-        }).catch((reason) => { if (alive) setError(reason?.message ?? "无法读取 Gemini 模式"); });
-        return () => { alive = false; };
+        const controller = new AbortController();
+        const { signal } = controller;
+        Promise.resolve(pendingSaves.get(sessionId)).catch(() => {}).then(() =>
+          send({ action: "modes" }, signal)).then((data) => {
+          if (!signal.aborted) setCatalog(data);
+        }).catch((reason) => { if (!signal.aborted) setError(reason?.message ?? "无法读取 Gemini 模式"); });
+        return () => controller.abort();
       }, [sessionId]);
       const change = async (event) => {
         const next = event.target.value;
-        setMode(next);
+        const store = blocks.storeFor(sessionId);
+        if (store.getSnapshot()) return;
+        const block = { reason: "正在切换 Gemini 模式…" };
+        blocks.set(sessionId, block);
+        setSaving(true);
         setError("");
+        const request = send({ action: "set", mode: next });
+        pendingSaves.set(sessionId, request);
         try {
-          await send({ action: "set", mode: next });
+          setCatalog(await request);
         } catch (reason) {
           setError(reason?.message ?? "无法切换模式");
+        } finally {
+          pendingSaves.delete(sessionId);
+          if (store.getSnapshot() === block) blocks.set(sessionId, undefined);
+          setSaving(false);
         }
       };
       const runCommand = async (event) => {
@@ -71,27 +77,33 @@ window.__ModuleLoader__.load({
       };
       const labelStyle = { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 };
       const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
+      const { modes = [], mode = "", commands = [] } = catalog ?? {};
       return e("span", {
         style: { display: "inline-flex", alignItems: "center", gap: 10 },
         title: "Antigravity CLI 模式与命令",
       },
-        e("label", { style: labelStyle, title: "Antigravity CLI 模式：默认 / 接受编辑 / 自动 / 计划" },
+        modes.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 模式：默认 / 接受编辑 / 自动 / 计划" },
           e("span", { style: caption }, "模式"),
-          e("select", { value: mode, disabled: running, onChange: change, style: selectStyle },
+          e("select", { value: mode, disabled: running || saving, onChange: change, style: selectStyle },
+            !mode && e("option", { value: "", disabled: true }, "沿用 CLI 当前模式"),
             modes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item))))),
         commands.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 命令" },
           e("span", { style: caption }, "命令"),
-          e("select", { value: "", disabled: running, onChange: runCommand, style: selectStyle },
+          e("select", { value: "", disabled: running || saving, onChange: runCommand, style: selectStyle },
             e("option", { value: "" }, "运行命令…"),
             commands.map((item) => e("option", { key: item.name, value: item.name, title: item.description }, `/${item.name}`)))),
+        !catalog && !error && e("span", { role: "status", style: caption }, "正在读取 CLI 选项…"),
+        saving && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
     }
 
     return {
-      inject: ["slots"],
+      inject: ["slots", "conversation"],
       apply(ctx) {
         const name = "conversation.input.right";
-        ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, id: preset }, ModePicker)));
+        const blocks = ctx.conversation.blocks;
+        ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, id: preset },
+          (props) => e(ModePicker, { ...props, blocks }))));
       },
     };
   },

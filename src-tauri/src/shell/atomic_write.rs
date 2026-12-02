@@ -73,7 +73,16 @@ impl WriteTimings {
 
 pub(crate) fn atomic_write_timed(path: &Path, contents: &[u8]) -> io::Result<WriteTimings> {
     let mut timings = WriteTimings::default();
-    atomic_write_inner(path, contents, None, true, replace_file, &mut timings)?;
+    atomic_write_inner(
+        path,
+        contents,
+        None,
+        true,
+        replace_file,
+        &mut timings,
+        #[cfg(windows)]
+        None,
+    )?;
     Ok(timings)
 }
 
@@ -85,7 +94,16 @@ pub(crate) fn atomic_write_timed(path: &Path, contents: &[u8]) -> io::Result<Wri
 /// 是这条入口没有那两步；用它的人要按这个口径读 perf 日志。
 pub(crate) fn atomic_write_light(path: &Path, contents: &[u8]) -> io::Result<WriteTimings> {
     let mut timings = WriteTimings::default();
-    atomic_write_inner(path, contents, None, false, replace_file, &mut timings)?;
+    atomic_write_inner(
+        path,
+        contents,
+        None,
+        false,
+        replace_file,
+        &mut timings,
+        #[cfg(windows)]
+        None,
+    )?;
     Ok(timings)
 }
 
@@ -108,11 +126,25 @@ pub(crate) fn atomic_write_private(path: &Path, contents: &[u8]) -> io::Result<(
         true,
         replace_file,
         &mut WriteTimings::default(),
+        #[cfg(windows)]
+        None,
     )
 }
 
 /// 保留现有普通文件的 Unix rwx 位或 Windows DACL；新文件按默认权限创建。
 pub(crate) fn atomic_write_preserving_permissions(path: &Path, contents: &[u8]) -> io::Result<()> {
+    #[cfg(windows)]
+    let replace = replace_file_preserving_dacl;
+    #[cfg(not(windows))]
+    let replace = replace_file;
+    atomic_write_preserving_permissions_with(path, contents, replace)
+}
+
+fn atomic_write_preserving_permissions_with(
+    path: &Path,
+    contents: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => metadata,
         Ok(_) => return Err(io::Error::other("目标不是普通文件")),
@@ -124,6 +156,8 @@ pub(crate) fn atomic_write_preserving_permissions(path: &Path, contents: &[u8]) 
                 true,
                 rename_exclusive,
                 &mut WriteTimings::default(),
+                #[cfg(windows)]
+                None,
             );
         }
         Err(error) => return Err(error),
@@ -138,10 +172,6 @@ pub(crate) fn atomic_write_preserving_permissions(path: &Path, contents: &[u8]) 
         let _ = metadata;
         None
     };
-    #[cfg(windows)]
-    let replace = replace_file_preserving_dacl;
-    #[cfg(not(windows))]
-    let replace = replace_file;
     atomic_write_inner(
         path,
         contents,
@@ -149,6 +179,8 @@ pub(crate) fn atomic_write_preserving_permissions(path: &Path, contents: &[u8]) 
         true,
         replace,
         &mut WriteTimings::default(),
+        #[cfg(windows)]
+        Some(&protected_dacl(path)?),
     )
 }
 
@@ -157,8 +189,9 @@ fn atomic_write_inner(
     contents: &[u8],
     mode: Option<u32>,
     sync: bool,
-    replace: fn(&Path, &Path) -> io::Result<()>,
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
     timings: &mut WriteTimings,
+    #[cfg(windows)] dacl: Option<&[usize]>,
 ) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
@@ -185,7 +218,14 @@ fn atomic_write_inner(
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(mode);
         }
-        let mut file = match options.open(&temporary) {
+        #[cfg(not(windows))]
+        let opened = options.open(&temporary);
+        #[cfg(windows)]
+        let opened = match dacl {
+            Some(descriptor) => create_temp_with_dacl(&temporary, descriptor),
+            None => options.open(&temporary),
+        };
+        let mut file = match opened {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
@@ -300,6 +340,99 @@ fn restrict_temp_file(_file: &fs::File, _private: Option<u32>) -> io::Result<()>
     Ok(())
 }
 
+#[cfg(windows)]
+fn read_dacl(path: &Path) -> io::Result<Vec<usize>> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::Security::{GetFileSecurityW, DACL_SECURITY_INFORMATION};
+
+    let path = wide(path);
+    let mut needed = 0;
+    let mut descriptor = Vec::<usize>::new();
+    unsafe {
+        GetFileSecurityW(
+            path.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            0,
+            &mut needed,
+        );
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || needed == 0 {
+            return Err(error);
+        }
+        descriptor.resize((needed as usize).div_ceil(std::mem::size_of::<usize>()), 0);
+        if GetFileSecurityW(
+            path.as_ptr(),
+            DACL_SECURITY_INFORMATION,
+            descriptor.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(descriptor)
+}
+
+#[cfg(windows)]
+fn protected_dacl(path: &Path) -> io::Result<Vec<usize>> {
+    use windows_sys::Win32::Security::{SetSecurityDescriptorControl, SE_DACL_PROTECTED};
+
+    let mut descriptor = read_dacl(path)?;
+    // 不能让目录继承的 ACE 扩大暂存文件的权限，也不能先创建再收紧权限。
+    if unsafe {
+        SetSecurityDescriptorControl(
+            descriptor.as_mut_ptr().cast(),
+            SE_DACL_PROTECTED,
+            SE_DACL_PROTECTED,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(descriptor)
+}
+
+#[cfg(windows)]
+fn create_temp_with_dacl(path: &Path, descriptor: &[usize]) -> io::Result<fs::File> {
+    use std::{os::windows::io::FromRawHandle, ptr::null_mut};
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.as_ptr().cast_mut().cast(),
+        bInheritHandle: 0,
+    };
+    let handle = unsafe {
+        CreateFileW(
+            wide(path).as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { fs::File::from_raw_handle(handle) })
+}
+
+#[cfg(windows)]
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
 fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -320,17 +453,10 @@ fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn replace_file_preserving_dacl(temporary: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use std::ptr::null;
     use windows_sys::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2;
     use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
 
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect::<Vec<_>>()
-    };
     // ReplaceFileW 部分失败时可能删掉旧文件，所以交给系统保留一份回滚备份。
     let mut backup_dir = temporary.as_os_str().to_owned();
     backup_dir.push(".bak");
@@ -492,6 +618,102 @@ mod tests {
             fs::metadata(regular).unwrap().permissions()
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preserving_entry_protects_written_staging_file_before_replacement() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{
+            GetSecurityDescriptorControl, GetSecurityDescriptorDacl, SetFileSecurityW,
+            DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let dir = scratch("preserving-staging-dacl");
+        let path = dir.join("project.txt");
+        fs::write(&path, b"old").unwrap();
+        let set_dacl = |path: &Path, sddl: &str| unsafe {
+            let mut descriptor = null_mut();
+            let sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    null_mut(),
+                ),
+                0
+            );
+            let result = SetFileSecurityW(
+                wide(path).as_ptr(),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                descriptor,
+            );
+            let error = io::Error::last_os_error();
+            LocalFree(descriptor);
+            assert_ne!(result, 0, "set fixture DACL: {error}");
+        };
+        // 父目录会向新文件授予 Everyone 读取权限，目标文件只允许所有者访问。
+        set_dacl(&dir, "D:P(A;OICI;FA;;;OW)(A;OI;FR;;;WD)");
+        set_dacl(&path, "D:P(A;;FA;;;OW)");
+        let mut original = read_dacl(&path).unwrap();
+        let acl_bytes = |descriptor: &mut [usize]| unsafe {
+            let mut present = 0;
+            let mut defaulted = 0;
+            let mut acl = null_mut();
+            assert_ne!(
+                GetSecurityDescriptorDacl(
+                    descriptor.as_mut_ptr().cast(),
+                    &mut present,
+                    &mut acl,
+                    &mut defaulted,
+                ),
+                0
+            );
+            assert_ne!(present, 0);
+            assert!(!acl.is_null());
+            std::slice::from_raw_parts(acl.cast::<u8>(), (*acl).AclSize as usize).to_vec()
+        };
+        let expected = acl_bytes(&mut original);
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let blocked = atomic_write_preserving_permissions_with(&path, b"new", |staging, target| {
+            assert_eq!(fs::read(staging).unwrap(), b"new");
+            assert_eq!(fs::read(target).unwrap(), b"old");
+            let mut staged = read_dacl(staging).unwrap();
+            let (mut control, mut revision) = (0, 0);
+            assert_ne!(
+                unsafe {
+                    GetSecurityDescriptorControl(
+                        staged.as_mut_ptr().cast(),
+                        &mut control,
+                        &mut revision,
+                    )
+                },
+                0
+            );
+            assert_ne!(control & SE_DACL_PROTECTED, 0);
+            assert_eq!(acl_bytes(&mut staged), expected);
+            replace_file_preserving_dacl(staging, target)
+        });
+        assert!(blocked.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(acl_bytes(&mut read_dacl(&path).unwrap()), expected);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        drop(held);
+        atomic_write_preserving_permissions(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(windows)]

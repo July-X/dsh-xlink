@@ -10,6 +10,7 @@ export const inject = ["llm", "agentPresets", "connection", "sessionController",
 const label = "Gemini · Antigravity";
 const catalogFile = new URL("./catalog.json", import.meta.url);
 const modePath = "/api/xlink-antigravity-mode";
+const commandRequestPrefix = "xlink-antigravity-command:";
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
 
@@ -46,7 +47,7 @@ export function apply(ctx) {
   ctx.llm.registerAdapter([name], adapter);
   ctx.effect(() => ctx.connection.fetch.register({
     kind: "exact", path: modePath, methods: ["POST"], requestBody: "buffered",
-    fetch: (request) => handleMode(request, ctx, adapter, bind),
+    fetch: (request) => handleMode(request, ctx, adapter, bind, refresh),
   }));
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
@@ -88,7 +89,9 @@ export function apply(ctx) {
     if (modelSelection.provider !== name) {
       const binding = agents.get(agent.session.id);
       if (binding?.agent === agent) binding.input = undefined;
-      if (ctx.agentPresets.presetForSession(agent.session) === name && !selectionEvent(agent.session)) {
+      // 命令从队列取出时，用户可能已经把下一轮换到其他模型。
+      if (messages.some(({ source }) => source?.rpcId?.startsWith(commandRequestPrefix))
+          || (ctx.agentPresets.presetForSession(agent.session) === name && !selectionEvent(agent.session))) {
         return { kind: "reject" };
       }
       return next();
@@ -165,7 +168,7 @@ function readCatalog() {
   }
 }
 
-async function handleMode(request, ctx, adapter, bind) {
+async function handleMode(request, ctx, adapter, bind, refresh) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
@@ -178,12 +181,20 @@ async function handleMode(request, ctx, adapter, bind) {
       return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
     }
     const binding = bind(agent);
+    if (body.action === "modes") {
+      const pending = binding.refresh ?? (adapter.catalog.models.length === 0 ? refresh(binding) : undefined);
+      if (pending && !await pending && adapter.catalog.models.length === 0) {
+        return Response.json({ error: "未能加载 Gemini CLI 选项，请检查授权和登录" }, { status: 502 });
+      }
+    } else if (agent.model.current()?.provider !== name) {
+      return Response.json({ error: "请先切回 Gemini 模型" }, { status: 409 });
+    }
     if (body.action === "run") {
       const command = (adapter.catalog.commands ?? []).find((item) => item.name === body.command);
       if (!command) return Response.json({ error: "命令不可用" }, { status: 400 });
       try {
         await ctx.sessionController.prompt({
-          requestId: crypto.randomUUID(),
+          requestId: commandRequestPrefix + crypto.randomUUID(),
           sessionId: agent.session.id,
           mode: "queue",
           content: [{ type: "text", text: `/${command.name}` }],
@@ -194,14 +205,14 @@ async function handleMode(request, ctx, adapter, bind) {
       return Response.json({ ok: true });
     }
     if (body.action === "set") {
-      if (typeof body.mode !== "string" || !body.mode || body.mode.length > 64) {
+      if (!adapter.catalog.modes.some(({ id }) => id === body.mode)) {
         return Response.json({ error: "模式无效" }, { status: 400 });
       }
       binding.mode = body.mode;
     }
     return Response.json({
       modes: adapter.catalog.modes ?? [],
-      mode: binding.mode ?? adapter.catalog.mode ?? "",
+      mode: binding.mode ?? "",
       commands: adapter.catalog.commands ?? [],
     });
   } catch {

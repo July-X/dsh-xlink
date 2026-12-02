@@ -7,7 +7,7 @@ const host = new URL("../host/index.js", import.meta.url);
 const mocks = {
   "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
   "node:fs": `export const readFileSync = () => ${JSON.stringify(JSON.stringify({
-    models: [{ id: "cached" }, { id: "explicit" }], mode: "default",
+    models: [{ id: "cached" }, { id: "explicit" }], modes: [{ id: "plan" }, { id: "auto" }], mode: "default",
   }))}; export const writeFileSync = () => {};`,
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
@@ -25,7 +25,7 @@ function agent(id, preset, cwd = id) {
   const result = {
     session: { id, preset, header: { cwd }, deriveMessages: () => [], snapshotEvents: () => events },
     ctx: { tools: { restrict: () => { result.toolsAvailable = false; } } },
-    model: { select: (data) => events.push({ type: "model/selection", data }) },
+    model: { select: (data) => events.push({ type: "model/selection", data }), current: () => result.selection() },
     selection: () => events.at(-1)?.data,
     toolsAvailable: true,
   };
@@ -38,12 +38,13 @@ function harness(t, fetch) {
   const previous = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = "test";
   const events = {};
+  const prompts = [];
   let adapter, route, current;
   try {
     apply({
       llm: { registerAdapter: (_ids, value) => { adapter = value; } },
       connection: { fetch: { register: (entry) => { route = entry.fetch; } } },
-      sessionController: { resolveAgent: async () => ({ agent: current }) },
+      sessionController: { resolveAgent: async () => ({ agent: current }), prompt: async (request) => prompts.push(request) },
       agentPresets: { register() {}, presetForSession: (session) => session.preset },
       effect: (register) => register(),
       on: (event, fn) => { events[event] = fn; },
@@ -53,13 +54,13 @@ function harness(t, fetch) {
     else process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = previous;
   }
   return {
-    events, adapter,
-    mode(agent, value) {
+    events, adapter, prompts,
+    route(agent, action) {
       current = agent;
-      return route({ json: async () => ({ sessionId: agent.session.id, action: "set", mode: value }) });
+      return route({ json: async () => ({ sessionId: agent.session.id, ...action }) });
     },
-    step: (agent, provider = name, signal) => events["agent/pre-step"]({
-      agent, messages: [input], step: 1, modelSelection: { provider }, signal,
+    step: (agent, provider = name, signal, messages = [input]) => events["agent/pre-step"]({
+      agent, messages, step: 1, modelSelection: { provider }, signal,
     }, () => ({ kind: "enter" })),
     stream: (agent, model = "cached") => adapter.stream({ sessionId: agent.session.id, model, messages: [input] }),
   };
@@ -106,13 +107,15 @@ test("新会话热缓存仍刷新一次，首轮等待，显式选模不被覆�
 });
 
 test("同一会话换 Agent 后保留模式但不保留旧输入", async (t) => {
-  const { events, mode, step, stream } = harness(t, (request) => {
+  const { events, route, step, stream } = harness(t, (request) => {
     assert.equal(request.cwd, "new-project");
     assert.equal(request.action.mode, "plan");
     return reply({ text: "工具回显" }, { stop: "no_text" });
   });
   const old = agent("session", name, "old-project");
-  assert.equal((await mode(old, "plan")).status, 200);
+  old.model.select({ provider: name, model: "cached" });
+  assert.equal((await route(old, { action: "set", mode: "plan" })).status, 200);
+  assert.equal((await route(old, { action: "set", mode: "invalid" })).status, 400);
   await step(old);
   const fresh = agent("session", name, "new-project");
   fresh.model.select({ provider: name, model: "cached" });
@@ -140,4 +143,24 @@ test("等待模型目录时可以停止首轮，目录返回也不会发送旧�
   models.resolve(Response.json({ models: [{ id: "cached" }] }));
   await setImmediate();
   await assert.rejects(stream(fresh).next(), /仅接收单条新文本/);
+});
+
+test("命令目录等待正在加载的首份结果，命令入队及执行前都核对模型", async (t) => {
+  const pending = Promise.withResolvers();
+  const { events, route, step, prompts } = harness(t, () => pending.promise);
+  const fresh = agent("first", name);
+  events["agent/created"]({ agent: fresh, source: "startup" });
+  let loaded = false;
+  const catalog = route(fresh, { action: "modes" }).then((response) => { loaded = true; return response.json(); });
+  await setImmediate();
+  assert.equal(loaded, false);
+  const commands = [{ name: "compact", description: "压缩" }];
+  pending.resolve(Response.json({ models: [{ id: "cached" }], commands }));
+  assert.deepEqual((await catalog).commands, commands);
+  assert.equal((await route(fresh, { action: "run", command: "compact" })).status, 200);
+  fresh.model.select({ provider: "deepseek", model: "deepseek-chat" });
+  assert.equal((await route(fresh, { action: "run", command: "compact" })).status, 409);
+  assert.equal(prompts.length, 1);
+  assert.equal((await step(fresh, "deepseek", undefined, [{ source: { rpcId: prompts[0].requestId } }])).kind, "reject");
+  assert.equal((await step(fresh, "deepseek")).kind, "enter");
 });

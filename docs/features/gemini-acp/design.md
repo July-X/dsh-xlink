@@ -145,12 +145,12 @@ Antigravity / Gemini
 
 模型与思考等级取自该官方会话的 `configOptions`，由用户在原生模型菜单明确选择。每轮发消息前复核模型与思考等级：模型不可用就不发送；CLI 某次未返回 thought_level 时按 CLI 默认思考等级发送并记录日志，不把整轮判失败。不改变 DSH 的全局默认模型。普通会话只转发当前用户文本；侧聊会话额外附带它自己的父会话快照（侧聊本来的输入），不转发其他 DSH 历史、记忆或 DSH 工具，侧聊工具在 Gemini 下不可用。`native-bindings.json` 独立保存绑定及会话选模，重连走 `session/resume`；已有对话的绑定丢失时不回放历史或另开会话。每次请求结束回收子进程，单轮最长 600 秒（工具型模型可能长时间读项目，可随时停止）。
 
-原生入口不桥接附件或终端。CLI 的权限请求只有协议明确标为 `read` / `search` 才自动允许；写、删除、执行和未知工具由原生对话框逐次确认。用户停止后，未处理的确认作废。`fs/read_text_file` 和 `fs/write_text_file` 由壳按会话项目边界执行；壳代写时按本次目标单独确认，拒绝不落盘。工具结果、计划与思考以引用文本回显，和正文合计限 1 MiB；只有回显而无正文时，本轮明确报错。
+原生入口不桥接非图片附件或终端。CLI 的权限请求只有协议明确标为 `read` / `search` 才自动允许；写、删除、执行和未知工具由原生对话框逐次确认。用户停止后，未处理的确认作废。`fs/read_text_file` 和 `fs/write_text_file` 由壳按会话项目边界执行；壳代写时按本次目标单独确认，拒绝不落盘；Windows 覆盖已有文件时，暂存文件在创建时就沿用目标的访问权限。工具结果、计划与思考以引用文本回显，和正文合计限 1 MiB；只有回显而无正文时，本轮明确报错。
 
-输入栏右侧的「模式」选择 default / accept-edits / auto / plan：选择存在插件绑定里，逐轮经 `session/set_config_option` 下发；非法值拒绝整轮。图片附件经 `attachments.readImageRequest` 转 base64 后作为 ACP image content 发送，模型目录声明 image 模态；壳侧限 4 张、单张 base64 ≤8MB、请求体 24MB，仅接受 png/jpeg/webp/gif，纯图片消息也可发送。CLI 的 `available_commands_update` 存在连接上并随模型目录下发；输入栏的「命令」菜单选中后经 `sessionController.prompt` 发送 `/{name}` 文本，`/plan`、`/compact` 已在真实 CLI 验证，斜杠命令由 CLI 解释。命令由官方 CLI 自行执行，壳不代跑。按 CLI 自身规则已放行、没有发送权限请求的操作，不受壳确认保护；accept-edits / auto 下尤其如此，但壳代写仍需确认。只在无敏感数据的临时项目试用；真实账号套餐归因和 Windows / Intel macOS 的写入隔离仍待实机确认。
+输入栏右侧的「模式」选择 default / accept-edits / auto / plan：尚未选择时沿用 CLI 当前模式。切换时保留草稿并暂停发送；保存成功才更新显示，失败保留原选项。选择存在插件绑定里，逐轮经 `session/set_config_option` 下发；不接受目录以外的值。图片附件经 `attachments.readImageRequest` 转 base64 后作为 ACP image content 发送，模型目录声明 image 模态；壳侧限 4 张、单张 base64 ≤8MB、请求体 24MB，仅接受 png/jpeg/webp/gif，纯图片消息也可发送。CLI 的 `available_commands_update` 存在连接上并随模型目录下发；输入栏的「命令」菜单选中后经 `sessionController.prompt` 发送 `/{name}` 文本，`/plan`、`/compact` 已在真实 CLI 验证，斜杠命令由 CLI 解释。模式和命令菜单只在 Gemini 主会话选中 Gemini 模型时显示，首次读取等待该会话的模型目录；命令入队和轮次开始时都会核对模型。命令由官方 CLI 自行执行，壳不代跑。按 CLI 自身规则已放行、没有发送权限请求的操作，不受壳确认保护；accept-edits / auto 下尤其如此，但壳代写仍需确认。只在无敏感数据的临时项目试用；真实账号套餐归因和 Windows / Intel macOS 的写入隔离仍待实机确认。
 
 `usage_update` 的 used/size 落到 `acp/native-usage.json`，在「用量分析」页单列最近 50 个原生会话的上下文占用；这是上下文窗口快照，不是累计 token 账单。
 
-可复验：`node scripts/antigravity-native.probe.mjs <已安装内核目录>` 用隔离的真实 DSH 内核和假回环桥验证无需实验配置、插件自动拉取目录、原生模型选择器（模型与思考等级）、发送与重启续聊、取消关闭在途请求，并断言当前项目取自会话、不转发历史。另有 Rust ACP 测试桩；这些不代替桌面壳到真实 `agy` 的端到端验收。
+可复验：`node scripts/antigravity-native.probe.mjs <已安装内核目录>` 用隔离的真实 DSH 内核和假回环桥验证无需实验配置、插件自动拉取目录、原生模型选择器（模型与思考等级）、首次加载命令目录、保存模式及命令路由、发送与重启续聊、取消关闭在途请求、纯图片到桥，并断言当前项目取自会话、不转发历史。另有 Rust ACP 测试桩；这些不代替桌面壳到真实 `agy` 的端到端验收。
 
 2026-12-02 本轮自动复验：上述探针通过；真实 DSH `0.2.3-alpha.3` 内核的 boot 图包含该客户端入口，bundle 可在桩环境注册 `conversation.input.right`。桌面壳的确认对话框、真实 CLI 模型列表与套餐额度仍需人工实机验收。

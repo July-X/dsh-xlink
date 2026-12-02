@@ -19,6 +19,9 @@ const token = randomUUID();
 const requests = [];
 const models = [{ id: "gemini-fast", name: "Gemini Fast" }, { id: "gemini-pro", name: "Gemini Pro" }];
 const thoughts = [{ id: "low", name: "Low" }, { id: "high", name: "High" }, { id: "xhigh", name: "Extra" }];
+const modes = [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }];
+const commands = [{ name: "compact", description: "Compact context" }];
+const firstCatalog = Promise.withResolvers();
 let kernel, cancelled = false;
 const bridge = createServer(async (req, res) => {
   if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
@@ -28,8 +31,9 @@ const bridge = createServer(async (req, res) => {
   requests.push(turn);
   if (turn.action.action !== "prompt") {
     assert.equal(turn.action.action, "models");
+    await firstCatalog.promise;
     return res.writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ models, thoughts }));
+      .end(JSON.stringify({ models, thoughts, modes, commands }));
   }
   res.writeHead(200, { "content-type": "application/x-ndjson" });
   const write = event => res.write(JSON.stringify(event) + String.fromCharCode(10));
@@ -115,8 +119,20 @@ try {
   let api = await start();
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
+  const options = async (payload) => {
+    const response = await api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId, ...payload }));
+    assert.equal(response.status, 200, response.text);
+    return JSON.parse(response.text);
+  };
   // 目录由插件在会话首次出现时自动拉取，不再需要工作台里的加载按钮。
   await until(() => requests.some(entry => entry.action.action === "models"), "会话创建后没有自动拉取模型");
+  let returned = false;
+  const pendingOptions = options({ action: "modes" }).then((data) => { returned = true; return data; });
+  pendingOptions.catch(() => {});
+  await delay(100);
+  firstCatalog.resolve();
+  assert.equal(returned, false, "不能在目录到达前返回空命令列表");
+  assert.deepEqual((await pendingOptions).commands, commands);
   let catalog;
   await until(async () => {
     catalog = await api.call("session/modelCatalog", {});
@@ -128,8 +144,8 @@ try {
     .some(effort => effort.id === "xhigh"), "思考等级没有进入原生模型目录");
   await api.call("session/selectModel", { request: { sessionId, provider: preset, model: "gemini-pro", reasoningEffort: "xhigh" } });
   const send = text => api.call("session/prompt", { request: { sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }] } });
-  const completed = count => until(async () => {
-    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId } } });
+  const completed = (count, id = sessionId) => until(async () => {
+    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId: id } } });
     const replies = (page.records ?? page.events ?? page.items).map(entry => entry.event ?? entry)
       .filter(event => event.type === "assistant/message");
     return replies.length === count && JSON.stringify(replies.at(-1)).includes("原生回复");
@@ -151,25 +167,30 @@ try {
   await until(() => cancelled, "停止没有关闭请求");
   assert.deepEqual(requests, [
     { action: "models" },
-    { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh" },
-    { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh" },
-    { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh" },
+    { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh", images: [] },
+    { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh", images: [] },
+    { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh", images: [] },
   ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
   // 普通会话没有专属预置，靠本轮选中的 Gemini 模型补绑；这条路径不能依赖 agent/created。
   const { sessionId: plain } = await api.call("session/create", { request: { workspaceId } });
   await api.call("session/selectModel", { request: { sessionId: plain, provider: preset, model: "gemini-pro", reasoningEffort: "xhigh" } });
   await api.call("session/prompt", { request: { sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: "plain session" }] } });
-  await until(async () => {
-    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId: plain } } });
-    const replies = (page.records ?? page.events ?? page.items).map(entry => entry.event ?? entry)
-      .filter(event => event.type === "assistant/message");
-    return replies.length === 1 && JSON.stringify(replies[0]).includes("原生回复");
-  }, "普通会话的 Gemini 回复未写入 DSH 会话");
-  await until(() => requests.length === 5, "普通会话的请求未到桥");
-  assert.deepEqual(requests.at(-1), {
+  await completed(1, plain);
+  assert.deepEqual(requests[4], {
     sessionId: plain, cwd: requests[0].cwd, resume: false,
-    action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh" },
+    action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh", images: [] },
+  });
+  // 单像素 RGB PNG 已满足内核的图片规范化要求，桥上应收到原始字节。
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+  await api.call("session/prompt", { request: {
+    sessionId: plain, requestId: randomUUID(), mode: "queue",
+    content: [{ type: "image", mediaType: "image/png", data: png }],
+  } });
+  await completed(2, plain);
+  assert.deepEqual(requests[5], {
+    sessionId: plain, cwd: requests[0].cwd, resume: true,
+    action: { action: "prompt", text: "", model: "gemini-pro", thought: "xhigh", images: [{ mimeType: "image/png", data: png }] },
   });
   // 只发起工具/编排、没有文本的轮次必须明确报错，不能显示空回复。
   for (const [index, text] of ["empty turn", "tool only"].entries()) {
@@ -186,8 +207,13 @@ try {
         && JSON.stringify(ends.at(-1)).includes("没有返回文本");
     }, `无正文轮次没有明确报错：${index}`);
   }
-  console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊、取消和普通会话选 Gemini；普通会话只转发当前文本，侧聊附带父会话快照。");
+  assert.equal((await options({ action: "set", mode: "plan" })).mode, "plan");
+  assert.deepEqual(await options({ action: "run", command: "compact" }), { ok: true });
+  await until(() => requests.some(({ action }) => action.text === "/compact" && action.mode === "plan"),
+    "命令未按已保存的计划模式到达 Gemini");
+  console.log("通过：首开命令目录、模式和命令路由、原生选模、重启续聊、取消、普通会话选 Gemini、纯图片到桥和无正文报错。");
 } finally {
+  firstCatalog.resolve();
   await kernel?.stop();
   bridge.closeAllConnections();
   if (bridge.listening) bridge.close();
