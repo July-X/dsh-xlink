@@ -6,9 +6,7 @@ import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
 export const inject = ["llm", "agentPresets"];
-const route = { provider: name, model: "agy" };
 const label = "Gemini · Antigravity";
-const fallbackModelName = "自动（CLI 默认）";
 const catalogFile = new URL("./catalog.json", import.meta.url);
 
 export function apply(ctx) {
@@ -37,15 +35,31 @@ export function apply(ctx) {
   ctx.on("agent/created", ({ agent }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
     bind(agent);
-    // 恢复的会话保留自己的模型与思考等级；只有新会话才落到 CLI 默认项。
-    const restored = (agent.session.snapshotEvents?.() ?? []).some((event) => event.type === "model/selection");
-    if (!restored) agent.model.select(route);
-    // 目录在会话首次出现时自动拉取：CLI/项目确认都在聊天之外完成，工作台不再有加载按钮。
-    if (!restored || adapter.catalog.models.length === 0) {
-      adapter.refreshCatalog(agent.session).then(
-        () => ctx.emit?.("llm/models-updated", name),
-        (error) => ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`),
-      );
+    const selection = () => (agent.session.snapshotEvents?.() ?? [])
+      .filter((event) => event.type === "model/selection").at(-1)?.data;
+    // 恢复的会话保留具体模型；旧版本留下的 "agy"（原「自动」）也必须换成目录里的真实模型。
+    const needsModel = () => {
+      const current = selection();
+      return !current || current.model === "agy";
+    };
+    const chooseModel = () => {
+      if (!needsModel() || adapter.catalog.models.length === 0) return;
+      const preferred = ctx.get?.("agentDefaultModel")?.currentSelection?.();
+      const id = preferred?.provider === name
+        && adapter.catalog.models.some((model) => model.id === preferred.model)
+        ? preferred.model : adapter.catalog.models[0].id;
+      agent.model.select({ provider: name, model: id });
+    };
+    // 目录已有缓存时先同步选一个具体模型，别让首轮落到别的 provider。
+    if (needsModel() && adapter.catalog.models.length > 0) chooseModel();
+    // 新会话仍自动刷新目录；刷新完再兜底一次。
+    if (!selection() || adapter.catalog.models.length === 0) {
+      adapter.refreshCatalog(agent.session).then(() => {
+        chooseModel();
+        ctx.emit?.("llm/models-updated", name);
+      }, (error) => ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`));
+    } else {
+      chooseModel();
     }
   });
   ctx.on("agent/disposed", ({ agent }) => {
@@ -120,26 +134,25 @@ class AntigravityAdapter extends LlmAdapter {
 
   providerInfo() { return { id: name, name: label }; }
 
-  /** 原生模型选择器：CLI 默认项 + 上次自动拉到的目录。 */
+  /** 原生模型选择器：只列 CLI 目录里的具体模型，没有「自动」项。 */
   listModels(provider) {
-    return [
-      { provider, id: route.model, name: fallbackModelName, inputModalities: ["text"] },
-      ...this.catalog.models.map((model) => ({
-        provider, id: model.id, name: model.name, inputModalities: ["text"],
-      })),
-    ];
+    return this.catalog.models.map((model) => ({
+      provider, id: model.id, name: model.name, inputModalities: ["text"],
+    }));
   }
 
   async resolveModel(provider, model) {
-    const entry = model === route.model
-      ? undefined
-      : this.catalog.models.find((item) => item.id === model);
-    if (model !== route.model && entry === undefined) {
-      throw new LlmError("Gemini 模型列表尚未就绪；请新建一个 Gemini 会话重新拉取", "INVALID_MODEL_INFO");
+    const entry = this.catalog.models.find((item) => item.id === model);
+    if (entry === undefined && model !== "agy") {
+      throw new LlmError("请先在模型菜单选择一个具体的 Gemini 模型", "INVALID_MODEL_INFO");
+    }
+    // 旧会话存的是已删除的 "agy"；先让它能打开，agent/created 会换成目录里的具体模型。
+    if (entry === undefined) {
+      return { provider, id: model, name: "请选择具体模型", inputModalities: ["text"] };
     }
     const efforts = this.catalog.thoughts;
     return {
-      provider, id: model, name: entry?.name ?? fallbackModelName, inputModalities: ["text"],
+      provider, id: model, name: entry.name, inputModalities: ["text"],
       ...(efforts.length > 0
         ? { reasoning: { efforts: efforts.map((effort) => ({ id: effort.id, name: effort.name })) } }
         : {}),
@@ -189,9 +202,8 @@ class AntigravityAdapter extends LlmAdapter {
     const sideContext = binding.agent.session.header.origin === "side"
       ? this.parentContext?.(binding.agent.session) : null;
     const prompt = typeof sideContext === "string" && sideContext.trim() ? `${sideContext}\n\n${text}` : text;
-    const model = options.model === route.model ? undefined : options.model;
     const response = await this.request(binding.agent.session, "prompt",
-      { text: prompt, model, thought: options.reasoningEffort }, options.signal, options.messages);
+      { text: prompt, model: options.model, thought: options.reasoningEffort }, options.signal, options.messages);
     if (!response.ok || !response.body) await checkedJson(response);
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();

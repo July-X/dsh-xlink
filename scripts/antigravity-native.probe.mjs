@@ -109,10 +109,10 @@ try {
   let catalog;
   await until(async () => {
     catalog = await api.call("session/modelCatalog", {});
-    return catalog.groups.find(group => group.id === preset)?.models.length === models.length + 1;
+    return catalog.groups.find(group => group.id === preset)?.models.length === models.length;
   }, "自动拉取的模型没有进入原生目录");
   const gemini = catalog.groups.find(group => group.id === preset);
-  assert.deepEqual(gemini?.models.map(model => model.id), ["agy", ...models.map(model => model.id)]);
+  assert.deepEqual(gemini?.models.map(model => model.id), models.map(model => model.id));
   assert.ok(gemini.models.find(model => model.id === "gemini-pro").reasoning.efforts
     .some(effort => effort.id === "xhigh"), "思考等级没有进入原生模型目录");
   await api.call("session/selectModel", { request: { sessionId, provider: preset, model: "gemini-pro", reasoningEffort: "xhigh" } });
