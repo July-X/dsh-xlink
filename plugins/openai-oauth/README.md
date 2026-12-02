@@ -59,6 +59,8 @@ Rust 目录优先读取账号响应的 `context_window` 和 `supported_reasoning
 
 ## 验证
 
+v0.1.21 修掉 ChatGPT OAuth **发图片必失败**：插件给内核的请求图目标还带着旧键名 `maxBytes`，内核自 0.2.2-rc.5 起读的是 `maxImageBytes`（编码后硬上限）与 `imageTargetBytes`（软目标）。键名对不上，内核在读图前就抛 `INVALID_ATTACHMENT_REF：Image request maxImageBytes must be a positive integer`——症状是「本轮运行失败」，图片压根没发出去，**0.2.2-rc.5 之后的内核必现**。现在三个键一起给：旧内核读 `maxBytes`，新内核读 `maxImageBytes`/`imageTargetBytes`，两代内核都拿到合法目标（内核按字段名取值，多余的键被忽略）。真内核（0.2.3-alpha.3）复验：旧目标抛同一条错误，新目标正常出图；单测钉住三个键的取值。
+
 2026-12-02 修掉 gpt-6.2-sol 在 `run_code` 调用里固定填 `sandbox_permissions` + 空 `justification` 导致会话连续失败的问题：内核 `validateEscalationArgs` 把空理由当整条调用非法，模型却把这两个可选字段当成必填（现场会话 session-3b8cbd37，连续三次）。流转换在工具块收尾时丢弃「请求升级但没给理由」的这一对字段，调用按会话当前策略执行；非空理由原样交给内核走审批。单测钉住「空理由清理、非空理由保留」。
 
 v0.1.20 把缓存亲和性**发两处**：请求体的 `prompt_cache_key` 之外，再发一个同值的 `session-id` 头。原生 Codex 就是这么发的——它的请求体字段与这个头取的是**同一个会话身份**（`codex-rs/core/src/client.rs` 的 `prompt_cache_key` 与 `responses_session_id`，根代理下两者相等），而它自己的注释写着「ChatGPT derives cache affinity from the Responses session-id header」：亲和性是**从头**推出来的。v0.1.18 只抄了请求体那一半。桥接从载荷里取这个键（单一事实源，两处不会漂），没有会话身份时**不发**空头（空值不是「没有身份」）。Rust 单测钉住「头与请求体同值」与「无键不发头」。

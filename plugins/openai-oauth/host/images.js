@@ -24,10 +24,14 @@ export async function prepareImageParts(messages, services, signal) {
     let version = versions.get(ref.attachmentId);
     if (version === undefined) {
       const scale = Math.min(1, Math.sqrt(MAX_PIXELS / (ref.width * ref.height)));
+      // 内核 ≥0.2.2-rc.5 读 maxImageBytes/imageTargetBytes，旧内核读 maxBytes；
+      // 三个键都带上，两代内核都拿到合法目标（内核按字段名取，多余的键被忽略）。
       version = await attachments.readImageRequest(ref, {
         width: Math.max(1, Math.floor(ref.width * scale)),
         height: Math.max(1, Math.floor(ref.height * scale)),
         maxBytes: MAX_IMAGE_BYTES,
+        maxImageBytes: MAX_IMAGE_BYTES,
+        imageTargetBytes: MAX_IMAGE_BYTES,
       }, signal);
       signal?.throwIfAborted();
       if (!(version.data instanceof Uint8Array) || version.data.length === 0

@@ -93,6 +93,8 @@ test('读取请求图遵守像素预算并传入取消信号', async () => {
   await prepareImageParts([{ role: 'user', content: [block] }], services(reads), controller.signal);
   assert(reads[0].target.width * reads[0].target.height <= 4 * 1024 * 1024);
   assert.equal(reads[0].target.maxBytes, 1024 * 1024);
+  assert.equal(reads[0].target.maxImageBytes, 1024 * 1024);
+  assert.equal(reads[0].target.imageTargetBytes, 1024 * 1024);
   assert.equal(reads[0].signal, controller.signal);
 });
 
