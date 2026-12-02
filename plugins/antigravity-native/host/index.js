@@ -1,4 +1,5 @@
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
+import { addAbortListener } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -9,6 +10,8 @@ export const inject = ["llm", "agentPresets", "connection", "sessionController"]
 const label = "Gemini · Antigravity";
 const catalogFile = new URL("./catalog.json", import.meta.url);
 const modePath = "/api/xlink-antigravity-mode";
+const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
+const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -18,37 +21,42 @@ export function apply(ctx) {
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
     (session) => ctx.get?.("xlinkSideChatParentContext")?.(session));
-  /** 恢复的会话可能在插件加载前就已创建，agent/created 会漏；pre-step 里按需补绑。 */
   const bind = (agent) => {
-    const existing = agents.get(agent.session.id);
-    if (existing) return existing;
-    const binding = { agent, input: undefined, mode: undefined };
-    agents.set(agent.session.id, binding);
-    try {
-      agent.ctx.tools.restrict({ allow: [] });
-    } catch {}
+    const binding = agents.get(agent.session.id) ?? {};
+    if (binding.agent !== agent) {
+      binding.agent = agent;
+      binding.input = undefined;
+      agents.set(agent.session.id, binding);
+    }
     return binding;
+  };
+  const refresh = (binding) => {
+    const session = binding.agent.session;
+    return binding.refresh ??= adapter.refreshCatalog(session).then(() => {
+      ctx.emit?.("llm/models-updated", name);
+      return true;
+    }, (error) => {
+      ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`);
+      return false;
+    }).finally(() => {
+      binding.refresh = undefined;
+      if (!binding.agent && binding.mode === undefined) agents.delete(session.id);
+    });
   };
   ctx.llm.registerAdapter([name], adapter);
   ctx.effect(() => ctx.connection.fetch.register({
     kind: "exact", path: modePath, methods: ["POST"], requestBody: "buffered",
-    fetch: (request) => handleMode(request, ctx, adapter, agents),
+    fetch: (request) => handleMode(request, ctx, adapter, bind),
   }));
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
   }));
-  ctx.on("agent/created", ({ agent }) => {
+  ctx.on("agent/created", ({ agent, source }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
-    bind(agent);
-    const selection = () => (agent.session.snapshotEvents?.() ?? [])
-      .filter((event) => event.type === "model/selection").at(-1)?.data;
-    // 恢复的会话保留具体模型；旧版本留下的 "agy"（原「自动」）也必须换成目录里的真实模型。
-    const needsModel = () => {
-      const current = selection();
-      return !current || current.model === "agy";
-    };
+    const binding = bind(agent);
+    const initial = selectionEvent(agent.session);
     const chooseModel = () => {
-      if (!needsModel() || adapter.catalog.models.length === 0) return;
+      if (adapter.catalog.models.length === 0) return;
       const preferred = ctx.get?.("agentDefaultModel")?.currentSelection?.();
       const id = preferred?.provider === name
         && adapter.catalog.models.some((model) => model.id === preferred.model)
@@ -56,37 +64,50 @@ export function apply(ctx) {
       agent.model.select({ provider: name, model: id });
     };
     // 目录已有缓存时先同步选一个具体模型，别让首轮落到别的 provider。
-    if (needsModel() && adapter.catalog.models.length > 0) chooseModel();
-    // 新会话仍自动刷新目录；刷新完再兜底一次。
-    if (!selection() || adapter.catalog.models.length === 0) {
-      adapter.refreshCatalog(agent.session).then(() => {
-        chooseModel();
-        ctx.emit?.("llm/models-updated", name);
-      }, (error) => ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`));
-    } else {
-      chooseModel();
+    if (needsModel(initial)) chooseModel();
+    const cached = selectionEvent(agent.session);
+    if (source === "startup" || !initial || adapter.catalog.models.length === 0) {
+      void refresh(binding).then((loaded) => {
+        if (!loaded || binding.agent !== agent) return;
+        const current = selectionEvent(agent.session);
+        // 只替换插件选出的过期默认项，不覆盖用户的选模记录。
+        if (needsModel(current) || (current !== initial && current === cached
+            && !adapter.catalog.models.some(({ id }) => id === current.data.model))) chooseModel();
+      });
     }
   });
   ctx.on("agent/disposed", ({ agent }) => {
-    if (agents.get(agent.session.id)?.agent === agent) agents.delete(agent.session.id);
+    const binding = agents.get(agent.session.id);
+    if (binding?.agent !== agent) return;
+    binding.agent = undefined;
+    binding.input = undefined;
+    if (!binding.refresh && binding.mode === undefined) agents.delete(agent.session.id);
   });
-  ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection }, next) => {
-    let binding = agents.get(agent.session.id);
-    if (!binding) {
-      // 普通会话切到 Gemini、或预置切换重建 Agent 时，agent/created 不会再触发；
-      // 以本轮实际选中的模型为准补绑，不能只认创建时的预置投影。
-      if (modelSelection.provider !== name) return next();
-      binding = bind(agent);
-      if (adapter.catalog.models.length === 0) {
-        await adapter.refreshCatalog(agent.session).catch(() => {});
-        ctx.emit?.("llm/models-updated", name);
+  ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection, signal }, next) => {
+    // ToolStep 在 pre-step 前已捕获；这里只限 Gemini 的桥接输入，不限制 Agent 的工具。
+    if (modelSelection.provider !== name) {
+      const binding = agents.get(agent.session.id);
+      if (binding?.agent === agent) binding.input = undefined;
+      if (ctx.agentPresets.presetForSession(agent.session) === name && !selectionEvent(agent.session)) {
+        return { kind: "reject" };
       }
+      return next();
     }
-    // 侧聊（origin: side）和转正会话也可能是用户主动选的 Gemini；
-    // 原生入口只转发当前文本，不因为会话来源拒绝整轮。
-    if (modelSelection.provider !== name) return { kind: "reject" };
-    const entry = userText(messages);
-    binding.input = step === 1 && entry ? entry : undefined;
+    const binding = bind(agent);
+    const catalog = binding.refresh ?? (adapter.catalog.models.length === 0 ? refresh(binding) : undefined);
+    if (catalog) {
+      // 同一会话的 models 请求占着桥接连接，发 prompt 前等它结束，但不耽误停止。
+      signal?.throwIfAborted();
+      const cancelled = Promise.withResolvers();
+      const listener = signal && addAbortListener(signal, () => cancelled.reject(signal.reason));
+      try {
+        await Promise.race([catalog, cancelled.promise]);
+      } finally {
+        listener?.[Symbol.dispose]();
+      }
+      if (binding.agent !== agent) return { kind: "reject" };
+    }
+    binding.input = step === 1 ? userText(messages) : undefined;
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
     return next();
   });
@@ -101,6 +122,7 @@ const errors = {
   needs_login: "请先在官方 agy 登录，再重试。",
   model_unavailable: "请先选择 Gemini 模型、思考等级或模式；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
+  no_text: "Antigravity 本轮没有返回文本；工具或思考输出不算最终回复。",
 };
 
 async function checkedJson(response) {
@@ -137,7 +159,7 @@ function readCatalog() {
   }
 }
 
-async function handleMode(request, ctx, adapter, agents) {
+async function handleMode(request, ctx, adapter, bind) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
@@ -149,8 +171,7 @@ async function handleMode(request, ctx, adapter, agents) {
         || agent.session.header.origin || agent.session.header.isSeeded) {
       return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
     }
-    const binding = agents.get(agent.session.id);
-    if (!binding) return Response.json({ error: "Gemini 会话尚未绑定" }, { status: 409 });
+    const binding = bind(agent);
     if (body.action === "set") {
       if (typeof body.mode !== "string" || !body.mode || body.mode.length > 64) {
         return Response.json({ error: "模式无效" }, { status: 400 });
@@ -234,7 +255,7 @@ class AntigravityAdapter extends LlmAdapter {
     const binding = this.agents.get(options.sessionId);
     // DSH 在注入 developer 消息（例如本轮记忆）后会以 reason: "change" 重发同一轮；
     // 它仍是本轮的用户输入，不能按“后台请求”拒绝。只认绑定里本轮的用户文本。
-    if (!binding || options.purpose || !binding.input
+    if (!binding?.agent || options.purpose || !binding.input
         || !options.messages.some(message => message.id === binding.input.id)) {
       throw new LlmError("Antigravity 仅接收单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
     }
@@ -265,11 +286,7 @@ class AntigravityAdapter extends LlmAdapter {
           yield { type: "text-delta", index: 0, text: event.text };
         } else if (event.stop) {
           if (event.stop === "end_turn" || event.stop === "max_tokens") {
-            if (!textSoFar) {
-              throw new LlmError(
-                "Antigravity 本轮没有返回文本；模型可能只发起了工具或编排调用，而原生入口只转发文本。请换用文本模型或直接粘贴相关内容后重试。",
-                "INVALID_REQUEST");
-            }
+            if (!textSoFar) throw new LlmError(errors.no_text, "INVALID_REQUEST");
             yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
             yield { type: "finish", reason: { kind: event.stop === "end_turn" ? "stop" : "max-tokens" } };
             return;

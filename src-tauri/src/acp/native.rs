@@ -337,7 +337,7 @@ fn run_turn(
             sent = output.len();
         }
         match status.as_str() {
-            "opening" | "prompting" => {}
+            "opening" | "prompting" | "awaiting_permission" => {}
             "idle" if !started => {
                 let updates = match broker::native_updates(
                     app,

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -108,11 +109,13 @@ pub(crate) fn load_native_usage() -> Vec<NativeUsage> {
         .unwrap_or_default()
 }
 
-pub(crate) fn upsert_native_usage(entry: &NativeUsage) -> Result<(), String> {
+pub(super) fn upsert_native_usage(entry: NativeUsage) -> Result<(), String> {
+    static WRITE: Mutex<()> = Mutex::new(());
+    let _guard = crate::lock(&WRITE);
     let path = native_usage_file();
     let mut entries = load_native_usage();
     entries.retain(|item| item.id != entry.id);
-    entries.push(entry.clone());
+    entries.push(entry);
     entries.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
     entries.truncate(50);
     ensure_parent(&path)?;
@@ -325,7 +328,7 @@ mod tests {
             size: 20,
             updated_at: 1,
         };
-        upsert_native_usage(&entry).expect("save usage");
+        upsert_native_usage(entry).expect("save usage");
         let loaded = load_native_usage();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].used, 10);

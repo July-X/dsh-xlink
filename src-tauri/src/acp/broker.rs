@@ -83,6 +83,8 @@ struct Live {
     config_values: BTreeMap<String, String>,
     pending: HashMap<String, PendingPermission>,
     pending_order: Vec<String>,
+    native_approval: Option<NativeApproval>,
+    native_has_text: bool,
     stop_reason: Option<String>,
     error: Option<String>,
     read_only: bool,
@@ -99,6 +101,12 @@ struct PendingPermission {
     reject: String,
     title: String,
     detail: Option<String>,
+}
+
+struct NativeApproval {
+    nonce: u128,
+    request_id: Value,
+    cancelled: Result<Value, RpcError>,
 }
 
 #[derive(Clone)]
@@ -814,6 +822,8 @@ fn prepare_open(
                 config_values,
                 pending: HashMap::new(),
                 pending_order: Vec::new(),
+                native_approval: None,
+                native_has_text: false,
                 stop_reason: None,
                 error: None,
                 read_only: false,
@@ -1172,6 +1182,7 @@ fn set_failure(
         live.agent = None;
         live.pending.clear();
         live.pending_order.clear();
+        live.native_approval = None;
         live.replay = None;
         live.updated_at = now();
         sync_record(inner, id);
@@ -1216,15 +1227,19 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
             params,
         } if method == "session/request_permission" => {
             if is_native(id) {
-                return Reply::Now(Ok(native_permission_outcome(Some(app), params)));
+                return native_permission(app, state, (id, generation), request_id, params);
             }
             request_permission(app, state, id, generation, request_id.clone(), params)
         }
         Frame::Request { method, params, .. } if method == "fs/read_text_file" => {
             read_text_file(state, id, generation, params)
         }
-        Frame::Request { method, params, .. } if method == "fs/write_text_file" => {
-            write_text_file(state, id, generation, params)
+        Frame::Request {
+            id: request_id,
+            method,
+            params,
+        } if method == "fs/write_text_file" => {
+            write_text_file(app, state, (id, generation), request_id, params)
         }
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
         Frame::Response { .. } => Reply::Later,
@@ -1274,6 +1289,7 @@ fn append_user_prompt(live: &mut Live, id: &str, text: String) -> (u128, Entry) 
     // 新轮次 ID 会写入历史，重连、退出或重启后也不能从头编号。
     let turn = rand::random::<u128>();
     live.turn = Some(turn);
+    live.native_has_text = false;
     let entry = Entry {
         id: turn_entry_id(id, "user", turn),
         role: "user".to_string(),
@@ -1351,7 +1367,60 @@ fn upsert_tool(transcript: &mut Vec<Entry>, update: &Value) {
     });
 }
 
+fn apply_native_output(live: &mut Live, id: &str, params: &Value, kind: &str, update: &Value) {
+    if !matches!(live.status.as_str(), "prompting" | "awaiting_permission")
+        || live.turn.is_none()
+        || live.error.is_some()
+        || params["sessionId"]
+            .as_str()
+            .is_none_or(|session| live.acp_session_id.as_deref() != Some(session))
+    {
+        return;
+    }
+    let text = match kind {
+        "agent_message_chunk" => Some(chunk_text(update)),
+        "agent_thought_chunk" => {
+            let text = chunk_text(update);
+            (!text.is_empty()).then(|| format!("\n> 思考：{text}\n"))
+        }
+        "tool_call" => update["title"]
+            .as_str()
+            .filter(|title| !title.is_empty())
+            .map(|title| format!("\n\n> 工具：{title}\n")),
+        "tool_call_update" => tool_result_text(update).map(|text| format!("\n> 结果：{text}\n")),
+        "plan" => plan_text(update).map(|text| format!("\n> 计划：\n> {text}\n")),
+        _ => None,
+    };
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return;
+    };
+    // shortcut: 按累计文本截住大输出，需要更大输出时换成有界增量队列。
+    let len = live
+        .transcript
+        .last()
+        .filter(|entry| entry.role == "agent")
+        .map_or(0, |entry| entry.text.len());
+    if len + text.len() > 1024 * 1024 {
+        live.error = Some("CLI 回复内容过大（超过 1 MiB）".into());
+        return;
+    }
+    if kind == "agent_message_chunk" && !text.trim().is_empty() {
+        live.native_has_text = true;
+    }
+    append_agent_chunk(live, id, text);
+    live.updated_at = now();
+}
+
 fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, params: &Value) {
+    if is_native(id) && params["update"]["sessionUpdate"] == "usage_update" {
+        if let Err(error) = persist_native_usage(state, id, generation, params) {
+            crate::shell::shell_events::record(
+                "acp-native",
+                &format!("记录上下文用量失败：{error}"),
+            );
+        }
+        return;
+    }
     let mut entry_event: Option<Entry> = None;
     let mut session_event = false;
     with_inner(state, |inner| {
@@ -1375,48 +1444,8 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
             .and_then(Value::as_str)
             .unwrap_or_default();
         if is_native(id) {
-            if kind == "usage_update" {
-                persist_native_usage(state, id, &update);
-                return;
-            }
-            // 原生工作台把工具进度作为引用文本流给模型输出，用户能看见它读了什么。
-            if kind == "tool_call" {
-                if let Some(title) = update.get("title").and_then(Value::as_str) {
-                    if !title.is_empty() {
-                        append_agent_chunk(live, id, format!("\n\n> 工具：{title}\n"));
-                        live.updated_at = now();
-                    }
-                }
-                return;
-            }
-            if kind == "tool_call_update" {
-                if let Some(text) = tool_result_text(&update) {
-                    append_agent_chunk(live, id, format!("\n> 结果：{text}\n"));
-                    live.updated_at = now();
-                }
-                return;
-            }
-            if kind == "agent_thought_chunk" {
-                let text = chunk_text(&update);
-                if !text.is_empty() {
-                    append_agent_chunk(live, id, format!("\n> 思考：{text}\n"));
-                    live.updated_at = now();
-                }
-                return;
-            }
-            if kind == "plan" {
-                if let Some(text) = plan_text(&update) {
-                    append_agent_chunk(live, id, format!("\n> 计划：\n> {text}\n"));
-                    live.updated_at = now();
-                }
-                return;
-            }
-            if kind != "agent_message_chunk"
-                || live.status != "prompting"
-                || live.acp_session_id.as_deref() != params.get("sessionId").and_then(Value::as_str)
-            {
-                return;
-            }
+            apply_native_output(live, id, params, kind, &update);
+            return;
         }
         if let Some(buffer) = live.replay.as_mut() {
             match kind {
@@ -1431,20 +1460,6 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
             "agent_message_chunk" => {
                 let text = chunk_text(&update);
                 if text.is_empty() {
-                    return;
-                }
-                // shortcut: 原型按累计文本截住大输出；正式版改为有界增量队列。
-                if is_native(id)
-                    && (live.error.is_some()
-                        || live
-                            .transcript
-                            .last()
-                            .filter(|entry| entry.role == "agent")
-                            .map_or(0, |entry| entry.text.len())
-                            + text.len()
-                            > 1024 * 1024)
-                {
-                    live.error = Some("CLI 回复内容过大（超过 1 MiB）".into());
                     return;
                 }
                 if let Some(entry) = append_agent_chunk(live, id, text) {
@@ -1533,35 +1548,37 @@ fn plan_text(update: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n> "))
 }
 
-fn persist_native_usage(state: &AcpState, id: &str, update: &Value) {
-    let Some(used) = update.get("used").and_then(Value::as_u64) else {
-        return;
+fn persist_native_usage(
+    state: &AcpState,
+    id: &str,
+    generation: u64,
+    params: &Value,
+) -> Result<(), String> {
+    let update = &params["update"];
+    let (Some(used), Some(size), Some(session)) = (
+        update["used"].as_u64(),
+        update["size"].as_u64(),
+        params["sessionId"].as_str(),
+    ) else {
+        return Ok(());
     };
-    let Some(size) = update.get("size").and_then(Value::as_u64) else {
-        return;
-    };
-    let session = with_inner(state, |inner| {
-        inner.live.get(id).map(|live| {
-            (
-                live.title.clone(),
-                live.project.to_string_lossy().to_string(),
-            )
-        })
+    let entry = with_inner(state, |inner| {
+        let live = inner.live.get(id)?;
+        (live.generation == generation && live.acp_session_id.as_deref() == Some(session)).then(
+            || store::NativeUsage {
+                id: id.to_string(),
+                title: live.title.clone(),
+                project: live.project.to_string_lossy().into_owned(),
+                used,
+                size,
+                updated_at: now(),
+            },
+        )
     });
-    let Some((title, project)) = session else {
-        return;
-    };
-    let entry = store::NativeUsage {
-        id: id.to_string(),
-        title,
-        project,
-        used,
-        size,
-        updated_at: now(),
-    };
-    if let Err(error) = store::upsert_native_usage(&entry) {
-        crate::shell::shell_events::record("acp-native", &format!("记录上下文用量失败：{error}"));
+    if let Some(entry) = entry {
+        store::upsert_native_usage(entry)?;
     }
+    Ok(())
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NativeToolPermission {
@@ -1572,108 +1589,145 @@ enum NativeToolPermission {
 
 /// 只读工具自动放行；写/删除/执行/未知工具弹原生确认；没有工具信息时拒绝。
 fn native_tool_permission(tool: Option<&Value>) -> NativeToolPermission {
-    let Some(tool) = tool else {
-        return NativeToolPermission::Deny;
-    };
-    let kind = tool.get("kind").and_then(Value::as_str).unwrap_or_default();
-    match kind {
-        "read" | "search" => return NativeToolPermission::ReadOnly,
-        "edit" | "delete" | "move" | "execute" => return NativeToolPermission::Ask,
-        _ => {}
+    match tool {
+        None => NativeToolPermission::Deny,
+        Some(tool) if matches!(tool["kind"].as_str(), Some("read" | "search")) => {
+            NativeToolPermission::ReadOnly
+        }
+        Some(_) => NativeToolPermission::Ask,
     }
-    let title = tool
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let raw = tool
+}
+
+fn active_native_request(live: &Live, generation: u64, session: &Value) -> bool {
+    live.generation == generation
+        && live.turn.is_some()
+        && live.status == "prompting"
+        && session
+            .as_str()
+            .is_some_and(|session| live.acp_session_id.as_deref() == Some(session))
+}
+
+fn native_permission(
+    app: &AppHandle,
+    state: &AcpState,
+    (id, generation): (&str, u64),
+    request_id: &Value,
+    params: &Value,
+) -> Reply {
+    let cancelled = || Reply::Now(Ok(cancelled_outcome()));
+    let Some(options) = params["options"].as_array() else {
+        return cancelled();
+    };
+    let option = |kind: &str| {
+        options
+            .iter()
+            .find(|item| item["kind"] == kind)
+            .and_then(|item| item["optionId"].as_str())
+            .filter(|id| !id.is_empty())
+    };
+    let (Some(allow), Some(reject)) = (option("allow_once"), option("reject_once")) else {
+        return cancelled();
+    };
+    let tool = params.get("toolCall").filter(|tool| tool.is_object());
+    let permission = native_tool_permission(tool);
+    if permission == NativeToolPermission::Deny {
+        return cancelled();
+    }
+    fn selected(id: &str) -> Value {
+        json!({ "outcome": { "outcome": "selected", "optionId": id } })
+    }
+    if permission == NativeToolPermission::ReadOnly {
+        return with_inner(state, |inner| {
+            if inner
+                .live
+                .get(id)
+                .is_some_and(|live| active_native_request(live, generation, &params["sessionId"]))
+            {
+                Reply::Now(Ok(selected(allow)))
+            } else {
+                cancelled()
+            }
+        });
+    }
+    let tool = tool.expect("permission requires tool metadata");
+    let title = tool["title"].as_str().unwrap_or("工具调用");
+    let detail = tool
         .get("rawInput")
         .map(Value::to_string)
         .unwrap_or_default();
-    let text = format!("{title} {raw}").to_lowercase();
-    let read = [
-        "read", "search", "grep", "glob", "list", "view", "open", "status", "query",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
-    let write = [
-        "write", "edit", "apply", "patch", "delete", "remove", "move", "execute", "shell", "bash",
-        "command", "terminal",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle));
-    if read && !write {
-        NativeToolPermission::ReadOnly
-    } else {
-        NativeToolPermission::Ask
+    // 不让用户批准只看得到前半截的命令。
+    if title.len() + detail.len() > 4096 {
+        return cancelled();
     }
+    let (allow, reject) = (allow.to_owned(), reject.to_owned());
+    ask_native(
+        app, state, (id, generation),
+        &params["sessionId"],
+        NativeApproval { nonce: rand::random(), request_id: request_id.clone(), cancelled: Ok(cancelled_outcome()) },
+        format!("允许 Antigravity 运行此工具？\n\n工具：{title}\n{detail}\n\n它可能修改项目文件或执行命令。"),
+        move |_, approved| Ok(selected(if approved { &allow } else { &reject })),
+    )
 }
 
-fn native_permission_outcome(app: Option<&AppHandle>, params: &Value) -> Value {
-    let options = params.get("options").and_then(Value::as_array);
-    let option = |wanted: &str| {
-        options
-            .and_then(|list| {
-                list.iter()
-                    .find(|option| option.get("kind").and_then(Value::as_str) == Some(wanted))
-            })
-            .and_then(|option| option.get("optionId"))
-            .and_then(Value::as_str)
-    };
-    let tool = params.get("toolCall");
-    let title = tool
-        .and_then(|tool| tool.get("title"))
-        .and_then(Value::as_str)
-        .unwrap_or("工具调用");
-    let allow = match native_tool_permission(tool) {
-        NativeToolPermission::ReadOnly => true,
-        NativeToolPermission::Ask => app
-            .map(|app| {
-                let detail = tool
-                    .and_then(|tool| describe_tool_input(tool.get("rawInput")))
-                    .unwrap_or_default();
-                confirm_tool(app, title, &detail)
-            })
-            .unwrap_or(false),
-        NativeToolPermission::Deny => false,
-    };
-    crate::shell::shell_events::record(
-        "acp-native",
-        &format!(
-            "工具权限：{title}（{}）",
-            if allow { "允许" } else { "拒绝" }
-        ),
-    );
-    let selected = if allow {
-        option("allow_once")
-    } else {
-        option("reject_once")
-    };
-    match selected {
-        Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-        None => cancelled_outcome(),
+fn take_native_approval(live: &mut Live, generation: u64, nonce: u128) -> Option<NativeApproval> {
+    if live.generation != generation || live.status != "awaiting_permission" || live.turn.is_none()
+    {
+        return None;
     }
+    live.native_approval
+        .take_if(|pending| pending.nonce == nonce)
 }
 
-fn confirm_tool(app: &AppHandle, title: &str, detail: &str) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn ask_native(
+    app: &AppHandle,
+    state: &AcpState,
+    (id, generation): (&str, u64),
+    session: &Value,
+    approval: NativeApproval,
+    message: String,
+    respond: impl FnOnce(&Live, bool) -> Result<Value, RpcError> + Send + 'static,
+) -> Reply {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let nonce = approval.nonce;
+    if let Err(cancelled) = with_inner(state, |inner| {
+        let Some(live) = inner.live.get_mut(id).filter(|live| {
+            active_native_request(live, generation, session)
+                && live.native_approval.is_none()
+                && live.agent.is_some()
+        }) else {
+            return Err(approval.cancelled);
+        };
+        live.native_approval = Some(approval);
+        live.status = "awaiting_permission".into();
+        Ok(())
+    }) {
+        return Reply::Now(cancelled);
+    }
+    let state = state.clone();
+    let id = id.to_owned();
     app.dialog()
-        .message(
-            [
-                "允许 Antigravity 运行此工具？".to_string(),
-                String::new(),
-                format!("工具：{title}"),
-                detail.to_string(),
-                String::new(),
-                "它可能修改项目文件或执行命令。只在确认用途后允许。".to_string(),
-            ]
-            .join("\n"),
-        )
+        .message(message)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
             "允许一次".into(),
             "拒绝".into(),
         ))
-        .blocking_show()
+        .show(move |approved| {
+            with_inner(&state, |inner| {
+                let Some(live) = inner.live.get_mut(&id) else {
+                    return;
+                };
+                let Some(approval) = take_native_approval(live, generation, nonce) else {
+                    return;
+                };
+                if let Some(agent) = &live.agent {
+                    let _ = agent.respond(&approval.request_id, respond(live, approved));
+                }
+                live.status = "prompting".into();
+            });
+        });
+    Reply::Later
 }
 
 /// 写入工具同样只能落在项目内；新文件按父目录做边界，已有文件按 canonical 路径校验。
@@ -1715,65 +1769,75 @@ fn project_write_file(project: &Path, raw: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn write_text_file(state: &AcpState, id: &str, generation: u64, params: &Value) -> Reply {
-    let live = with_inner(state, |inner| {
+fn write_text_file(
+    app: &AppHandle,
+    state: &AcpState,
+    (id, generation): (&str, u64),
+    request_id: &Value,
+    params: &Value,
+) -> Reply {
+    let refuse = |message: &str| Reply::Now(Err(RpcError::transport(message)));
+    let session = &params["sessionId"];
+    let project = with_inner(state, |inner| {
         inner
             .live
             .get(id)
-            .filter(|live| live.generation == generation)
-            .map(|live| (live.project.clone(), live.acp_session_id.clone()))
+            .filter(|live| active_native_request(live, generation, session))
+            .map(|live| live.project.clone())
     });
-    let Some((project, expected)) = live else {
-        return Reply::Now(Err(RpcError {
-            code: -32000,
-            message: "会话已不在连接表里".into(),
-        }));
+    let Some(project) = project else {
+        return refuse("没有可写入的在途会话");
     };
-    if let (Some(expected), Some(actual)) = (
-        expected.as_deref(),
-        params.get("sessionId").and_then(Value::as_str),
-    ) {
-        if expected != actual {
-            return Reply::Now(Err(RpcError {
-                code: -32000,
-                message: "请求的会话 ID 与当前连接不一致".into(),
-            }));
-        }
-    }
-    let Some(raw) = params.get("path").and_then(Value::as_str) else {
-        return Reply::Now(Err(RpcError {
-            code: -32000,
-            message: "缺少文件路径".into(),
-        }));
+    let Some(raw) = params["path"]
+        .as_str()
+        .filter(|raw| !raw.trim().is_empty() && !raw.chars().any(char::is_control))
+    else {
+        return refuse("缺少有效的文件路径");
     };
-    let Some(content) = params.get("content").and_then(Value::as_str) else {
-        return Reply::Now(Err(RpcError {
-            code: -32000,
-            message: "缺少写入内容".into(),
-        }));
+    let Some(content) = params["content"].as_str() else {
+        return refuse("缺少写入内容");
     };
     if content.len() > 4 * 1024 * 1024 {
-        return Reply::Now(Err(RpcError {
-            code: -32000,
-            message: "文件过大，已拒绝写入".into(),
-        }));
+        return refuse("文件过大，已拒绝写入");
     }
     let file = match project_write_file(&project, raw) {
         Ok(file) => file,
-        Err(message) => {
-            return Reply::Now(Err(RpcError {
-                code: -32000,
-                message,
-            }))
-        }
+        Err(message) => return refuse(&message),
     };
-    match crate::shell::process::atomic_write(&file, content.as_bytes()) {
-        Ok(()) => Reply::Now(Ok(json!({}))),
-        Err(error) => Reply::Now(Err(RpcError {
-            code: -32000,
-            message: format!("写入文件失败：{error}"),
-        })),
-    }
+    let message = format!(
+        "允许 Antigravity 写入此文件？\n\n{}\n\n本次将新建文件或替换其全部内容（{} 字节）。",
+        file.display(),
+        content.len()
+    );
+    let raw = raw.to_owned();
+    let content = content.to_owned();
+    ask_native(
+        app,
+        state,
+        (id, generation),
+        session,
+        NativeApproval {
+            nonce: rand::random(),
+            request_id: request_id.clone(),
+            cancelled: Err(RpcError::transport("写入已取消")),
+        },
+        message,
+        move |live, approved| {
+            if !approved {
+                return Err(RpcError::transport("用户拒绝写入"));
+            }
+            let current = project_write_file(&live.project, &raw).map_err(RpcError::transport)?;
+            if current != file {
+                return Err(RpcError::transport("确认后目标路径已变化，已拒绝写入"));
+            }
+            crate::shell::atomic_write::atomic_write_preserving_permissions(
+                &file,
+                content.as_bytes(),
+            )
+            .map_err(|error| RpcError::transport(format!("写入文件失败：{error}")))?;
+            Ok(json!({}))
+        },
+    )
 }
 
 /// CLI 读取工具只能落在当前会话项目内；路径按 ACP 的 `/C:/...` 形式归一化。
@@ -2022,6 +2086,9 @@ fn describe_tool_input(raw: Option<&Value>) -> Option<String> {
 }
 
 fn cancelled_pending(live: &mut Live, agent: &Arc<AgentChild>) {
+    if let Some(approval) = live.native_approval.take() {
+        let _ = agent.respond(&approval.request_id, approval.cancelled);
+    }
     let pending: Vec<PendingPermission> =
         live.pending.drain().map(|(_, pending)| pending).collect();
     live.pending_order.clear();
@@ -2154,12 +2221,11 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
                                 "end_turn"
                             })
                             .to_string();
-                        live.stop_reason =
-                            Some(if is_native(&id_for_thread) && live.error.is_some() {
-                                "error".into()
-                            } else {
-                                reason.clone()
-                            });
+                        live.stop_reason = Some(if !is_native(&id_for_thread) {
+                            reason.clone()
+                        } else {
+                            native_stop_reason(live, &reason).to_string()
+                        });
                         live.status = "idle".to_string();
                         live.error = if reason == "refusal" {
                             Some("模型拒绝了本轮请求".to_string())
@@ -2190,6 +2256,16 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
     Ok(())
 }
 
+fn native_stop_reason<'a>(live: &Live, reason: &'a str) -> &'a str {
+    if live.error.is_some() {
+        "error"
+    } else if matches!(reason, "end_turn" | "max_tokens") && !live.native_has_text {
+        "no_text"
+    } else {
+        reason
+    }
+}
+
 // 在同一把会话锁内校验停止对象并摘掉连接，迟到的计时器不能命中新一轮。
 fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
     if live.generation != generation || live.turn != Some(turn) || live.status != "stopping" {
@@ -2203,6 +2279,7 @@ fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
     live.read_only = true;
     live.pending.clear();
     live.pending_order.clear();
+    live.native_approval = None;
     live.updated_at = now();
     true
 }
@@ -2795,67 +2872,80 @@ mod tests {
     }
 
     #[test]
-    fn native_permissions_auto_allow_reads_and_ask_for_writes() {
-        let home = std::env::temp_dir().join(format!("acp-perm-{:016x}", rand::random::<u64>()));
+    fn native_permissions_use_structured_kind_not_display_text() {
+        use super::{native_tool_permission as classify, NativeToolPermission::*};
+        assert_eq!(classify(Some(&json!({"kind":"read"}))), ReadOnly);
+        assert_eq!(classify(Some(&json!({"kind":"search"}))), ReadOnly);
+        assert_eq!(
+            classify(Some(
+                &json!({"kind":"other", "title":"Search files", "rawInput":{"query":"read"}})
+            )),
+            Ask
+        );
+        assert_eq!(
+            classify(Some(&json!({"kind":"edit", "title":"Read file"}))),
+            Ask
+        );
+        assert_eq!(classify(None), Deny);
+    }
+
+    #[test]
+    fn native_approval_is_single_use_and_cannot_survive_stop_or_reconnect() {
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            let generation = live.generation;
+            live.status = "prompting".into();
+            let (turn, _) = append_user_prompt(live, "s1", "test".into());
+            assert!(super::active_native_request(
+                live,
+                generation,
+                &json!("acp-1")
+            ));
+            assert!(!super::active_native_request(
+                live,
+                generation,
+                &json!(null)
+            ));
+            assert!(!super::active_native_request(
+                live,
+                generation,
+                &json!("other")
+            ));
+            let approval = |nonce| super::NativeApproval {
+                nonce,
+                request_id: json!(1),
+                cancelled: Ok(super::cancelled_outcome()),
+            };
+            live.status = "awaiting_permission".into();
+            live.native_approval = Some(approval(1));
+            assert!(super::take_native_approval(live, generation + 1, 1).is_none());
+            assert!(super::take_native_approval(live, generation, 2).is_none());
+            assert!(super::take_native_approval(live, generation, 1).is_some());
+            assert!(super::take_native_approval(live, generation, 1).is_none());
+            live.native_approval = Some(approval(2));
+            live.status = "stopping".into();
+            assert!(super::take_native_approval(live, generation, 2).is_none());
+            assert!(super::expire_stop(live, generation, turn));
+            assert!(live.native_approval.is_none());
+        });
+    }
+
+    #[test]
+    fn native_usage_event_keeps_broker_usable() {
+        let home =
+            std::env::temp_dir().join(format!("acp-native-usage-{:016x}", rand::random::<u64>()));
         let _guard = crate::tests::scoped_xlink_home(&home);
-        assert_eq!(
-            super::native_tool_permission(Some(
-                &json!({"kind": "read", "title": "File README.md"})
-            )),
-            super::NativeToolPermission::ReadOnly
-        );
-        assert_eq!(
-            super::native_tool_permission(Some(&json!({
-                "kind": "other",
-                "title": "Run mcp_agy-fast_fast_batch_search",
-                "rawInput": {"queries": [{"type": "glob"}]}
-            }))),
-            super::NativeToolPermission::ReadOnly
-        );
-        assert_eq!(
-            super::native_tool_permission(Some(&json!({"kind": "edit", "title": "Edit file"}))),
-            super::NativeToolPermission::Ask
-        );
-        assert_eq!(
-            super::native_tool_permission(Some(
-                &json!({"kind": "other", "title": "Run shell command"})
-            )),
-            super::NativeToolPermission::Ask
-        );
-        assert_eq!(
-            super::native_tool_permission(None),
-            super::NativeToolPermission::Deny
-        );
-        let payload = |tool: Value| {
-            json!({
-                "toolCall": tool,
-                "options": [
-                    {"kind": "allow_once", "optionId": "allow"},
-                    {"kind": "reject_once", "optionId": "deny"},
-                ]
-            })
-        };
-        assert_eq!(
-            super::native_permission_outcome(
-                None,
-                &payload(json!({"kind": "read", "title": "File README.md"}))
-            ),
-            json!({"outcome": {"outcome": "selected", "optionId": "allow"}})
-        );
-        // 没有对话框（测试里的 None）时，需要询问的工具按拒绝处理。
-        assert_eq!(
-            super::native_permission_outcome(
-                None,
-                &payload(json!({"kind": "edit", "title": "Edit file"}))
-            ),
-            json!({"outcome": {"outcome": "selected", "optionId": "deny"}})
-        );
-        let no_options = json!({"toolCall": {"kind": "read", "title": "File"}, "options": []});
-        assert_eq!(
-            super::native_permission_outcome(None, &no_options),
-            json!({"outcome": {"outcome": "cancelled"}})
-        );
-        let _ = std::fs::remove_dir_all(&home);
+        let state = restored_connection(Vec::new());
+        let generation = with_inner(&state, |inner| inner.live["s1"].generation);
+        let frame = json!({"sessionId":"acp-1", "update":{"sessionUpdate":"usage_update", "used":10, "size":20}});
+        super::persist_native_usage(&state, "s1", generation + 1, &frame).unwrap();
+        assert!(super::store::load_native_usage().is_empty());
+        super::persist_native_usage(&state, "s1", generation, &frame).unwrap();
+        let saved = super::store::load_native_usage();
+        assert_eq!((saved[0].used, saved[0].size), (10, 20));
+        assert!(super::is_current(&state, "s1", generation));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
@@ -2890,6 +2980,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_file(outside);
     }
+
     #[test]
     fn native_tool_results_and_plans_are_plain_text() {
         let result = json!({"content": [{"type": "content", "content": {"type": "text", "text": "hello\r\n"}}]});
@@ -2897,6 +2988,34 @@ mod tests {
         let plan = json!({"entries": [{"content": "a"}, {"content": "b"}]});
         assert_eq!(super::plan_text(&plan).as_deref(), Some("- a\n> - b"));
     }
+
+    #[test]
+    fn native_output_requires_body_and_caps_tool_progress() {
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            live.status = "prompting".into();
+            append_user_prompt(live, "s1", "test".into());
+            let frame = json!({"sessionId":"acp-1"});
+            super::apply_native_output(
+                live,
+                "s1",
+                &frame,
+                "tool_call",
+                &json!({"title":"Read file"}),
+            );
+            assert!(live.transcript.last().unwrap().text.contains("Read file"));
+            assert_eq!(super::native_stop_reason(live, "end_turn"), "no_text");
+            let body = json!({"content":{"type":"text", "text":"reply"}});
+            super::apply_native_output(live, "s1", &frame, "agent_message_chunk", &body);
+            assert_eq!(super::native_stop_reason(live, "end_turn"), "end_turn");
+            let large = json!({"title":"x".repeat(1024 * 1024)});
+            super::apply_native_output(live, "s1", &frame, "tool_call", &large);
+            assert_eq!(super::native_stop_reason(live, "end_turn"), "error");
+            assert!(live.transcript.last().unwrap().text.len() < 1024 * 1024);
+        });
+    }
+
     fn restored_connection(transcript: Vec<Entry>) -> AcpState {
         let state = AcpState::default();
         with_inner(&state, |inner| {
@@ -3187,6 +3306,8 @@ mod tests {
                     config_values: BTreeMap::new(),
                     pending: HashMap::new(),
                     pending_order: Vec::new(),
+                    native_approval: None,
+                    native_has_text: false,
                     stop_reason: None,
                     error: Some("CLI 连接已断开".to_string()),
                     read_only: true,

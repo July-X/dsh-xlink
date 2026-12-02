@@ -38,6 +38,12 @@ const bridge = createServer(async (req, res) => {
     res.end();
     return;
   }
+  if (turn.action.text === "tool only") {
+    write({ text: "\n> 工具：读文件\n" });
+    write({ stop: "no_text" });
+    res.end();
+    return;
+  }
   write({ text: "原生" });
   if (turn.action.text === "cancel this turn") {
     res.on("close", () => { cancelled = true; });
@@ -166,14 +172,20 @@ try {
     action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh" },
   });
   // 只发起工具/编排、没有文本的轮次必须明确报错，不能显示空回复。
-  await api.call("session/prompt", { request: { sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: "empty turn" }] } });
-  await until(async () => {
-    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId: plain } } });
-    const ends = (page.records ?? page.events ?? page.items).map(entry => entry.event ?? entry)
-      .filter(event => event.type === "turn/end");
-    return ends.at(-1)?.data?.reason?.kind === "error"
-      && JSON.stringify(ends.at(-1)).includes("没有返回文本");
-  }, "空文本轮次没有明确报错");
+  for (const [index, text] of ["empty turn", "tool only"].entries()) {
+    const countEnds = async () => {
+      const page = await api.call("session/events", { request: { address: { kind: "session", sessionId: plain } } });
+      return (page.records ?? page.events ?? page.items).map(entry => entry.event ?? entry)
+        .filter(event => event.type === "turn/end");
+    };
+    const before = (await countEnds()).length;
+    await api.call("session/prompt", { request: { sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }] } });
+    await until(async () => {
+      const ends = await countEnds();
+      return ends.length > before && ends.at(-1)?.data?.reason?.kind === "error"
+        && JSON.stringify(ends.at(-1)).includes("没有返回文本");
+    }, `无正文轮次没有明确报错：${index}`);
+  }
   console.log("通过：插件自动拉取目录、原生模型与思考等级、两轮文本、重启续聊、取消和普通会话选 Gemini；普通会话只转发当前文本，侧聊附带父会话快照。");
 } finally {
   await kernel?.stop();

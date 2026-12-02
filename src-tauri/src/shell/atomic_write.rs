@@ -73,7 +73,7 @@ impl WriteTimings {
 
 pub(crate) fn atomic_write_timed(path: &Path, contents: &[u8]) -> io::Result<WriteTimings> {
     let mut timings = WriteTimings::default();
-    atomic_write_inner(path, contents, None, true, &mut timings)?;
+    atomic_write_inner(path, contents, None, true, replace_file, &mut timings)?;
     Ok(timings)
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn atomic_write_timed(path: &Path, contents: &[u8]) -> io::Result<Wri
 /// 是这条入口没有那两步；用它的人要按这个口径读 perf 日志。
 pub(crate) fn atomic_write_light(path: &Path, contents: &[u8]) -> io::Result<WriteTimings> {
     let mut timings = WriteTimings::default();
-    atomic_write_inner(path, contents, None, false, &mut timings)?;
+    atomic_write_inner(path, contents, None, false, replace_file, &mut timings)?;
     Ok(timings)
 }
 
@@ -106,6 +106,48 @@ pub(crate) fn atomic_write_private(path: &Path, contents: &[u8]) -> io::Result<(
         contents,
         Some(0o600),
         true,
+        replace_file,
+        &mut WriteTimings::default(),
+    )
+}
+
+/// 保留现有普通文件的 Unix rwx 位或 Windows DACL；新文件按默认权限创建。
+pub(crate) fn atomic_write_preserving_permissions(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Err(io::Error::other("目标不是普通文件")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return atomic_write_inner(
+                path,
+                contents,
+                None,
+                true,
+                rename_exclusive,
+                &mut WriteTimings::default(),
+            );
+        }
+        Err(error) => return Err(error),
+    };
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(metadata.permissions().mode() & 0o777)
+    };
+    #[cfg(not(unix))]
+    let mode = {
+        let _ = metadata;
+        None
+    };
+    #[cfg(windows)]
+    let replace = replace_file_preserving_dacl;
+    #[cfg(not(windows))]
+    let replace = replace_file;
+    atomic_write_inner(
+        path,
+        contents,
+        mode,
+        true,
+        replace,
         &mut WriteTimings::default(),
     )
 }
@@ -113,8 +155,9 @@ pub(crate) fn atomic_write_private(path: &Path, contents: &[u8]) -> io::Result<(
 fn atomic_write_inner(
     path: &Path,
     contents: &[u8],
-    private: Option<u32>,
+    mode: Option<u32>,
     sync: bool,
+    replace: fn(&Path, &Path) -> io::Result<()>,
     timings: &mut WriteTimings,
 ) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -135,18 +178,21 @@ fn atomic_write_inner(
             ".{file_name}.tmp-{}-{sequence}-{attempt}",
             std::process::id()
         ));
-        let mut file = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        let mut file = match options.open(&temporary) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         };
-        restrict_temp_file(&file, private)?;
 
         let result = (|| -> io::Result<()> {
+            restrict_temp_file(&file, mode)?;
             let started = std::time::Instant::now();
             file.write_all(contents)?;
             if sync {
@@ -155,7 +201,7 @@ fn atomic_write_inner(
             timings.write_sync_us = started.elapsed().as_micros();
             drop(file);
             let started = std::time::Instant::now();
-            replace_file(&temporary, path)?;
+            replace(&temporary, path)?;
             timings.rename_us = started.elapsed().as_micros();
             // 计时**只在真的做了目录 fsync 时**才赋值。放在 `if sync` 外面的话，
             // 免 fsync 入口测的是一段**空代码块**的耗时——正常是 0µs，但 CI 上
@@ -272,6 +318,59 @@ fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn replace_file_preserving_dacl(temporary: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2;
+    use windows_sys::Win32::Storage::FileSystem::ReplaceFileW;
+
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    // ReplaceFileW 部分失败时可能删掉旧文件，所以交给系统保留一份回滚备份。
+    let mut backup_dir = temporary.as_os_str().to_owned();
+    backup_dir.push(".bak");
+    let backup_dir = Path::new(&backup_dir);
+    fs::create_dir(backup_dir)?;
+    let backup = backup_dir.join("original");
+    let (from, to, saved) = (wide(temporary), wide(destination), wide(&backup));
+    let replaced = unsafe {
+        ReplaceFileW(
+            to.as_ptr(),
+            from.as_ptr(),
+            saved.as_ptr(),
+            0,
+            null(),
+            null(),
+        )
+    };
+    let result = if replaced != 0 {
+        fs::remove_file(&backup).map_err(|error| {
+            io::Error::other(format!(
+                "文件已更新，但无法删除备份 {}：{error}",
+                backup.display()
+            ))
+        })
+    } else {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32) {
+            rename_exclusive(&backup, destination).map_err(|restore| {
+                io::Error::other(format!(
+                    "替换失败：{error}；恢复失败：{restore}，旧文件备份：{}",
+                    backup.display()
+                ))
+            })?;
+        }
+        Err(error)
+    };
+    let _ = fs::remove_dir(backup_dir);
+    result
+}
+
 #[cfg(unix)]
 fn sync_parent_directory(parent: &Path) -> io::Result<()> {
     fs::File::open(parent)?.sync_all()
@@ -365,6 +464,56 @@ mod tests {
         atomic_write_private(&path, b"sealed-again").expect("private rewrite");
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "覆盖写不能把宽权限继承下去");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserving_entry_keeps_executable_and_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("preserving-modes");
+        for (name, mode) in [("script.sh", 0o700), ("private.txt", 0o600)] {
+            let path = dir.join(name);
+            fs::write(&path, b"old").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            atomic_write_preserving_permissions(&path, b"new").unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"new");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        let path = dir.join("new.txt");
+        atomic_write_preserving_permissions(&path, b"new").unwrap();
+        let regular = dir.join("regular.txt");
+        atomic_write(&regular, b"new").unwrap();
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions(),
+            fs::metadata(regular).unwrap().permissions()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preserving_entry_replaces_and_keeps_old_data_when_blocked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // 同一文件的占用句柄不共享删除，用来强制原生替换失败。
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let dir = scratch("preserving-replace");
+        let path = dir.join("project.txt");
+        atomic_write_preserving_permissions(&path, b"old").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        assert!(atomic_write_preserving_permissions(&path, b"not written").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        drop(held);
+        atomic_write_preserving_permissions(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

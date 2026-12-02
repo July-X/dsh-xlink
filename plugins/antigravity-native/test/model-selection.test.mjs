@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+
+const host = new URL("../host/index.js", import.meta.url);
+const mocks = {
+  "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
+  "node:fs": `export const readFileSync = () => ${JSON.stringify(JSON.stringify({
+    models: [{ id: "cached" }, { id: "explicit" }], mode: "default",
+  }))}; export const writeFileSync = () => {};`,
+};
+const hook = registerHooks({ resolve(specifier, context, next) {
+  if (context.parentURL === host.href && Object.hasOwn(mocks, specifier)) {
+    return { url: `data:text/javascript,${encodeURIComponent(mocks[specifier])}`, shortCircuit: true };
+  }
+  return next(specifier, context);
+} });
+const { apply, name } = await import(host.href).finally(() => hook.deregister());
+
+const input = { id: "message", source: { kind: "user", rpcId: "r1" }, content: [{ type: "text", text: "你好" }] };
+
+function agent(id, preset, cwd = id) {
+  const events = [];
+  const result = {
+    session: { id, preset, header: { cwd }, deriveMessages: () => [], snapshotEvents: () => events },
+    ctx: { tools: { restrict: () => { result.toolsAvailable = false; } } },
+    model: { select: (data) => events.push({ type: "model/selection", data }) },
+    selection: () => events.at(-1)?.data,
+    toolsAvailable: true,
+  };
+  return result;
+}
+
+function harness(t, fetch) {
+  t.mock.method(globalThis, "fetch", (_url, request) => fetch(JSON.parse(request.body)));
+  t.mock.method(URL, "parse", () => new URL("http://127.0.0.1:15123"));
+  const previous = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
+  process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = "test";
+  const events = {};
+  let adapter, route, current;
+  try {
+    apply({
+      llm: { registerAdapter: (_ids, value) => { adapter = value; } },
+      connection: { fetch: { register: (entry) => { route = entry.fetch; } } },
+      sessionController: { resolveAgent: async () => ({ agent: current }) },
+      agentPresets: { register() {}, presetForSession: (session) => session.preset },
+      effect: (register) => register(),
+      on: (event, fn) => { events[event] = fn; },
+    });
+  } finally {
+    if (previous === undefined) delete process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
+    else process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = previous;
+  }
+  return {
+    events, adapter,
+    mode(agent, value) {
+      current = agent;
+      return route({ json: async () => ({ sessionId: agent.session.id, action: "set", mode: value }) });
+    },
+    step: (agent, provider = name, signal) => events["agent/pre-step"]({
+      agent, messages: [input], step: 1, modelSelection: { provider }, signal,
+    }, () => ({ kind: "enter" })),
+    stream: (agent, model = "cached") => adapter.stream({ sessionId: agent.session.id, model, messages: [input] }),
+  };
+}
+
+const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(frame)).join("\n"), {
+  headers: { "content-type": "application/x-ndjson" },
+});
+
+test("普通会话切回其他模型时首轮工具还在，旧输入不能误发给 Gemini", async (t) => {
+  const { step, stream } = harness(t, () => assert.fail("不应发出请求"));
+  const plain = agent("plain");
+  assert.equal((await step(plain)).kind, "enter");
+  assert.equal(plain.toolsAvailable, true, "内核在 pre-step 前捕获工具");
+  assert.equal((await step(plain, "deepseek")).kind, "enter");
+  await assert.rejects(stream(plain).next(), /仅接收单条新文本/);
+});
+
+test("新会话热缓存仍刷新一次，首轮等待，显式选模不被覆盖", async (t) => {
+  const requests = [];
+  const models = Promise.withResolvers();
+  const { events, step, stream } = harness(t, (request) => {
+    requests.push(request.action);
+    if (request.action.action === "models") return models.promise;
+    return reply({ text: "好" }, { stop: "end_turn" });
+  });
+  const fresh = agent("fresh", name);
+  events["agent/created"]({ agent: fresh, source: "startup" });
+  assert.equal(fresh.selection()?.model, "cached");
+  fresh.model.select({ provider: name, model: "explicit" });
+  let reached = false;
+  const first = step(fresh).then(async () => {
+    reached = true;
+    for await (const _frame of stream(fresh, "explicit")) {}
+  });
+  await setImmediate();
+  assert.equal(reached, false);
+  assert.deepEqual(requests.map(({ action }) => action), ["models"]);
+  models.resolve(Response.json({ models: [{ id: "new-default" }, { id: "explicit" }] }));
+  await first;
+  assert.equal(fresh.selection()?.model, "explicit");
+  assert.deepEqual(requests.map(({ action }) => action), ["models", "prompt"]);
+  assert.equal(requests[1].model, "explicit");
+});
+
+test("同一会话换 Agent 后保留模式但不保留旧输入", async (t) => {
+  const { events, mode, step, stream } = harness(t, (request) => {
+    assert.equal(request.cwd, "new-project");
+    assert.equal(request.action.mode, "plan");
+    return reply({ text: "工具回显" }, { stop: "no_text" });
+  });
+  const old = agent("session", name, "old-project");
+  assert.equal((await mode(old, "plan")).status, 200);
+  await step(old);
+  const fresh = agent("session", name, "new-project");
+  fresh.model.select({ provider: name, model: "cached" });
+  events["agent/created"]({ agent: fresh, source: "resume" });
+  events["agent/disposed"]({ agent: old });
+  await assert.rejects(stream(fresh).next(), /仅接收单条新文本/);
+  assert.equal((await step(fresh)).kind, "enter");
+  await assert.rejects(async () => {
+    for await (const _frame of stream(fresh)) {}
+  }, /本轮没有返回文本/);
+});
+
+test("等待模型目录时可以停止首轮，目录返回也不会发送旧消息", async (t) => {
+  const models = Promise.withResolvers();
+  const { events, step, stream } = harness(t, ({ action }) => {
+    assert.equal(action.action, "models");
+    return models.promise;
+  });
+  const fresh = agent("cancel", name);
+  const stop = new AbortController();
+  events["agent/created"]({ agent: fresh, source: "startup" });
+  const stopped = step(fresh, name, stop.signal);
+  stop.abort();
+  await assert.rejects(stopped, { name: "AbortError" });
+  models.resolve(Response.json({ models: [{ id: "cached" }] }));
+  await setImmediate();
+  await assert.rejects(stream(fresh).next(), /仅接收单条新文本/);
+});
