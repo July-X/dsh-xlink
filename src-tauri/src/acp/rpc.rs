@@ -322,7 +322,7 @@ impl AgentChild {
         self.shared.closed.load(Ordering::SeqCst)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn pid(&self) -> u32 {
         crate::lock(&self.child).id()
     }
