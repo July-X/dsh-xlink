@@ -133,11 +133,9 @@ pub(crate) fn save_config(config: &Config) -> Result<(), String> {
 
 pub(crate) fn load_sessions() -> Vec<SessionRecord> {
     let mut records = load_records(&sessions_file());
-    if super::native::enabled() {
-        records.extend(load_records(
-            &sessions_file().with_file_name("native-bindings.json"),
-        ));
-    }
+    records.extend(load_records(
+        &sessions_file().with_file_name("native-bindings.json"),
+    ));
     records
 }
 
@@ -165,7 +163,7 @@ pub(crate) fn save_sessions(records: &[SessionRecord]) -> Result<(), String> {
             .cloned()
             .collect(),
     )?;
-    if super::native::enabled() {
+    if records.iter().any(|record| is_native(&record.id)) {
         save_records(
             &path.with_file_name("native-bindings.json"),
             records

@@ -17,6 +17,8 @@ const plugin = join(home, "plugin");
 const preset = "xlink-antigravity-native";
 const token = randomUUID();
 const requests = [];
+const models = [{ id: "gemini-fast", name: "Gemini Fast" }, { id: "gemini-pro", name: "Gemini Pro" }];
+const selected = new Map();
 let kernel, cancelled = false;
 const bridge = createServer(async (req, res) => {
   if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
@@ -24,10 +26,19 @@ const bridge = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const turn = JSON.parse(Buffer.concat(chunks));
   requests.push(turn);
+  if (turn.action.action !== "prompt") {
+    if (turn.action.action === "select") {
+      assert.ok(models.some(model => model.id === turn.action.model));
+      selected.set(turn.sessionId, turn.action.model);
+    }
+    return res.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ models, selected: selected.get(turn.sessionId) ?? null }));
+  }
+  if (!selected.has(turn.sessionId)) return res.writeHead(409).end(JSON.stringify({ error: "model_unavailable" }));
   res.writeHead(200, { "content-type": "application/x-ndjson" });
   const write = event => res.write(JSON.stringify(event) + String.fromCharCode(10));
   write({ text: "原生" });
-  if (turn.text === "cancel this turn") {
+  if (turn.action.text === "cancel this turn") {
     res.on("close", () => { cancelled = true; });
     return;
   }
@@ -62,13 +73,20 @@ try {
   async function start() {
     kernel = await startKernel({ kernelDir, home, workspace, port: await freePort(),
       bridge: { token, url: `http://127.0.0.1:${bridge.address().port}` },
-      extraEnv: { DSH_XLINK_ACP_NATIVE: "1", CFFIXED_USER_HOME: home },
+      extraEnv: { CFFIXED_USER_HOME: home },
     });
     return connect(kernel.url, kernel.output);
   }
   let api = await start();
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
+  const pick = async (action, model) => {
+    const response = await api.postJson("/api/xlink-antigravity-models", JSON.stringify({ sessionId, action, model, cwd: "/must-not-be-forwarded" }));
+    assert.equal(response.status, 200, response.text);
+    return JSON.parse(response.text);
+  };
+  assert.deepEqual(await pick("models"), { models, selected: null });
+  assert.deepEqual(await pick("select", "gemini-pro"), { models, selected: "gemini-pro" });
   const send = text => api.call("session/prompt", { request: { sessionId, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }] } });
   const completed = count => until(async () => {
     const page = await api.call("session/events", { request: { address: { kind: "session", sessionId } } });
@@ -80,16 +98,21 @@ try {
   await completed(1);
   await kernel.stop();
   api = await start();
+  assert.deepEqual(await pick("models"), { models, selected: "gemini-pro" });
+  assert.deepEqual(await pick("select", "gemini-fast"), { models, selected: "gemini-fast" });
   await send("second only");
   await completed(2);
   await send("cancel this turn");
-  await until(() => requests.length === 3, "未收到第三轮");
+  await until(() => requests.length === 7, "未收到第三轮");
   await api.call("session/cancel", { request: { sessionId } });
   await until(() => cancelled, "停止没有关闭请求");
-  assert.deepEqual(requests, ["first only", "second only", "cancel this turn"].map((text, i) => ({
-    sessionId, cwd: requests[0].cwd, text, resume: i > 0,
-  })));
-  console.log("通过：原生 DSH 两轮文本、重启续接、取消关闭请求，未发送历史或后台调用。");
+  assert.deepEqual(requests, [
+    { action: "models" }, { action: "select", model: "gemini-pro" }, { action: "prompt", text: "first only" },
+    { action: "models" }, { action: "select", model: "gemini-fast" },
+    { action: "prompt", text: "second only" }, { action: "prompt", text: "cancel this turn" },
+  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 2 })));
+  assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
+  console.log("通过：无实验配置；原生 DSH 选模、两轮文本、重启续聊和取消；只转发当前文本与原生项目。");
 } finally {
   await kernel?.stop();
   bridge.closeAllConnections();

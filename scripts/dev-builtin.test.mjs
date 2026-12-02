@@ -129,6 +129,12 @@ test('每个内置插件都有源码目录，且 package.json 的 name 与 id �
       `xlink-${entry.id}`,
       `${entry.id}: 包名必须是 xlink-<id>——接线行 id / settingsNs 靠它对上`,
     );
+    if (entry.entries.includes('client')) {
+      assert.equal(pkg.exports?.['./client'], './client/client.js',
+        `${entry.id}: 物化了 client/ 就必须有 exports["./client"]，否则内核加载客户端半边会白屏`);
+      assert.equal(pkg.dsh?.client?.platform, 'web',
+        `${entry.id}: 客户端模块必须声明 dsh.client.platform = "web"`);
+    }
     for (const item of entry.entries) {
       assert.ok(
         existsSync(new URL(`../plugins/${entry.id}/${item}`, import.meta.url)),
@@ -155,7 +161,7 @@ test('内置插件恰好五个可选 + 四个内部模块（再新增时这条�
   // 第二个内部模块是 `hook-analysis`（2026-11-18 加）：壳内部 Hook 分析交接，
   // 无用户开关，与 shell-navigation 同一类——host 是客户端模块的加载锚点。
   // 第三个内部模块是 `side-chat-preset`，负责已有侧聊会话的恢复。
-  // 第四个是默认不接线的 Antigravity 原生会话原型。
+  // 第四个为兼容内核提供 Antigravity 预设；用户在会话里发起连接。
   const rust = rustRegistry();
   const js = jsRegistry();
   assert.equal(

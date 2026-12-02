@@ -103,7 +103,7 @@ pub(crate) const SIDE_CHAT: &str = "side-chat";
 pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     id: "antigravity-native",
     row_id: "xlink-antigravity-native",
-    entries: &["host", "package.json"],
+    entries: &["host", "client", "package.json"],
     peers: &[PeerSpec::required("dsh-llm")],
     entry: "host/index.js",
     display_name: "",

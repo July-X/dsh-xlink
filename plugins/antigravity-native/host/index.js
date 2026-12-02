@@ -3,19 +3,24 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
 export const name = "xlink-antigravity-native";
-export const inject = ["llm", "agentPresets"];
+export const inject = ["llm", "agentPresets", "connection", "sessionController"];
 const route = { provider: name, model: "agy" };
-const label = "Gemini · Antigravity（原生实验）";
+const label = "Gemini · Antigravity";
+const modelPath = "/api/xlink-antigravity-models";
 
 export function apply(ctx) {
-  if (process.env.DSH_XLINK_ACP_NATIVE !== "1") return;
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
   const token = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
-  ctx.llm.registerAdapter([name], new AntigravityAdapter(url, token, agents));
+  const adapter = new AntigravityAdapter(url, token, agents);
+  ctx.llm.registerAdapter([name], adapter);
+  ctx.effect(() => ctx.connection.fetch.register({
+    kind: "exact", path: modelPath, methods: ["POST"], requestBody: "buffered",
+    fetch: request => handleModels(request, ctx, adapter),
+  }));
   ctx.effect(() => ctx.agentPresets.register({
-    id: name, name: label, description: "只在实验目录使用；由官方 agy 选择模型并执行。", plugins: [],
+    id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
   }));
   ctx.on("agent/created", ({ agent }) => {
     const { id } = agent.session;
@@ -40,6 +45,48 @@ export function apply(ctx) {
   });
 }
 
+const errors = {
+  invalid_project: "请在工作台选一个存在的项目目录",
+  cli_missing: "找不到官方 Antigravity CLI。请从 Google 官方渠道安装 agy，再重试。",
+  cannot_save_cli: "无法保存已确认的 CLI 路径，请查看工作台日志。",
+  consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
+  project_not_allowed: "请在当前会话点「加载 Gemini 模型」确认项目访问。",
+  busy: "Antigravity 正在连接或处理上一轮，请稍候重试。",
+  needs_login: "请先在官方 agy 登录，再点「加载 Gemini 模型」。",
+  model_unavailable: "请先选择 Gemini 模型；如果所选模型已失效，请重新加载并选择。未发送消息。",
+  cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
+};
+
+async function handleModels(request, ctx, adapter) {
+  try {
+    const body = await request.json();
+    if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
+        || !(body.action === "models" || body.action === "select" && typeof body.model === "string" && body.model.length > 0 && body.model.length <= 512)) {
+      return Response.json({ error: "请求无效" }, { status: 400 });
+    }
+    const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
+    if (!agent || ctx.agentPresets.presetForSession(agent.session) !== name
+        || agent.session.header.origin || agent.session.header.isSeeded) {
+      return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
+    }
+    const response = await adapter.request(agent.session, body.action, body.action === "select" ? { model: body.model } : {}, request.signal);
+    const result = await checkedJson(response);
+    if (body.action === "select") agent.model.select(route);
+    return Response.json(result);
+  } catch (error) {
+    return Response.json({ error: error instanceof LlmError ? error.message : errors.cannot_open }, { status: 409 });
+  }
+}
+
+async function checkedJson(response) {
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.error || !Array.isArray(result.models)) {
+    throw new LlmError(Object.hasOwn(errors, result.error) ? errors[result.error] : errors.cannot_open,
+      result.error === "needs_login" ? "AUTH" : "INVALID_REQUEST");
+  }
+  return { models: result.models, selected: result.selected };
+}
+
 function userText(messages) {
   if (messages.length !== 1) return;
   const message = messages[0];
@@ -58,38 +105,37 @@ class AntigravityAdapter extends LlmAdapter {
 
   providerInfo() { return { id: name, name: label }; }
   async resolveModel(provider, model) {
-    if (model !== route.model) throw new LlmError("原型只使用 agy 的原生默认模型", "INVALID_MODEL_INFO");
+    if (model !== route.model) throw new LlmError("请在 Gemini 模型列表中选择模型", "INVALID_MODEL_INFO");
     return { provider, id: model, name: label };
   }
   providerRetryPolicy() {
     return { mode: "normal", maxRetries: 0, retryableCodes: [], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0 };
   }
 
+  request(session, action, payload, signal, messages) {
+    const history = messages ?? session.deriveMessages();
+    return fetch(this.url, {
+      method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ sessionId: session.id, cwd: session.header.cwd,
+        resume: history.some(message => message.role === "assistant" && message.source?.provider === name),
+        action: { action, ...payload } }),
+      signal, redirect: "error",
+    });
+  }
+
   async *stream(options) {
     const binding = this.agents.get(options.sessionId);
     if (!binding || options.purpose || !isAgentLoopRequest(options) || !binding.input
         || !options.messages.some(message => message.id === binding.input.id)) {
-      throw new LlmError("Antigravity 原型仅接收专属预设中的单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
+      throw new LlmError("Antigravity 仅接收专属预设中的单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
     }
     if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length || options.reasoningEffort) {
-      throw new LlmError("Antigravity 原型不支持 DSH 生成参数，请保持 agy 默认值", "INVALID_REQUEST");
+      throw new LlmError("Antigravity 不支持 DSH 生成参数，请在会话内选择 Gemini 模型", "INVALID_REQUEST");
     }
     const { text } = binding.input;
     binding.input = undefined;
-    const resume = options.messages.some(message => message.role === "assistant" && message.source?.provider === name);
-    const response = await fetch(this.url, {
-      method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: options.sessionId, cwd: binding.agent.session.header.cwd, text, resume }),
-      signal: options.signal, redirect: "error",
-    });
-    if (!response.ok || !response.body) {
-      const { error } = await response.json().catch(() => ({}));
-      if (error === "project_not_allowed") {
-        throw new LlmError("请选择启动开发壳时指定的 Antigravity 实验目录", "INVALID_REQUEST");
-      }
-      if (error === "busy") throw new LlmError("上一轮仍在回收，请稍候再发", "INVALID_REQUEST");
-      throw new LlmError("Antigravity 原型不可用，请检查实验开关、CLI 路径与工作台日志", "INVALID_REQUEST");
-    }
+    const response = await this.request(binding.agent.session, "prompt", { text }, options.signal, options.messages);
+    if (!response.ok || !response.body) await checkedJson(response);
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();
       throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
@@ -114,7 +160,7 @@ class AntigravityAdapter extends LlmAdapter {
             yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
             return;
           }
-          if (event.stop === "needs_login") throw new LlmError("请先在官方 agy 登录后，再手动发送新消息", "AUTH");
+          if (Object.hasOwn(errors, event.stop)) throw new LlmError(errors[event.stop], event.stop === "needs_login" ? "AUTH" : "INVALID_REQUEST");
           throw new LlmError("Antigravity 未完成本轮；没有自动重发，请检查 CLI 登录、权限或额度", "INVALID_REQUEST");
         }
       }

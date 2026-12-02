@@ -4,5 +4,7 @@
   "private": true,
   "type": "module",
   "main": "host/index.js",
-  "engines": { "dsh": "0.2.3-alpha.3" }
+  "engines": { "dsh": "0.2.3-alpha.3" },
+  "exports": { ".": "./host/index.js", "./client": "./client/client.js", "./package.json": "./package.json" },
+  "dsh": { "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-api-session-controller"] } }
 }

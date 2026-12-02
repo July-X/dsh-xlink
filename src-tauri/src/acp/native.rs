@@ -1,35 +1,29 @@
-//! 开发版原型：DSH 会话仅通过现役鉴权桥发送一轮文本，进程与取消仍由 Broker 管理。
-use std::collections::HashSet;
+//! DSH 工作台经鉴权桥使用官方 CLI，进程与取消仍由 Broker 管理。
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use super::broker;
 use crate::openai::http::{self, RequestHead};
 
 pub(crate) const ROUTE: &str = "/v1/acp/native-turn";
 static APP: OnceLock<AppHandle> = OnceLock::new();
+static PROJECTS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-
-pub(crate) fn enabled() -> bool {
-    cfg!(debug_assertions)
-        && std::env::var("DSH_XLINK_ACP_NATIVE").as_deref() == Ok("1")
-        && std::env::var_os("DSH_XLINK_ACP_NATIVE_PROJECT")
-            .is_some_and(|path| PathBuf::from(path).is_absolute())
-}
+static CONFIRMING: Mutex<()> = Mutex::new(());
 
 pub(crate) fn configure(app: &AppHandle) {
-    if enabled() {
-        let _ = APP.set(app.clone());
-    }
+    let _ = APP.set(app.clone());
 }
 
 #[derive(Deserialize)]
@@ -37,23 +31,101 @@ pub(crate) fn configure(app: &AppHandle) {
 struct Turn {
     session_id: String,
     cwd: String,
-    text: String,
     resume: bool,
+    action: Action,
 }
 
-fn validate(turn: &Turn, allowed: PathBuf) -> Option<PathBuf> {
-    let cwd = PathBuf::from(&turn.cwd);
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Models {},
+    Select { model: String },
+    Prompt { text: String },
+}
+
+fn validate(turn: &Turn) -> Option<PathBuf> {
+    let cwd = Path::new(&turn.cwd);
     if turn.session_id.is_empty()
         || turn.session_id.len() > 128
-        || turn.text.trim().is_empty()
-        || turn.text.len() > 64 * 1024
         || !cwd.is_absolute()
-        || !allowed.is_absolute()
+        || turn.cwd.chars().any(char::is_control)
+        || match &turn.action {
+            Action::Models {} => false,
+            Action::Select { model } => model.is_empty() || model.len() > 512,
+            Action::Prompt { text } => text.trim().is_empty() || text.len() > 64 * 1024,
+        }
     {
         return None;
     }
-    let cwd = cwd.canonicalize().ok()?;
-    (cwd.is_dir() && cwd == allowed.canonicalize().ok()?).then_some(cwd)
+    let canonical = cwd.canonicalize().ok()?;
+    let path = canonical.to_str()?;
+    (canonical.is_dir() && canonical.parent().is_some() && !path.chars().any(char::is_control))
+        .then_some(canonical)
+}
+
+fn confirm(app: &AppHandle, title: &str, message: String) -> bool {
+    app.dialog()
+        .message([title, "", &message].join("\n"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "同意并继续".into(),
+            "取消".into(),
+        ))
+        .blocking_show()
+}
+
+fn prepare(
+    app: &AppHandle,
+    binding: &str,
+    project: &Path,
+    action: &Action,
+    shutdown: &AtomicBool,
+) -> Result<(), &'static str> {
+    let projects = PROJECTS.get_or_init(Mutex::default);
+    let authorized = || {
+        crate::lock(projects)
+            .get(binding)
+            .is_some_and(|path| path == project)
+    };
+    if authorized() && broker::configured_program(app).is_some() {
+        return Ok(());
+    }
+    if !matches!(action, Action::Models { .. }) {
+        return Err("project_not_allowed");
+    }
+    let _guard = CONFIRMING.try_lock().map_err(|_| "busy")?;
+    if broker::configured_program(app).is_none() {
+        let candidate = super::verify::discover_program().ok_or("cli_missing")?;
+        if !confirm(
+            app,
+            "确认 Antigravity CLI",
+            [
+                "只在确认程序来自 Google 官方安装渠道后继续。".into(),
+                String::new(),
+                candidate.display().to_string(),
+            ]
+            .join("\n"),
+        ) {
+            return Err("consent_denied");
+        }
+        if shutdown.load(Ordering::SeqCst) {
+            return Err("disabled");
+        }
+        let path = candidate.to_str().ok_or("cli_missing")?.to_owned();
+        broker::set_cli_path(app, Some(path)).map_err(|_| "cannot_save_cli")?;
+    }
+    if !authorized() {
+        let message = [format!("项目：{}", project.display()), String::new(),
+            "官方 Antigravity 可能按自身规则读取或修改文件、运行命令，并将内容发送给 Google。工作台无法逐次拦截 CLI 自行允许的操作。请只选择没有敏感数据、可以丢弃的项目。".into()].join("\n");
+        if !confirm(app, "允许 Antigravity 使用此项目？", message) {
+            return Err("consent_denied");
+        }
+        if shutdown.load(Ordering::SeqCst) {
+            return Err("disabled");
+        }
+        crate::lock(projects).insert(binding.to_owned(), project.to_path_buf());
+    }
+    Ok(())
 }
 
 pub(crate) fn serve(
@@ -62,66 +134,126 @@ pub(crate) fn serve(
     scope: &str,
     shutdown: &AtomicBool,
 ) {
-    let reply = |stream: &mut TcpStream, status, code| {
-        let _ = http::write_response(
-            stream,
-            status,
-            "application/json",
-            &json!({"error": code}).to_string(),
-        );
+    let reply = |stream: &mut TcpStream, status, data: Value| {
+        let _ = http::write_response(stream, status, "application/json", &data.to_string());
     };
     let Some(app) = APP
         .get()
-        .filter(|_| enabled() && scope.starts_with("dsh:") && !shutdown.load(Ordering::SeqCst))
+        .filter(|_| scope.starts_with("dsh:") && !shutdown.load(Ordering::SeqCst))
     else {
-        return reply(stream, 403, "disabled");
+        return reply(stream, 403, json!({"error": "disabled"}));
     };
-    let parsed = http::read_body(stream, request, 128 * 1024)
+    let parsed = http::read_body(stream, request, 512 * 1024)
         .ok()
         .and_then(|body| serde_json::from_slice::<Turn>(&body).ok());
     let Some(turn) = parsed else {
-        return reply(stream, 400, "invalid_request");
+        return reply(stream, 400, json!({"error": "invalid_request"}));
     };
-    let allowed = std::env::var_os("DSH_XLINK_ACP_NATIVE_PROJECT").map(PathBuf::from);
-    let Some(project) = allowed.and_then(|allowed| validate(&turn, allowed)) else {
-        return reply(stream, 403, "project_not_allowed");
+    let Some(project) = validate(&turn) else {
+        return reply(stream, 400, json!({"error": "invalid_project"}));
     };
     let binding = format!(
         "{}{}",
         broker::NATIVE_PREFIX,
         crate::shell::digest::hex(Sha256::digest(
-            serde_json::to_vec(&(scope, &turn.session_id)).expect("two strings"),
+            serde_json::to_vec(&(scope, &turn.session_id)).expect("two strings")
         ))
     );
     let active = ACTIVE.get_or_init(Mutex::default);
     if !crate::lock(active).insert(binding.clone()) {
-        return reply(stream, 409, "busy");
+        return reply(stream, 409, json!({"error": "busy"}));
     }
-    if let Err(error) = broker::open_native(
-        app,
-        &binding,
-        project.to_string_lossy().into_owned(),
-        turn.resume,
-    ) {
-        crate::shell::shell_events::record("acp-native", &error);
-        reply(stream, 409, "cannot_open");
-    } else {
-        let stop = run_turn(stream, app, &binding, &turn.text, shutdown);
+    if stream
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .is_err()
+        || stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .is_err()
+    {
+        crate::lock(active).remove(&binding);
+        return;
+    }
+    let result = (|| {
+        prepare(app, &binding, &project, &turn.action, shutdown)?;
+        if disconnected(stream, shutdown) {
+            return Err("disabled");
+        }
+        broker::open_native(
+            app,
+            &binding,
+            project.to_string_lossy().into_owned(),
+            turn.resume,
+        )
+        .map_err(|error| {
+            crate::shell::shell_events::record("acp-native", &error);
+            "cannot_open"
+        })?;
+        let outcome = match &turn.action {
+            Action::Prompt { text } => {
+                run_turn(stream, app, &binding, text, shutdown).map(|stop| json!({"stop": stop}))
+            }
+            action => Some(model_request(stream, app, &binding, action, shutdown)),
+        };
         let closed = broker::close_session(app, &binding);
         if let Err(error) = &closed {
             crate::shell::shell_events::record("acp-native", error);
         }
-        crate::lock(active).remove(&binding);
-        if let Some(stop) = stop {
-            let _ = writeln!(
-                stream,
-                "{}",
-                json!({"stop": if closed.is_ok() { &stop } else { "error" }})
-            );
-        }
-        return;
-    }
+        Ok(outcome.map(|value| {
+            if closed.is_ok() {
+                value
+            } else if matches!(turn.action, Action::Prompt { .. }) {
+                json!({"stop":"error"})
+            } else {
+                json!({"error":"cannot_open"})
+            }
+        }))
+    })();
     crate::lock(active).remove(&binding);
+    match result {
+        Ok(Some(value)) if matches!(turn.action, Action::Prompt { .. }) => {
+            let _ = writeln!(stream, "{value}");
+        }
+        Ok(Some(value)) => reply(stream, 200, value),
+        Ok(None) => {}
+        Err(code) => reply(stream, 409, json!({"error": code})),
+    }
+}
+
+fn disconnected(stream: &TcpStream, shutdown: &AtomicBool) -> bool {
+    shutdown.load(Ordering::SeqCst)
+        || !matches!(stream.peek(&mut [0]), Err(error)
+        if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+}
+
+fn model_request(
+    stream: &TcpStream,
+    app: &AppHandle,
+    binding: &str,
+    action: &Action,
+    shutdown: &AtomicBool,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !disconnected(stream, shutdown) && Instant::now() < deadline {
+        match broker::native_state(app, binding).0.as_str() {
+            "opening" => {}
+            "needs_login" => return json!({"error":"needs_login"}),
+            "idle" => {
+                let result = if let Action::Select { model } = action {
+                    broker::select_native_model(app, binding, Some(model))
+                        .and_then(|()| broker::native_models(app, binding))
+                } else {
+                    broker::native_models(app, binding)
+                };
+                if let Err(error) = &result {
+                    crate::shell::shell_events::record("acp-native", error);
+                }
+                return result.unwrap_or_else(|_| json!({"error":"model_unavailable"}));
+            }
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    json!({"error":"cannot_open"})
 }
 
 fn run_turn(
@@ -131,25 +263,12 @@ fn run_turn(
     text: &str,
     shutdown: &AtomicBool,
 ) -> Option<String> {
-    if stream
-        .set_read_timeout(Some(Duration::from_millis(40)))
-        .is_err()
-        || stream
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .is_err()
-    {
-        return None;
-    }
-    let gone = |stream: &TcpStream| {
-        shutdown.load(Ordering::SeqCst)
-            || !matches!(stream.peek(&mut [0]), Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
-    };
     http::write_stream_start(stream, "application/x-ndjson").ok()?;
     let mut started = false;
     let mut sent = 0;
     // shortcut: 固定轮次时限；正式版再区分握手与长任务超时。
     let deadline = Instant::now() + Duration::from_secs(120);
-    while !gone(stream) && Instant::now() < deadline {
+    while !disconnected(stream, shutdown) && Instant::now() < deadline {
         let (status, output, reason) = broker::native_state(app, id);
         if let Some(delta) = output.get(sent..).filter(|s| !s.is_empty()) {
             if writeln!(stream, "{}", json!({"text": delta})).is_err() {
@@ -160,6 +279,12 @@ fn run_turn(
         match status.as_str() {
             "opening" | "prompting" => {}
             "idle" if !started => {
+                if broker::select_native_model(app, id, None).is_err() {
+                    return Some("model_unavailable".into());
+                }
+                if disconnected(stream, shutdown) {
+                    break;
+                }
                 if broker::prompt(app, id, text).is_err() {
                     break;
                 }
@@ -169,6 +294,7 @@ fn run_turn(
             "needs_login" => return reason,
             _ => break,
         }
+        std::thread::sleep(Duration::from_millis(15));
     }
     if started && broker::stop(app, id).is_ok() {
         let deadline = Instant::now() + Duration::from_secs(16);
@@ -184,20 +310,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workspace_must_be_the_explicitly_allowed_absolute_directory() {
-        let allowed =
-            std::env::temp_dir().join(format!("acp-native-{:016x}", rand::random::<u64>()));
-        std::fs::create_dir(&allowed).unwrap();
-        let mut turn = Turn {
-            session_id: "sample".into(),
-            cwd: allowed.to_string_lossy().into_owned(),
-            text: "first".into(),
-            resume: false,
-        };
-        assert!(validate(&turn, allowed.clone()).is_some());
-        assert!(validate(&turn, std::env::temp_dir()).is_none());
-        turn.cwd = ".".into();
-        assert!(validate(&turn, allowed.clone()).is_none());
-        std::fs::remove_dir(&allowed).unwrap();
+    fn selects_only_absolute_existing_projects_and_excludes_prompt_fields_from_model_requests() {
+        let dir = std::env::temp_dir().join(format!("xlink-acp-{:016x}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut wire =
+            json!({"sessionId":"probe", "cwd":dir, "resume":false, "action":{"action":"models"}});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["text"] = json!("this must not reach the CLI");
+        assert!(serde_json::from_value::<Turn>(wire.clone()).is_err());
+        assert!(serde_json::from_value::<Turn>(json!({"sessionId":"probe", "cwd":dir, "resume":false, "action":{"action":"models", "text":"bad"}})).is_err());
+        wire.as_object_mut().unwrap().remove("text");
+        wire["action"] = json!({"action":"prompt","text":"hello"});
+        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        wire["cwd"] = json!(".");
+        assert!(validate(&serde_json::from_value(wire).unwrap()).is_none());
+        std::fs::remove_dir(dir).unwrap();
     }
 }

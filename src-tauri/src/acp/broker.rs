@@ -104,6 +104,7 @@ struct PendingPermission {
 #[derive(Clone)]
 struct ConfigOption {
     id: String,
+    category: Option<String>,
     name: String,
     description: Option<String>,
     current_value: String,
@@ -491,7 +492,7 @@ pub(crate) fn session(app: &AppHandle, id: &str) -> Result<SessionView, String> 
     })
 }
 
-/// 开关：关闭时立刻回收全部自有进程；不删除本地记录，也不注销官方登录。
+/// 关闭旧面板时只回收该面板的进程；不影响原生工作台会话或官方登录。
 pub(crate) fn set_enabled(app: &AppHandle, enabled: bool) -> Result<StatusView, String> {
     let state = state_of(app);
     let mut to_close = Vec::new();
@@ -501,16 +502,19 @@ pub(crate) fn set_enabled(app: &AppHandle, enabled: bool) -> Result<StatusView, 
         inner.config.enabled = enabled;
         if !enabled {
             // 先落盘再回收：否则最后一次轮次结束后的可见历史会留在内存里丢掉。
-            let ids: Vec<String> = inner.live.keys().cloned().collect();
+            let ids: Vec<String> = inner
+                .live
+                .keys()
+                .filter(|id| !is_native(id))
+                .cloned()
+                .collect();
             for id in &ids {
                 sync_record(inner, id);
+                if let Some(agent) = inner.live.remove(id).and_then(|live| live.agent) {
+                    to_close.push(agent);
+                }
             }
             closed_ids = ids;
-            to_close = inner
-                .live
-                .drain()
-                .filter_map(|(_, live)| live.agent)
-                .collect();
             inner.probe = None;
         }
         store::save_config(&inner.config)
@@ -546,6 +550,13 @@ pub(crate) fn check(app: &AppHandle, confirmed_path: Option<String>) -> Result<S
     let state = state_of(app);
     check_cli(&state, confirmed_path.as_deref(), verify::discover_program)?;
     Ok(status(app))
+}
+
+pub(super) fn configured_program(app: &AppHandle) -> Option<PathBuf> {
+    with_inner(&state_of(app), |inner| {
+        ensure_loaded(inner);
+        verify::check_program(inner.config.cli_path.as_deref()?).ok()
+    })
 }
 
 /// 扫描只公布候选路径。确认必须匹配后端上一次给出的候选，才能运行或保存它。
@@ -655,7 +666,7 @@ fn prepare_open(
 ) -> Result<OpenOutcome, String> {
     with_inner(state, |inner| -> Result<OpenOutcome, String> {
         ensure_loaded(inner);
-        if !inner.config.enabled {
+        if native_id.is_none() && !inner.config.enabled {
             return Err("Gemini · Antigravity 未启用；请先在设置页打开实验开关".to_string());
         }
         let raw = inner
@@ -811,7 +822,7 @@ pub(super) fn open_native(
             Some(record)
                 if std::path::Path::new(&record.project) != std::path::Path::new(&project) =>
             {
-                Err("Antigravity 绑定的实验目录已变化，请新建 DSH 会话".to_string())
+                Err("Antigravity 绑定的项目目录已变化，请新建 DSH 会话".to_string())
             }
             record => Ok(record.is_some_and(|record| record.acp_session_id.is_some())),
         }
@@ -1842,8 +1853,23 @@ pub(crate) fn set_config(
             }),
             Some(CONFIG_TIMEOUT),
         )
-        .map_err(|error| format!("CLI 拒绝了配置变更：{}", error.message))?;
+        .map_err(|error| {
+            if is_native(id) {
+                format!("CLI 拒绝了模型切换（ACP {}）", error.code)
+            } else {
+                format!("CLI 拒绝了配置变更：{}", error.message)
+            }
+        })?;
     let options = parse_config_options(response.get("configOptions"));
+    if is_native(id)
+        && !options.iter().any(|option| {
+            option.id == config_id
+                && option.current_value == value
+                && option.values.iter().any(|(id, _)| id == value)
+        })
+    {
+        return Err("官方 CLI 未确认选中的模型；未发送消息".into());
+    }
     let view = with_inner(&state, |inner| {
         let live = inner.live.get_mut(id)?;
         if live.generation != generation {
@@ -1867,6 +1893,77 @@ pub(crate) fn set_config(
         emit_session_view(app, id, generation, view);
     }
     view.ok_or_else(|| "会话已关闭".to_string())
+}
+
+const NATIVE_SELECTION: &str = "xlink:requested-model";
+
+fn model_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
+    options.iter().find(|option| {
+        option.kind == "select"
+            && !option.values.is_empty()
+            && (option.category.as_deref() == Some("model") || option.id == "model")
+    })
+}
+
+pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> {
+    with_inner(&state_of(app), |inner| {
+        let live = inner
+            .live
+            .get(id)
+            .filter(|live| live.status == "idle")
+            .ok_or("Antigravity 会话未就绪")?;
+        let option = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
+        let selected = live
+            .config_values
+            .get(NATIVE_SELECTION)
+            .filter(|model| option.values.iter().any(|(id, _)| id == *model));
+        Ok(
+            json!({"selected": selected, "models": option.values.iter().map(|(id, name)|
+            json!({"id": id, "name": name})).collect::<Vec<_>>() }),
+        )
+    })
+}
+
+pub(super) fn select_native_model(
+    app: &AppHandle,
+    id: &str,
+    selection: Option<&str>,
+) -> Result<(), String> {
+    let state = state_of(app);
+    let (config_id, wanted, unchanged) = with_inner(&state, |inner| {
+        let live = inner
+            .live
+            .get(id)
+            .filter(|live| live.status == "idle")
+            .ok_or("Antigravity 会话未就绪")?;
+        let option = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
+        let wanted = selection
+            .or_else(|| live.config_values.get(NATIVE_SELECTION).map(String::as_str))
+            .ok_or("请先选择 Gemini 模型")?;
+        if !option.values.iter().any(|(value, _)| value == wanted) {
+            return Err("选中的 Gemini 模型已不可用，请重新选择");
+        }
+        Ok((
+            option.id.clone(),
+            wanted.to_owned(),
+            option.current_value == wanted,
+        ))
+    })?;
+    if !unchanged {
+        set_config(app, id, &config_id, &wanted)?;
+    }
+    if selection.is_some() {
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut(id).ok_or("Antigravity 会话已关闭")?;
+            live.config_values.insert(NATIVE_SELECTION.into(), wanted);
+            sync_record(inner, id);
+            Ok::<_, &str>(())
+        })?;
+        if !persist(&state) {
+            return Err("无法保存 Gemini 模型选择，请查看工作台日志".into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
@@ -1966,6 +2063,9 @@ fn parse_config_options(raw: Option<&Value>) -> Vec<ConfigOption> {
         .iter()
         .filter_map(|value| {
             let id = value.get("id").and_then(Value::as_str)?.to_string();
+            if id == NATIVE_SELECTION {
+                return None;
+            }
             let name = value
                 .get("name")
                 .and_then(Value::as_str)
@@ -2001,6 +2101,10 @@ fn parse_config_options(raw: Option<&Value>) -> Vec<ConfigOption> {
             };
             Some(ConfigOption {
                 id,
+                category: value
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 name,
                 description,
                 current_value,
@@ -2045,6 +2149,19 @@ fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_catalog_uses_acp_model_category_and_never_adopts_reserved_selection() {
+        let options = parse_config_options(Some(&json!([
+            {"id": NATIVE_SELECTION, "category": "model", "type": "select", "name": "bad",
+             "currentValue": "bad", "options": [{"value": "bad", "name": "Bad"}]},
+            {"id": "provider-model", "category": "model", "type": "select", "name": "Model",
+             "currentValue": "fast", "options": [{"value": "fast", "name": "Gemini Fast"}]},
+        ])));
+        let model = model_option(&options).unwrap();
+        assert_eq!(model.id, "provider-model");
+        assert_eq!(model.values, [("fast".into(), "Gemini Fast".into())]);
+    }
 
     fn restored_connection(transcript: Vec<Entry>) -> AcpState {
         let state = AcpState::default();

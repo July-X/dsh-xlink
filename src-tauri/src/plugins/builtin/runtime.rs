@@ -119,15 +119,19 @@ fn refresh_with_sources(
     )?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
-    if crate::acp::native::enabled()
-        && std::fs::read(kernel.join("node_modules/@deepseek-ai/dsh/package.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|package| package["version"] == "0.2.3-alpha.3")
+    if std::fs::read(kernel.join("node_modules/@deepseek-ai/dsh/package.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|package| package["version"] == "0.2.3-alpha.3")
     {
         wire_internal(
             native,
-            &["dsh-agent-preset-registry", "dsh-llm"],
+            &[
+                "dsh-agent-preset-registry",
+                "dsh-llm",
+                "dsh-client-ui-conversation",
+                "dsh-api-session-controller",
+            ],
             sources,
             home,
             profile,
@@ -305,6 +309,57 @@ mod tests {
         refresh_enabled(&home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
         assert!(!patch.contains(spec.row_id));
+    }
+
+    /// 正式入口只在钉住的内核版本上接线；不依赖设置页开关，也不出现在用户插件列表。
+    #[test]
+    fn antigravity_native_is_wired_on_the_pinned_kernel_without_a_user_switch() {
+        let root = std::env::temp_dir().join(format!(
+            "builtin-native-{}-{}",
+            std::process::id(),
+            crate::shell::process::epoch_millis()
+        ));
+        let home = root.join("home");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let kernel = root.join("kernel");
+        write_kernel(&kernel);
+        let dsh = kernel.join("node_modules/@deepseek-ai/dsh/package.json");
+        fs::write(&dsh, r#"{"version":"0.2.3-alpha.3"}"#).unwrap();
+        for package in [
+            "dsh-agent-preset-registry",
+            "dsh-client-ui-conversation",
+            "dsh-api-session-controller",
+        ] {
+            let dir = kernel.join("node_modules/@deepseek-ai").join(package);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
+        }
+        let spec = &builtins::ANTIGRAVITY_NATIVE;
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins/antigravity-native");
+        let sources = HashMap::from([(spec.id, source.clone())]);
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        assert!(patch.contains(spec.row_id));
+        assert!(
+            !builtins::BUILTINS.iter().any(|item| item.id == spec.id),
+            "原生入口不能增加用户插件开关"
+        );
+        let materialized =
+            super::super::materialize::find_materialized(&home.join(spec.instance_base_segment()));
+        let entry = materialized.first().expect("内嵌插件应已物化");
+        assert_eq!(
+            fs::read(entry.dir.join("client/client.js")).unwrap(),
+            fs::read(source.join("client/client.js")).unwrap()
+        );
+        // 内核版本脱离钉住的版本后摘线，不让工作台加载不兼容的客户端模块。
+        fs::write(&dsh, r#"{"version":"1.0.0"}"#).unwrap();
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        assert!(!patch.contains(spec.row_id));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

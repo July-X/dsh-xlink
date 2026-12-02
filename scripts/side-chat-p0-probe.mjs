@@ -456,7 +456,7 @@ export async function connect(baseUrl, getKernelOutput) {
 
   const callSideChat = async (method, payload = {}) => callEnvelope(SIDE_CHAT_ROUTE_PATH, method, payload);
 
-  return { call, callSafe, callSideChat };
+  return { call, callSafe, callSideChat, postJson };
 }
 
 async function rowOf(api, sessionId) {
