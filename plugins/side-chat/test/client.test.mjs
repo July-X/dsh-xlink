@@ -23,6 +23,7 @@ function loadClientModule() {
     useEffect: () => {},
     useCallback: (fn) => fn,
     useMemo: (fn) => fn(),
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useRef: (init) => ({ current: init }),
   };
   const sandbox = {
@@ -80,6 +81,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     'inputTriggers',
     'shortcuts',
     'uiConversation',
+    'locale',
   ]);
 
   const slotRegistrations = [];
@@ -90,6 +92,14 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
   let source;
   let shortcut;
   let quoteRule;
+  const nativePermission = {
+    component: 'native-permission',
+    locale: 'permission.access',
+    inject(sessionId) {
+      assert.equal(sessionId, 'side-session');
+      return { select() {}, hooks: { permissionCatalog: {} } };
+    },
+  };
 
   const ctx = {
     slots: {
@@ -100,6 +110,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
         slotRegistrations.push({ meta, component });
         return () => {};
       },
+      entriesOfSlot: (slot) => slot === 'conversation.input.permission' ? [nativePermission] : [],
     },
     sidebarRight: {
       mounted: { getSnapshot: () => 'parent' },
@@ -119,6 +130,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
       },
     },
     sessions: { list: { getSnapshot: () => ({ byId: {} }) } },
+    locale: { bind: () => () => '' },
     workspaces: { list: { getSnapshot: () => ({ items: [] }) } },
     inputTriggers: { registerSource(value) { source = value; } },
     shortcuts: { register(value) { shortcut = value; } },
@@ -156,6 +168,15 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     'sidebar.right.pane.tab:xlink-side-chat',
     'xlink.side-chat.transcript:undefined',
   ]);
+  const composerDock = slotRegistrations.find(({ meta }) => meta.id === 'xlink-side-chat-composer');
+  mockReact.useContext = () => (renderPermission) => renderPermission(true);
+  const nativeProjection = () => undefined;
+  const control = composerDock.component({ sessionId: 'side-session', useProjection: nativeProjection });
+  const rendered = control.type(control.props);
+  assert.equal(rendered.type, nativePermission.component);
+  assert.equal(rendered.props.locked, true);
+  assert.equal(rendered.props.useProjection, nativeProjection);
+  mockReact.useContext = () => null;
   const rawQuotes = '[引用材料 1]\r\n第一段\r\n[/引用材料]\r\n接着引用\r\n[/引用材料]\r\n\r\n' +
     '[引用材料 2]\r\n第二段\r\n[/引用材料]\r\n\r\n我的问题';
   const quoteNode = quoteRule.match(rawQuotes, 0);

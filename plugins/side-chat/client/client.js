@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const {
       Button, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconStopFillRegular,
-      MarkdownText, Menu, Tooltip, UserMessageBubble, UserTextRun, useClipboardCopy,
+      MarkdownText, Menu, PermissionIconWorkspaceWriteMedium, Tooltip, UserMessageBubble, UserTextRun, useClipboardCopy,
     } = require('@deepseek-ai/dsh-client-ui-primitives/client');
     const e = React.createElement;
     const SideComposer = React.createContext(null);
@@ -565,10 +565,6 @@ window.__ModuleLoader__.load({
       return renderSlot('conversation.session', { view: 'chat' });
     }
 
-    function NativeComposerDock() {
-      return React.useContext(SideComposer);
-    }
-
     function NativeTranscript({ renderFactorySlot, t }) {
       // The Side Chat composer and promotion flow own sending and branching for this session.
       const branch = globalThis.CSS.escape(t('message.branch'));
@@ -994,10 +990,11 @@ window.__ModuleLoader__.load({
             ...prev,
             status: prev.sideSessionId ? prev.status : 'draft',
             quotes: [...prev.quotes, quote],
-            ...(prev.sideSessionId ? {} : { parentContext: null, contextStatus: '' }),
+            parentContext: null,
+            contextStatus: '',
             error: '',
           }));
-          void persistThreadState(parentId, threadId, { quotes: updated.quotes, dropParentContext: !updated.sideSessionId });
+          void persistThreadState(parentId, threadId, { quotes: updated.quotes, dropParentContext: true });
         }
         props.clearSelection?.();
         props.dismiss?.();
@@ -1035,6 +1032,30 @@ window.__ModuleLoader__.load({
       function SideChatTabTitle({ sessionId, useTabInfo }) {
         const tab = useTabInfo().tab;
         return useThreadState(stateKeyFor(sessionId, threadIdForTab(tab))).title || tab.title || '临时侧聊';
+      }
+
+      const permissionSlot = 'conversation.input.permission';
+      function NativePermissionControl({ locked, sessionId, useProjection }) {
+        // The native InputBar owns this slot, so the side composer reuses its registered control and catalog.
+        const entry = React.useSyncExternalStore(
+          (listener) => ctx.slots.subscribe(permissionSlot, listener),
+          () => ctx.slots.entriesOfSlot(permissionSlot)[0],
+        );
+        const native = entry?.inject?.(sessionId);
+        if (!native?.hooks?.permissionCatalog || !native.select) return null;
+        const catalog = native.hooks.permissionCatalog;
+        return e(entry.component, {
+          locked,
+          select: native.select,
+          useProjection,
+          t: ctx.locale.bind(entry.locale),
+          usePermissionCatalog: (select) => React.useSyncExternalStore(catalog.subscribe, () => select(catalog.getSnapshot())),
+        });
+      }
+
+      function NativeComposerDock({ sessionId, useProjection }) {
+        const composer = React.useContext(SideComposer);
+        return composer?.((locked) => e(NativePermissionControl, { locked, sessionId, useProjection })) ?? null;
       }
 
       function SideChatTabBody(props) {
@@ -1163,7 +1184,7 @@ window.__ModuleLoader__.load({
                 promotedTitle: force ? restoredFormalTitle : (prev.promotedTitle || restoredFormalTitle),
                 parentContext: restoredContext,
                 parentContextUsed: active.parentContextUsed ?? null,
-                contextStatus: '',
+                contextStatus: info?.contextError ? 'failed' : '',
                 hydrateError: '',
                 hydrated: true,
               }));
@@ -1256,6 +1277,7 @@ window.__ModuleLoader__.load({
         const hasNativeTranscript = typeof props.SessionProvider === 'function'
           && typeof props.renderSlot === 'function'
           && (ctx.slots.snapshot?.('factory:conversation.content')?.length ?? 0) > 0;
+        const retainNativeSession = transcriptVisible || s.running;
         const showNativeTranscript = transcriptVisible && !!s.sideSessionId
           && nativeReference?.sessionId === s.sideSessionId && hasNativeTranscript;
         React.useEffect(() => {
@@ -1271,7 +1293,7 @@ window.__ModuleLoader__.load({
         }, [transcriptVisible]);
 
         React.useEffect(() => {
-          if (!hasNativeTranscript || !transcriptVisible || !s.sideSessionId || !ctx.sessions?.retain) return undefined;
+          if (!hasNativeTranscript || !retainNativeSession || !s.sideSessionId || !ctx.sessions?.retain) return undefined;
           let reference;
           let disposed = false;
           try {
@@ -1287,7 +1309,7 @@ window.__ModuleLoader__.load({
             setNativeReference((current) => current === reference ? null : current);
             reference?.release();
           };
-        }, [transcriptVisible, s.sideSessionId, hasNativeTranscript]);
+        }, [retainNativeSession, s.sideSessionId, hasNativeTranscript]);
 
         React.useEffect(() => {
           if (!showNativeTranscript && transcriptVisible && followBottom.current && scrollRef.current) {
@@ -1296,15 +1318,15 @@ window.__ModuleLoader__.load({
         }, [showNativeTranscript, transcriptVisible, parentId, s.messages, s.running]);
 
         React.useEffect(() => {
-          if (!parentId || !s.sideSessionId || !s.running || !transcriptVisible) return undefined;
+          if (!parentId || !s.sideSessionId || !s.running) return undefined;
           let reading = false;
           const timer = globalThis.setInterval(() => {
             if (reading) return;
             reading = true;
-            void syncSideEvents(s.sideSessionId, showNativeTranscript).catch(() => {}).finally(() => { reading = false; });
+            void syncSideEvents(s.sideSessionId, hasNativeTranscript).catch(() => {}).finally(() => { reading = false; });
           }, 800);
           return () => globalThis.clearInterval(timer);
-        }, [parentId, s.sideSessionId, s.running, transcriptVisible, showNativeTranscript, syncSideEvents]);
+        }, [parentId, s.sideSessionId, s.running, hasNativeTranscript, syncSideEvents]);
 
         const availableGroups = React.useMemo(() => {
           const groups = catalog?.groups ?? [];
@@ -1384,6 +1406,22 @@ window.__ModuleLoader__.load({
           if (ws?.workspaceId) return { workspaceId: ws.workspaceId };
           const cwd = ctx.sessions?.list?.getSnapshot?.()?.byId?.[parentId]?.cwd;
           return cwd ? { cwd } : {};
+        };
+
+        const preparePermissions = async () => {
+          if (!parentId || modelLocked || s.sideSessionId) return;
+          setBusyAction(true);
+          try {
+            const { active } = await rpc.sideChat('getForParent', {
+              parentSessionId: parentId, threadId, ...resolveParentLocation(), preparePermissions: true,
+            });
+            if (!active?.sideSessionId) throw new Error('此侧聊已关闭，请重新打开。');
+            store.update(stateKey, { sideSessionId: active.sideSessionId, status: active.status, error: '' });
+          } catch (error) {
+            store.update(stateKey, { error: `打开审核权限失败：${String(error?.message ?? error)}` });
+          } finally {
+            setBusyAction(false);
+          }
         };
 
         const handleSend = async () => {
@@ -1538,6 +1576,7 @@ window.__ModuleLoader__.load({
         };
 
         const openPromoteConfirm = () => {
+          setMoreMenuOpen(false);
           const firstUser = s.messages.find((m) => m.role === 'user');
           setPromoteTitle(extractPromoteTitle(firstUser?.text ?? '正式会话'));
           setPromoteConfirm(true);
@@ -1695,7 +1734,7 @@ window.__ModuleLoader__.load({
         };
         const contextCaption = (turns, summary, truncated) =>
           `主会话上下文 · ${turns ? `${turns} 轮` : '摘要'}${turns && summary ? '及摘要' : ''}${truncated ? ' · 已裁剪' : ''}`;
-        const composer = e('div', { className: 'xsc-footer' },
+        const composer = (renderPermission) => e('div', { className: 'xsc-footer' },
           s.parentContext || s.quotes.length > 0
             ? e(
                 'div',
@@ -1802,19 +1841,10 @@ window.__ModuleLoader__.load({
               },
             }),
             e('div', { className: 'xsc-composer-actions' },
-              hasCompletedReply
-                ? e(
-                    Button,
-                    {
-                      type: 'button',
-                      size: 'sm',
-                      disabled: s.running || busyAction || selectingModel,
-                      title: s.running ? '生成中请先等待回复或停止' : '将本段侧聊转为左侧正式会话',
-                      onClick: openPromoteConfirm,
-                    },
-                    '转为正式会话',
-                  )
-                : null,
+              renderPermission?.(modelLocked) ?? (hasNativeTranscript && !finished && !s.sideSessionId
+                ? e(Button, { type: 'button', size: 'sm', disabled: modelLocked, onClick: () => void preparePermissions() },
+                    e(PermissionIconWorkspaceWriteMedium), '审核权限')
+                : null),
               modelPicker,
               e(Tooltip, {
                 label: sendLabel, side: 'top', delayMs: 500, portal: true, disabled: primaryDisabled,
@@ -1850,6 +1880,8 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'xsc-icon-btn',
                   'aria-label': '更多操作',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': moreMenuOpen,
                   onClick: openMoreMenu,
                 },
                 '⋯',
@@ -1858,6 +1890,13 @@ window.__ModuleLoader__.load({
                 ? e(
                     'div',
                     { className: 'xsc-menu', role: 'menu' },
+                    hasCompletedReply ? e('button', {
+                      type: 'button',
+                      className: 'xsc-menu-item',
+                      disabled: modelLocked,
+                      title: s.running ? '生成中请先等待回复或停止' : undefined,
+                      onClick: openPromoteConfirm,
+                    }, '转为正式会话') : null,
                     e(
                       'button',
                       {
@@ -1892,20 +1931,6 @@ window.__ModuleLoader__.load({
             e('button', {
               type: 'button', className: 'xsc-icon-btn', 'aria-label': '新建侧聊', title: '新建侧聊', onClick: openNewThread,
             }, '+'),
-            e(
-              'button',
-              {
-                type: 'button',
-                className: 'xsc-icon-btn',
-                'aria-label': '返回主会话',
-                onClick: () => {
-                  const id = tabInfo?.tab?.id ?? ctx.sidebarRight?.active?.()?.id;
-                  if (id) ctx.sidebarRight?.hide?.(id);
-                  sessionInput(ctx.sessions?.scope?.(parentId))?.focus();
-                },
-              },
-              '回主会话',
-            ),
           ),
           e('div', { className: parentRunning ? 'xsc-parent-status' : undefined, role: 'status' },
             parentRunning ? '主会话仍在运行' : null,
@@ -2079,7 +2104,7 @@ window.__ModuleLoader__.load({
               ? e(
                   'div',
                   { className: 'xsc-modal-box' },
-                  e('div', null, '转为正式会话（原生 fork 保留完整问答与模型；首版沿用侧聊无工具预设）：'),
+                  e('div', null, '转正会保留问答与模型。转正后的会话以文本模式继续。'),
                   e('input', {
                     type: 'text',
                     className: 'xsc-input',
@@ -2104,7 +2129,7 @@ window.__ModuleLoader__.load({
                   e(SideComposer.Provider, { value: composer }, props.renderSlot(TRANSCRIPT_SLOT, {})))
               : null,
           ),
-          showNativeTranscript ? null : composer,
+          showNativeTranscript ? null : composer(),
         );
       }
 
@@ -2228,7 +2253,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts', 'uiConversation'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts', 'uiConversation', 'locale'],
       apply,
       _test: {
         AssistantReply,

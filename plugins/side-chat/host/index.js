@@ -523,7 +523,8 @@ export function apply(ctx) {
         }
         let parentState = registry.getParentState(parentSessionId, threadId);
         let contextError;
-        if (payload.includeParentContext === true && !closed && !entry && parentState?.parentContext === undefined) {
+        const unsent = !entry || (entry.permissionsPrepared && !entry.parentContextCommitted);
+        if (payload.includeParentContext === true && !closed && unsent && parentState?.parentContext === undefined) {
           try {
             const legacy = parentState?.quotes.find((quote) => quote.id === LEGACY_PARENT_QUOTE_ID);
             const explicit = parentState?.quotes.filter((quote) => quote.id !== LEGACY_PARENT_QUOTE_ID) ?? [];
@@ -547,6 +548,20 @@ export function apply(ctx) {
           } catch (error) {
             contextError = String(error?.message ?? error);
           }
+        }
+        // The native permission slot needs a real session, even before its first prompt.
+        if (payload.preparePermissions === true && !closed && !entry) {
+          if (typeof ctx.get('permissionPresets')?.set !== 'function') {
+            return badRequest('当前内核不支持会话权限设置。');
+          }
+          const { workspaceId, cwd } = payload;
+          const created = await createSideChatSession(ctx, {
+            parentSessionId, workspaceId, cwd, sideSessionId: expectedSideId,
+            model: parentState?.selectedModel,
+          });
+          entry = registry.upsert(created.sideSessionId, {
+            parentSessionId, threadId, workspaceId, status: 'active', permissionsPrepared: true,
+          });
         }
         return { ok: true, value: {
           active: entry && { ...entry, parentContextText: undefined }, closed, lastModel: registry.getLastModel(),
@@ -974,7 +989,7 @@ export function apply(ctx) {
           const existingEvents = ctx.get('sessionQuery')
             ? await readObservedEvents(ctx.get('sessionQuery'), resolvedSideId).catch(() => [])
             : [];
-          if (existingEvents.length === 0) {
+          if (!existingEvents.some((event) => event.type === 'user/message' && event.data.source?.kind === 'user')) {
             await sessionController.rename({ sessionId: resolvedSideId, title: sideTitle });
           }
         }

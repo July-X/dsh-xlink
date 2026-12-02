@@ -110,7 +110,7 @@ export function evaluate(findings) {
 }
 
 export const P0_ITEMS = {
-  1: 'P0′-1 无工具、固定主会话快照、显式引用和记忆与项目隔离',
+  1: 'P0′-1 会话级工具权限、固定主会话快照、显式引用与注入隔离',
   2: 'P0′-2 路由隔离与校验：同名模型独立路由，无效模型被拒，profile 默认不变',
   3: 'P0′-3 自动标题与零额外请求：首问前改名不触发标题模型请求，转正零额外请求',
   4: 'P0′-4 原生 fork 转正：完整历史与模型延续、源侧聊归档、登记表丢失仍幂等',
@@ -499,6 +499,13 @@ function toolCountOf(requestBody) {
   return Array.isArray(requestBody?.tools) ? requestBody.tools.length : 0;
 }
 
+function hasOnlySideTools(requestBody) {
+  const shell = process.platform === 'win32' ? 'pwsh' : 'bash';
+  const names = (requestBody?.tools ?? []).map((tool) => tool.function?.name);
+  return ['read', 'write', shell].every((name) => names.includes(name))
+    && names.every((name) => ['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'apply_patch', shell].includes(name));
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const flag = (name) => {
@@ -668,17 +675,17 @@ async function main() {
     const sideText1 = JSON.stringify(sideBody1 ?? {});
     const contextCallsAfterSide1 = memoryBridge.contextRequests.length;
 
-    record(1, sideBody1 !== undefined && !hasToolDefinitions(sideBody1),
+    record(1, hasOnlySideTools(sideBody1),
       sideBody1 === undefined ? '侧聊未发出请求，无法判定工具'
-        : `侧聊首问请求体 tools 数量为 ${toolCountOf(sideBody1)}`);
+        : `侧聊首问仅发布工作区工具：${sideBody1.tools?.map((tool) => tool.function?.name).join(', ')}`);
     record(1, !sideText1.includes(parentMarker),
       sideText1.includes(parentMarker) ? '侧聊请求带上了主会话标记' : '侧聊请求不含主会话标记');
     record(1, !sideText1.includes(memoryMarker) && contextCallsAfterSide1 === contextCallsBeforeSide,
       `侧聊记忆隔离：请求体含记忆标记=${sideText1.includes(memoryMarker)}，记忆桥 context 新增调用=${contextCallsAfterSide1 - contextCallsBeforeSide}`);
     record(1, !sideText1.includes(projectMarker),
       sideText1.includes(projectMarker) ? '侧聊请求带上了项目 AGENTS.md 标记' : '侧聊请求不含项目标记');
-    record(1, !sideText1.includes(ponytailMarker) && sideText1.includes('You have no tools'),
-      '侧聊首问收到无工具回复指令，并跳过 Ponytail 的启动和发问钩子');
+    record(1, !sideText1.includes(ponytailMarker) && sideText1.includes('within the current session permissions'),
+      '侧聊首问遵循会话工具权限，并跳过 Ponytail 的启动和发问钩子');
     record(1, sideText1.includes(sideQuoteMarker),
       sideText1.includes(sideQuoteMarker) ? '侧聊请求保留了显式引用标记' : '侧聊请求丢失了显式引用标记');
 
@@ -896,6 +903,15 @@ async function main() {
     const frozen = await api.callSideChat('getForParent', { ...contextThread, includeParentContext: true });
     requireSetup(frozen.ok && frozen.value?.parentState?.parentContext?.turns.length === 2,
       `全历史侧聊冻结失败：${JSON.stringify(frozen)}`);
+    const requestCountBeforePermission = fakeA.requests.length + fakeB.requests.length;
+    const prepared = await api.callSideChat('getForParent', { ...contextThread, workspaceId, preparePermissions: true });
+    requireSetup(prepared.ok && prepared.value.active?.sideSessionId, `侧聊权限初始化失败：${JSON.stringify(prepared)}`);
+    const preparedSideId = prepared.value.active.sideSessionId;
+    const preparedAgain = await api.callSideChat('getForParent', { ...contextThread, workspaceId, preparePermissions: true });
+    const preparedRow = await rowOf(api, preparedSideId);
+    record(1, preparedAgain.value?.active?.sideSessionId === preparedSideId && preparedRow?.blank === true
+      && fakeA.requests.length + fakeB.requests.length === requestCountBeforePermission,
+    '首问前打开权限会复用同一原生侧聊，无模型请求');
     await askParent(later);
 
     const askWithContext = async (client, addr, text, sessionId) => {
@@ -908,7 +924,7 @@ async function main() {
       return sent.value.sideSessionId;
     };
     const firstWithContext = `独立上下文首问-${runId}`;
-    const contextSideId = await askWithContext(api, contextThread, firstWithContext);
+    const contextSideId = await askWithContext(api, contextThread, firstWithContext, preparedSideId);
     const followupWithContext = `独立上下文追问-${runId}`;
     await askWithContext(api, contextThread, followupWithContext, contextSideId);
     await kernel.stop();
@@ -925,7 +941,7 @@ async function main() {
         && (Array.isArray(message) ? message.map((part) => part.text).join('') : message) === question);
       record(1, pureQuestion && content.split(parentMarker).length === 2 && content.includes(middle)
         && ![later, projectMarker, memoryMarker, ponytailMarker].some((marker) => content.includes(marker))
-        && !hasToolDefinitions(sent), `${question}保留两个主会话轮次且只出现一次，问题原文独立，未同步后续主会话或其他上下文`);
+        && hasOnlySideTools(sent), `${question}保留两个主会话轮次且只出现一次，问题原文独立，未同步后续主会话或其他上下文`);
     }
 
     const selectionThread = { parentSessionId: parent.sessionId, threadId: randomUUID() };
