@@ -7,6 +7,7 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use super::broker;
+use super::store;
 
 fn panel_session(id: &str) -> Result<(), String> {
     if broker::is_native(id) {
@@ -154,4 +155,10 @@ pub async fn acp_close_session(app: AppHandle, session_id: String) -> Result<(),
 pub async fn acp_delete_session(app: AppHandle, session_id: String) -> Result<(), String> {
     panel_session(&session_id)?;
     blocking(move || broker::delete_session(&app, &session_id)).await
+}
+
+/// 「用量分析」页读取原生会话最近的上下文占用（used/size），不是账单 token。
+#[tauri::command]
+pub async fn acp_native_usage() -> Result<Value, String> {
+    blocking(|| to_value(store::load_native_usage())).await
 }

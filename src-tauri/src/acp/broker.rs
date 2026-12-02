@@ -1375,6 +1375,10 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
             .and_then(Value::as_str)
             .unwrap_or_default();
         if is_native(id) {
+            if kind == "usage_update" {
+                persist_native_usage(state, id, &update);
+                return;
+            }
             // 原生工作台把工具进度作为引用文本流给模型输出，用户能看见它读了什么。
             if kind == "tool_call" {
                 if let Some(title) = update.get("title").and_then(Value::as_str) {
@@ -1527,6 +1531,37 @@ fn plan_text(update: &Value) -> Option<String> {
         .map(|content| format!("- {content}"))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n> "))
+}
+
+fn persist_native_usage(state: &AcpState, id: &str, update: &Value) {
+    let Some(used) = update.get("used").and_then(Value::as_u64) else {
+        return;
+    };
+    let Some(size) = update.get("size").and_then(Value::as_u64) else {
+        return;
+    };
+    let session = with_inner(state, |inner| {
+        inner.live.get(id).map(|live| {
+            (
+                live.title.clone(),
+                live.project.to_string_lossy().to_string(),
+            )
+        })
+    });
+    let Some((title, project)) = session else {
+        return;
+    };
+    let entry = store::NativeUsage {
+        id: id.to_string(),
+        title,
+        project,
+        used,
+        size,
+        updated_at: now(),
+    };
+    if let Err(error) = store::upsert_native_usage(&entry) {
+        crate::shell::shell_events::record("acp-native", &format!("记录上下文用量失败：{error}"));
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NativeToolPermission {

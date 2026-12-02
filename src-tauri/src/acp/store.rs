@@ -85,6 +85,42 @@ fn sessions_file() -> std::path::PathBuf {
     crate::shell::paths::acp_dir(ShellMode::current()).join("sessions.json")
 }
 
+fn native_usage_file() -> std::path::PathBuf {
+    crate::shell::paths::acp_dir(ShellMode::current()).join("native-usage.json")
+}
+
+/// 原生会话的上下文占用快照（`usage_update` 的 used/size，不是账单 token）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct NativeUsage {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) project: String,
+    pub(crate) used: u64,
+    pub(crate) size: u64,
+    pub(crate) updated_at: u64,
+}
+
+pub(crate) fn load_native_usage() -> Vec<NativeUsage> {
+    std::fs::read_to_string(native_usage_file())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<NativeUsage>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn upsert_native_usage(entry: &NativeUsage) -> Result<(), String> {
+    let path = native_usage_file();
+    let mut entries = load_native_usage();
+    entries.retain(|item| item.id != entry.id);
+    entries.push(entry.clone());
+    entries.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+    entries.truncate(50);
+    ensure_parent(&path)?;
+    let bytes = serde_json::to_vec_pretty(&entries)
+        .map_err(|error| format!("序列化上下文用量失败：{error}"))?;
+    crate::shell::process::atomic_write(&path, &bytes)
+        .map_err(|error| format!("写入上下文用量失败：{error}"))
+}
 /// 读到损坏文件时改名留档再返回默认值：直接覆盖会静默丢掉用户的可见历史，
 /// 而把解析错误当致命会让面板永远打不开。
 fn quarantine_corrupt(path: &Path, reason: &str) {
@@ -274,6 +310,26 @@ mod tests {
         let loaded = load_sessions();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].transcript.len(), MAX_TRANSCRIPT);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn native_usage_round_trips_under_the_scoped_home() {
+        let home = temp_home("native-usage");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let entry = NativeUsage {
+            id: "native-1".to_string(),
+            title: "demo".to_string(),
+            project: "/tmp/demo".to_string(),
+            used: 10,
+            size: 20,
+            updated_at: 1,
+        };
+        upsert_native_usage(&entry).expect("save usage");
+        let loaded = load_native_usage();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].used, 10);
+        assert_eq!(loaded[0].size, 20);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

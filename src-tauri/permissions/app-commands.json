@@ -221,6 +221,7 @@
           "autostart_set",
           "autostart_set_kernel",
           "acp_status",
+          "acp_native_usage",
           "acp_check",
           "acp_set_enabled",
           "acp_set_cli_path",
