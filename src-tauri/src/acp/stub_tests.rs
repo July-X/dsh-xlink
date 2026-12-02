@@ -181,6 +181,7 @@ fn stub_cancel_returns_cancelled_and_reaps_the_process() {
         .expect("prompt thread")
         .expect("prompt result");
     assert_eq!(response["stopReason"], "cancelled");
+    #[cfg(unix)]
     let pid = agent.pid();
     assert_eq!(agent.close(), "已停止");
     #[cfg(unix)]
