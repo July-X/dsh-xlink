@@ -4,14 +4,12 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 const host = new URL("../host/index.js", import.meta.url);
-// 磁盘上的 catalog.json：默认有缓存；「新装 / 物化重建后」的用例把它置空。
+// 壳侧只读缓存响应。
 const cachedCatalog = {
   models: [{ id: "cached" }, { id: "explicit" }], modes: [{ id: "plan" }, { id: "auto" }], mode: "default",
 };
-globalThis.__XLINK_CATALOG__ = cachedCatalog;
 const mocks = {
   "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
-  "node:fs": "export const readFileSync = () => JSON.stringify(globalThis.__XLINK_CATALOG__ ?? {}); export const writeFileSync = () => {};",
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL === host.href && Object.hasOwn(mocks, specifier)) {
@@ -35,8 +33,12 @@ function agent(id, preset, cwd = id) {
   return result;
 }
 
-function harness(t, fetch) {
-  t.mock.method(globalThis, "fetch", (_url, request) => fetch(JSON.parse(request.body)));
+function harness(t, fetch, cached = cachedCatalog) {
+  t.mock.method(globalThis, "fetch", async (_url, request) => {
+    const body = JSON.parse(request.body);
+    if (body.action.action === "catalog") return Promise.resolve(Response.json(cached));
+    return fetch(body);
+  });
   t.mock.method(URL, "parse", () => new URL("http://127.0.0.1:15123"));
   const previous = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = "test";
@@ -62,6 +64,7 @@ function harness(t, fetch) {
     events, adapter, prompts, live,
     route(agent, action) {
       current = agent;
+      live.set(agent.session.id, agent.session);
       return route({ json: async () => ({ sessionId: agent.session.id, ...action }) });
     },
     step: (agent, provider = name, signal, messages = [input]) => events["agent/pre-step"]({
@@ -78,13 +81,11 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
 async function settle() { await setImmediate(); await setImmediate(); }
 
 test("选到 Gemini 预设就先把模型目录拉好，菜单不必等首轮", async (t) => {
-  globalThis.__XLINK_CATALOG__ = {};
-  t.after(() => { globalThis.__XLINK_CATALOG__ = cachedCatalog; });
   const requests = [];
   const { events, adapter, live } = harness(t, (request) => {
     requests.push(request.action.action);
     return Response.json({ models: [{ id: "gemini-3-pro", name: "Gemini 3 Pro" }] });
-  });
+  }, { models: [] });
   const session = { id: "warm", preset: name, header: { cwd: "E:\\xlink" }, deriveMessages: () => [] };
   live.set(session.id, session);
   events["agent-preset/selected"](session.id, name);
@@ -97,17 +98,18 @@ test("选到 Gemini 预设就先把模型目录拉好，菜单不必等首轮", 
 });
 
 test("恢复的 Gemini 会话一创建就补齐模型目录", async (t) => {
-  globalThis.__XLINK_CATALOG__ = {};
-  t.after(() => { globalThis.__XLINK_CATALOG__ = cachedCatalog; });
   const { events, adapter } = harness(t, () =>
-    Response.json({ models: [{ id: "gemini-3-flash", name: "Gemini 3 Flash" }] }));
+    Response.json({ models: [{ id: "gemini-3-flash", name: "Gemini 3 Flash" }] }), { models: [] });
   events["session/created"]({ id: "restored", preset: name, header: { cwd: "E:\\xlink" }, deriveMessages: () => [] });
   await settle();
   assert.deepEqual((await adapter.listModels(name)).map(({ id }) => id), ["gemini-3-flash"]);
 });
 
 test("普通会话切回其他模型时首轮工具还在，旧输入不能误发给 Gemini", async (t) => {
-  const { step, stream } = harness(t, () => assert.fail("不应发出请求"));
+  const { step, stream } = harness(t, (request) => {
+    assert.equal(request.action.action, "models");
+    return Response.json(cachedCatalog);
+  });
   const plain = agent("plain");
   assert.equal((await step(plain)).kind, "enter");
   assert.equal(plain.toolsAvailable, true, "内核在 pre-step 前捕获工具");
@@ -124,6 +126,7 @@ test("新会话热缓存仍刷新一次，首轮等待，显式选模不被覆�
     return reply({ text: "好" }, { stop: "end_turn" });
   });
   const fresh = agent("fresh", name);
+  await settle();
   events["agent/created"]({ agent: fresh, source: "startup" });
   assert.equal(fresh.selection()?.model, "cached");
   fresh.model.select({ provider: name, model: "explicit" });
@@ -144,16 +147,21 @@ test("新会话热缓存仍刷新一次，首轮等待，显式选模不被覆�
 
 test("同一会话换 Agent 后保留模式但不保留旧输入", async (t) => {
   const { events, route, step, stream } = harness(t, (request) => {
-    assert.equal(request.cwd, "new-project");
+    assert.equal(request.cwd, "project");
+    if (request.action.action === "models") return Response.json(cachedCatalog);
+    if (request.action.action === "save_mode") {
+      assert.equal(request.action.value, "plan");
+      return Response.json({ ok: true });
+    }
     assert.equal(request.action.mode, "plan");
     return reply({ text: "工具回显" }, { stop: "no_text" });
   });
-  const old = agent("session", name, "old-project");
+  const old = agent("session", name, "project");
   old.model.select({ provider: name, model: "cached" });
   assert.equal((await route(old, { action: "set", mode: "plan" })).status, 200);
   assert.equal((await route(old, { action: "set", mode: "invalid" })).status, 400);
   await step(old);
-  const fresh = agent("session", name, "new-project");
+  const fresh = agent("session", name, "project");
   fresh.model.select({ provider: name, model: "cached" });
   events["agent/created"]({ agent: fresh, source: "resume" });
   events["agent/disposed"]({ agent: old });
@@ -193,10 +201,34 @@ test("命令目录等待正在加载的首份结果，命令入队及执行前�
   const commands = [{ name: "compact", description: "压缩" }];
   pending.resolve(Response.json({ models: [{ id: "cached" }], commands }));
   assert.deepEqual((await catalog).commands, commands);
+  await settle();
   assert.equal((await route(fresh, { action: "run", command: "compact" })).status, 200);
   fresh.model.select({ provider: "deepseek", model: "deepseek-chat" });
   assert.equal((await route(fresh, { action: "run", command: "compact" })).status, 409);
   assert.equal(prompts.length, 1);
   assert.equal((await step(fresh, "deepseek", undefined, [{ source: { rpcId: prompts[0].requestId } }])).kind, "reject");
   assert.equal((await step(fresh, "deepseek")).kind, "enter");
+});
+
+test("普通会话首次加载失败可原地重试，两个会话各自运行自己的命令", async (t) => {
+  let first = true;
+  const { route, prompts } = harness(t, ({ sessionId, action }) => {
+    assert.equal(action.action, "models");
+    if (sessionId === "a" && first) {
+      first = false;
+      return Response.json({ error: "needs_login" });
+    }
+    return Response.json({ models: [{ id: "actual" }], commands: [{ name: sessionId }] });
+  }, { models: [] });
+  const a = agent("a");
+  const b = agent("b");
+  const failure = await route(a, { action: "discover" });
+  assert.equal((await failure.json()).code, "needs_login");
+  assert.equal((await route(a, { action: "discover" })).status, 200);
+  assert.equal((await route(b, { action: "discover" })).status, 200);
+  assert.equal(prompts.length, 0);
+  a.model.select({ provider: name, model: "actual" });
+  assert.equal((await route(a, { action: "run", command: "b" })).status, 400);
+  assert.equal((await route(a, { action: "run", command: "a" })).status, 200);
+  assert.deepEqual(prompts.map(({ sessionId, content }) => [sessionId, content[0].text]), [["a", "/a"]]);
 });

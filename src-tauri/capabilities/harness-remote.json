@@ -13,6 +13,7 @@
     "allow-take-harness-draft",
     "allow-clear-harness-draft",
     "allow-show-workbench-edit-menu",
+    "allow-acp-workbench-confirmation",
     "allow-openai-account",
     "allow-memory-injection-notes",
     "allow-memory-pending-count",

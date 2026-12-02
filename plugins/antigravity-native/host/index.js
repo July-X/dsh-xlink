@@ -1,6 +1,5 @@
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import { addAbortListener } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { userText } from "./user-text.js";
@@ -8,11 +7,12 @@ import { userText } from "./user-text.js";
 export const name = "xlink-antigravity-native";
 export const inject = ["llm", "agentPresets", "connection", "sessionController", "sessions", "attachments"];
 const label = "Gemini · Antigravity";
-const catalogFile = new URL("./catalog.json", import.meta.url);
 const modePath = "/api/xlink-antigravity-mode";
+const emptyCatalog = { models: [], thoughts: [], modes: [], mode: "", commands: [] };
 const commandRequestPrefix = "xlink-antigravity-command:";
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
+const readOnly = (session) => session.snapshotEvents?.().findLast(({ type }) => type === "sandbox/mode")?.data.mode === "read-only";
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -22,26 +22,41 @@ export function apply(ctx) {
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
     (session) => ctx.get?.("xlinkSideChatParentContext")?.(session), ctx.attachments);
+  const forSession = (session) => {
+    const cwd = session.header.cwd;
+    const previous = agents.get(session.id);
+    if (previous?.cwd === cwd && previous) return previous;
+    const binding = { cwd };
+    agents.set(session.id, binding);
+    return binding;
+  };
   const bind = (agent) => {
-    const binding = agents.get(agent.session.id) ?? {};
+    const binding = forSession(agent.session);
     if (binding.agent !== agent) {
       binding.agent = agent;
       binding.input = undefined;
-      agents.set(agent.session.id, binding);
     }
     return binding;
   };
   const refresh = (binding, session = binding.agent?.session) => {
     if (!session) return Promise.resolve(false);
-    return binding.refresh ??= adapter.refreshCatalog(session).then(() => {
+    return binding.refresh ??= adapter.refreshCatalog(session).then((catalog) => {
+      if (agents.get(session.id) !== binding) return false;
+      binding.catalog = catalog;
+      binding.mode = catalog.modeOverride;
+      binding.error = undefined;
+      adapter.catalog = catalog;
       ctx.emit?.("llm/models-updated", name);
       return true;
     }, (error) => {
+      binding.error = error;
       ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`);
       return false;
     }).finally(() => {
       binding.refresh = undefined;
-      if (!binding.agent && binding.mode === undefined) agents.delete(session.id);
+      if (agents.get(session.id) === binding && !binding.agent && binding.mode === undefined && !binding.catalog) {
+        agents.delete(session.id);
+      }
     });
   };
   // 模型菜单只读缓存目录。等 agent/created 才拉会晚一步：新建的 Gemini 会话里
@@ -50,18 +65,23 @@ export function apply(ctx) {
     if (!session || ctx.agentPresets.presetForSession(session) !== name
         || session.header.origin || session.header.isSeeded
         || adapter.catalog.models.length > 0) return;
-    const binding = agents.get(session.id) ?? {};
-    agents.set(session.id, binding);
-    void refresh(binding, session);
+    void refresh(forSession(session), session);
   };
   ctx.on("agent-preset/selected", (sessionId, preset) => {
     if (preset === name) warm(ctx.sessions.get(sessionId));
   });
   ctx.on("session/created", (session) => warm(session));
   ctx.llm.registerAdapter([name], adapter);
+  if (ctx.sessions) {
+    void adapter.restoreCatalog().then((loaded) => {
+      if (loaded) ctx.emit?.("llm/models-updated", name);
+    }).catch(() => {
+      ctx.logger?.warn?.(`${name}: 无法读取本机模型缓存`);
+    });
+  }
   ctx.effect(() => ctx.connection.fetch.register({
     kind: "exact", path: modePath, methods: ["POST"], requestBody: "buffered",
-    fetch: (request) => handleMode(request, ctx, adapter, bind, refresh),
+    fetch: (request) => handleMode(request, ctx, adapter, forSession, bind, refresh),
   }));
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
@@ -111,18 +131,27 @@ export function apply(ctx) {
       return next();
     }
     const binding = bind(agent);
-    const catalog = binding.refresh ?? (adapter.catalog.models.length === 0 ? refresh(binding) : undefined);
+    binding.input = undefined;
+    if (readOnly(agent.session)) {
+      throw bridgeFailure("read_only");
+    }
+    const catalog = binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
     if (catalog) {
       // 同一会话的 models 请求占着桥接连接，发 prompt 前等它结束，但不耽误停止。
       signal?.throwIfAborted();
       const cancelled = Promise.withResolvers();
       const listener = signal && addAbortListener(signal, () => cancelled.reject(signal.reason));
       try {
-        await Promise.race([catalog, cancelled.promise]);
+        if (!await Promise.race([catalog, cancelled.promise])) {
+          throw binding.error ?? new LlmError(errors.cannot_open, "INVALID_REQUEST");
+        }
       } finally {
         listener?.[Symbol.dispose]();
       }
       if (binding.agent !== agent) return { kind: "reject" };
+    }
+    if (!binding.catalog.models.some(({ id }) => id === modelSelection.model) && modelSelection.model !== undefined) {
+      throw new LlmError("所选 Gemini 模型已失效，请从模型菜单重新选择", "INVALID_REQUEST");
     }
     binding.input = step === 1 ? userText(messages) : undefined;
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
@@ -131,8 +160,21 @@ export function apply(ctx) {
 }
 
 const errors = {
+  confirmation_required: "请在当前会话完成 Antigravity 确认。",
+  read_only: "当前对话要求仅可查看，Antigravity 暂无法验证这一权限。请切回原模型。",
   invalid_project: "请在工作台选一个存在的项目目录",
+  project_required: "请先选择 Gemini 使用的项目目录",
+  project_already_bound: "当前对话已绑定 Antigravity 项目",
+  connection_timeout: "连接 Antigravity 超时，请在当前会话重试。",
+  text_too_large: "消息超过 64 KiB，请缩短后重试。",
+  empty_prompt: "请输入文字或添加图片。",
+  too_many_images: "Antigravity 每条消息最多支持 4 张图片。",
+  image_format: "Antigravity 支持 PNG、JPEG、WebP、GIF 图片。",
+  image_size: "Antigravity 单张图片编码后最多 8 MiB，请压缩后重试。",
+  request_too_large: "消息和图片编码后共计最多 24 MiB，请缩短文字或删减图片。",
+  invalid_request: "Antigravity 请求格式无效，请检查本轮消息。",
   cli_missing: "找不到官方 Antigravity CLI。请从 Google 官方渠道安装 agy，再重试。",
+  cannot_save_mode: "无法保存当前会话的模式，请在本轮结束后重试。",
   cannot_save_cli: "无法保存已确认的 CLI 路径，请查看工作台日志。",
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
@@ -145,8 +187,7 @@ const errors = {
 async function checkedJson(response) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok || result.error || !Array.isArray(result.models)) {
-    throw new LlmError(Object.hasOwn(errors, result.error) ? errors[result.error] : errors.cannot_open,
-      result.error === "needs_login" ? "AUTH" : "INVALID_REQUEST");
+    throw bridgeFailure(result.error, result.confirmation);
   }
   return {
     models: result.models.map((model) => ({ id: String(model.id), name: String(model.name ?? model.id) })),
@@ -157,6 +198,7 @@ async function checkedJson(response) {
       ? result.modes.map((mode) => ({ id: String(mode.id), name: String(mode.name ?? mode.id) }))
       : [],
     mode: typeof result.mode === "string" ? result.mode : "",
+    modeOverride: typeof result.modeOverride === "string" ? result.modeOverride : undefined,
     commands: Array.isArray(result.commands)
       ? result.commands
           .filter((command) => typeof command?.name === "string" && command.name)
@@ -165,47 +207,50 @@ async function checkedJson(response) {
   };
 }
 
-function readCatalog() {
-  const empty = { models: [], thoughts: [], modes: [], mode: "", commands: [] };
-  try {
-    const parsed = JSON.parse(readFileSync(catalogFile, "utf8"));
-    if (!Array.isArray(parsed?.models)) return empty;
-    return {
-      models: parsed.models,
-      thoughts: Array.isArray(parsed.thoughts) ? parsed.thoughts : [],
-      modes: Array.isArray(parsed.modes) ? parsed.modes : [],
-      mode: typeof parsed.mode === "string" ? parsed.mode : "",
-      commands: Array.isArray(parsed.commands) ? parsed.commands : [],
-    };
-  } catch {
-    return empty;
-  }
+function bridgeFailure(code, confirmation) {
+  const known = Object.hasOwn(errors, code) ? code : "cannot_open";
+  const failure = new LlmError(errors[known], known === "needs_login" ? "AUTH" : "INVALID_REQUEST");
+  failure.bridgeCode = known;
+  if (known === "confirmation_required") failure.confirmation = confirmation;
+  return failure;
 }
 
-async function handleMode(request, ctx, adapter, bind, refresh) {
+async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
-        || !["modes", "set", "run"].includes(body.action)) {
+        || !["discover", "project", "modes", "set", "run"].includes(body.action)) {
       return Response.json({ error: "请求无效" }, { status: 400 });
     }
+    if (body.action === "discover" || body.action === "project") {
+      const session = ctx.sessions?.get(body.sessionId);
+      if (!session) return Response.json({ error: "找不到当前会话" }, { status: 404 });
+      if (body.action === "project") {
+        if (session.header.cwd) return Response.json({ error: "当前会话已有工作区" }, { status: 409 });
+        const selection = await adapter.request(session, "pick_project", {});
+        const result = await selection.json();
+        if (!result.ok) throw bridgeFailure(result.error);
+      }
+      const binding = forSession(session);
+      if (!await refresh(binding, session)) throw binding.error;
+      return Response.json({ models: binding.catalog.models });
+    }
     const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
-    if (!agent || ctx.agentPresets.presetForSession(agent.session) !== name
-        || agent.session.header.origin || agent.session.header.isSeeded) {
-      return Response.json({ error: "只支持原生 Gemini 主会话" }, { status: 403 });
+    if (!agent || agent.session.header.origin || agent.session.header.isSeeded) {
+      return Response.json({ error: "此会话不支持 Gemini 模式或命令" }, { status: 403 });
     }
     const binding = bind(agent);
-    if (body.action === "modes") {
-      const pending = binding.refresh ?? (adapter.catalog.models.length === 0 ? refresh(binding) : undefined);
-      if (pending && !await pending && adapter.catalog.models.length === 0) {
-        return Response.json({ error: "未能加载 Gemini CLI 选项，请检查授权和登录" }, { status: 502 });
-      }
-    } else if (agent.model.current()?.provider !== name) {
+    const geminiSelected = agent.model.current()?.provider === name;
+    if (!geminiSelected && (body.action !== "modes" || ctx.agentPresets.presetForSession(agent.session) !== name)) {
       return Response.json({ error: "请先切回 Gemini 模型" }, { status: 409 });
     }
+    if (readOnly(agent.session)) throw bridgeFailure("read_only");
+    const catalogReady = binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
+    if (catalogReady && !await catalogReady) throw binding.error;
+    const catalog = binding.catalog;
     if (body.action === "run") {
-      const command = (adapter.catalog.commands ?? []).find((item) => item.name === body.command);
-      if (!command) return Response.json({ error: "命令不可用" }, { status: 400 });
+      const command = catalog.commands.find((item) => item.name === body.command);
+      if (!command) return Response.json({ error: "命令不可用，请刷新 Gemini 选项" }, { status: 400 });
       try {
         await ctx.sessionController.prompt({
           requestId: commandRequestPrefix + crypto.randomUUID(),
@@ -219,18 +264,21 @@ async function handleMode(request, ctx, adapter, bind, refresh) {
       return Response.json({ ok: true });
     }
     if (body.action === "set") {
-      if (!adapter.catalog.modes.some(({ id }) => id === body.mode)) {
+      if (body.mode !== "" && !catalog.modes.some(({ id }) => id === body.mode)) {
         return Response.json({ error: "模式无效" }, { status: 400 });
       }
-      binding.mode = body.mode;
+      const response = await adapter.request(agent.session, "save_mode", { value: body.mode });
+      const saved = await response.json();
+      if (!saved.ok) throw bridgeFailure(saved.error);
+      binding.mode = body.mode || undefined;
     }
+    return Response.json({ modes: catalog.modes, mode: binding.mode ?? "", currentMode: catalog.mode, commands: catalog.commands });
+  } catch (error) {
     return Response.json({
-      modes: adapter.catalog.modes ?? [],
-      mode: binding.mode ?? "",
-      commands: adapter.catalog.commands ?? [],
-    });
-  } catch {
-    return Response.json({ error: "无法读取 Gemini 模式" }, { status: 500 });
+      error: error?.bridgeCode ? errors[error.bridgeCode] : "无法读取 Gemini 选项，请在当前会话重试",
+      code: error?.bridgeCode ?? "cannot_open",
+      confirmation: error?.confirmation,
+    }, { status: 502 });
   }
 }
 
@@ -242,7 +290,7 @@ class AntigravityAdapter extends LlmAdapter {
     this.agents = agents;
     this.parentContext = parentContext;
     this.attachments = attachments;
-    this.catalog = readCatalog();
+    this.catalog = emptyCatalog;
   }
 
   providerInfo() { return { id: name, name: label }; }
@@ -272,16 +320,19 @@ class AntigravityAdapter extends LlmAdapter {
     };
   }
 
-  /** 用当前会话的项目拉一次 CLI 目录，落盘后供后续会话和重启复用。 */
+  async restoreCatalog() {
+    const response = await this.request(undefined, "catalog", {});
+    const result = await checkedJson(response);
+    if (this.catalog.models.length || !result.models.length) return false;
+    this.catalog = result;
+    return true;
+  }
+
   async refreshCatalog(session, signal) {
     const response = await this.request(session, "models", {}, signal);
     const result = await checkedJson(response);
-    this.catalog = result;
-    try {
-      writeFileSync(catalogFile, JSON.stringify(result));
-    } catch {
-      // 目录只是提示信息；写不进去不影响选模与发送。
-    }
+    if (!result.models.length) throw bridgeFailure("model_unavailable");
+    return result;
   }
 
   providerRetryPolicy() {
@@ -289,10 +340,10 @@ class AntigravityAdapter extends LlmAdapter {
   }
 
   request(session, action, payload, signal, messages) {
-    const history = messages ?? session.deriveMessages();
+    const history = messages ?? session?.deriveMessages() ?? [];
     return fetch(this.url, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: session.id, cwd: session.header.cwd,
+      body: JSON.stringify({ sessionId: session?.id ?? "catalog", cwd: session?.header.cwd ?? "",
         resume: history.some(message => message.role === "assistant" && message.source?.provider === name),
         action: { action, ...payload } }),
       signal, redirect: "error",
@@ -314,18 +365,25 @@ class AntigravityAdapter extends LlmAdapter {
     const { agent, mode } = binding;
     binding.input = undefined;
     const images = [];
+    if (imageBlocks?.length > 4) throw bridgeFailure("too_many_images");
     for (const block of imageBlocks ?? []) {
       const target = this.imageRequestTarget(name, options.model, block.attachment);
       const image = await this.attachments.readImageRequest(block.attachment, target, options.signal);
-      images.push({
-        mimeType: image.mediaType,
-        data: Buffer.from(image.data).toString("base64"),
-      });
+      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(image.mediaType)) {
+        throw bridgeFailure("image_format");
+      }
+      const data = Buffer.from(image.data).toString("base64");
+      if (!data || data.length > 8 * 1024 * 1024) throw bridgeFailure("image_size");
+      images.push({ mimeType: image.mediaType, data });
     }
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
     const sideContext = agent.session.header.origin === "side"
       ? this.parentContext?.(agent.session) : null;
     const prompt = typeof sideContext === "string" && sideContext.trim() ? `${sideContext}\n\n${text}` : text;
+    if (Buffer.byteLength(prompt) > 64 * 1024) throw bridgeFailure("text_too_large");
+    if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
+      throw bridgeFailure("request_too_large");
+    }
     const response = await this.request(agent.session, "prompt",
       { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, options.messages);
     if (!response.ok || !response.body) await checkedJson(response);

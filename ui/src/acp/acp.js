@@ -11,7 +11,7 @@ const STATE_LABELS = {
   missing: '未检测到 CLI',
   detected: '已找到 CLI，待确认',
   unchecked: '未检测',
-  ready: '可用',
+  ready: 'CLI 已连接',
   needs_login: '需登录',
   incompatible: '不兼容',
 };

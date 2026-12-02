@@ -12,7 +12,7 @@
  *   node scripts/check-invariants.mjs        # 校验，失败以非零退出码结束
  *
  * 检查项：
- *   1. `generate_handler!` 注册的命令集合 == `allow-local-commands` 白名单集合；
+ *   1. `generate_handler!` 注册的命令都在面板或专用工作台的授权清单中；
  *   2. 每个 capability 引用的自定义权限标识都真实存在；
  *   3. UI 与注入脚本调用的每个命令都已注册、且已授权给对应窗口；
  *   4. UI 模板里的绑定都能解析（委托 `scripts/check-ui-bindings.mjs`）；
@@ -153,8 +153,21 @@ for (const [name, count] of countBy(allowedLocally)) {
 
 const registeredSet = new Set(registered);
 const allowedSet = new Set(allowedLocally);
+const workbenchOnly = new Map([['acp_workbench_confirmation', 'allow-acp-workbench-confirmation']]);
+for (const [command, grant] of workbenchOnly) {
+  const capabilityFiles = walk(join(root, 'src-tauri/capabilities'), ['.json']);
+  const permitsCommand = (permission) => findPermission(permission)?.commands?.allow?.includes(command);
+  const owners = capabilityFiles.map((file) => JSON.parse(readFileSync(file, 'utf8')))
+    .filter((capability) => capability.permissions?.some(permitsCommand));
+  if (!registeredSet.has(command) || allowedSet.has(command) ||
+      !permitsCommand(grant) || owners.length !== 1 || owners[0].identifier !== 'harness-remote' ||
+      owners[0].windows?.length || owners[0].webviews?.join(',') !== 'harness' ||
+      owners[0].remote?.urls?.join(',') !== 'http://127.0.0.1:*') {
+    fail('commands', `工作台专用命令只能授权给 DSH 回环 WebView：${command}`);
+  }
+}
 for (const name of registeredSet) {
-  if (!allowedSet.has(name)) {
+  if (!allowedSet.has(name) && !workbenchOnly.has(name)) {
     fail(
       'commands',
       `命令已注册但未列入 allow-local-commands：${name} —— 面板调用它会被 ACL 拒绝` +
@@ -201,6 +214,7 @@ const callers = [
   ...walk(join(root, 'ui/src'), ['.js', '.vue']),
   // 注入到远程页面的初始化脚本同样会调用外壳命令。
   ...walk(join(root, 'src-tauri/src'), ['.js']),
+  join(root, 'plugins/antigravity-native/client/client.js'),
 ];
 const invoked = new Map(); // 命令 → 首个调用点
 for (const file of callers) {

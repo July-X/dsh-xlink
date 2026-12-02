@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -49,6 +49,7 @@ struct Inner {
     live: HashMap<String, Live>,
     loaded: bool,
     probe: Option<Probe>,
+    signed_in: Option<bool>,
 }
 
 impl Inner {
@@ -108,7 +109,12 @@ struct NativeApproval {
     nonce: u128,
     request_id: Value,
     cancelled: Result<Value, RpcError>,
+    view: Value,
+    respondent: Option<NativeRespondent>,
+    started: Instant,
 }
+
+type NativeRespondent = Box<dyn FnOnce(&Live, bool) -> Result<Value, RpcError> + Send>;
 
 #[derive(Clone)]
 struct ConfigOption {
@@ -194,6 +200,9 @@ pub(crate) struct StatusView {
     cli_path: Option<String>,
     cli_version: Option<String>,
     candidate_path: Option<String>,
+    login_state: &'static str,
+    kernel_version: Option<String>,
+    supported_kernel: &'static str,
     state: String,
     detail: Option<String>,
     agent: Option<AgentInfoView>,
@@ -404,6 +413,8 @@ fn project_name(path: &str) -> String {
 }
 
 pub(crate) fn status(app: &AppHandle) -> StatusView {
+    let (family, instance) = crate::shell::instance::resolve_default();
+    let kernel_version = crate::kernel::lifecycle::instance_active_version(family, instance);
     let state = state_of(app);
     with_inner(&state, |inner| {
         ensure_loaded(inner);
@@ -432,6 +443,13 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             cli_path: inner.config.cli_path.clone(),
             cli_version: inner.config.cli_version.clone(),
             candidate_path: inner.probe.as_ref().and_then(|p| p.candidate_path.clone()),
+            login_state: match inner.signed_in {
+                Some(true) => "signed_in",
+                Some(false) => "needs_login",
+                None => "unknown",
+            },
+            kernel_version,
+            supported_kernel: super::DSH_VERSION,
             state: state_name,
             detail,
             agent,
@@ -546,10 +564,20 @@ pub(crate) fn set_cli_path(app: &AppHandle, path: Option<String>) -> Result<Stat
     }
     with_inner(&state, |inner| {
         ensure_loaded(inner);
-        inner.config.cli_path = path;
-        inner.config.cli_version = version;
+        let mut config = inner.config.clone();
+        config.cli_path = path;
+        config.cli_version = version;
+        store::save_config(&config)?;
+        if (
+            inner.config.cli_path.as_ref(),
+            inner.config.cli_version.as_ref(),
+        ) != (config.cli_path.as_ref(), config.cli_version.as_ref())
+        {
+            inner.signed_in = None;
+        }
+        inner.config = config;
         inner.probe = None;
-        store::save_config(&inner.config)
+        Ok::<(), String>(())
     })?;
     Ok(status(app))
 }
@@ -587,8 +615,11 @@ pub(super) fn remember_project(app: &AppHandle, project: &Path) -> Result<(), St
         {
             return Ok(());
         }
-        inner.config.approved_projects.push(key);
-        store::save_config(&inner.config)
+        let mut config = inner.config.clone();
+        config.approved_projects.push(key);
+        store::save_config(&config)?;
+        inner.config = config;
+        Ok(())
     })
 }
 
@@ -596,8 +627,11 @@ pub(super) fn forget_remembered_projects(app: &AppHandle) -> Result<(), String> 
     let state = state_of(app);
     with_inner(&state, |inner| {
         ensure_loaded(inner);
-        inner.config.approved_projects.clear();
-        store::save_config(&inner.config)
+        let mut config = inner.config.clone();
+        config.approved_projects.clear();
+        store::save_config(&config)?;
+        inner.config = config;
+        Ok(())
     })
 }
 
@@ -605,6 +639,26 @@ pub(super) fn configured_program(app: &AppHandle) -> Option<PathBuf> {
     with_inner(&state_of(app), |inner| {
         ensure_loaded(inner);
         verify::check_program(inner.config.cli_path.as_deref()?).ok()
+    })
+}
+
+pub(super) fn cli_identity(app: &AppHandle) -> Option<(String, Option<String>)> {
+    with_inner(&state_of(app), |inner| {
+        ensure_loaded(inner);
+        let path = inner.config.cli_path.as_deref()?;
+        verify::check_program(path).ok()?;
+        Some((path.to_owned(), inner.config.cli_version.clone()))
+    })
+}
+
+pub(super) fn native_project(app: &AppHandle, id: &str) -> Option<PathBuf> {
+    with_inner(&state_of(app), |inner| {
+        ensure_loaded(inner);
+        inner
+            .records
+            .iter()
+            .find(|record| record.id == id && record.acp_session_id.is_some())
+            .map(|record| PathBuf::from(&record.project))
     })
 }
 
@@ -679,6 +733,7 @@ fn check_cli(
                 config.cli_version = version;
                 store::save_config(&config)?;
                 inner.config = config;
+                inner.signed_in = None;
             }
         }
         inner.probe = Some(probe);
@@ -1095,6 +1150,9 @@ fn connect(
                 live.read_only = false;
                 live.updated_at = now();
                 sync_record(inner, &id);
+                if inner.config.cli_path.as_deref().map(Path::new) == Some(program.as_path()) {
+                    inner.signed_in = Some(true);
+                }
                 true
             });
             if !applied {
@@ -1131,15 +1189,15 @@ fn connect(
             agent.close();
             if auth {
                 with_inner(&state, |inner| {
-                    inner.probe = Some(Probe {
-                        state: "needs_login".to_string(),
-                        detail: Some(
-                            "请先在官方 CLI（agy）中完成登录后重新检测；应用不会读取或接管登录凭据"
-                                .to_string(),
-                        ),
-                        handshake: Some(handshake.clone()),
-                        ..Probe::default()
-                    });
+                    if inner
+                        .live
+                        .get(&id)
+                        .is_some_and(|live| live.generation == generation)
+                        && inner.config.cli_path.as_deref().map(Path::new)
+                            == Some(program.as_path())
+                    {
+                        inner.signed_in = Some(false);
+                    }
                 });
                 set_failure(
                     &app,
@@ -1229,7 +1287,7 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
             params,
         } if method == "session/request_permission" => {
             if is_native(id) {
-                return native_permission(app, state, (id, generation), request_id, params);
+                return native_permission(state, (id, generation), request_id, params);
             }
             request_permission(app, state, id, generation, request_id.clone(), params)
         }
@@ -1241,7 +1299,7 @@ fn on_frame(app: &AppHandle, state: &AcpState, id: &str, generation: u64, frame:
             method,
             params,
         } if method == "fs/write_text_file" => {
-            write_text_file(app, state, (id, generation), request_id, params)
+            write_text_file(state, (id, generation), request_id, params)
         }
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
         Frame::Response { .. } => Reply::Later,
@@ -1627,7 +1685,6 @@ fn active_native_request(live: &Live, generation: u64, session: &Value) -> bool 
 }
 
 fn native_permission(
-    app: &AppHandle,
     state: &AcpState,
     (id, generation): (&str, u64),
     request_id: &Value,
@@ -1670,20 +1727,34 @@ fn native_permission(
     }
     let tool = tool.expect("permission requires tool metadata");
     let title = tool["title"].as_str().unwrap_or("工具调用");
-    let detail = tool
-        .get("rawInput")
-        .map(Value::to_string)
-        .unwrap_or_default();
-    // 不让用户批准只看得到前半截的命令。
-    if title.len() + detail.len() > 4096 {
+    let input = tool.get("rawInput").filter(|value| !value.is_null());
+    let locations = tool
+        .get("locations")
+        .and_then(Value::as_array)
+        .filter(|value| !value.is_empty());
+    if tool["kind"] == "execute" && input.is_none()
+        || matches!(tool["kind"].as_str(), Some("edit" | "delete" | "move"))
+            && input.is_none()
+            && locations.is_none()
+    {
+        return cancelled();
+    }
+    let detail = if input.is_some() || locations.is_some() {
+        Some(json!({"input":input,"locations":locations}).to_string())
+    } else {
+        None
+    };
+    if title.len() + detail.as_deref().map_or(0, str::len) > 4096 {
         return cancelled();
     }
     let (allow, reject) = (allow.to_owned(), reject.to_owned());
     ask_native(
-        app, state, (id, generation),
+        state,
+        (id, generation),
         &params["sessionId"],
-        NativeApproval { nonce: rand::random(), request_id: request_id.clone(), cancelled: Ok(cancelled_outcome()) },
-        format!("允许 Antigravity 运行此工具？\n\n工具：{title}\n{detail}\n\n它可能修改项目文件或执行命令。"),
+        request_id.clone(),
+        Ok(cancelled_outcome()),
+        json!({"title":"允许 Antigravity 运行工具？","target":title,"detail":detail}),
         move |_, approved| Ok(selected(if approved { &allow } else { &reject })),
     )
 }
@@ -1699,54 +1770,88 @@ fn take_native_approval(live: &mut Live, generation: u64, nonce: u128) -> Option
 
 #[allow(clippy::too_many_arguments)]
 fn ask_native(
-    app: &AppHandle,
     state: &AcpState,
     (id, generation): (&str, u64),
     session: &Value,
-    approval: NativeApproval,
-    message: String,
+    request_id: Value,
+    cancelled: Result<Value, RpcError>,
+    mut view: Value,
     respond: impl FnOnce(&Live, bool) -> Result<Value, RpcError> + Send + 'static,
 ) -> Reply {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-    let nonce = approval.nonce;
-    if let Err(cancelled) = with_inner(state, |inner| {
+    let nonce = rand::random::<u128>();
+    with_inner(state, |inner| {
         let Some(live) = inner.live.get_mut(id).filter(|live| {
             active_native_request(live, generation, session)
                 && live.native_approval.is_none()
                 && live.agent.is_some()
         }) else {
-            return Err(approval.cancelled);
+            return Reply::Now(cancelled);
         };
-        live.native_approval = Some(approval);
-        live.status = "awaiting_permission".into();
-        Ok(())
-    }) {
-        return Reply::Now(cancelled);
-    }
-    let state = state.clone();
-    let id = id.to_owned();
-    app.dialog()
-        .message(message)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "允许一次".into(),
-            "拒绝".into(),
-        ))
-        .show(move |approved| {
-            with_inner(&state, |inner| {
-                let Some(live) = inner.live.get_mut(&id) else {
-                    return;
-                };
-                let Some(approval) = take_native_approval(live, generation, nonce) else {
-                    return;
-                };
-                if let Some(agent) = &live.agent {
-                    let _ = agent.respond(&approval.request_id, respond(live, approved));
-                }
-                live.status = "prompting".into();
-            });
+        view["id"] = json!(format!("{nonce:032x}"));
+        view["directory"] = json!(live.project);
+        live.native_approval = Some(NativeApproval {
+            nonce,
+            request_id,
+            cancelled,
+            view,
+            respondent: Some(Box::new(respond)),
+            started: Instant::now(),
         });
-    Reply::Later
+        live.status = "awaiting_permission".into();
+        Reply::Later
+    })
+}
+
+pub(super) fn native_pending_approval(app: &AppHandle, id: &str) -> Value {
+    with_inner(&state_of(app), |inner| {
+        inner
+            .live
+            .get(id)
+            .and_then(|live| live.native_approval.as_ref())
+            .map(|approval| approval.view.clone())
+            .unwrap_or(Value::Null)
+    })
+}
+
+pub(super) fn answer_native_approval(
+    app: &AppHandle,
+    id: &str,
+    request: &str,
+    allow: bool,
+) -> Result<Value, String> {
+    let nonce = u128::from_str_radix(request, 16).map_err(|_| "无效的审批编号")?;
+    with_inner(&state_of(app), |inner| {
+        let live = inner.live.get_mut(id).ok_or("审批所属的会话已关闭")?;
+        let mut pending =
+            take_native_approval(live, live.generation, nonce).ok_or("审批已过期或已处理")?;
+        let agent = live.agent.as_ref().ok_or("Antigravity 连接已断开")?;
+        let answer = pending.respondent.take().ok_or("审批缺少待答操作")?;
+        live.status = "prompting".into();
+        if pending.started.elapsed() >= Duration::from_secs(180) {
+            agent.respond(&pending.request_id, pending.cancelled)?;
+            return Err("审批已超时，请重新发起操作".into());
+        }
+        agent.respond(&pending.request_id, answer(live, allow))?;
+        Ok(json!({"ok":true}))
+    })
+}
+
+pub(super) fn expire_native_approval(app: &AppHandle, id: &str) {
+    with_inner(&state_of(app), |inner| {
+        let Some(live) = inner.live.get_mut(id) else {
+            return;
+        };
+        let Some(pending) = live
+            .native_approval
+            .take_if(|pending| pending.started.elapsed() >= Duration::from_secs(180))
+        else {
+            return;
+        };
+        if let Some(agent) = &live.agent {
+            let _ = agent.respond(&pending.request_id, pending.cancelled);
+        }
+        live.status = "prompting".into();
+    });
 }
 
 /// 写入工具同样只能落在项目内；新文件按父目录做边界，已有文件按 canonical 路径校验。
@@ -1789,7 +1894,6 @@ fn project_write_file(project: &Path, raw: &str) -> Result<PathBuf, String> {
 }
 
 fn write_text_file(
-    app: &AppHandle,
     state: &AcpState,
     (id, generation): (&str, u64),
     request_id: &Value,
@@ -1823,24 +1927,17 @@ fn write_text_file(
         Ok(file) => file,
         Err(message) => return refuse(&message),
     };
-    let message = format!(
-        "允许 Antigravity 写入此文件？\n\n{}\n\n本次将新建文件或替换其全部内容（{} 字节）。",
-        file.display(),
-        content.len()
-    );
+    let view = json!({"title":"允许 Antigravity 写入此文件？","target":file,
+        "detail":format!("本次将新建文件或替换全部内容（{} 字节）。", content.len())});
     let raw = raw.to_owned();
     let content = content.to_owned();
     ask_native(
-        app,
         state,
         (id, generation),
         session,
-        NativeApproval {
-            nonce: rand::random(),
-            request_id: request_id.clone(),
-            cancelled: Err(RpcError::transport("写入已取消")),
-        },
-        message,
+        request_id.clone(),
+        Err(RpcError::transport("写入已取消")),
+        view,
         move |live, approved| {
             if !approved {
                 return Err(RpcError::transport("用户拒绝写入"));
@@ -2518,6 +2615,33 @@ fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
     })
 }
 
+const MODE_OVERRIDE: &str = "xlink:mode-override";
+
+pub(super) fn save_native_mode(app: &AppHandle, id: &str, mode: &str) -> Result<(), String> {
+    with_inner(&state_of(app), |inner| {
+        ensure_loaded(inner);
+        if inner.live.contains_key(id) {
+            return Err("请等当前 Gemini 操作结束后切换模式".into());
+        }
+        let position = inner
+            .records
+            .iter()
+            .position(|record| record.id == id && record.acp_session_id.is_some())
+            .ok_or("请先加载当前会话的 Gemini 选项")?;
+        let mut records = inner.records.clone();
+        if mode.is_empty() {
+            records[position].config_values.remove(MODE_OVERRIDE);
+        } else {
+            records[position]
+                .config_values
+                .insert(MODE_OVERRIDE.to_owned(), mode.to_owned());
+        }
+        store::save_sessions(&records)?;
+        inner.records = records;
+        Ok(())
+    })
+}
+
 pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> {
     with_inner(&state_of(app), |inner| {
         let live = inner
@@ -2551,6 +2675,7 @@ pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> 
             "thoughts": thoughts,
             "modes": modes,
             "mode": mode.map(|option| option.current_value.clone()).unwrap_or_default(),
+            "modeOverride": live.config_values.get(MODE_OVERRIDE),
             "commands": live.commands,
         }))
     })
@@ -2969,6 +3094,9 @@ mod tests {
                 nonce,
                 request_id: json!(1),
                 cancelled: Ok(super::cancelled_outcome()),
+                view: Value::Null,
+                respondent: None,
+                started: Instant::now(),
             };
             live.status = "awaiting_permission".into();
             live.native_approval = Some(approval(1));

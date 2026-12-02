@@ -13,7 +13,7 @@ test("模式保存期间锁定当前输入栏，失败保留旧值，成功才�
   let provider = preset;
   let result = Promise.withResolvers();
   let loadedMode = "auto", reads = 0;
-  const mode = (id) => Response.json({ modes: [{ id: "auto" }, { id: "plan" }], mode: id });
+  const mode = (id) => Response.json({ modes: [{ id: "auto" }, { id: "accept-edits" }], mode: id });
   const react = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useEffect: (callback) => { effect = callback; },
@@ -56,7 +56,7 @@ test("模式保存期间锁定当前输入栏，失败保留旧值，成功才�
   render();
   const cleanup = effect();
   await setImmediate();
-  const change = () => select().onChange({ target: { value: "plan" } });
+  const change = () => select().onChange({ target: { value: "accept-edits" } });
   const failed = change();
   assert.ok(block, "等待保存期间必须锁定宿主 composer");
   assert.equal(select().value, "auto");
@@ -77,12 +77,69 @@ test("模式保存期间锁定当前输入栏，失败保留旧值，成功才�
   const cleanupRemount = effect();
   await setImmediate();
   assert.equal(reads, 1, "切回时先等待尚未完成的保存");
-  loadedMode = "plan";
-  result.resolve(mode("plan"));
+  loadedMode = "accept-edits";
+  result.resolve(mode("accept-edits"));
   await saved;
   await setImmediate();
   assert.equal(block, undefined);
-  assert.equal(select().value, "plan");
+  assert.equal(select().value, "accept-edits");
   assert.equal(reads, 2);
   cleanupRemount();
+});
+
+test("工具审批在发起会话通过专用工作台命令作答", async () => {
+  const slots = new Map();
+  const states = [];
+  let hook = 0, effect;
+  const requests = [];
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useEffect: (callback) => { effect = callback; },
+    useState(initial) {
+      const i = hook++;
+      if (i >= states.length) states[i] = initial;
+      return [states[i], (value) => { states[i] = value; }];
+    },
+  };
+  const invoke = async (command, data) => {
+    requests.push([command, data]);
+    if (data.decision === "inspect") return { id: "one", title: "运行工具", directory: "/demo", target: "tool" };
+    return { ok: true };
+  };
+  runInNewContext(source, {
+    window: {
+      __TAURI_INTERNALS__: { invoke },
+      __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
+        conversation: { blocks: {} },
+        effect: (callback) => callback(),
+        slots: { inject: (_name, cb) => cb(), register: ({ name }, render) => slots.set(name, render) },
+      }) },
+    },
+    setTimeout,
+    clearTimeout,
+  });
+  const dock = slots.get("conversation.input.dock")({
+    sessionId: "current",
+    useProjection: (_key, select) => select({ lastUsed: { provider: preset } }),
+    useSession: (select) => select({ running: true }),
+  });
+  const render = () => { hook = 0; return dock.type(dock.props); };
+  assert.equal(render(), null);
+  const cleanup = effect();
+  try {
+    await setImmediate();
+    const card = render();
+    assert.equal(card.props["aria-label"], "Antigravity 审批");
+    const allow = card.children.at(-1).children.at(-1);
+    assert.equal(allow.children[0], "允许一次");
+    allow.props.onClick();
+    await setImmediate();
+    assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
+      ["acp_workbench_confirmation", { sessionId: "current", requestId: "", decision: "inspect" }],
+      ["acp_workbench_confirmation", { sessionId: "current", requestId: "one", decision: "allow" }],
+    ]);
+    assert.equal(render(), null);
+  } finally {
+    cleanup();
+  }
 });

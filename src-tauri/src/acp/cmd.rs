@@ -157,6 +157,29 @@ pub async fn acp_delete_session(app: AppHandle, session_id: String) -> Result<()
     blocking(move || broker::delete_session(&app, &session_id)).await
 }
 
+// 工具进程也能访问回环桥。确认答复限定可信工作台 WebView，不能走桥的 bearer。
+#[tauri::command]
+pub async fn acp_workbench_confirmation(
+    app: AppHandle,
+    webview: tauri::Webview,
+    session_id: String,
+    request_id: String,
+    decision: String,
+) -> Result<Value, String> {
+    if webview.label() != "harness" {
+        return Err("仅 DSH 工作台可确认 Antigravity 请求".into());
+    }
+    let id = super::native::workbench_binding(&session_id)?;
+    blocking(move || match decision.as_str() {
+        "inspect" => Ok(broker::native_pending_approval(&app, &id)),
+        "allow" | "reject" => {
+            broker::answer_native_approval(&app, &id, &request_id, decision == "allow")
+        }
+        _ => super::native::answer_consent(&app, &id, &request_id, &decision),
+    })
+    .await
+}
+
 /// 「用量分析」页读取原生会话最近的上下文占用（used/size），不是账单 token。
 #[tauri::command]
 pub async fn acp_native_usage() -> Result<Value, String> {

@@ -134,6 +134,18 @@ const acpStateWord = computed(() => {
   return acpStateLabel(acpStore.status.state);
 });
 
+const acpLoginLabel = computed(() => {
+  const state = acpStore.status?.loginState;
+  return state === 'signed_in' ? '已登录' : state === 'needs_login' ? '需登录' : '待验证';
+});
+const acpKernelLabel = computed(() => {
+  const { kernelVersion, supportedKernel } = acpStore.status ?? {};
+  if (!kernelVersion) return '当前内核版本未知';
+  return kernelVersion === supportedKernel
+    ? `内核 ${kernelVersion} 支持 Gemini`
+    : `内核 ${kernelVersion} 暂不支持 Gemini（需 ${supportedKernel}）`;
+});
+
 async function forgetApprovedProjects() {
   const confirmed = await confirmDialog(
     '清除已记住的项目授权？',
@@ -416,6 +428,10 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
               @click="chooseCliPath"
             >选择 CLI</el-button>
           </span>
+        </div>
+        <div v-if="acpStore.status" class="settings-acp-approved">
+          <span>{{ acpKernelLabel }}</span>
+          <span>账号{{ acpLoginLabel }}</span>
         </div>
         <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
           <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>

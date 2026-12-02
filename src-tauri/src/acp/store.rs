@@ -90,6 +90,39 @@ fn native_usage_file() -> std::path::PathBuf {
     crate::shell::paths::acp_dir(ShellMode::current()).join("native-usage.json")
 }
 
+// 按内核鉴权 scope 分文件，避免切换实例时展示上一个实例的目录。
+fn model_catalog_file(scope: &str) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let key = crate::shell::digest::hex(Sha256::digest(scope.as_bytes()));
+    crate::shell::paths::acp_dir(ShellMode::current())
+        .join("model-catalogs")
+        .join(format!("{key}.json"))
+}
+
+pub(super) fn load_model_catalog(
+    scope: &str,
+    identity: &(String, Option<String>),
+) -> Option<serde_json::Value> {
+    let raw = std::fs::read(model_catalog_file(scope)).ok()?;
+    let stored: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    (stored["identity"] == serde_json::json!(identity))
+        .then(|| stored.get("catalog").cloned())
+        .flatten()
+}
+
+pub(super) fn save_model_catalog(
+    scope: &str,
+    identity: &(String, Option<String>),
+    catalog: serde_json::Value,
+) -> Result<(), String> {
+    let path = model_catalog_file(scope);
+    ensure_parent(&path)?;
+    let bytes = serde_json::to_vec(&serde_json::json!({"identity": identity, "catalog": catalog}))
+        .map_err(|error| format!("序列化 Gemini 模型目录失败：{error}"))?;
+    crate::shell::process::atomic_write(&path, &bytes)
+        .map_err(|error| format!("保存 Gemini 模型目录失败：{error}"))
+}
+
 /// 原生会话的上下文占用快照（`usage_update` 的 used/size，不是账单 token）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -271,6 +304,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("temp home");
         home
+    }
+
+    #[test]
+    fn model_catalog_is_scoped_to_instance_and_cli_identity() {
+        let home =
+            std::env::temp_dir().join(format!("xlink-acp-catalog-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let current = ("/fixture/agy".to_owned(), Some("1.5.21".to_owned()));
+        let updated = (current.0.clone(), Some("1.5.22".to_owned()));
+        let catalog = serde_json::json!({"models":[{"id":"gemini-fixture"}]});
+        save_model_catalog("dsh:fixture-a", &current, catalog.clone()).unwrap();
+        assert_eq!(load_model_catalog("dsh:fixture-a", &current), Some(catalog));
+        assert!(load_model_catalog("dsh:fixture-b", &current).is_none());
+        assert!(load_model_catalog("dsh:fixture-a", &updated).is_none());
     }
 
     #[test]

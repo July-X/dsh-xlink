@@ -55,6 +55,13 @@
       }
     },
     {
+      "identifier": "allow-acp-workbench-confirmation",
+      "description": "Allow the DSH workbench to answer its pending Antigravity confirmations.",
+      "commands": {
+        "allow": ["acp_workbench_confirmation"]
+      }
+    },
+    {
       "identifier": "allow-show-workbench-edit-menu",
       "description": "Allow the loopback harness webview to ask the shell for a native right-click edit menu (undo / redo / cut / copy / paste / select all, or copy alone when only a read-only selection exists). The workbench suppresses the engine's own context menu at the DOM layer, so without this command the kernel webui would have no mouse path to copy or paste; the kernel's own Electron desktop shell offers exactly this menu. The command only builds and pops a native menu on the harness window — it reads no state and writes none, and the menu actions are performed by the platform (standard selectors on macOS, synthesized Ctrl+<key> on Windows).",
       "commands": {

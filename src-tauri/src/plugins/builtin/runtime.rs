@@ -122,7 +122,7 @@ fn refresh_with_sources(
     if std::fs::read(kernel.join("node_modules/@deepseek-ai/dsh/package.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|package| package["version"] == "0.2.3-alpha.3")
+        .is_some_and(|package| package["version"] == crate::acp::DSH_VERSION)
     {
         wire_internal(
             native,

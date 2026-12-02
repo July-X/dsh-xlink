@@ -23,17 +23,26 @@ const modes = [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }]
 const commands = [{ name: "compact", description: "Compact context" }];
 const firstCatalog = Promise.withResolvers();
 let kernel, cancelled = false;
+const overrides = new Map();
 const bridge = createServer(async (req, res) => {
   if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const turn = JSON.parse(Buffer.concat(chunks));
+  if (turn.action.action === "catalog") {
+    return res.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ models: requests.length ? models : [], thoughts }));
+  }
+  if (turn.action.action === "save_mode") {
+    overrides.set(turn.sessionId, turn.action.value);
+    return res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  }
   requests.push(turn);
   if (turn.action.action !== "prompt") {
     assert.equal(turn.action.action, "models");
     await firstCatalog.promise;
     return res.writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ models, thoughts, modes, commands }));
+      .end(JSON.stringify({ models, thoughts, modes, commands, modeOverride: overrides.get(turn.sessionId) }));
   }
   res.writeHead(200, { "content-type": "application/x-ndjson" });
   const write = event => res.write(JSON.stringify(event) + String.fromCharCode(10));
@@ -153,31 +162,37 @@ try {
   const persisted = await sessionLogSize(sessionId);
   await send("first only");
   await completed(1);
+  assert.equal((await options({ action: "set", mode: "default" })).mode, "default");
   await waitForFlush(sessionId, persisted);
   await kernel.stop();
   api = await start();
-  // 重启后插件从目录文件恢复，不需要再确认项目或拉取模型。
+  // 重启先从壳读取模型提示，再按恢复的会话核对 CLI 目录。
   const resumedCatalog = await api.call("session/modelCatalog", {});
   assert.ok(resumedCatalog.groups.some(group => group.id === preset), "重启后模型目录丢失");
   await send("second only");
   await completed(2);
   await send("cancel this turn");
-  await until(() => requests.length === 4, "未收到第三轮");
+  await until(() => requests.some(({ action }) => action.text === "cancel this turn"), "未收到第三轮");
   await api.call("session/cancel", { request: { sessionId } });
   await until(() => cancelled, "停止没有关闭请求");
-  assert.deepEqual(requests, [
-    { action: "models" },
+  assert.deepEqual(requests.filter(({ action }) => action.action === "models").map(({ resume }) => resume),
+    [false, true], "重启后核对原 ACP 会话");
+  assert.deepEqual(requests.filter(({ action }) => action.action === "prompt"), [
     { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh", images: [] },
-    { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh", images: [] },
-    { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh", images: [] },
-  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1 })));
+    { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
+    { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
+  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 0 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
   // 普通会话没有专属预置，靠本轮选中的 Gemini 模型补绑；这条路径不能依赖 agent/created。
   const { sessionId: plain } = await api.call("session/create", { request: { workspaceId } });
+  const discovered = await api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId: plain, action: "discover" }));
+  assert.equal(discovered.status, 200, discovered.text);
+  assert.deepEqual(JSON.parse(discovered.text).models, models);
+  assert.ok(requests.some(({ sessionId, action }) => sessionId === plain && action.action === "models"));
   await api.call("session/selectModel", { request: { sessionId: plain, provider: preset, model: "gemini-pro", reasoningEffort: "xhigh" } });
   await api.call("session/prompt", { request: { sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: "plain session" }] } });
   await completed(1, plain);
-  assert.deepEqual(requests[4], {
+  assert.deepEqual(requests.find(({ action }) => action.text === "plain session"), {
     sessionId: plain, cwd: requests[0].cwd, resume: false,
     action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh", images: [] },
   });
@@ -188,7 +203,7 @@ try {
     content: [{ type: "image", mediaType: "image/png", data: png }],
   } });
   await completed(2, plain);
-  assert.deepEqual(requests[5], {
+  assert.deepEqual(requests.find(({ action }) => action.images?.length), {
     sessionId: plain, cwd: requests[0].cwd, resume: true,
     action: { action: "prompt", text: "", model: "gemini-pro", thought: "xhigh", images: [{ mimeType: "image/png", data: png }] },
   });

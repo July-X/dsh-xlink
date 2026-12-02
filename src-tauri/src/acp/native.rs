@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::DialogExt;
 
 use super::broker;
 use crate::openai::http::{self, RequestHead};
@@ -19,8 +19,43 @@ use crate::openai::http::{self, RequestHead};
 pub(crate) const ROUTE: &str = "/v1/acp/native-turn";
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static PROJECTS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+static PICKED_PROJECTS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static CONSENTS: OnceLock<Mutex<HashMap<String, Consent>>> = OnceLock::new();
 static CONFIRMING: Mutex<()> = Mutex::new(());
+
+struct Consent {
+    id: String,
+    issued: Instant,
+    target: ConsentTarget,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum ConsentTarget {
+    Cli(PathBuf),
+    Project { path: PathBuf, program: PathBuf },
+}
+
+fn binding_id(scope: &str, session_id: &str) -> String {
+    format!(
+        "{}{}",
+        broker::NATIVE_PREFIX,
+        crate::shell::digest::hex(Sha256::digest(
+            serde_json::to_vec(&(scope, session_id)).expect("two strings")
+        ))
+    )
+}
+
+pub(super) fn workbench_binding(session_id: &str) -> Result<String, String> {
+    if session_id.is_empty() || session_id.len() > 128 || session_id.chars().any(char::is_control) {
+        return Err("Antigravity 会话标识无效".into());
+    }
+    let (family, instance) = crate::shell::instance::resolve_default();
+    Ok(binding_id(
+        &crate::plugins::builtin::bridge::scope_key(family, instance),
+        session_id,
+    ))
+}
 
 pub(crate) fn configure(app: &AppHandle) {
     let _ = APP.set(app.clone());
@@ -30,6 +65,7 @@ pub(crate) fn configure(app: &AppHandle) {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Turn {
     session_id: String,
+    #[serde(default)]
     cwd: String,
     resume: bool,
     action: Action,
@@ -38,6 +74,11 @@ struct Turn {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
+    Catalog {},
+    PickProject {},
+    SaveMode {
+        value: String,
+    },
     Models {},
     Prompt {
         text: String,
@@ -56,125 +97,196 @@ struct TurnChoice<'a> {
     images: &'a [broker::NativeImage],
 }
 
-fn validate(turn: &Turn) -> Option<PathBuf> {
-    let cwd = Path::new(&turn.cwd);
-    if turn.session_id.is_empty()
-        || turn.session_id.len() > 128
-        || !cwd.is_absolute()
-        || turn.cwd.chars().any(char::is_control)
-        || match &turn.action {
-            Action::Models {} => false,
-            Action::Prompt {
-                text,
-                model,
-                thought,
-                mode,
-                images,
-            } => {
-                (text.trim().is_empty() && images.is_empty())
-                    || text.len() > 64 * 1024
-                    || images.len() > 4
-                    || images.iter().any(|image| {
-                        image.data.is_empty()
-                            || image.data.len() > 8 * 1024 * 1024
-                            || !matches!(
-                                image.mime_type.as_str(),
-                                "image/png" | "image/jpeg" | "image/webp" | "image/gif"
-                            )
-                    })
-                    || model
-                        .as_deref()
-                        .is_some_and(|value| value.is_empty() || value.len() > 512)
-                    || thought
-                        .as_deref()
-                        .is_some_and(|value| value.is_empty() || value.len() > 64)
-                    || mode
-                        .as_deref()
-                        .is_some_and(|value| value.is_empty() || value.len() > 64)
-            }
-        }
+fn validate_prompt(action: &Action) -> Result<(), &'static str> {
+    let Action::Prompt {
+        text,
+        model,
+        thought,
+        mode,
+        images,
+    } = action
+    else {
+        return Ok(());
+    };
+    if text.len() > 64 * 1024 {
+        return Err("text_too_large");
+    }
+    if text.trim().is_empty() && images.is_empty() {
+        return Err("empty_prompt");
+    }
+    if images.len() > 4 {
+        return Err("too_many_images");
+    }
+    if images.iter().any(|image| {
+        !matches!(
+            image.mime_type.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        )
+    }) {
+        return Err("image_format");
+    }
+    if images
+        .iter()
+        .any(|image| image.data.is_empty() || image.data.len() > 8 * 1024 * 1024)
     {
+        return Err("image_size");
+    }
+    if model
+        .as_deref()
+        .is_some_and(|value| value.is_empty() || value.len() > 512)
+        || [thought, mode].iter().any(|choice| {
+            choice
+                .as_deref()
+                .is_some_and(|value| value.is_empty() || value.len() > 64)
+        })
+    {
+        return Err("invalid_request");
+    }
+    Ok(())
+}
+
+fn validate_project(raw: &Path) -> Option<PathBuf> {
+    if !raw.is_absolute() || raw.to_str()?.chars().any(char::is_control) {
         return None;
     }
-    let canonical = cwd.canonicalize().ok()?;
+    let canonical = raw.canonicalize().ok()?;
     let path = canonical.to_str()?;
     (canonical.is_dir() && canonical.parent().is_some() && !path.chars().any(char::is_control))
         .then_some(canonical)
 }
 
-fn confirm_with(app: &AppHandle, title: &str, message: String, ok: &str, cancel: &str) -> bool {
-    app.dialog()
-        .message([title, "", &message].join("\n"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            ok.into(),
-            cancel.into(),
-        ))
-        .blocking_show()
+fn resolve_project(app: &AppHandle, binding: &str, cwd: &str) -> Result<PathBuf, &'static str> {
+    if !cwd.is_empty() {
+        return validate_project(Path::new(cwd)).ok_or("invalid_project");
+    }
+    let picked = PICKED_PROJECTS.get_or_init(Mutex::default);
+    let path = crate::lock(picked)
+        .get(binding)
+        .cloned()
+        .or_else(|| broker::native_project(app, binding))
+        .ok_or("project_required")?;
+    validate_project(&path).ok_or("invalid_project")
 }
 
-fn confirm(app: &AppHandle, title: &str, message: String) -> bool {
-    confirm_with(app, title, message, "同意并继续", "取消")
+fn pick_project(app: &AppHandle, binding: &str) -> Value {
+    if broker::native_project(app, binding).is_some() {
+        return json!({"error":"project_already_bound"});
+    }
+    let picked = app
+        .dialog()
+        .file()
+        .blocking_pick_folder()
+        .and_then(|path| path.into_path().ok());
+    let Some(picked) = picked else {
+        return json!({"error":"consent_denied"});
+    };
+    let Some(path) = validate_project(&picked) else {
+        return json!({"error":"invalid_project"});
+    };
+    crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default)).insert(binding.to_owned(), path);
+    json!({"ok":true})
 }
 
-fn prepare(
+fn request_consent(binding: &str, target: ConsentTarget) -> Value {
+    let (kind, path) = match &target {
+        ConsentTarget::Cli(path) => ("cli", path),
+        ConsentTarget::Project { path, .. } => ("project", path),
+    };
+    let path = display_path(path);
+    let mut pending = crate::lock(CONSENTS.get_or_init(Mutex::default));
+    pending.retain(|_, entry| entry.issued.elapsed() < Duration::from_secs(180));
+    let entry = pending
+        .entry(binding.to_owned())
+        .or_insert_with(|| Consent {
+            id: format!("{:032x}", rand::random::<u128>()),
+            issued: Instant::now(),
+            target: target.clone(),
+        });
+    if entry.target != target {
+        *entry = Consent {
+            id: format!("{:032x}", rand::random::<u128>()),
+            issued: Instant::now(),
+            target,
+        };
+    }
+    json!({"error":"confirmation_required","confirmation":{
+        "id":entry.id,"kind":kind,"path":path,
+    }})
+}
+
+pub(super) fn answer_consent(
     app: &AppHandle,
     binding: &str,
-    project: &Path,
-    shutdown: &AtomicBool,
-) -> Result<(), &'static str> {
-    let projects = PROJECTS.get_or_init(Mutex::default);
-    let authorized = || {
-        crate::lock(projects)
-            .get(binding)
-            .is_some_and(|path| path == project)
-    };
-    let remembered = broker::project_remembered(app, project);
-    if (authorized() || remembered) && broker::configured_program(app).is_some() {
-        return Ok(());
+    id: &str,
+    decision: &str,
+) -> Result<Value, String> {
+    let _activation = crate::lock(&CONFIRMING);
+    let mut pending = crate::lock(CONSENTS.get_or_init(Mutex::default));
+    let valid = pending.get(binding).is_some_and(|request| {
+        request.id == id && request.issued.elapsed() < Duration::from_secs(180)
+    });
+    if !valid {
+        return Err("确认请求已过期，请重新加载 Gemini 模型".into());
     }
-    let _guard = CONFIRMING.try_lock().map_err(|_| "busy")?;
-    if broker::configured_program(app).is_none() {
-        let candidate = super::verify::discover_program().ok_or("cli_missing")?;
-        if !confirm(
-            app,
-            "确认 Antigravity CLI",
-            [
-                "只在确认程序来自 Google 官方安装渠道后继续。".into(),
-                String::new(),
-                candidate.display().to_string(),
-            ]
-            .join("\n"),
-        ) {
-            return Err("consent_denied");
-        }
-        if shutdown.load(Ordering::SeqCst) {
-            return Err("disabled");
-        }
-        let path = candidate.to_str().ok_or("cli_missing")?.to_owned();
-        broker::set_cli_path(app, Some(path)).map_err(|_| "cannot_save_cli")?;
-    }
-    if !authorized() && !remembered {
-        let message = [format!("项目：{}", display_path(project)), String::new(),
-            "官方 Antigravity 会在此项目目录下运行，可能会读取或修改文件、执行命令，并将内容发送给 Google 服务。应用无法逐次拦截 CLI 自行执行的操作；请仅选择不含敏感数据的项目目录。".into()].join("\n");
-        if !confirm(app, "允许 Antigravity 使用此项目？", message) {
-            return Err("consent_denied");
-        }
-        if shutdown.load(Ordering::SeqCst) {
-            return Err("disabled");
-        }
-        let remember = confirm_with(app, "记住此项目？", [format!("项目：{}", display_path(project)), String::new(),
-            "记住后，下次启动不再弹出项目确认；官方 Antigravity 仍可能读取或修改此项目。可在「设置 → 实验 → Gemini · Antigravity」里清除。".into()].join("\n"),
-            "记住此项目", "仅本次");
-        if remember {
-            if let Err(error) = broker::remember_project(app, project) {
-                crate::shell::shell_events::record(
-                    "acp-native",
-                    &format!("记住 Gemini 项目授权失败：{error}"),
-                );
+    let request = pending.remove(binding).expect("checked while holding lock");
+    drop(pending);
+    match (request.target, decision) {
+        (_, "cancel") => Ok(json!({"ok":true})),
+        (ConsentTarget::Cli(path), "continue") => {
+            if broker::configured_program(app).is_some() {
+                return Err("CLI 路径已另行确认，请重新加载 Gemini 模型".into());
             }
+            let current = super::verify::discover_program();
+            if current.as_ref() != Some(&path) {
+                return Err("发现的 CLI 已变化，请重新核对完整路径".into());
+            }
+            broker::set_cli_path(
+                app,
+                Some(path.to_str().ok_or("CLI 路径无法显示")?.to_owned()),
+            )?;
+            Ok(json!({"ok":true}))
         }
-        crate::lock(projects).insert(binding.to_owned(), project.to_path_buf());
+        (ConsentTarget::Project { path, program }, "once" | "remember") => {
+            if broker::configured_program(app).as_ref() != Some(&program)
+                || validate_project(&path).as_ref() != Some(&path)
+            {
+                return Err("CLI 或项目路径已变化，请重新核对".into());
+            }
+            crate::lock(PROJECTS.get_or_init(Mutex::default))
+                .insert(binding.to_owned(), path.clone());
+            if decision == "remember" {
+                if let Err(error) = broker::remember_project(app, &path) {
+                    crate::shell::shell_events::record("acp-native", &error);
+                    return Ok(
+                        json!({"ok":true,"warning":"本次已允许，保存项目授权失败。请查看壳日志。"}),
+                    );
+                }
+            }
+            Ok(json!({"ok":true}))
+        }
+        _ => Err("确认选项与当前请求不匹配".into()),
+    }
+}
+
+fn prepare(app: &AppHandle, binding: &str, project: &Path) -> Result<(), Value> {
+    let _activation = CONFIRMING.try_lock().map_err(|_| json!({"error":"busy"}))?;
+    let Some(program) = broker::configured_program(app) else {
+        let candidate =
+            super::verify::discover_program().ok_or_else(|| json!({"error":"cli_missing"}))?;
+        return Err(request_consent(binding, ConsentTarget::Cli(candidate)));
+    };
+    let projects = PROJECTS.get_or_init(Mutex::default);
+    let authorized = crate::lock(projects)
+        .get(binding)
+        .is_some_and(|path| path == project);
+    if !authorized && !broker::project_remembered(app, project) {
+        return Err(request_consent(
+            binding,
+            ConsentTarget::Project {
+                path: project.to_owned(),
+                program,
+            },
+        ));
     }
     Ok(())
 }
@@ -206,22 +318,46 @@ pub(crate) fn serve(
     else {
         return reply(stream, 403, json!({"error": "disabled"}));
     };
-    let parsed = http::read_body(stream, request, 24 * 1024 * 1024)
-        .ok()
-        .and_then(|body| serde_json::from_slice::<Turn>(&body).ok());
-    let Some(turn) = parsed else {
-        return reply(stream, 400, json!({"error": "invalid_request"}));
+    let body = match http::read_body(stream, request, 24 * 1024 * 1024) {
+        Ok(body) => body,
+        Err(_) => return reply(stream, 413, json!({"error":"request_too_large"})),
     };
-    let Some(project) = validate(&turn) else {
-        return reply(stream, 400, json!({"error": "invalid_project"}));
+    let Ok(turn) = serde_json::from_slice::<Turn>(&body) else {
+        return reply(stream, 400, json!({"error":"invalid_request"}));
     };
-    let binding = format!(
-        "{}{}",
-        broker::NATIVE_PREFIX,
-        crate::shell::digest::hex(Sha256::digest(
-            serde_json::to_vec(&(scope, &turn.session_id)).expect("two strings")
-        ))
-    );
+    if matches!(turn.action, Action::Catalog {}) {
+        return reply(stream, 200, cached_catalog(app, scope));
+    }
+    if turn.session_id.is_empty()
+        || turn.session_id.len() > 128
+        || turn.session_id.chars().any(char::is_control)
+    {
+        return reply(stream, 400, json!({"error":"invalid_request"}));
+    }
+    let binding = binding_id(scope, &turn.session_id);
+    if matches!(turn.action, Action::PickProject {}) {
+        let result = pick_project(app, &binding);
+        return reply(stream, 200, result);
+    }
+    if let Action::SaveMode { value } = &turn.action {
+        if value.len() > 64 || value.chars().any(char::is_control) {
+            return reply(stream, 400, json!({"error":"invalid_request"}));
+        }
+        return match broker::save_native_mode(app, &binding, value) {
+            Ok(()) => reply(stream, 200, json!({"ok":true})),
+            Err(error) => {
+                crate::shell::shell_events::record("acp-native", &error);
+                reply(stream, 409, json!({"error":"cannot_save_mode"}));
+            }
+        };
+    }
+    if let Err(error) = validate_prompt(&turn.action) {
+        return reply(stream, 400, json!({"error":error}));
+    }
+    let project = match resolve_project(app, &binding, &turn.cwd) {
+        Ok(project) => project,
+        Err(error) => return reply(stream, 400, json!({"error":error})),
+    };
     let active = ACTIVE.get_or_init(Mutex::default);
     if !crate::lock(active).insert(binding.clone()) {
         return reply(stream, 409, json!({"error": "busy"}));
@@ -237,10 +373,11 @@ pub(crate) fn serve(
         return;
     }
     let result = (|| {
-        prepare(app, &binding, &project, shutdown)?;
         if disconnected(stream, shutdown) {
-            return Err("disabled");
+            return Err(json!({"error":"disabled"}));
         }
+        prepare(app, &binding, &project)?;
+        let identity = broker::cli_identity(app);
         broker::open_native(
             app,
             &binding,
@@ -249,7 +386,7 @@ pub(crate) fn serve(
         )
         .map_err(|error| {
             crate::shell::shell_events::record("acp-native", &error);
-            "cannot_open"
+            json!({"error":"cannot_open"})
         })?;
         let outcome = match &turn.action {
             Action::Prompt {
@@ -273,6 +410,9 @@ pub(crate) fn serve(
             )
             .map(|stop| json!({"stop": stop})),
             Action::Models {} => Some(model_request(stream, app, &binding, shutdown)),
+            Action::Catalog {} | Action::PickProject {} | Action::SaveMode { .. } => {
+                unreachable!("handled before opening")
+            }
         };
         let closed = broker::close_session(app, &binding);
         if let Err(error) = &closed {
@@ -280,6 +420,11 @@ pub(crate) fn serve(
         }
         Ok(outcome.map(|value| {
             if closed.is_ok() {
+                if matches!(turn.action, Action::Models {}) {
+                    if let Err(error) = save_catalog(app, scope, identity.as_ref(), &value) {
+                        crate::shell::shell_events::record("acp-native", &error);
+                    }
+                }
                 value
             } else if matches!(turn.action, Action::Prompt { .. }) {
                 json!({"stop":"error"})
@@ -295,8 +440,42 @@ pub(crate) fn serve(
         }
         Ok(Some(value)) => reply(stream, 200, value),
         Ok(None) => {}
-        Err(code) => reply(stream, 409, json!({"error": code})),
+        Err(data) => reply(stream, 409, data),
     }
+}
+
+fn cached_catalog(app: &AppHandle, scope: &str) -> Value {
+    broker::cli_identity(app)
+        .and_then(|identity| super::store::load_model_catalog(scope, &identity))
+        .unwrap_or_else(|| json!({"models":[]}))
+}
+
+fn save_catalog(
+    app: &AppHandle,
+    scope: &str,
+    identity: Option<&(String, Option<String>)>,
+    result: &Value,
+) -> Result<(), String> {
+    let Some(identity) =
+        identity.filter(|original| broker::cli_identity(app).as_ref() == Some(*original))
+    else {
+        return Ok(());
+    };
+    let Some(models) = result
+        .get("models")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+    else {
+        return Ok(());
+    };
+    super::store::save_model_catalog(
+        scope,
+        identity,
+        json!({
+            "models": models,
+            "thoughts": result["thoughts"],
+        }),
+    )
 }
 
 fn disconnected(stream: &TcpStream, shutdown: &AtomicBool) -> bool {
@@ -327,7 +506,7 @@ fn model_request(
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    json!({"error":"cannot_open"})
+    json!({"error":if Instant::now() >= deadline {"connection_timeout"} else {"cannot_open"}})
 }
 
 fn run_turn(
@@ -352,7 +531,8 @@ fn run_turn(
             sent = output.len();
         }
         match status.as_str() {
-            "opening" | "prompting" | "awaiting_permission" => {}
+            "opening" | "prompting" => {}
+            "awaiting_permission" => broker::expire_native_approval(app, id),
             "idle" if !started => {
                 let updates = match broker::native_updates(
                     app,
@@ -401,6 +581,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn consent_ids_are_stable_for_a_retry_and_rotate_with_context() {
+        let session = format!("test-{}", rand::random::<u64>());
+        let first = binding_id("dsh:first", &session);
+        let second = binding_id("dsh:second", &session);
+        let target = ConsentTarget::Cli(PathBuf::from("/synthetic/agy"));
+        let issued = request_consent(&first, target.clone());
+        let same = request_consent(&first, target.clone());
+        let other = request_consent(&second, target);
+        let replaced = request_consent(&first, ConsentTarget::Cli(PathBuf::from("/other/agy")));
+        assert_eq!(issued["confirmation"]["id"], same["confirmation"]["id"]);
+        assert_ne!(issued["confirmation"]["id"], other["confirmation"]["id"]);
+        assert_ne!(issued["confirmation"]["id"], replaced["confirmation"]["id"]);
+    }
+
+    #[test]
     fn consent_dialogs_hide_windows_verbatim_prefixes() {
         assert_eq!(
             super::display_path(Path::new(r"\\?\C:\workdir\dsh-xlink")),
@@ -422,29 +617,26 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let mut wire =
             json!({"sessionId":"probe", "cwd":dir, "resume":false, "action":{"action":"models"}});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
-        wire["text"] = json!("this must not reach the CLI");
+        let valid =
+            |wire: Value| validate_prompt(&serde_json::from_value::<Turn>(wire).unwrap().action);
+        assert!(validate_project(&dir).is_some());
+        assert!(validate_project(Path::new(".")).is_none());
+        assert_eq!(valid(wire.clone()), Ok(()));
+        wire["action"]["text"] = json!("this must not reach the CLI");
         assert!(serde_json::from_value::<Turn>(wire.clone()).is_err());
-        assert!(serde_json::from_value::<Turn>(json!({"sessionId":"probe", "cwd":dir, "resume":false, "action":{"action":"models", "text":"bad"}})).is_err());
-        wire.as_object_mut().unwrap().remove("text");
         wire["action"] = json!({"action":"prompt","text":"hello"});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
-        wire["action"] = json!({"action":"prompt","text":"hello","images":[{"mimeType":"image/png","data":"abc"}]});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        assert_eq!(valid(wire.clone()), Ok(()));
         wire["action"] =
             json!({"action":"prompt","text":"","images":[{"mimeType":"image/png","data":"abc"}]});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
-        wire["action"] = json!({"action":"prompt","text":"","images":[]});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_none());
-        wire["action"] = json!({"action":"prompt","text":"hello","images":[{"mimeType":"image/bmp","data":"abc"}]});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_none());
-        wire["action"] = json!({"action":"prompt","text":"hello","mode":"plan"});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_some());
+        assert_eq!(valid(wire.clone()), Ok(()));
+        wire["action"]["images"][0]["mimeType"] = json!("image/bmp");
+        assert_eq!(valid(wire.clone()), Err("image_format"));
+        wire["action"]["images"] = json!([]);
+        assert_eq!(valid(wire.clone()), Err("empty_prompt"));
+        wire["action"]["text"] = json!("a".repeat(64 * 1024 + 1));
+        assert_eq!(valid(wire.clone()), Err("text_too_large"));
         wire["action"] = json!({"action":"prompt","text":"hello","mode":""});
-        assert!(validate(&serde_json::from_value(wire.clone()).unwrap()).is_none());
-        wire["action"] = json!({"action":"prompt","text":"hello"});
-        wire["cwd"] = json!(".");
-        assert!(validate(&serde_json::from_value(wire).unwrap()).is_none());
+        assert_eq!(valid(wire), Err("invalid_request"));
         std::fs::remove_dir(dir).unwrap();
     }
 }

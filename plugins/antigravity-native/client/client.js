@@ -1,44 +1,317 @@
 window.__ModuleLoader__.load({
   id: "xlink-antigravity-native",
   factory(require) {
-    const { createElement: e, useEffect, useState } = require("react");
+    const { createElement: e, useEffect, useState, useSyncExternalStore } = require("react");
+    const { Button } = require("@deepseek-ai/dsh-client-ui-primitives/client");
     const preset = "xlink-antigravity-native";
     const path = "/api/xlink-antigravity-mode";
     const pendingSaves = new Map();
+    const setupPane = { key: preset, title: "Gemini · Antigravity" };
+
+    async function request(sessionId, payload, signal) {
+      const response = await fetch(path, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId, ...payload }),
+        signal,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) {
+        throw Object.assign(new Error(data.error ?? "无法连接 Antigravity，请在当前会话重试。"), { code: data.code, confirmation: data.confirmation });
+      }
+      return data;
+    }
+
+    function confirmation(sessionId, requestId, decision) {
+      const invoke = window.__TAURI_INTERNALS__?.invoke;
+      if (typeof invoke !== "function") return Promise.reject(new Error("请在 dsh-xlink 工作台内处理确认。"));
+      return invoke("acp_workbench_confirmation", { sessionId, requestId, decision });
+    }
+
+    function SetupConfirmation({ pending, onDecision, busy }) {
+      const cli = pending.kind === "cli";
+      const choices = cli ? [["continue", "确认并继续"]]
+        : [["once", "仅本次允许"], ["remember", "允许并记住"]];
+      return e("dialog", {
+        ref: (node) => { if (node && !node.open) node.showModal(); },
+        "aria-label": cli ? "确认 Antigravity CLI" : "允许 Antigravity 访问项目",
+        onCancel: (event) => { event.preventDefault(); if (!busy) void onDecision("cancel"); },
+        style: { width: "min(440px, 88vw)", padding: 20, color: "var(--dsw-alias-label-primary)",
+          background: "var(--dsw-alias-menu-background, Canvas)",
+          border: "1px solid var(--dsw-alias-border-secondary)", borderRadius: 12 },
+      },
+      e("strong", null, cli ? "确认 Antigravity CLI" : "允许 Antigravity 访问此项目？"),
+      e("p", { style: { overflowWrap: "anywhere", userSelect: "text" } }, pending.path),
+      e("p", null, cli ? "请确认该程序由 Google 官方渠道安装。"
+        : "Antigravity 可能读取或修改此项目、执行命令，并把内容发给 Google 服务。"),
+      e("div", { style: { display: "flex", flexWrap: "wrap", justifyContent: "end", gap: 8 } },
+        e(Button, { type: "button", size: "sm", autoFocus: true, disabled: busy, onClick: () => void onDecision("cancel") }, "取消"),
+        choices.map(([decision, label]) => e(Button, {
+          key: decision, type: "button", variant: "primary", size: "sm", disabled: busy,
+          onClick: () => void onDecision(decision),
+        }, label))));
+    }
+
+    function DraftLimits({ sessionId, useInput, useProjection, useSession, conversation }) {
+      const provider = useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
+      const attachmentIds = useInput((state) => state.attachmentIds);
+      const draft = useInput((state) => state.draft);
+      const running = useSession((state) => state.running);
+      const [images, setImages] = useState(null);
+      const enabled = provider === preset && !running;
+      const hasFile = enabled && conversation.resolveDraftAttachments(attachmentIds)
+        .some(({ kind }) => kind !== "image");
+      useEffect(() => {
+        if (!enabled || hasFile || !attachmentIds.length || attachmentIds.length > 4) return;
+        let active = true;
+        conversation.serializeDraftAttachments(attachmentIds).then(({ attachments }) => {
+          if (active) setImages({ ids: attachmentIds, attachments });
+        }).catch(() => {
+          if (active) setImages({ ids: attachmentIds, error: "无法读取附件，请移除后重新添加。" });
+        });
+        return () => { active = false; };
+      }, [enabled, hasFile, attachmentIds, conversation]);
+      let error = "";
+      if (enabled) {
+        if (new TextEncoder().encode(draft).length > 64 * 1024) {
+          error = "Gemini 每条消息最多 64 KiB，请缩短文字。";
+        } else if (attachmentIds.length > 4) {
+          error = "Gemini 每条消息最多支持 4 张图片。";
+        } else if (hasFile) {
+          error = "此 Gemini 会话支持 PNG、JPEG、WebP、GIF 图片。";
+        } else if (attachmentIds.length && images?.ids === attachmentIds) {
+          if (images.error) error = images.error;
+          else if (images.attachments.some(({ type }) => type !== "image")) {
+            error = "此 Gemini 会话支持 PNG、JPEG、WebP、GIF 图片。";
+          } else if (images.attachments.some(({ data }) => data.length > 8 * 1024 * 1024)) {
+            error = "单张图片编码后最多 8 MiB，请压缩后重试。";
+          } else if (images.attachments.reduce((size, { data }) => size + data.length, 0) >= 24 * 1024 * 1024) {
+            error = "消息和图片共计最多 24 MiB，请删减图片。";
+          }
+        }
+      }
+      const reason = error || (enabled && attachmentIds.length && images?.ids !== attachmentIds ? "正在检查 Gemini 附件…" : "");
+      useEffect(() => {
+        if (!reason) return;
+        const { blocks } = conversation;
+        const store = blocks.storeFor(sessionId);
+        const block = { reason };
+        const claim = () => { if (!store.getSnapshot()) blocks.set(sessionId, block); };
+        const unsubscribe = store.subscribe(claim);
+        claim();
+        return () => {
+          unsubscribe();
+          if (store.getSnapshot() === block) blocks.set(sessionId, undefined);
+        };
+      }, [conversation, sessionId, reason]);
+      return reason && e("div", { role: error ? "alert" : "status", style: { padding: "4px 8px" } }, reason);
+    }
+
+    function ApprovalDock({ sessionId, useSession, useProjection }) {
+      const running = useSession((state) => state.running);
+      const gemini = useProjection("modelSelection", (state) =>
+        state?.next?.provider === preset || state?.lastUsed?.provider === preset);
+      const [pending, setPending] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState("");
+      useEffect(() => {
+        if (!running || !gemini || !window.__TAURI_INTERNALS__?.invoke) {
+          setPending(null);
+          return;
+        }
+        let active = true, timer;
+        const poll = async () => {
+          try {
+            const next = await confirmation(sessionId, "", "inspect");
+            if (active) setPending(next);
+          } catch {
+            if (active) setPending(null);
+          } finally {
+            if (active) timer = setTimeout(poll, 350);
+          }
+        };
+        void poll();
+        return () => { active = false; clearTimeout(timer); };
+      }, [sessionId, running, gemini]);
+      if (!pending) return null;
+      const answer = async (decision) => {
+        setBusy(true);
+        setError("");
+        try {
+          await confirmation(sessionId, pending.id, decision);
+          setPending(null);
+        } catch (reason) {
+          setError(String(reason?.message ?? reason));
+        } finally {
+          setBusy(false);
+        }
+      };
+      return e("section", {
+        role: "region", "aria-label": "Antigravity 审批",
+        style: { padding: 12, marginBottom: 8, border: "1px solid var(--dsw-alias-border-secondary)",
+          borderRadius: 12, color: "var(--dsw-alias-label-primary)", overflowWrap: "anywhere" },
+      },
+      e("strong", null, pending.title),
+      e("div", { style: { userSelect: "text" } }, pending.directory),
+      e("code", { style: { whiteSpace: "pre-wrap", userSelect: "text" } }, pending.target),
+      pending.detail && e("pre", { style: { maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", userSelect: "text" } }, pending.detail),
+      error && e("div", { role: "alert" }, error),
+      e("div", { style: { display: "flex", justifyContent: "end", gap: 8 } },
+        e(Button, { type: "button", size: "sm", disabled: busy, onClick: () => void answer("reject") }, "拒绝"),
+        e(Button, { type: "button", size: "sm", variant: "primary", disabled: busy,
+          onClick: () => void answer("allow") }, "允许一次")));
+    }
+
+    function SetupPane({ sessionId, directory, dismiss, locked, blocks }) {
+      const [result, setResult] = useState(null);
+      const [action, setAction] = useState({ name: "discover", revision: 0 });
+      const [choosing, setChoosing] = useState(false);
+      const [warning, setWarning] = useState("");
+      useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const store = blocks.storeFor(sessionId);
+        const block = { reason: "正在准备 Antigravity…" };
+        if (!store.getSnapshot()) blocks.set(sessionId, block);
+        const release = () => {
+          if (store.getSnapshot() === block) blocks.set(sessionId, undefined);
+        };
+        request(sessionId, { action: action.name }, signal).then((data) => {
+          if (!signal.aborted) setResult(data);
+        }).catch((error) => {
+          if (!signal.aborted) setResult({ error: error.message, code: error.code, confirmation: error.confirmation });
+        }).finally(release);
+        return () => {
+          controller.abort();
+          release();
+        };
+      }, [sessionId, action]);
+      const retry = (next) => {
+        setResult(null);
+        setAction((previous) => ({ name: next, revision: previous.revision + 1 }));
+      };
+      const answer = async (decision) => {
+        setChoosing(true);
+        try {
+          const reply = await confirmation(sessionId, result.confirmation.id, decision);
+          if (reply.warning) setWarning(reply.warning);
+          if (decision === "cancel") {
+            setResult({ error: "已取消确认", code: "consent_denied" });
+          } else retry("discover");
+        } catch (reason) {
+          setResult({ error: String(reason?.message ?? reason) });
+        } finally {
+          setChoosing(false);
+        }
+      };
+      const select = async (id) => {
+        setChoosing(true);
+        try {
+          const outcome = await directory.select({ provider: preset, model: id });
+          if (!outcome?.ok) throw new Error(outcome?.error?.message || "无法选择 Gemini 模型");
+          dismiss();
+        } catch (error) {
+          setResult({ ...result, error: error.message });
+        } finally {
+          setChoosing(false);
+        }
+      };
+      return e("section", { style: { display: "grid", gap: 8, padding: 8, maxHeight: "min(50vh, 360px)", overflow: "auto" } },
+        !result && e("span", { role: "status" }, "正在准备 Antigravity…"),
+        warning && e("span", { role: "status" }, warning),
+        result?.confirmation && e(SetupConfirmation, { pending: result.confirmation, onDecision: answer, busy: choosing }),
+        result?.error && !result.confirmation && e("span", { role: "alert" }, result.error),
+        result?.code === "needs_login" && e("span", null, "在终端运行 ", e("code", null, "agy acp --login"), "，完成后重试。"),
+        result?.code === "cli_missing" && e("span", null, "已安装在自定义位置时，请到 XLink 设置 → 实验 → 选择 CLI。"),
+        result?.code === "cli_missing" && e("a", {
+          href: "https://antigravity.google/docs/getting-started?tab=cli", target: "_blank", rel: "noreferrer",
+        }, "查看官方安装说明"),
+        result?.error && !result.confirmation && e(Button, {
+          type: "button", size: "sm", variant: "outline",
+          onClick: () => retry(result.code === "project_required" ? "project" : "discover"),
+        }, result.code === "project_required" ? "选择项目目录" : "重试加载模型"),
+        result?.models?.map(({ id, name }) => e(Button, {
+          key: id, type: "button", size: "sm", disabled: locked || choosing,
+          style: { justifyContent: "start" },
+          onClick: () => void select(id),
+        }, name || id)));
+    }
+
+    function SetupFallback({ sessionId, directory, blocks }) {
+      const { groups, status } = useSyncExternalStore(directory.store.subscribe, directory.store.getSnapshot);
+      const [open, setOpen] = useState(false);
+      useEffect(() => { void directory.load(); }, [directory]);
+      if (groups.some(({ models }) => models.length) && !open) return null;
+      if ((status === "idle" || status === "loading") && !open) return null;
+      return open
+        ? e("dialog", {
+          ref: (node) => { if (node && !node.open) node.showModal(); },
+          onClose: () => setOpen(false),
+          "aria-label": setupPane.title,
+          style: { padding: 12, color: "var(--dsw-alias-label-primary)", background: "var(--dsw-alias-menu-background, Canvas)",
+            border: "1px solid var(--dsw-alias-border-secondary)", borderRadius: 12 },
+        },
+        e(SetupPane, { sessionId, directory, blocks, dismiss: () => setOpen(false) }),
+        e(Button, { type: "button", size: "sm", onClick: () => setOpen(false) }, "返回会话"))
+        : e(Button, { type: "button", size: "sm", variant: "toolbar", onClick: () => setOpen(true) }, "加载 Gemini 模型");
+    }
     const labels = { "default": "默认", "accept-edits": "接受编辑", "auto": "自动", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
 
     function ModePicker({ sessionId, useProjection, useSession, blocks }) {
-      const agentPreset = useProjection("agentPreset");
       const provider = useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
-      if (agentPreset !== preset || provider !== preset) return null;
+      if (provider !== preset) return null;
       return e(ModeSelect, { key: sessionId, sessionId, useSession, blocks });
     }
 
-    function ModeSelect({ sessionId, useSession, blocks }) {
+    function ModeSelect({ sessionId, useSession, blocks, locked }) {
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
       const [catalog, setCatalog] = useState(null);
       const [error, setError] = useState("");
       const [saving, setSaving] = useState(false);
-      const send = async (payload, signal) => {
-        const response = await fetch(path, {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ sessionId, ...payload }),
-          signal,
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.error) throw new Error(data.error ?? "无法读取 Gemini 模式");
-        return data;
+      const [failure, setFailure] = useState(null);
+      const [revision, setRevision] = useState(0);
+      const send = (payload, signal) => request(sessionId, payload, signal);
+      const retry = () => {
+        setFailure(null);
+        setRevision((value) => value + 1);
       };
       useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
-        Promise.resolve(pendingSaves.get(sessionId)).catch(() => {}).then(() =>
-          send({ action: "modes" }, signal)).then((data) => {
-          if (!signal.aborted) setCatalog(data);
-        }).catch((reason) => { if (!signal.aborted) setError(reason?.message ?? "无法读取 Gemini 模式"); });
-        return () => controller.abort();
-      }, [sessionId]);
+        const store = blocks.storeFor(sessionId);
+        const block = { reason: "请先完成 Antigravity 连接检查" };
+        const release = () => {
+          if (store.getSnapshot() === block) blocks.set(sessionId, undefined);
+        };
+        Promise.resolve(pendingSaves.get(sessionId)).catch(() => {}).then(() => {
+          if (signal.aborted) return;
+          if (!store.getSnapshot()) blocks.set(sessionId, block);
+          return send({ action: "modes" }, signal);
+        }).then((data) => {
+          if (signal.aborted) return;
+          setCatalog(data);
+          release();
+        }).catch((reason) => {
+          if (!signal.aborted) setFailure(reason);
+        });
+        return () => {
+          controller.abort();
+          release();
+        };
+      }, [sessionId, revision]);
+      const resolveSetup = async (decision) => {
+        setSaving(true);
+        try {
+          const reply = await confirmation(sessionId, failure.confirmation.id, decision);
+          if (reply.warning) setError(reply.warning);
+          if (decision === "cancel") setFailure(new Error("已取消确认"));
+          else retry();
+        } catch (reason) {
+          setFailure(new Error(String(reason?.message ?? reason)));
+        } finally {
+          setSaving(false);
+        }
+      };
       const change = async (event) => {
         const next = event.target.value;
         const store = blocks.storeFor(sessionId);
@@ -77,33 +350,71 @@ window.__ModuleLoader__.load({
       };
       const labelStyle = { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 };
       const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
-      const { modes = [], mode = "", commands = [] } = catalog ?? {};
+      const { modes = [], mode = "", currentMode = "", commands = [] } = catalog ?? {};
+      const availableModes = modes.filter(({ id }) => id !== "plan");
       return e("span", {
         style: { display: "inline-flex", alignItems: "center", gap: 10 },
         title: "Antigravity CLI 模式与命令",
       },
-        modes.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 模式：默认 / 接受编辑 / 自动 / 计划" },
-          e("span", { style: caption }, "模式"),
-          e("select", { value: mode, disabled: running || saving, onChange: change, style: selectStyle },
-            !mode && e("option", { value: "", disabled: true }, "沿用 CLI 当前模式"),
-            modes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item))))),
+        availableModes.length > 0 && e("label", { style: labelStyle, title: "Antigravity 按 CLI 权限规则执行" },
+          e("span", { style: caption }, "权限"),
+          e("select", { value: mode, disabled: running || saving || locked, onChange: change, style: selectStyle },
+            e("option", { value: "" }, currentMode ? `沿用 CLI（${labels[currentMode] ?? currentMode}）` : "沿用 CLI 当前模式"),
+            availableModes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item))))),
         commands.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 命令" },
           e("span", { style: caption }, "命令"),
-          e("select", { value: "", disabled: running || saving, onChange: runCommand, style: selectStyle },
+          e("select", { value: "", disabled: running || saving || locked, onChange: runCommand, style: selectStyle },
             e("option", { value: "" }, "运行命令…"),
             commands.map((item) => e("option", { key: item.name, value: item.name, title: item.description }, `/${item.name}`)))),
-        !catalog && !error && e("span", { role: "status", style: caption }, "正在读取 CLI 选项…"),
-        saving && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
+        !catalog && !error && !failure && e("span", { role: "status", style: caption }, "正在读取 CLI 选项…"),
+        saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
+        failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
+        failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
+        failure && !failure.confirmation && e(Button, { type: "button", size: "sm", onClick: retry }, "重试连接"),
+        failure?.code === "needs_login" && e("span", { role: "alert" }, "请在终端运行 agy acp --login"),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
     }
 
     return {
-      inject: ["slots", "conversation"],
+      inject: ["slots", "conversation", "modelDirectories"],
       apply(ctx) {
-        const name = "conversation.input.right";
         const blocks = ctx.conversation.blocks;
-        ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, id: preset },
-          (props) => e(ModePicker, { ...props, blocks }))));
+        const register = (name, entry, component) => {
+          ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, ...entry }, component)));
+        };
+        const permission = "conversation.input.permission";
+        const nativePermission = ctx.slots.entriesOfSlot?.(permission)?.[0];
+        if (nativePermission?.inject && nativePermission.component) {
+          register(permission, {
+            priority: nativePermission.priority - 1,
+            locale: nativePermission.locale,
+            inject: (...args) => nativePermission.inject(...args),
+          }, (props) => {
+            const provider = props.useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
+            if (provider !== preset || !props.sessionId) return e(nativePermission.component, props);
+            return e(ModeSelect, { ...props, key: props.sessionId, blocks });
+          });
+        } else {
+          register("conversation.input.right", { id: preset }, (props) => e(ModePicker, { ...props, blocks }));
+        }
+        if (window.__TAURI_INTERNALS__?.invoke) {
+          register("conversation.input.dock", { id: preset }, (props) => e(ApprovalDock, { ...props, key: props.sessionId }));
+        }
+        if (ctx.conversation.serializeDraftAttachments) {
+          const conversation = ctx.conversation;
+          register("conversation.input.dock", { id: `${preset}-draft-limits` }, (props) =>
+            e(DraftLimits, { ...props, key: props.sessionId, conversation }));
+        }
+        if (ctx.modelDirectories) {
+          const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);
+          register("conversation.input.model.options", { id: preset }, ({ locked, openPane }) =>
+            e(Button, { type: "button", role: "menuitem", size: "sm", variant: "ghost", disabled: locked,
+              "data-model-menu-pane": preset, onClick: () => openPane(setupPane) }, "加载 Gemini 模型"));
+          register("conversation.input.model.pane", { key: preset }, (props) =>
+            e(SetupPane, { ...props, key: props.sessionId, directory: directoryFor(props.sessionId), blocks }));
+          register("conversation.input.left", { id: preset }, ({ sessionId }) =>
+            e(SetupFallback, { key: sessionId, sessionId, directory: directoryFor(sessionId), blocks }));
+        }
       },
     };
   },
