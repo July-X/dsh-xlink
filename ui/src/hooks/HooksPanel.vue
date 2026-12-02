@@ -56,7 +56,7 @@ const remaining = computed(() => {
 const endpointCount = computed(() => status.value?.endpoint_count ?? endpoints.value.length);
 
 // 页头说明收进 ⓘ（Kami §3.1）：已入箱只表示内容完整入库，不代表已审核或安全。
-const PAGE_DESC = '收下局域网发送方推来的事件与附件；「已入箱」只表示内容完整入库，不代表已审核或安全。接收端不执行内容，也不代发送方脱敏。正文、参数、元数据与附件共用 5 GiB 预算，最多 10,000 条事件；达到限制时自动清理历史记录。';
+const PAGE_DESC = '接收局域网内工具推送的事件与附件。「已接收」仅表示文件已完整保存，不代表内容已审核或安全；接收端不会自动执行或脱敏内容。正文、参数与附件共用 5 GiB 空间，最多保留 10,000 条记录，超出上限时自动清理早期记录。';
 
 function selectTab(tab) {
   if (!TAB_ORDER.includes(tab)) return;
@@ -128,10 +128,10 @@ async function toggleEndpoint(row, enabled, update = setEndpointEnabled) {
 
 async function rotateToken(row) {
   const ok = await confirmDialog(
-    '轮换接入点令牌？',
-    '接入点「' + row.name + '」的旧令牌会立即失效，正在上传的请求会失败；已收到的事件不受影响。' +
-      '新令牌只显示一次。',
-    '轮换令牌'
+    '更换接入点密钥？',
+    '接入点「' + row.name + '」的旧密钥会立即失效，正在发送的请求会失败；已收到的事件不受影响。' +
+      '新密钥仅显示一次。',
+    '更换密钥'
   );
   if (!ok || !active) return;
   try {
@@ -145,7 +145,7 @@ async function rotateToken(row) {
 async function removeEndpoint(row) {
   const ok = await confirmDialog(
     '删除接入点？',
-    '删除「' + row.name + '」后旧令牌立即失效，发送方会收到未授权；已收到的事件仍保留在收件箱。此操作不可恢复。',
+    '删除「' + row.name + '」后旧密钥立即失效，发送方将无法继续推送；已收到的事件仍保留在收件箱中。此操作无法恢复。',
     '删除接入点'
   );
   if (!ok || !active) return;
@@ -177,10 +177,10 @@ function closeNotification() {
 async function rotateNotification(row) {
   if (row.notification_enabled) {
     const ok = await confirmDialog(
-      '轮换 Jenkins 通知凭据？',
-      '旧的 Basic 密码会立即失效，Jenkins 里保存的 Secret text 需要同步更新；已入箱的事件不受影响。' +
-        '新密码只显示一次。',
-      '轮换凭据'
+      '更换 Jenkins 通知密码？',
+      '旧密码会立即失效，Jenkins 中保存的 Secret text 凭据需要同步更新；已收到的事件不受影响。' +
+        '新密码仅显示一次。',
+      '更换密码'
     );
     if (!ok || !active) return;
   }
@@ -210,8 +210,8 @@ const serviceLabel = computed(() => status.value?.running ? '接收中' : status
 const flowSteps = computed(() => {
   const steps = [
     { key: 'network', label: '选择网络并启用', done: !!status.value?.running, action: () => selectTab('settings') },
-    { key: 'source', label: '新建来源', done: endpoints.value.length > 0, action: openCreate },
-    { key: 'test', label: '从发送机运行测试', done: endpoints.value.some(row => row.last_event_at > 0), action: null },
+    { key: 'source', label: '新建接入点', done: endpoints.value.length > 0, action: openCreate },
+    { key: 'test', label: '在发送端运行测试', done: endpoints.value.some(row => row.last_event_at > 0), action: null },
   ];
   const current = steps.findIndex(step => !step.done);
   return steps.map((step, index) => ({
@@ -377,7 +377,7 @@ onUnmounted(() => {
         </div>
         <el-alert v-if="hookStore.endpointsError" type="error" :closable="false" :title="hookStore.endpointsError" />
         <el-alert v-if="status?.last_error" type="warning" :closable="false" :title="status.last_error" />
-        <el-empty v-if="!endpoints.length" description="还没有接入点。新建一个并把令牌交给发送方，就能开始收事件。" />
+        <el-empty v-if="!endpoints.length" description="暂无接入点。新建一个并将密钥配置给发送方，即可开始接收事件。" />
         <div v-else class="page-list">
           <div v-for="row in endpoints" :key="row.id" class="page-row hook-endpoint">
             <div class="page-row__main">
@@ -388,9 +388,9 @@ onUnmounted(() => {
               </div>
               <div class="page-row__meta">
                 允许：{{ row.allowed_kinds.map(kindLabel).join(' / ') }} ·
-                最近接收：{{ row.last_event_at ? hookTime(row.last_event_at) : '还没有' }} ·
+                最近接收：{{ row.last_event_at ? hookTime(row.last_event_at) : '暂无' }} ·
                 占用：{{ formatBytes(row.bytes) }} · 错误 {{ row.error_count }} 次 ·
-                {{ row.notification_enabled ? '已启用旧 Notification 兼容' : 'Bearer 接入' }}
+                {{ row.notification_enabled ? '已启用旧版 Notification 兼容' : '密钥验证' }}
               </div>
               <div class="hook-endpoint__address">
                 <span class="hook-mono" :title="endpointAddress(row)">{{ endpointAddress(row) || '请先启用接收服务' }}</span>
@@ -407,11 +407,11 @@ onUnmounted(() => {
                 />
               </div>
               <div v-if="row.mcp_enabled" class="hook-endpoint__address">
-                <code class="hook-mono">{{ mcpAddress(row) || '启用接入点和接收服务后可复制地址' }}</code>
+                <code class="hook-mono">{{ mcpAddress(row) || '开启接入点和接收服务后可复制地址' }}</code>
                 <el-button text :disabled="!mcpAddress(row)" @click="copyText(mcpAddress(row), 'MCP 地址')">复制 MCP 地址</el-button>
                 <el-button text :disabled="!mcpAddress(row)" @click="copyMcpConfig(row)">复制 Codex 配置</el-button>
               </div>
-              <p v-if="row.mcp_enabled" class="hook-note">客户端选择 Streamable HTTP，使用本来源的 Bearer 令牌。令牌也可用于本来源的 v1 投递。直连 HTTP 明文传输。</p>
+              <p v-if="row.mcp_enabled" class="hook-note">客户端请使用 Streamable HTTP 模式并填入当前接入点密钥（同 v1 投递密钥）。局域网内为 HTTP 明文传输。</p>
             </div>
             <div class="hook-endpoint__actions">
               <el-switch
@@ -421,14 +421,14 @@ onUnmounted(() => {
                 :aria-label="'启用接入点 ' + row.name"
                 @change="toggleEndpoint(row, $event)"
               />
-              <el-button text :loading="isLoading('hooksRotate:' + row.id)" @click="rotateToken(row)">轮换令牌</el-button>
+              <el-button text :loading="isLoading('hooksRotate:' + row.id)" @click="rotateToken(row)">更换密钥</el-button>
               <el-button
                 v-if="row.notification_enabled"
                 text
                 :loading="isLoading('hooksNotification:' + row.id)"
                 @click="rotateNotification(row)"
-              >轮换旧通知凭据</el-button>
-              <el-button text @click="openJenkinsGuide(row)">Jenkins 接入指导</el-button>
+              >更换旧版密码</el-button>
+              <el-button text @click="openJenkinsGuide(row)">Jenkins 接入指南</el-button>
               <el-button text type="danger" :loading="isLoading('hooksDeleteEndpoint:' + row.id)" @click="removeEndpoint(row)">删除</el-button>
             </div>
           </div>
@@ -463,10 +463,10 @@ onUnmounted(() => {
           <el-button :loading="isLoading('hooksSaveConfig')" @click="saveNetwork()">保存</el-button>
         </div>
         <div v-if="settingsDirty" class="hook-setting-draft">
-          <span>草稿未保存；关闭服务不会应用这些修改。</span>
-          <el-button text :disabled="isLoading('hooksSaveConfig')" @click="restoreSavedSettings()">恢复已保存</el-button>
+          <span>配置尚未保存；停用服务不会应用本次修改。</span>
+          <el-button text :disabled="isLoading('hooksSaveConfig')" @click="restoreSavedSettings()">恢复已保存设置</el-button>
         </div>
-        <el-alert v-if="!interfaces.length" type="warning" :closable="false" title="没有可用的私网地址，请连接可信局域网后刷新。" />
+        <el-alert v-if="!interfaces.length" type="warning" :closable="false" title="未检测到可用的内网网卡，请连接局域网后刷新。" />
         <details class="hook-advanced">
           <summary>高级网络设置</summary>
           <div class="hook-setting-row">
@@ -475,9 +475,9 @@ onUnmounted(() => {
           </div>
           <div class="hook-setting-row">
             <span>额外可信网段</span>
-            <el-input v-model="subnetsDraft" :disabled="isLoading('hooksSaveConfig')" type="textarea" :rows="2" placeholder="跨 VLAN 时填写，例如 10.20.0.0/16；每行一个" @input="settingsDirty = true" />
+            <el-input v-model="subnetsDraft" :disabled="isLoading('hooksSaveConfig')" type="textarea" :rows="2" placeholder="跨网段访问时填写，例如 10.20.0.0/16；每行一个" @input="settingsDirty = true" />
           </div>
-          <p class="hook-note">默认允许所选网卡的实际子网。更换网络后需重新确认；不会回退监听所有网卡。HTTP 明文传输，仅用于可信内部网络。应用不会修改系统防火墙。</p>
+          <p class="hook-note">默认允许所选网卡对应的局域网段访问。更换网络后需重新确认，不会自动监听所有网卡。服务为 HTTP 明文传输，仅限可信内网使用；应用不会修改系统防火墙设置。</p>
         </details>
         <el-alert v-if="status?.last_error" type="error" :closable="false" :title="status.last_error" />
       </div>
@@ -494,9 +494,8 @@ onUnmounted(() => {
           <div><dt>接入点</dt><dd>{{ endpointCount }}</dd></div>
         </dl>
         <p class="hook-note">
-          正文、参数、元数据与附件共用 5 GiB 预算，最多 10,000 条事件；达到限制时先回收空墓碑，再清理最早的非接收中事件。
-          墓碑最多保留 30 天，数量压力下可能提前回收。接收中事件 24 小时未完成即过期；后台每 10 分钟清理。
-          无可清理空间时拒绝新事件。手动永久删除在事件详情里。
+          正文、参数与附件共用 5 GiB 空间，最多保留 10,000 条记录；达到上限时将先回收空状态记录，再清理最早的事件。
+          过期状态记录最多保留 30 天，容量紧张时可能提前清理。接收中的事件超过 24 小时未完成即自动过期，系统每 10 分钟清理一次；无可用空间时将拒绝接收新事件。你也可以在事件详情中手动永久删除。
         </p>
       </div>
     </div>
@@ -536,11 +535,11 @@ onUnmounted(() => {
         <el-alert
           type="warning"
           :closable="false"
-          title="令牌只显示这一次。关闭后无法再次查看，只能轮换；不要写进日志、截图或仓库。"
+          title="密钥只显示这一次。关闭后无法再次查看，只能重新生成；请勿将其写入日志、截图或代码仓库。"
         />
         <div class="hook-token">
           <code>{{ created.token }}</code>
-          <el-button text @click="copyToken">复制令牌</el-button>
+          <el-button text @click="copyToken">复制密钥</el-button>
         </div>
         <p class="hook-note">
           接入点：{{ created.endpoint.name }}；发送地址：
@@ -549,11 +548,11 @@ onUnmounted(() => {
         </p>
         <JenkinsHookGuide v-if="createdForJenkins" :address="createdAddress" />
         <div v-else class="dialog-actions">
-          <el-button :disabled="!createdAddress" @click="copyTest(created.endpoint, 'powershell')">复制 PowerShell 测试</el-button>
-          <el-button :disabled="!createdAddress" @click="copyTest(created.endpoint, 'bash')">复制 Bash 测试</el-button>
+          <el-button :disabled="!createdAddress" @click="copyTest(created.endpoint, 'powershell')">复制 PowerShell 测试命令</el-button>
+          <el-button :disabled="!createdAddress" @click="copyTest(created.endpoint, 'bash')">复制 Bash 测试命令</el-button>
         </div>
-        <p v-if="!createdForJenkins" class="hook-note">在另一台发送机运行命令，按提示输入令牌；收件箱出现 LAN test 才说明远端投递成功。本机测试不代表局域网已打通。</p>
-        <p v-if="!status?.running" class="hook-note">接收服务当前未运行：在「设置」里启用后发送方才连得上。</p>
+        <p v-if="!createdForJenkins" class="hook-note">在另一台发送端运行以下命令，按提示输入密钥；收件箱出现 LAN test 记录即表示局域网连通成功。仅在本机测试无法验证局域网连通性。</p>
+        <p v-if="!status?.running" class="hook-note">接收服务当前未运行：在「设置」中开启后发送方才能连接。</p>
       </div>
       <template #footer>
         <div class="dialog-actions">
@@ -562,7 +561,7 @@ onUnmounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog :model-value="!!guideEndpoint" title="Jenkins Groovy 接入指导" width="680px" top="6vh" class="hook-jenkins-dialog" @update:model-value="value => { if (!value) closeJenkinsGuide(); }">
+    <el-dialog :model-value="!!guideEndpoint" title="Jenkins Groovy 接入指南" width="680px" top="6vh" class="hook-jenkins-dialog" @update:model-value="value => { if (!value) closeJenkinsGuide(); }">
       <div v-if="guideEndpoint" class="hook-guide-scroll"><JenkinsHookGuide :key="guideEndpoint.id" :address="guideAddress" /></div>
       <template #footer><el-button @click="closeJenkinsGuide">关闭</el-button></template>
     </el-dialog>
@@ -570,7 +569,7 @@ onUnmounted(() => {
     <!-- Jenkins Notification 的独立 Basic 密码；同样只显示一次。 -->
     <el-dialog
       :model-value="!!notification"
-      title="旧 Notification 兼容凭据"
+      title="旧版 Notification 兼容凭据"
       width="560px"
       class="hook-notification-dialog"
       @update:model-value="(value) => { if (!value) closeNotification(); }"
@@ -579,27 +578,27 @@ onUnmounted(() => {
         <el-alert
           type="warning"
           :closable="false"
-          title="Basic 密码只显示这一次。关闭后只能重新生成；重新生成会让旧密码立即失效。"
+          title="Basic 密码只显示这一次。关闭后只能重新生成；重新生成会使旧密码立即失效。"
         />
         <div class="hook-token">
           <code>{{ notification.token }}</code>
           <el-button text @click="copyNotificationPassword">复制密码</el-button>
         </div>
         <p class="hook-note">
-          用户名固定为 jenkins，密码即上面的值。通知入口：
+          用户名固定为 jenkins，密码即上方显示的值。通知入口：
           <span class="hook-mono">{{ notificationAddress || '接收服务未运行' }}</span>
           <el-button text :disabled="!notificationAddress" @click="copyText(notificationAddress, '通知入口地址')">复制地址</el-button>
         </p>
         <p class="hook-note">
-          仅供已有旧 Notification 部署维护，不建议新接入使用。旧插件 endpoint：Protocol HTTP、Format JSON、Event FINALIZED、Log lines 0；
-          将下面复制的当前局域网完整地址保存为 Jenkins Secret text 凭据。
-          不要把含密码的地址填进 Public URL。
+          仅供维护已有的旧版 Notification 插件部署，不建议新接入使用。旧插件配置：Protocol HTTP、Format JSON、Event FINALIZED、Log lines 0；
+          请将下方复制的完整地址存为 Jenkins Secret text 凭据。
+          不要把包含密码的地址填入 Public URL。
         </p>
         <el-button :disabled="!notificationAddress" @click="copyJenkinsSecret">复制 Jenkins Secret text</el-button>
-        <p class="hook-note">HTTP 仅限可信局域网；发送一次真实构建通知后检查收件箱。</p>
+        <p class="hook-note">HTTP 仅限可信局域网使用；发送一次构建通知后请在收件箱确认。</p>
         <p class="hook-note">
-          只映射 FINALIZED 元数据；构建日志、工件和负载里的 URL 不会被下载或抓取。
-          reported_result 只代表 Jenkins 报告的结果，不是本机核验过的结果。
+          只读取构建完成（FINALIZED）的元数据；不会自动下载构建日志或产物，也不会抓取负载中的 URL。
+          reported_result 仅代表 Jenkins 上报的状态，不代表本机验证结论。
         </p>
       </template>
       <template #footer>

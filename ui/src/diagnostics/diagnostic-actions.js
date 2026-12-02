@@ -153,7 +153,7 @@ export function loadKernelStatusDiagnosis(manual = false) {
             diagnosticStore.kernelReadAt = Date.now();
             diagnosticStore.error = '';
           } else {
-            diagnosticStore.error = '读取 MiniMax 内核状态失败，下面可能是上一次读到的内容';
+            diagnosticStore.error = '读取 MiniMax 工作台状态失败，下方可能是上一次读取的结果';
           }
           return outcome;
         });
@@ -172,7 +172,7 @@ export function loadKernelStatusDiagnosis(manual = false) {
         diagnosticStore.kernelReadAt = Date.now();
         diagnosticStore.error = '';
       } else {
-        diagnosticStore.error = '读取内核状态失败，下面可能是上一次读到的内容';
+        diagnosticStore.error = '读取工作台状态失败，下方可能是上一次读取的结果';
       }
       return outcome;
     });

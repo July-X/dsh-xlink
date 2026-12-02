@@ -89,7 +89,7 @@ export function followAccount() {
     if (disposed) off?.();
     else unlisten = off;
   }).catch((error) => {
-    if (!disposed) accountStore.error = `账号通知连接失败：${error}；已改为定期刷新`;
+    if (!disposed) accountStore.error = `账号状态实时同步异常（${error}），已切换为定时刷新`;
   });
   refresh();
   schedule();

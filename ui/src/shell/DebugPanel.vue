@@ -119,7 +119,7 @@ function close() {
               <span>dev_build=false 或开了预览 → dev 专属入口一起收起</span>
             </li>
             <li>
-              <code>OverviewPanel.vue</code>
+              <code>SideBar.vue</code>
               <span>桌面端版本号去掉「（dev）」后缀</span>
             </li>
             <li>

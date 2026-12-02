@@ -115,14 +115,14 @@ const settingsWarning = computed(() =>
       <span>{{ running ? '运行中' : '未运行' }}</span>
     </div>
     <p class="diag-meta">
-      这些是状态快照，不代表刚刚做过一次探测。
-      <template v-if="readAtLabel">读取时刻 {{ readAtLabel }}。</template>
-      要看内核自己怎么说，打开完整日志。
+      此处显示最近一次保存的状态，并非实时检测结果。
+      <template v-if="readAtLabel">读取于 {{ readAtLabel }}。</template>
+      如需查看完整运行情况，请打开完整日志。
     </p>
     <!-- 读失败时**不隐藏**上一次的值，而是明说它可能已经过期（设计 §9.4）。
          静默保留会让用户把旧值当成现在的状态。 -->
     <p v-if="stale" class="diag-error">
-      {{ diagnosticStore.error }}——下面是上一次读到的值，可能已经过期。
+      {{ diagnosticStore.error }}——以下为上次读取结果，可能已过期。
     </p>
     <p v-if="settingsWarning" class="diag-error">{{ settingsWarning }}</p>
   </div>

@@ -70,7 +70,7 @@ const scopeTitle = computed(() =>
         >
           {{ row.scope === 'general' ? '通用偏好' : projectName }}
         </el-tag>
-        <el-tag v-if="row.pinned" size="small" effect="plain" type="warning">固定</el-tag>
+        <el-tag v-if="row.pinned" size="small" effect="plain" type="warning">置顶</el-tag>
         <el-tag
           v-if="similarCount"
           size="small"
@@ -92,12 +92,12 @@ const scopeTitle = computed(() =>
            给全时它恒为 0，用户会以为记忆没生效。行内只默认写「被注入」保持一行，
            另一个数在有值时补上；两者含义都在 `MEMORY_COUNT_TIP` 的悬停里。 -->
       <p v-if="row.kind === 'handoff'" class="memory-row__meta" :title="MEMORY_COUNT_TIP">
-        更新于 {{ shortTime(row.updated_at) }} · 被注入 {{ row.recall_count || 0 }} 次
+        更新于 {{ shortTime(row.updated_at) }} · {{ row.recall_count ? `已引用 ${row.recall_count} 次` : '尚未引用' }}
       </p>
       <p v-else class="memory-row__meta" :title="MEMORY_COUNT_TIP">
         {{ sourcesText(row) }} ·
         {{ verificationText(row.verification) }} · 更新于 {{ shortTime(row.updated_at) }} ·
-        被注入 {{ row.recall_count || 0 }} 次<template v-if="!row.recall_count">（还没进过上下文）</template><template v-if="row.use_count"> · 模型读过 {{ row.use_count }} 次</template>
+        {{ row.recall_count ? `已引用 ${row.recall_count} 次` : '尚未引用' }}<template v-if="row.use_count"> · 主动查阅 {{ row.use_count }} 次</template>
       </p>
     </div>
   </div>

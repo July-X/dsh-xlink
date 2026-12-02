@@ -231,16 +231,16 @@ export function sendTestNotification() {
       const status = applyStatus(await invoke('notification_test'));
       if (status && status.lastError) {
         toastActionError(
-          '测试没有产生效果',
+          '测试通知未生效',
           new Error(status.lastError),
-          '请按上面的说明处理后重试',
+          '请按上方提示处理后重试',
           8000
         );
         return false;
       }
       return true;
     } catch (e) {
-      toastActionError('测试任务完成失败', e, '请重试；若反复失败，打开「查看日志」把最近的日志发给维护者', 8000);
+      toastActionError('发送测试通知失败', e, '请重试；若反复失败，请在概览页打开「运行日志」查看详情', 8000);
       return false;
     }
   });

@@ -75,27 +75,27 @@ const integrity = computed(() => {
 });
 
 const materialize = computed(() =>
-  report.value?.materialize === 'link' ? '链接（link）' : report.value?.materialize === 'copy' ? '复制（copy）' : '未知'
+  report.value?.materialize === 'link' ? '软链接（link）' : report.value?.materialize === 'copy' ? '复制（copy）' : '未知'
 );
 
 const instanceText = computed(() => {
   const name = report.value?.targetInstance || '';
-  if (!name) return '未知实例';
+  if (!name) return '未知环境';
   // 是否影响默认实例必须说清：预检会改接线，用户要知道自己动的是不是
   // 每天在用的那个实例。
   return report.value?.affectsDefaultInstance
-    ? `${name}（默认实例）`
-    : `${name}（非默认实例）`;
+    ? `${name}（当前正在使用的默认环境）`
+    : `${name}（其他环境）`;
 });
 
 // 四段实验流程的静态清单。**已完成的阶段靠运行记录的事件判断**，
 // 这样「建沙盒 / 基线 / 装候选 / 探测」四行在报告被裁剪后仍然可读。
 const STEPS = [
-  { key: 'sandbox-create', label: '创建沙盒环境' },
-  { key: 'baseline', label: '建立基线' },
-  { key: 'install-candidate', label: '安装候选插件' },
-  { key: 'probe-candidate', label: '启动沙盒并探测' },
-  { key: 'report', label: '生成兼容性预检报告' },
+  { key: 'sandbox-create', label: '准备隔离测试环境' },
+  { key: 'baseline', label: '确认基础环境正常' },
+  { key: 'install-candidate', label: '试装目标插件' },
+  { key: 'probe-candidate', label: '启动隔离环境并验证' },
+  { key: 'report', label: '生成检查报告' },
 ];
 
 const stages = computed(() =>
@@ -124,13 +124,13 @@ const stepMeta = (status) =>
 const risks = computed(() => {
   const list = [];
   if (report.value?.integrity === 'none') {
-    list.push('这份包没有可用的完整性摘要，无法确认下载内容与 registry 声明一致。');
+    list.push('该安装包缺少完整性校验信息，无法确认下载内容未被修改。');
   }
   if (report.value?.evidencePath) {
-    list.push(`沙盒日志：${evidenceLabel(report.value.evidencePath)}`);
+    list.push(`测试日志：${evidenceLabel(report.value.evidencePath)}`);
   }
   if (report.value?.materialize === 'link') {
-    list.push('链接模式：中央库里的源码改动会立刻反映到该实例，不需要重装。');
+    list.push('链接模式：修改本地插件源码后，当前环境会直接同步生效，无需重新安装。');
   }
   return list;
 });
@@ -158,10 +158,10 @@ function openRestore() {
 // 必须说清为什么，不能只留一个不动的按钮。
 const canApply = computed(() => report.value?.verdict === 'pass' && !report.value?.installed);
 const applyDisabledReason = computed(() => {
-  if (report.value?.installed) return '已经装到当前实例了。';
-  if (report.value?.verdict === 'fail') return '兼容性预检没通过，应用会把这个插件装进一个已确认起不来的实例。';
-  if (report.value?.verdict === 'inconclusive') return '兼容性预检没能完成，这次没有拿到「装上去能起来」的证据。';
-  return '这条记录里没有兼容性预检报告，无法判断能不能应用。';
+  if (report.value?.installed) return '已经安装到当前环境了。';
+  if (report.value?.verdict === 'fail') return '兼容性检查未通过，如果强行安装可能导致工作台无法启动。';
+  if (report.value?.verdict === 'inconclusive') return '兼容性检查未能完成，暂无法确认安装后是否可以正常启动。';
+  return '这条记录缺少兼容性检查报告，暂时无法确认能否安全安装。';
 });
 function apply() {
   return applyPrecheckChange(report.value);
@@ -193,7 +193,7 @@ onMounted(() => {
     <p class="diag-meta">
       {{ spec.name || spec.id || '未知插件' }}
       <template v-if="report?.pin"> · {{ report.pin }}</template>
-      <template v-if="cost"> · 预检耗时 {{ cost }}</template>
+      <template v-if="cost"> · 检查耗时 {{ cost }}</template>
       <template v-if="runAgeLabel(run)"> · {{ runAgeLabel(run) }}</template>
     </p>
     <p v-if="report?.summary" class="diag-summary-text">{{ report.summary }}</p>
@@ -202,16 +202,16 @@ onMounted(() => {
          说：没通过的插件**也可能已经装着**——那是从装上之后才打开的旧记录，
          此时「应用变更」是禁用的，用户需要的是「卸载」而不是「应用」。 -->
     <p v-if="report && !report.installed" class="diag-next">
-      当前实例<strong>还没有</strong>装上这个插件。下面的结论只说明「装上去能不能起来」。
+      当前环境<strong>尚未安装</strong>此插件。以下结论仅表示在隔离环境中试装并启动的结果。
     </p>
     <p v-if="report?.installed && report?.verdict !== 'pass'" class="diag-error">
-      这个插件已装到 {{ instanceText }}，但没有经过启动验证——上面的结论不适用于它。
+      此插件已安装到 {{ instanceText }}，但尚未通过启动验证——以下测试结论不适用于当前状态。
     </p>
     <p v-if="staleRunHint(run)" class="diag-next">{{ staleRunHint(run) }}</p>
   </div>
 
   <div class="diag-card">
-    <h3 class="diag-card__title"><span>候选插件</span></h3>
+    <h3 class="diag-card__title"><span>待测插件</span></h3>
     <div class="diag-rows">
       <div class="diag-row diag-row--static">
         <span class="diag-row__label">来源</span>
@@ -225,7 +225,7 @@ onMounted(() => {
         >{{ integrity.label }}</span>
       </div>
       <div class="diag-row diag-row--static">
-        <span class="diag-row__label">物化方式</span>
+        <span class="diag-row__label">安装方式</span>
         <span class="diag-row__value">{{ materialize }}</span>
       </div>
       <div class="diag-row diag-row--static">
@@ -237,8 +237,8 @@ onMounted(() => {
 
   <div class="diag-card">
     <h3 class="diag-card__title">
-      <span>实验流程</span>
-      <span class="diag-card__aside">沙盒内一次真安装、一次真启动</span>
+      <span>检查步骤</span>
+      <span class="diag-card__aside">在隔离环境中真实安装并试启动一次</span>
     </h3>
     <ul class="diag-timeline">
       <li v-for="step in stages" :key="step.key" class="diag-timeline__row">
@@ -285,7 +285,7 @@ onMounted(() => {
   </details>
 
   <details v-if="risks.length" class="diag-card">
-    <summary>证据与风险</summary>
+    <summary>日志与说明</summary>
     <ul class="diag-timeline">
       <li v-for="(item, i) in risks" :key="i" class="diag-timeline__row">
         <div class="diag-timeline__main">
@@ -301,7 +301,7 @@ onMounted(() => {
          没有 pre-change 快照 id 时改名成「查看快照列表」——按钮名必须等于
          实际效果，不能写着「恢复」却只给一个列表（审查 P1-04）。 -->
     <el-button v-if="report?.installed" @click="openRestore">
-      {{ canRestoreDirectly ? '恢复变更前状态' : '查看快照列表' }}
+      {{ canRestoreDirectly ? '恢复到变更前' : '查看环境备份' }}
     </el-button>
     <!-- 旧报告可能记录着「已装上但启动诊断未通过」；此时清理比再次应用更安全。 -->
     <PluginCleanupButton
@@ -325,7 +325,7 @@ onMounted(() => {
           :loading="isLoading('pluginPrecheckApply')"
           @click="apply"
         >
-          应用变更
+          确认安装
         </el-button>
       </span>
     </el-tooltip>

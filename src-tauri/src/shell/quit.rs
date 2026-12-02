@@ -104,7 +104,7 @@ pub fn request(app: &AppHandle) {
         if let Err(error) = result {
             shell_events::record("shell-quit", &format!("原生退出失败：{error}"));
             let message = format!(
-                "退出失败：{error}\n请再次从托盘选择退出。日志：{}（shell-quit）。",
+                "退出失败：{error}\n请稍后再次从菜单栏 / 托盘选择退出。日志：{}",
                 super::process::shell_logs_dir().display()
             );
             let _ =
@@ -120,12 +120,12 @@ async fn fallback(app: AppHandle) -> Result<(), String> {
         let detail = if crate::kernel::mcode_service::exit_state()
             == crate::kernel::mcode_service::McodeExitState::StaleRecord
         {
-            "\n未知的 MiniMax 进程不会自动停止，旧记录与运行占位会保留。"
+            "\n未知的 MiniMax 进程不会自动停止。"
         } else {
             ""
         };
         native_dialog(&format!(
-            "管理面板未响应退出请求。\n退出将停止本窗口管理的内核与进行中的任务，并关闭工作台、官网网页版和常驻图标。{detail}\n是否退出 dsh-xlink？"
+            "应用界面暂时无响应。\n确认退出将停止正在运行的工作台并关闭所有窗口。{detail}\n是否退出 Dsh-Xlink？"
         ), true)
     }).await.map_err(|e| e.to_string())??;
     if !confirmed {
@@ -143,7 +143,7 @@ fn native_dialog(message: &str, confirm: bool) -> Result<bool, String> {
         MB_YESNO,
     };
     let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-    let title: Vec<u16> = "退出 dsh-xlink".encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = "退出 Dsh-Xlink".encode_utf16().chain(Some(0)).collect();
     // 无需 WebView/HWND；默认选“否”，避免错误页加载时意外停止任务。
     let result = unsafe {
         MessageBoxW(
@@ -169,7 +169,7 @@ fn native_dialog(message: &str, confirm: bool) -> Result<bool, String> {
 fn native_dialog(message: &str, confirm: bool) -> Result<bool, String> {
     // 文案经 argv 传入，不插进 AppleScript 源码。无需 WebView 或新依赖。
     let output = super::process::command_with_path("/usr/bin/osascript")
-        .args(["-e", "on run argv\ntry\nif item 2 of argv is \"confirm\" then\ndisplay dialog (item 1 of argv) with title \"退出 dsh-xlink\" buttons {\"取消\", \"退出\"} default button \"取消\" cancel button \"取消\" with icon caution\nreturn \"quit\"\nelse\ndisplay dialog (item 1 of argv) with title \"退出 dsh-xlink\" buttons {\"好\"} default button \"好\" with icon caution\nreturn \"ok\"\nend if\non error number -128\nreturn \"cancel\"\nend try\nend run", message, if confirm { "confirm" } else { "error" }])
+        .args(["-e", "on run argv\ntry\nif item 2 of argv is \"confirm\" then\ndisplay dialog (item 1 of argv) with title \"退出 Dsh-Xlink\" buttons {\"取消\", \"退出\"} default button \"取消\" cancel button \"取消\" with icon caution\nreturn \"quit\"\nelse\ndisplay dialog (item 1 of argv) with title \"退出 Dsh-Xlink\" buttons {\"好\"} default button \"好\" with icon caution\nreturn \"ok\"\nend if\non error number -128\nreturn \"cancel\"\nend try\nend run", message, if confirm { "confirm" } else { "error" }])
         .output().map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());

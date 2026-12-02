@@ -38,7 +38,7 @@ test('刷新配对变化时清空状态，不能混合来源快照', async () =>
 test('启用失败不显示为成功，并允许刷新恢复', async () => {
   setup(); await refreshMemoryPool(); requestPoolTarget('dsh', true);
   handler = () => { throw Error('disk'); }; await confirmPoolTarget();
-  assert.equal(memoryPool.status, null); assert.deepEqual(memoryPool.targets, []); assert.match(memoryPool.error, /状态未确认/);
+  assert.equal(memoryPool.status, null); assert.deepEqual(memoryPool.targets, []); assert.match(memoryPool.error, /状态待确认/);
   handler = command => command === 'memory_target_use_status' ? [target('dsh')] : command === 'builtin_status' ? [readyPlugin] : status;
   await refreshMemoryPool(); assert.equal(memoryPool.error, ''); assert.equal(memoryPool.status.pair_key, 'pair-a');
 });
@@ -68,13 +68,13 @@ test('新 UI 只有目标开关，审核和已生效池分开，候选保留来�
   const read = name => readFileSync(new URL(`../src/memory/${name}`, import.meta.url), 'utf8');
   const header = read('MemoryModulePanel.vue');
   assert.equal((header.match(/<el-switch/g) || []).length, 1, '由两项循环生成唯一类型的开关');
-  assert.match(header, /mcodeExperience.value/); assert.match(header, /沿用旧范围/);
+  assert.match(header, /mcodeExperience.value/); assert.match(header, /沿用旧设置/);
   assert.doesNotMatch(header, /双向普通记忆互通|原有实例接入|原有记忆与自动提取/);
-  assert.match(header, /首次启用后需要重启/);
+  assert.match(header, /首次开启后需重启/);
   const panel = read('MemoryPanel.vue');
-  assert.match(panel, /记忆池/); assert.match(panel, /<PoolReviewList/); assert.match(panel, /verification === 'verified'/);
+  assert.match(panel, /记忆库/); assert.match(panel, /<PoolReviewList/); assert.match(panel, /verification === 'verified'/);
   assert.doesNotMatch(panel, /@share=|:share-available=/);
-  const review = read('PoolReviewList.vue'); assert.match(review, /item.origin_label/); assert.match(review, /旧版未审核记录/); assert.match(review, /审核通过/);
+  const review = read('PoolReviewList.vue'); assert.match(review, /item.origin_label/); assert.match(review, /升级前未审核/); assert.match(review, /审核通过/);
 });
 
 test('一个 DSH 开关先完成插件接入再保存池，关闭不删除插件', async () => {
@@ -91,7 +91,7 @@ test('一个 DSH 开关先完成插件接入再保存池，关闭不删除插件
   const authorize = calls.findIndex(([command]) => command === 'memory_set_pool_target');
   assert.ok(connect >= 0 && authorize > connect);
   assert.deepEqual(calls[connect][1], { plugin: 'memory', enabled: true });
-  assert.match(memoryPool.connectionNote, /下次启动/);
+  assert.match(memoryPool.connectionNote, /重启工作台后生效/);
   calls.length = 0; await requestPoolTarget('dsh', false);
   assert.equal(calls.some(([command]) => command === 'builtin_set_enabled'), false);
 });

@@ -16,6 +16,6 @@ test('纯浏览器 / 桥未注入：判为 transport 并保留可读提示', asy
       error instanceof IpcCallError &&
       error.kind === 'transport' &&
       error.code === 'ipc.transport' &&
-      /Tauri bridge 未注入/.test(error.message)
+      /当前未在桌面应用中运行/.test(error.message)
   );
 });

@@ -129,8 +129,8 @@ async function checkBuiltinUpstreamAll(builtin) {
 const installTip = computed(() => {
   const store = tildePath(view.value && view.value.store_root) || '~/.dsh-xlink/plugins/dsh/';
   return (
-    '插件统一存放于 ' + store +
-    '，切换内核无需重装；勾选内嵌插件的目标即启用接入，取消勾选只停用，不卸载。手动安装仅支持 DSH，完成后重启内核生效。'
+    '插件统一存放在 ' + store +
+    '，切换内核版本无需重装。勾选内置插件对应的工作台即可启用，取消勾选仅停用（保留配置与账号）。手动安装目前仅支持 DeepSeek，安装后重启工作台生效。'
   );
 });
 
@@ -151,11 +151,9 @@ const PAGE_DESC = '查看内置插件，手动安装插件，并管理各内核�
 // 但断在哪由文案决定**。段内不再用 `\n`：EP 的 `content` 是纯文本，
 // 换行符不会生效（要真换行得走默认插槽塞元素，那是另一套结构）。
 const precheckTip =
-  '开启后，点「安装」会先做兼容性预检：在一次性沙盒实例里真的装一次、真的启动一次内核，' +
-  '确认能装上并能起来才允许写入插件库。' +
-  '沙盒只是临时实例与目录隔离，不是操作系统级沙盒；Git 来源若声明 prepare，会以当前用户权限执行依赖安装与构建脚本，可能访问该用户可读的文件。' +
-  '预检覆盖取源校验、构建、插件规范、物化接线与内核启动探测；工作台页面加载后的运行时异常不在其中。' +
-  '分阶段结果会在报告里逐项列出，未执行的阶段不会画成通过。';
+  '开启后，安装前会先在临时环境中试装并尝试启动工作台，确认正常后再由你决定是否安装。' +
+  '注意：临时环境仅隔离目录，并非系统级安全沙盒；Git 来源的构建脚本仍会以当前用户权限运行。' +
+  '检查仅覆盖安装与启动阶段，不含工作台打开后的页面异常。';
 
 // --- 当前内核插件行的展示函数 ---
 
@@ -168,8 +166,8 @@ function quarantineNote(row) {
 // 说明「无活动内核」），返回文案用于状态格里的警示点 tooltip。
 function syncWarning(row) {
   if (!view.value || !view.value.active_kernel) return '';
-  if (!row.synced) return '待同步：活动内核中的插件副本与当前版本不一致，点「同步到所有内核」修复';
-  if (!row.wired) return '待接线：活动内核的 profile 尚未加载该插件，点「同步到所有内核」修复';
+  if (!row.synced) return '待同步：当前内核中的插件版本与插件库不一致，请点击右上角「同步内核」修复';
+  if (!row.wired) return '未生效：当前内核配置尚未加载该插件，请点击右上角「同步内核」修复';
   return '';
 }
 
@@ -181,7 +179,9 @@ function currentMode(row) {
 }
 
 function modeTip(row) {
-  return currentMode(row) === 'link' ? '当前为链接模式，点击改为复制' : '当前为复制模式，点击改为链接';
+  return currentMode(row) === 'link'
+    ? '当前为链接模式（共享插件库文件，省空间），点击切换为复制模式'
+    : '当前为复制模式（独立拷贝到内核目录，兼容性更好），点击切换为链接模式';
 }
 
 function togglePluginMode(row) {
@@ -197,10 +197,10 @@ function togglePluginMode(row) {
 // 描述性文案统一收进 tooltip：安装面板的规则、同步/更新的作用范围不常驻界面，
 // 避免把列表铺成说明文（用户 2026-10-31 要求）。
 const installPanelTip =
-  '支持 npm 包名（可带 @版本）与 GitHub 地址 / owner/repo。' +
-  '开启兼容性预检时先在一次性沙盒实例里试装，确认后才写入插件库；安装完成后重启工作台生效。';
+  '支持 npm 包名（可带 @版本）与 GitHub 地址（或 owner/repo）。' +
+  '开启安装前检查时会先在临时环境试装，确认后再安装；完成后重启工作台生效。';
 const installActionsTip =
-  '同步内核会把中央插件库重新物化到所有已安装内核；检查更新只检查手动安装的插件。';
+  '「同步内核」会将手动安装的插件重新应用到所有已安装内核；「检查更新」仅检查手动安装的插件。';
 </script>
 
 <template>
@@ -287,13 +287,13 @@ const installActionsTip =
       </div>
       <el-alert
         v-if="view && view.warning"
-        :title="view.warning + '（可在「日志」侧查看 plugin-wiring.log）'"
+        :title="view.warning + '（可在概览页「运行日志」查看详情）'"
         type="warning"
         :closable="false"
         show-icon
       />
 
-      <el-alert v-if="builtinStore.error" type="error" :closable="false" :title="'DSH 状态读取失败：' + builtinStore.error" />
+      <el-alert v-if="builtinStore.error" type="error" :closable="false" :title="'DeepSeek 插件状态读取失败：' + builtinStore.error" />
       <el-alert v-if="mcodeExperience && (mcode.error || mcode.catalogError)" type="error" :closable="false" :title="'MiniMax 状态读取失败：' + (mcode.error || mcode.catalogError)" />
       <el-button v-if="builtinStore.error || (mcodeExperience && (mcode.error || mcode.catalogError))"
         :loading="isLoading('pluginTargets')" :disabled="globalBusy" @click="reloadTargets">重新读取状态</el-button>
@@ -546,7 +546,7 @@ const installActionsTip =
             <template #suffix>
               <span
                 class="muted"
-                :title="precheckOn ? '按 Enter 先做兼容性预检，确认后才会装上' : '按 Enter 开始安装'"
+                :title="precheckOn ? '按 Enter 先检查兼容性，确认后再安装' : '按 Enter 开始安装'"
                 >↵</span
               >
             </template>
@@ -559,7 +559,7 @@ const installActionsTip =
             :disabled="globalBusy || !pluginStore.spec.trim()"
             @click="installFromSpec"
           >
-            {{ precheckOn ? '兼容性预检并安装' : '安装' }}
+            {{ precheckOn ? '检查后安装' : '安装' }}
           </el-button>
         </div>
       </section>

@@ -132,7 +132,7 @@ fn prepare(
     }
     if !authorized() && !remembered {
         let message = [format!("项目：{}", display_path(project)), String::new(),
-            "官方 Antigravity 会在此项目下运行，可能读取或修改文件、执行命令，并把内容发送给 Google。工作台无法逐次拦截 CLI 自行允许的操作；请只选没有敏感数据、可以丢弃的项目。".into()].join("\n");
+            "官方 Antigravity 会在此项目目录下运行，可能会读取或修改文件、执行命令，并将内容发送给 Google 服务。应用无法逐次拦截 CLI 自行执行的操作；请仅选择不含敏感数据的项目目录。".into()].join("\n");
         if !confirm(app, "允许 Antigravity 使用此项目？", message) {
             return Err("consent_denied");
         }

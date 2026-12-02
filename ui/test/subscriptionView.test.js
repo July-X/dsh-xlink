@@ -106,12 +106,12 @@ test('用量分析页套餐卡真实模板：已用收进 tooltip，行内只留
 // 2026-11-10 用户要求右侧时间列改成各厂商控制台常见的「Resets in 4h22m」，
 // 不再重复窗口名（左侧 5h / 7d 已经写了）。renderUsageCardTiers 只渲染内容列，
 // 这条按源码钉模板接线与文案。
-test('用量分析页套餐卡真实模板：重置列写「Resets in …」', () => {
+test('用量分析页套餐卡真实模板：重置列写「… 后重置」', () => {
   const source = readFileSync(new URL('../src/subscription/SubscriptionUsageCard.vue', import.meta.url), 'utf8');
   const template = source.slice(source.indexOf('<template>'), source.indexOf('<style'));
   assert.match(template, /\{\{ resetText\(tier\) \}\}/, '时间列必须走 resetText');
   assert.doesNotMatch(template, /<template v-if="tier\.countdown"> · /, '右侧不再重复窗口名');
-  assert.match(source, /return `Resets in \$\{tier\.countdown\}`/, '有倒计时时写 Resets in');
+  assert.match(source, /return `\$\{tier\.countdown\} 后重置`/, '有倒计时时写 后重置');
   assert.match(source, /if \(!tier\.countdown\) return '-';/, '缺席窗口显示 -');
 });
 
@@ -264,7 +264,7 @@ test('balanceRow 金额只透传不运算：缺字段不补零，只有充值时
   const bare = balanceRow({ currency: 'CNY', total: '88.00' });
   assert.equal(bare.main, '余额：¥88.00');
   assert.equal(bare.detail, '');
-  assert.equal(bare.tip, '总余额 ¥88.00（接口未返回赠送 / 充值明细）');
+  assert.equal(bare.tip, '总余额 ¥88.00（暂无赠金与充值明细）');
   // 零值也照常透传展示（0.00 是接口给的事实，不当作「没有」）。
   assert.equal(balanceRow({ currency: 'CNY', total: '0.00', granted: '0.00', topped_up: '0.00' }).detail, '赠金 ¥0.00 · 充值 ¥0.00');
   assert.equal(balanceRow(null), null);
@@ -299,7 +299,7 @@ test('providerStateText 只承载完整错误文案（横幅用）', () => {
 
 test('providerShortState 输出 2–6 字短状态词（摘要 / 分区小字用）', () => {
   assert.equal(providerShortState({ configured: true, fetch_error: '查询失败（…长文案…）' }), '查询失败');
-  assert.equal(providerShortState({ configured: true, credential_status: 'expired', error: '…' }), '凭据失效');
+  assert.equal(providerShortState({ configured: true, credential_status: 'expired', error: '…' }), '授权失效');
   assert.equal(providerShortState({ configured: true, error: '业务错误（1004）：…' }), '查询异常');
   assert.equal(providerShortState({ configured: true, kind: 'plan', tiers: [] }), '暂无额度数据');
   assert.equal(providerShortState({ configured: true, kind: 'plan', tiers: [{ remaining_percent: 50 }] }), null);
@@ -336,7 +336,7 @@ test('openai 的完整错误不进横幅，改挂分区 tooltip（errorLivesInPa
 
 test('providerStateText 覆盖三类失败态：本次失败 / 凭据失效 / 业务错误', () => {
   assert.equal(providerStateText({ fetch_error: '网络不可达' }), '网络不可达');
-  assert.equal(providerStateText({ credential_status: 'expired' }), '凭据已失效');
+  assert.equal(providerStateText({ credential_status: 'expired' }), '授权已失效');
   assert.equal(providerStateText({ error: '业务错误（1004）' }), '业务错误（1004）');
   assert.equal(providerStateText({ credential_status: 'valid' }), null);
   assert.equal(providerStateText({}), null);
@@ -531,7 +531,7 @@ test('opencode 的三窗口短名原样透出，独立窗口的全名来自共�
 test('opencode 的整数百分比差值挂在 tooltip 上，别的厂商不带这句话', () => {
   const rows = planTierRows({ id: 'opencode_go', kind: 'plan', tiers: [{ name: '7d', remaining_percent: 100, resets_at_ms: null }] });
   assert.equal(rows[0].usedPercent, 0);
-  assert.match(rows[0].tip, /^已用 0% · 剩余 100%。接口只给整数百分比（不足 1% 记 0/);
+  assert.match(rows[0].tip, /^已用 0% · 剩余 100%。服务商仅提供整数百分比/);
   const others = planTierRows({ id: 'minimax_cn', kind: 'plan', tiers: [{ name: '5h', remaining_percent: 100, resets_at_ms: null }] });
   assert.equal(others[0].tip, '已用 0% · 剩余 100%', '只有 opencode 那条精度差要解释');
 });

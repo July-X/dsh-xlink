@@ -81,21 +81,21 @@ const mcodeDetailId = ref(null);
 const mcodeDetail = computed(() => mcodeRecords.value.find(row => row.id === mcodeDetailId.value) || null);
 const mcodeMemoryRuntime = computed(() => {
   if (mcode.error) return '工作台运行状态读取失败，请刷新重试。';
-  if (mcode.view?.running === false) return '工作台未运行；记忆接线状态需在启动后确认。';
+  if (mcode.view?.running === false) return '工作台未运行，启动后可查看记忆连接状态。';
   if (mcode.view?.running !== true) return '工作台运行状态未知。';
   switch (mcode.view.memory_state) {
-    case 'pending_verification': return '记忆桥已启动，真实对话注入尚待验证；修改记忆空间后需要重启。';
-    case 'disabled': return '当前工作台未接入记忆；启用后需要重启工作台。';
-    case 'failed': return '当前工作台的记忆接线失败，请查看错误并重启。';
-    case 'platform_unavailable': return '当前平台暂不支持记忆接线。';
-    default: return '当前工作台的记忆接线状态不可用。';
+    case 'pending_verification': return '记忆服务已启动，将在对话后确认生效；修改配置后需重启。';
+    case 'disabled': return '当前工作台未启用记忆；开启后需要重启工作台。';
+    case 'failed': return '记忆连接失败，请查看错误并重启工作台。';
+    case 'platform_unavailable': return '当前系统暂不支持此工作台的记忆功能。';
+    default: return '当前工作台的记忆连接状态不可用。';
   }
 });
 const mcodeRuntimeShort = computed(() => {
   if (mcode.error) return '状态未知';
   if (mcode.view?.running === false) return '未运行';
   if (mcode.view?.running !== true) return '状态未知';
-  return ({ pending_verification: '待验证', disabled: '未接入', failed: '接线失败', platform_unavailable: '暂不支持' })[mcode.view.memory_state] || '状态未知';
+  return ({ pending_verification: '待验证', disabled: '未启用', failed: '连接失败', platform_unavailable: '暂不支持' })[mcode.view.memory_state] || '状态未知';
 });
 const sharedDetailKey = ref('');
 const sharesVisible = ref(false);
@@ -195,8 +195,8 @@ const injectLimitText = computed(() =>
 /// ⓘ 上，界面只留标题。
 const pageIntro = computed(() =>
   activeTab.value !== 'effect'
-    ? `统一管理不同来源的记忆，记录保留来源标记；现有存储位置不变。DSH 工作台按当前对话挑选相关记忆（${injectLimitText.value}），固定项优先带上；没被挑中的，模型可以自己按关键词查。模型只能读取与提出候选；会话产生的候选先进入「待审核」，审核通过后进入公共池，由启用的内核自动引用。来源只说明这条记忆来自哪里。`
-    : '下面的读数全部来自 DSH 工作台会话日志的只读扫描与记忆库聚合：记忆有没有被注入、被主动读取，成本多大，这些数可不可信。不采集任何正文。MiniMax 记忆暂不采集效果读数。'
+    ? `集中管理长期记忆。对话时会自动带入最相关的记忆（${injectLimitText.value}，置顶项优先），其余内容模型可按需查阅。对话中提炼的新记忆会先进入「待审核」，经你确认后才会生效。`
+    : '仅统计本地 DeepSeek 对话中的记忆使用情况、开销与数据完整度，不读取对话内容。MiniMax 记忆暂不参与统计。'
 );
 
 /// 卡头标题里的计数：`memory_list` 是带 `include_disabled` 读回来的，所以总数**含停用条目**
@@ -289,7 +289,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
         :aria-selected="activeTab === 'library'"
         @click="selectTab('library')"
       >
-        记忆池
+        记忆库
       </button>
       <button
         type="button"
@@ -337,8 +337,8 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
       show-icon
     >
       <template #title>
-        DSH 的记忆注入插件还没启用：记忆不会通过该插件进入 DSH 会话。
-        请停止 DSH 工作台后重新打开页顶 DSH 记忆开关，系统会自动完成接入。
+        DeepSeek 的记忆插件尚未连接，当前对话不会带上记忆。
+        请先停止工作台，再重新打开顶部的 DeepSeek 记忆开关。
       </template>
     </el-alert>
 
@@ -371,8 +371,8 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                 <template #content>
                   <!-- prettier-ignore -->
                   <div class="card-info-tooltip">
-                    会话提出或自动提取的记忆都先进入待审核；检查正文、来源和适用项目，审核通过后才进入记忆池。<br />
-                    要存成「所有项目都算」的通用偏好时用右边那个按钮——先确认正文里没有路径、客户名之类的私有信息，通用偏好会跟着你去别的项目。
+                    对话中提炼的新记忆会先进入这里，审核通过后才会加入记忆库生效。<br />
+                    审核通用偏好时，先确认正文里没有路径、客户名等私密信息，以免带到其他项目。
                   </div>
                 </template>
                 <el-icon class="card-info-icon" tabindex="0" aria-label="待审核候选怎么处理">
@@ -442,16 +442,16 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
             <!-- 「按项目」而不是「本项目」：这一档列的是**所有**项目范围的记忆，
                  不是「当前这个项目」——写「本项目」会让人以为它按当前目录过滤
                  （用户 2026-10-17 第二问）。 -->
-            <el-radio value="project">按项目</el-radio>
+            <el-radio value="project">项目记忆</el-radio>
             <el-radio value="general">通用偏好</el-radio>
-            <el-radio value="handoff">交接</el-radio>
-            <el-radio value="experience">经验</el-radio>
+            <el-radio value="handoff">工作交接</el-radio>
+            <el-radio value="experience">复盘经验</el-radio>
           </el-radio-group>
           <p v-if="memoryStore.lastExport" class="memory-hint">
-            最近导出 DSH：{{ memoryStore.lastExport.path }}（{{ memoryStore.lastExport.memories }} 条记忆、{{
+            已导出 DeepSeek 记忆至 {{ memoryStore.lastExport.path }}（{{ memoryStore.lastExport.memories }} 条记忆、{{
               memoryStore.lastExport.candidates
             }}
-            条候选、{{ memoryStore.lastExport.handoffs || 0 }} 条交接、{{ memoryStore.lastExport.experiences || 0 }} 条经验；一次性快照，不参与检索）
+            条待审核、{{ memoryStore.lastExport.handoffs || 0 }} 条交接、{{ memoryStore.lastExport.experiences || 0 }} 条经验；仅作备份，修改文件不影响记忆库）
             <el-button text type="primary" @click="openExports">打开导出目录</el-button>
           </p>
           <!--
@@ -465,11 +465,11 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           <p v-else-if="artifactKind && !memoryStore.view" class="memory-hint">
             {{ isLoading('memoryList') ? `正在读取 DSH ${artifactName}…` : `DSH ${artifactName}暂时无法读取，请刷新重试。` }}
           </p>
-          <p v-else-if="artifactKind && !list.length" class="memory-hint">还没有{{ artifactName }}。点上面的「新建{{ artifactName }}」创建；经验也可由模型提出后在待审核中审核。</p>
+          <p v-else-if="artifactKind && !list.length" class="memory-hint">还没有{{ artifactName }}。点右上角「新建{{ artifactName }}」即可添加{{ artifactKind === 'experience' ? '，也可由对话自动提炼后在「待审核」中通过' : '' }}。</p>
           <p v-else-if="!artifactKind && !totalMemories && (isLoading('memoryList') || mcodeMemory.loading)" class="memory-hint">正在读取记忆…</p>
           <p v-else-if="!artifactKind && !memoryStore.view && (sourceFilter === 'dsh' || (!mcodeMemory.target && !mcodeRecords.length))" class="memory-hint">记忆暂时无法读取，请刷新重试。</p>
           <p v-else-if="!artifactKind && !totalMemories" class="memory-hint">
-            {{ sourceFilter === 'all' ? '还没有记忆。点上面的「新建记忆」写一条，或者在工作台里让模型提出候选，再切到「待审核」里点保存。' : '这个来源还没有记忆。' }}
+            {{ sourceFilter === 'all' ? '还没有记忆。点右上角「新建记忆」手动添加，或在工作台对话后到「待审核」中审核通过。' : '这个来源还没有记忆。' }}
           </p>
           <p v-else-if="!list.length && !mcodeList.length" class="memory-hint">
             当前筛选下没有记忆（此来源共有 {{ totalMemories }} 条，切到「全部」能看到）。
@@ -501,7 +501,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
       <div class="page-layout__col">
         <div class="card">
           <div class="card-head"><h2>使用流程</h2></div>
-          <p class="memory-note">会话产生候选 → 审核通过 → 进入记忆池 → 已启用内核自动引用。</p>
+          <p class="memory-note">对话提炼 → 审核通过 → 加入记忆库 → 对话时自动引用。</p>
           <p class="memory-note">通用偏好跨项目使用，项目记忆仅在对应项目生效。</p>
           <el-button text :disabled="globalBusy" @click="openShareManagement">旧版授权记录</el-button>
           <div v-if="mcodeExperience" class="memory-summary-row">
@@ -517,7 +517,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           <div class="card-head">
             <h2>
               <span class="card-title-icon" aria-hidden="true"><el-icon><Promotion /></el-icon></span>
-              最近注入 <span class="origin-chip origin-chip-kernel">DSH</span>
+              最近引用 <span class="origin-chip origin-chip-kernel">DSH</span>
               <!-- 常驻说明收进标题旁的 ⓘ（2026-10-16 用户要求「提示文字能做 tooltip 的都用
                    tooltip 收纳起来」「尽量不出现纵向滚动条」）：它每屏都读、读完不改变操作，
                    却常年占四行；触发图标 `tabindex="0"` + `aria-label`，键盘也够得到。 -->
@@ -525,19 +525,17 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                 <template #content>
                   <!-- prettier-ignore -->
                   <div class="card-info-tooltip">
-                    实况：插件报告它真的把哪几条放进了模型上下文。<br />
-                    下面那个「检索预览」只是查询词由你填，检索是真跑的（同一份记忆库、同一套打分）。<br />
-                    壳重启后这份记录会清空（它不是权威记录——权威记录是磁盘上的 memory.json，「检索预览」卡片底部写着它的位置）。
+                    显示最近几次对话中实际带给模型的记忆。仅作临时查看，重启应用后清空，不影响已保存的记忆。
                   </div>
                 </template>
-                <el-icon class="card-info-icon" tabindex="0" aria-label="最近注入是什么">
+                <el-icon class="card-info-icon" tabindex="0" aria-label="最近引用是什么">
                   <InfoFilled />
                 </el-icon>
               </el-tooltip>
             </h2>
           </div>
           <p v-if="!recentInjections.length" class="memory-hint">
-            还没有记录。在工作台聊一轮，这里会出现「哪一回合、哪个项目、注入了哪几条」。
+            暂无记录。在工作台对话后，这里会显示每次引用了哪些记忆。
           </p>
           <!-- 列表加上限：这是**会长的那一半**（每聊一轮多一行），而页面级滚动条正是它顶出来的；
                等高到上限后在卡内滚。每行只留项目名最后一段（完整路径进 title，一个字没少）。 -->
@@ -567,9 +565,9 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                 <template #content>
                   <!-- prettier-ignore -->
                   <div class="card-info-tooltip">
-                    自动提取的任务表：聊完一轮之后，模型会把这一段里值得长期保留的东西提出来，每一行是聊过的一段；提取结果先进入「待审核」，不会直接进入记忆池。<br />
-                    <strong>一条记忆都没提取出来时先看这里</strong>——失败那行会写明卡在哪一步（读取会话 / 切分片段 / 模型调用 / 解析输出 / 提交候选 / 已取消）。<br />
-                    完整留痕在「查看日志」的 memory-jobs 标签下。
+                    对话结束后，系统会自动提炼值得记住的内容并放入「待审核」。<br />
+                    <strong>一条记忆都没提取出来时先看这里</strong>——失败项会标明原因（读取会话 / 切分片段 / 模型调用 / 解析输出 / 提交候选 / 已取消）。<br />
+                    详细记录可在日志的 memory-jobs 查看。
                   </div>
                 </template>
                 <el-icon class="card-info-icon" tabindex="0" aria-label="提取任务是什么">
@@ -593,14 +591,14 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
 
         <div class="card">
           <div class="card-head">
-            <h2><span class="card-title-icon" aria-hidden="true"><el-icon><Search /></el-icon></span>检索预览 <span class="origin-chip origin-chip-kernel">DSH</span></h2>
+            <h2><span class="card-title-icon" aria-hidden="true"><el-icon><Search /></el-icon></span>匹配预览 <span class="origin-chip origin-chip-kernel">DSH</span></h2>
             <el-button
               text
               :loading="isLoading('memoryPreview')"
               :disabled="globalBusy || !memoryStore.previewQuery"
               @click="previewContext"
             >
-              试一次
+              测试匹配
             </el-button>
           </div>
           <!-- 没编辑过任何一条时按钮是禁用的：查询取自**上一次编辑过的**标题与关键词，
@@ -608,14 +606,14 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           <p class="memory-hint">
             {{
               memoryStore.previewQuery
-                ? '拿你上次在编辑器里填的标题与关键词当查询，看这次会注入哪几条（固定项排在最前）。'
-                : '先在编辑器里填标题或关键词，再回来点「试一次」。'
+                ? '按上次编辑的标题和关键词，预览对话时会命中哪些记忆（置顶项优先）。'
+                : '编辑任意记忆后，可点「测试匹配」预览命中效果。'
             }}
-            {{ memoryStore.preview ? `会注入 ${memoryStore.preview.hits.length} 条，共 ${memoryStore.preview.total_bytes} 字节。` : '' }}
+            {{ memoryStore.preview ? `将带入 ${memoryStore.preview.hits.length} 条，共 ${memoryStore.preview.total_bytes} 字节。` : '' }}
           </p>
           <pre v-if="memoryStore.preview && memoryStore.preview.text" class="memory-preview">{{ memoryStore.preview.text }}</pre>
           <p v-else-if="memoryStore.preview && !memoryStore.preview.enabled" class="memory-hint">
-            开关是关着的：本次不会注入任何记忆。
+            记忆开关已关闭，本次对话不会带入记忆。
           </p>
           <p v-else class="memory-hint">还没有预览结果。</p>
           <p class="memory-note" :title="status ? status.file : ''">
@@ -676,16 +674,16 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
       处理完回读把这条摘掉，computed 变 `null`，弹窗自己关。
     -->
     <el-dialog v-model="sharesVisible" title="旧版授权记录" width="min(680px, 92vw)" append-to-body>
-      <p class="memory-hint">这里仅用于撤销升级前的逐条授权。日常使用只需页顶的内核开关，审核通过的普通记忆不再逐条共享。</p>
+      <p class="memory-hint">此处仅用于清理旧版本留下的单条共享记录。新版直接在页顶开关控制，无需再逐条授权。</p>
       <el-alert v-if="memoryShares.allError || memoryShares.error" type="error" :closable="false" :title="memoryShares.allError || memoryShares.error" />
       <template v-if="memoryShares.loading || memoryShares.loaded">
-        <h3>当前 <span class="minimax-wordmark">MiniMax</span> 目标的授权记录</h3>
-        <p v-if="memoryShares.loading" class="memory-hint">正在读取授权…</p>
-        <p v-else-if="!memoryShares.items.length" class="memory-hint">没有已授权的 DSH 记忆。</p>
+        <h3>当前 <span class="minimax-wordmark">MiniMax</span> 的共享记录</h3>
+        <p v-if="memoryShares.loading" class="memory-hint">正在读取记录…</p>
+        <p v-else-if="!memoryShares.items.length" class="memory-hint">没有已共享的 DeepSeek 记忆。</p>
         <div v-for="item in memoryShares.items" :key="`${item.source_instance}/${item.source_profile}/${item.record_id}`" class="memory-share-item">
-          <p class="memory-note">来源：DSH · {{ item.source_instance }} · {{ item.source_profile }}</p>
-          <p v-if="!item.record" class="memory-note">来源记录不可用或已删除；仍可撤销这项授权。</p>
-          <p v-else-if="!item.scope_valid" class="memory-note">来源范围已扩大或更换项目，需回到 DSH 重新授权后才会用于检索。</p>
+          <p class="memory-note" :title="`${item.source_instance} / ${item.source_profile}`">来源：DeepSeek</p>
+          <p v-if="!item.record" class="memory-note">原记录已不存在，可在此撤销该条共享。</p>
+          <p v-else-if="!item.scope_valid" class="memory-note">原记忆的适用范围已变更，该条共享已失效。</p>
           <MemoryRow v-if="item.record" :row="item.record" source="DSH"
             :source-namespace="`dsh/${item.source_instance}/${item.source_profile}`"
             @open="sharedDetailKey = `${item.source_instance}/${item.source_profile}/${item.record_id}`; sharesVisible = false" />

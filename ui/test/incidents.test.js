@@ -21,10 +21,10 @@ import {
 test('环境类事故是头等归因，不再回落成「暂未能归因」', () => {
   const env = { cause: 'env', message: '工作台无法启动：内核进程没有被拉起来：端口被占用' };
   assert.equal(incidentCause(env), 'env');
-  assert.match(incidentTitle(env), /运行环境问题/);
-  assert.match(incidentCauseLabel(env), /运行环境问题/);
-  assert.doesNotMatch(incidentTitle(env), /暂未能归因/);
-  assert.doesNotMatch(incidentCauseLabel(env), /暂未能归因/);
+  assert.match(incidentTitle(env), /本地运行环境异常/);
+  assert.match(incidentCauseLabel(env), /本地运行环境问题/);
+  assert.doesNotMatch(incidentTitle(env), /暂未定位到具体原因/);
+  assert.doesNotMatch(incidentCauseLabel(env), /暂未定位到具体原因/);
 });
 
 test('每种已知归因都有自己的标题与判断标签', () => {
@@ -33,7 +33,7 @@ test('每种已知归因都有自己的标题与判断标签', () => {
   const labels = causes.map((cause) => incidentCauseLabel({ cause }));
   assert.equal(new Set(titles).size, causes.length, '标题不能重复');
   assert.equal(new Set(labels).size, causes.length, '判断标签不能重复');
-  assert.equal(incidentTitle({ cause: 'unknown' }), '工作台异常：暂未能归因');
+  assert.equal(incidentTitle({ cause: 'unknown' }), '工作台异常：暂未定位到具体原因');
 });
 
 test('内核启动顺序未就绪单独成类，不与「内核组件出错」混为一谈', () => {
@@ -41,9 +41,9 @@ test('内核启动顺序未就绪单独成类，不与「内核组件出错」�
   // 日志 / 换版本。混成一条，「先刷新」就会被稀释成又一条泛泛建议。
   const boot = { cause: 'kernel-boot' };
   assert.equal(incidentCause(boot), 'kernel-boot');
-  assert.match(incidentTitle(boot), /启动顺序/);
+  assert.match(incidentTitle(boot), /初始化顺序异常/);
   assert.match(incidentCauseLabel(boot), /非插件问题/);
-  assert.doesNotMatch(incidentCauseLabel(boot), /暂未能归因/);
+  assert.doesNotMatch(incidentCauseLabel(boot), /暂未定位到具体原因/);
   assert.equal(incidentDestination(boot), 'versions', '落点仍是内核版本页');
 });
 
@@ -52,16 +52,16 @@ test('老记录缺 cause 时按嫌疑对象回退，未知取值回落到 unknow
   assert.equal(incidentCause({ suspects: [{ kind: 'kernel' }] }), 'kernel');
   assert.equal(incidentCause({ suspects: [] }), 'unknown');
   assert.equal(incidentCause(null), '');
-  // 后端将来新增归因值时，前端必须显示成「暂未能归因」而不是空白。
+  // 后端将来新增归因值时，前端必须显示成「暂未定位到具体原因」而不是空白。
   assert.equal(incidentCause({ cause: 'brand-new-cause' }), 'unknown');
-  assert.equal(incidentTitle({ cause: 'brand-new-cause' }), '工作台异常：暂未能归因');
+  assert.equal(incidentTitle({ cause: 'brand-new-cause' }), '工作台异常：暂未定位到具体原因');
 });
 
 test('安全模式恢复与横幅标题各走各的口径', () => {
   assert.equal(incidentTitle({ recovered: true, cause: 'plugin' }), '已在安全模式下启动工作台');
-  assert.match(incidentBannerTitle({ cause: 'frontend' }), /前端异常（页面正常）/);
-  assert.match(incidentBannerTitle({ cause: 'env' }), /运行环境问题/);
-  assert.equal(incidentBannerTitle({ cause: 'kernel' }), '启动容错已介入');
+  assert.match(incidentBannerTitle({ cause: 'frontend' }), /界面出现异常（页面可正常使用）/);
+  assert.match(incidentBannerTitle({ cause: 'env' }), /本地运行环境异常/);
+  assert.equal(incidentBannerTitle({ cause: 'kernel' }), '安全恢复已生效');
 });
 
 test('环境类事故的下一步是设置页，而不是内核版本页', () => {
@@ -93,10 +93,10 @@ test('两个组件共用同一份归因口径，不再各写一份白名单', ()
 });
 
 test('自检类型印成人话，后端新增的字面量原样透出而不是空白', () => {
-  assert.equal(incidentHealthKindLabel('bundle-load-failure'), '内核客户端模块 bundle 加载失败');
+  assert.equal(incidentHealthKindLabel('bundle-load-failure'), '前端界面资源加载失败');
   assert.equal(incidentHealthKindLabel('runtime-error'), '运行时错误');
-  assert.equal(incidentHealthKindLabel('unhandled-rejection'), '未处理的 Promise 异常');
-  assert.equal(incidentHealthKindLabel('blank'), '页面空白（无可见内容）');
+  assert.equal(incidentHealthKindLabel('unhandled-rejection'), '未捕获的异步异常');
+  assert.equal(incidentHealthKindLabel('blank'), '页面空白（未显示内容）');
   assert.equal(incidentHealthKindLabel('brand-new-kind'), 'brand-new-kind');
   assert.equal(incidentHealthKindLabel(''), '');
 });
@@ -133,12 +133,12 @@ test('证据分段把最有用的一项顶出来，其余原样保留', () => {
   const sections = incidentHealthSections(health);
   assert.deepEqual(
     sections.map((section) => section.label),
-    ['类型', '涉及的客户端模块（2 个）', '原始证据', '页面']
+    ['类型', '涉及插件模块（2 个）', '详细堆栈', '页面']
   );
-  assert.equal(sections[0].text, '内核客户端模块 bundle 加载失败');
+  assert.equal(sections[0].text, '前端界面资源加载失败');
   assert.deepEqual(sections[1].members, ['dsh-a', 'dsh-b']);
   // 消息只是「前缀 + 那个地址」，地址已单列成一节、证据里也原样在，不重复印。
-  assert.equal(sections.some((section) => section.label === '消息'), false);
+  assert.equal(sections.some((section) => section.label === '错误信息'), false);
   assert.deepEqual(incidentHealthSections(null), []);
 });
 
@@ -151,7 +151,7 @@ test('普通运行时错误的「消息」不会被这条去重规则吃掉', ()
   });
   assert.deepEqual(
     sections.map((section) => section.label),
-    ['类型', '消息', '原始证据', '页面']
+    ['类型', '错误信息', '详细堆栈', '页面']
   );
   assert.equal(sections[1].text, '组件初始化失败');
 });
@@ -163,8 +163,8 @@ test('复制证据给出的是分段后的完整文本', () => {
     stack: 'http://127.0.0.1:3090/plugins/??dsh-a/client.js&rev=1',
     page_url: 'http://127.0.0.1:3090/',
   });
-  assert.match(text, /类型：内核客户端模块 bundle 加载失败/);
-  assert.match(text, /涉及的客户端模块（1 个）：dsh-a/);
+  assert.match(text, /类型：前端界面资源加载失败/);
+  assert.match(text, /涉及插件模块（1 个）：dsh-a/);
   assert.match(text, /页面：http:\/\/127\.0\.0\.1:3090\//);
   assert.equal(incidentHealthPlainText(null), '');
 });

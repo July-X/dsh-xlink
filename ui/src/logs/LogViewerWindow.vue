@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
         <pre v-if="content" class="log-content logwin-content">{{ content }}</pre>
         <div v-else class="logwin-empty">
           <span>请从左侧选择日志文件</span>
-          <span class="logwin-empty-hint">或点击右上角「刷新」重读列表</span>
+          <span class="logwin-empty-hint">或点击右上角「刷新」重新加载列表</span>
         </div>
       </main>
     </div>

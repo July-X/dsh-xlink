@@ -43,14 +43,14 @@ export const logModal = reactive({
 /// 日志文件按用途分类；侧栏按此顺序自上而下渲染。`id` 是文件名 `name` 段
 /// 的判据，详见 [`categorizeLogFile`]。
 export const LOG_CATEGORIES = [
-  { id: 'kernel', label: '内核日志' },
-  { id: 'install', label: '内核安装' },
-  { id: 'plugin-wiring', label: '插件接线' },
-  { id: 'plugin', label: '插件构建' },
+  { id: 'kernel', label: '工作台运行' },
+  { id: 'install', label: '工作台安装' },
+  { id: 'plugin-wiring', label: '插件配置' },
+  { id: 'plugin', label: '插件安装' },
   { id: 'pnpm-install', label: 'pnpm 安装' },
   { id: 'node-install', label: 'Node 安装' },
   { id: 'update-cleanup', label: '更新清理' },
-  { id: 'other', label: '其它日志' },
+  { id: 'other', label: '其他日志' },
 ];
 
 // 已知内核族（与 `src-tauri/src/pkg/registry.rs::KERNEL_FAMILY_*` 对齐），
@@ -185,7 +185,7 @@ export function loadActiveLog() {
     })
     .catch((e) => {
       if (seq !== logReadSeq) return;
-      logModal.content = '读取失败：' + e + '。可点击「刷新」重试，或打开数据目录查看 logs/。';
+      logModal.content = '读取失败：' + e + '。可点击「刷新」重试，或在概览页打开数据目录查看 logs 文件夹。';
     })
     .finally(() => {
       if (seq === logReadSeq) logModal.loadingName = null;
@@ -225,7 +225,7 @@ export function refreshLogTabs() {
       if (preferred === 'missing') {
         logModal.missingEvidence = logModal.askedEvidence || '';
         logModal.activeName = null;
-        logModal.content = `本次诊断的证据日志已不在 logs/ 目录里（${logModal.missingEvidence}）。可能已被轮转清理。点击左侧任一日志可查看现存文件。`;
+        logModal.content = `本次诊断关联的日志文件已不在 logs 目录中（${logModal.missingEvidence}），可能已被自动轮转清理。点击左侧任意日志即可查看现存文件。`;
         return null;
       }
       logModal.missingEvidence = '';
@@ -239,7 +239,7 @@ export function refreshLogTabs() {
     .catch((e) => {
       logModal.listState = 'failed';
       logModal.listError = String(e);
-      return toastActionError('读取日志列表失败', e, '请点击「刷新」重试，或打开数据目录查看 logs/', 4000);
+      return toastActionError('读取日志列表失败', e, '请点击「刷新」重试，或在概览页打开数据目录查看 logs 文件夹', 4000);
     });
 }
 

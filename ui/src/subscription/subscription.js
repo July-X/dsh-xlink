@@ -146,7 +146,7 @@ export function balanceRow(balance) {
     detail: parts.map((part) => `${part.label} ${amount(part.value)}`).join(' · '),
     tip: parts.length
       ? `总余额 ${total} ＝ ${parts.map((part) => `${part.hint}${amount(part.value)}`).join(' ＋ ')}`
-      : `总余额 ${total}（接口未返回赠送 / 充值明细）`,
+      : `总余额 ${total}（暂无赠金与充值明细）`,
   };
 }
 
@@ -172,7 +172,7 @@ export function unavailableText(provider) {
 export function providerStateText(provider) {
   if (!provider) return null;
   if (provider.fetch_error) return provider.fetch_error;
-  if (provider.credential_status === 'expired') return provider.error || '凭据已失效';
+  if (provider.credential_status === 'expired') return provider.error || '授权已失效';
   if (provider.error) return provider.error;
   return null;
 }
@@ -185,7 +185,7 @@ export function providerStateText(provider) {
 export function providerShortState(provider) {
   if (!provider || !provider.configured) return null;
   if (provider.fetch_error) return '查询失败';
-  if (provider.credential_status === 'expired') return '凭据失效';
+  if (provider.credential_status === 'expired') return '授权失效';
   if (provider.error) return '查询异常';
   if (provider.kind === PLAN_KIND && provider.tiers.length === 0) return '暂无额度数据';
   return null;
@@ -258,7 +258,7 @@ export function tierRow(tier, now = Date.now()) {
  * opencode 一节）。挂在 tooltip 上是为了让「卡上是 100%、界面写 1%」当场有解释。
  */
 const OPENCODE_INTEGER_PERCENT_TIP =
-  '接口只给整数百分比（不足 1% 记 0，可能比 opencode 自己的界面晚一拍）';
+  '服务商仅提供整数百分比，数据可能比官网略有延迟';
 
 /**
  * 一个套餐类 provider 的窗口展示行。
@@ -287,7 +287,7 @@ export function planTierRows(provider, now = Date.now()) {
   if (provider && provider.id === 'openai_codex') {
     for (const name of ['5h', '7d']) {
       if (rows.some((row) => row.name === name)) continue;
-      rows.push({ name, missing: true, unlimited: false, percent: null, usedPercent: null, level: 'muted', countdown: null, countdownTitle: null, tip: '服务端未返回该窗口数据' });
+      rows.push({ name, missing: true, unlimited: false, percent: null, usedPercent: null, level: 'muted', countdown: null, countdownTitle: null, tip: '服务商暂未提供该周期的额度数据' });
     }
   }
   rows.sort((a, b) => tierRank(a.name) - tierRank(b.name));
@@ -394,7 +394,7 @@ export async function syncCodexUsageConsent(enabled) {
  * 而许可文案不同步是**信任问题**，不是排版问题。
  */
 export const CODEX_USAGE_CONSENT_TIP =
-  '默认关闭。开启后只读 Codex 登录文件并校验同一账号，展示 Codex 额度；不修改或刷新凭据，也不改变 DSH 模型登录。';
+  '默认关闭。开启后仅读取本机 Codex 登录信息来查询额度，不会修改原登录状态，也不影响工作台账号。';
 
 // --- 服务商标志 ---------------------------------------------------------------
 

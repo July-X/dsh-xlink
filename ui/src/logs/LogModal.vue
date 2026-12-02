@@ -175,10 +175,10 @@ onBeforeUnmount(() => {
           :icon="FullScreen"
           :disabled="!logModal.activeName"
           :loading="isLoading('openLogWindow')"
-          title="在新窗口中全屏查看当前日志"
+          title="在独立窗口中查看日志（可自由调整大小）"
           @click="openLogWindow(logModal.activeName)"
         >
-          全屏
+          独立窗口
         </el-button>
         <el-button text :icon="Refresh" :loading="logModal.loadingName === logModal.activeName && !!logModal.activeName" title="重新读取当前日志" @click="loadActiveLog">
           刷新

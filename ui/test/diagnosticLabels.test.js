@@ -37,7 +37,7 @@ const precheck = await import('../src/diagnostics/precheck-labels.js');
 const diag = await import('../src/diagnostics/diagnostics.js');
 
 test('未知 stage / status / cause 显式透出，不被吞掉', () => {
-  assert.equal(labels.stageLabel('wait-ready'), '等待端口就绪');
+  assert.equal(labels.stageLabel('wait-ready'), '等待服务就绪');
   assert.equal(labels.stageLabel('stage-from-the-future'), '未知阶段（stage-from-the-future）');
   assert.equal(labels.stageLabel(''), '未知阶段');
 
@@ -192,7 +192,7 @@ test('耗时格式化：毫秒与秒分档', () => {
 test('下一步按归因生成，不是一句通用「重装试试」', () => {
   assert.match(labels.nextStepFor({ status: 'failure', cause: 'plugin' }), /插件/);
   assert.match(labels.nextStepFor({ status: 'failure', cause: 'environment' }), /端口/);
-  assert.match(labels.nextStepFor({ status: 'inconclusive' }), /证据不足/);
+  assert.match(labels.nextStepFor({ status: 'inconclusive' }), /信息不足/);
   assert.match(labels.nextStepFor({ status: 'failure', cause: 'brand-new' }), /完整日志/);
   assert.equal(labels.nextStepFor({ status: 'success' }), '');
 });
@@ -373,7 +373,7 @@ test('§11.1 二分的结论永远不叫「根因」', () => {
     assert.ok(!/根因/.test(text), `二分在 ${status} 上说了「根因」：${text}`);
   }
   // 「收窄到」是刻意选的动词：它说的是证据支持的范围，不是一个确定的答案。
-  assert.match(labels.headlineFor({ kind: 'bisect', status: 'success' }), /收窄/);
+  assert.match(labels.headlineFor({ kind: 'bisect', status: 'success' }), /已缩小到最小可疑插件范围/);
 });
 
 test('未知 kind / 状态退回短标签，不编一句结论', () => {
@@ -576,9 +576,9 @@ test('P1-05 最近操作按 kind 分派，四种都不落到启动时间线', as
   // 把 `label` 全删掉也能靠注释里的那句话通过。
   for (const [kind, label] of [
     ['startup', '启动'],
-    ['plugin-precheck', '预检'],
-    ['restore', '恢复'],
-    ['bisect', '排查'],
+    ['plugin-precheck', '插件检查'],
+    ['restore', '环境恢复'],
+    ['bisect', '故障排查'],
   ]) {
     assert.match(
       tower,
@@ -783,7 +783,7 @@ test('P1-03 预检跑完不装；「应用变更」是唯一会改动真实实�
   // 只在 `precheckPlugin` 那段里查：预检关闭时走的 `installPlugin` 确实会装上，
   // 它的「已安装」文案是对的。
   const precheckFn = plugins.slice(plugins.indexOf('export function precheckPlugin'));
-  assert.match(precheckFn, /还没有装进当前实例/);
+  assert.match(precheckFn, /尚未安装/);
   assert.ok(
     !/done: '插件 ' \+ raw \+ ' 已安装/.test(precheckFn),
     '预检的完成文案不得说「已安装」'
@@ -810,11 +810,11 @@ test('P1-03 只有预检通过且未安装时能应用，其余情况给出理�
   assert.match(dialog, /report\.value\.plan && report\.value\.plan\.planId/, '应用必须消费预检计划');
   // 禁用必须带理由：一个不说理由的灰按钮会让人以为界面坏了。
   assert.match(dialog, /applyDisabledReason/);
-  assert.match(dialog, /预检没通过/);
-  assert.match(dialog, /预检没能完成/);
+  assert.match(dialog, /兼容性检查未通过/);
+  assert.match(dialog, /兼容性检查未能完成/);
   // 「没有改动当前实例」要单独占一行大字，不能只藏在 summary 里。
   assert.match(dialog, /class="precheck-notinstalled"/);
-  assert.match(dialog, /没有改动<\/b>当前实例|这次预检<b>没有改动<\/b>/);
+  assert.match(dialog, /不会改动<\/b>当前环境|这次预检<b>没有改动<\/b>/);
 });
 
 test('P1-03 后端两条 fail-open 路径都不再直接安装', () => {

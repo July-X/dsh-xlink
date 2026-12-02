@@ -70,7 +70,7 @@ export function toggleSessionPlacement() {
     try {
       await invoke('set_session_surface_popped_out', { kind, poppedOut });
     } catch (error) {
-      toastError(formatActionError(poppedOut ? '弹出会话失败' : '归位会话失败', error));
+      toastError(formatActionError(poppedOut ? '打开独立窗口失败' : '收回窗口失败', error));
     }
   });
 }

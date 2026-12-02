@@ -59,7 +59,7 @@ const scopeTitle = computed(() =>
     @update:model-value="(open) => !open && emit('close')"
   >
     <div class="memory-row__main">
-      <p v-if="sourceLabel" class="memory-row__meta" :title="sourceNamespace">来源：{{ sourceLabel }} · {{ sourceNamespace }}</p>
+      <p v-if="sourceLabel" class="memory-row__meta" :title="sourceNamespace">来源：{{ sourceLabel }}</p>
       <div class="memory-row__title">
         <el-tag
           size="small"
@@ -69,7 +69,7 @@ const scopeTitle = computed(() =>
         >
           {{ row.scope === 'general' ? '通用偏好' : projectName }}
         </el-tag>
-        <el-tag v-if="row.pinned" size="small" effect="plain" type="warning">固定</el-tag>
+        <el-tag v-if="row.pinned" size="small" effect="plain" type="warning">置顶</el-tag>
         <el-tag v-if="!accepted" size="small" effect="plain" type="info">已停用</el-tag>
       </div>
       <p class="memory-row__body">{{ row.body }}</p>
@@ -81,7 +81,7 @@ const scopeTitle = computed(() =>
       <p class="memory-row__meta" :title="MEMORY_COUNT_TIP">
         {{ scopeText(row) }} · {{ sourcesText(row) }} ·
         {{ verificationText(row.verification) }} · 更新于 {{ shortTime(row.updated_at) }} ·
-        被注入 {{ row.recall_count || 0 }} 次<template v-if="!row.recall_count">（还没进过上下文）</template><template v-if="row.use_count"> · 模型读过 {{ row.use_count }} 次</template><template v-else> · 未主动读全文</template>
+        {{ row.recall_count ? `已引用 ${row.recall_count} 次` : '尚未引用' }}<template v-if="row.use_count"> · 主动查阅 {{ row.use_count }} 次</template><template v-else> · 未额外查阅</template>
       </p>
       <p v-if="!row.kind" class="memory-row__meta">
         关键词：{{ (row.keywords || []).join('、') || '未设关键词' }}

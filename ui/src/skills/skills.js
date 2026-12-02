@@ -34,7 +34,7 @@ function mcodeExperimental() {
 
 export function effectSuffix() {
   if (mcodeExperimental()) {
-    return '；共享技能库已更新，MiniMax 接线尚未完成';
+    return kernelRunningNow() ? '，DeepSeek 即时生效（MiniMax 下次启动时同步）' : '，下次启动工作台后生效';
   }
   return kernelRunningNow() ? '，对运行中的工作台即时生效' : '，下次启动工作台后可见';
 }
@@ -91,12 +91,12 @@ export function setSkillEnabled(id, name, enabled) {
 /// 技能接入 MiniMax 的开关。安装与中央库是全局的，这里只改目标标记：
 /// 不动物化、不影响 DSH；下次启动 MiniMax 工作台时同步。
 export function setSkillMcodeEnabled(id, name, enabled) {
-  const verb = enabled ? '接入' : '停止接入';
+  const verb = enabled ? '启用' : '停用';
   return withProgress(
     {
       cmd: 'skill_set_mcode_enabled',
       start: `正在${verb}技能 ${name} …`,
-      done: `技能 ${name} 已${verb} MiniMax，下次启动生效`,
+      done: `已在 MiniMax ${verb}技能 ${name}，下次启动生效`,
       fail: `${verb}失败：${name}`,
     },
     () => ({ id, name, enabled })
@@ -111,8 +111,8 @@ export function moveAsideShadowedSkills() {
   return withProgress(
     {
       cmd: 'skill_move_aside_shadowed',
-      start: '正在移走盖住活动视图的同名条目 …',
-      done: '盖住活动视图的同名条目已改名让路' + effectSuffix(),
+      start: '正在移走同名旧文件 …',
+      done: '同名旧文件已改名备份' + effectSuffix(),
       fail: '移走失败',
     },
     (channel) => ({ onEvent: channel })
@@ -128,8 +128,8 @@ export function moveAsideConflictingSkills() {
   return withProgress(
     {
       cmd: 'skill_move_aside_conflicts',
-      start: '正在移走占位的同名条目 …',
-      done: '占位的同名条目已改名让路，现在可以点启用了' + effectSuffix(),
+      start: '正在移走冲突的同名文件 …',
+      done: '冲突文件已改名备份，现在可以点击启用了' + effectSuffix(),
       fail: '移走失败',
     },
     (channel) => ({ onEvent: channel })

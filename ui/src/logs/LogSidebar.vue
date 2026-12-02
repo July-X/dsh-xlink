@@ -94,15 +94,15 @@ watch(
     </button>
     <template v-if="!railCollapsed">
       <label v-if="sourceFilterEnabled" class="log-source-filter">
-        <span>来源（未归属始终保留）</span>
+        <span>日志来源（公共日志始终显示）</span>
         <select :value="source" @change="emit('source-change', $event.target.value)">
           <option value="all">全部</option>
-          <option value="dsh">DSH + 共享</option>
-          <option value="mcode">MiniMax + 共享</option>
-          <option value="shared">共享或未归属</option>
+          <option value="dsh">工作台 + 公共日志</option>
+          <option value="mcode">MiniMax + 公共日志</option>
+          <option value="shared">仅公共日志</option>
         </select>
       </label>
-      <span v-if="pinnedOutsideSource" class="log-tab-size">点名的证据始终保留</span>
+      <span v-if="pinnedOutsideSource" class="log-tab-size">当前查看的诊断日志会固定显示</span>
       <span v-if="!rows.length" class="log-tab-size">{{ source === 'all' ? '（暂无日志文件）' : '（当前范围没有日志）' }}</span>
       <div
         v-for="group in rows"

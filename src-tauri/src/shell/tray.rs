@@ -326,11 +326,11 @@ pub fn refresh_icon(app: &AppHandle) {
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let builder = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon(app))
-        .tooltip("dsh-xlink 桌面管理台")
+        .tooltip("Dsh-Xlink")
         // 右键出菜单；左键在共用接线里处理成「显示主界面」——Windows 上单击
         // 托盘图标把窗口叫回来，比让用户先右键再选更顺手。
         .show_menu_on_left_click(false);
-    super::resident::build_background_menu(builder, app, "显示主界面", "退出 dsh-xlink")?;
+    super::resident::build_background_menu(builder, app, "显示主界面", "退出 Dsh-Xlink")?;
     // 托盘项建好之后再起主题监听：用户切浅/深色模式时换另一套帧（见 [`watch_theme`]）。
     watch_theme(app);
     // 启动时先按当前任务栏主题设一遍窗口图标；之后新建的窗口由 `lib.rs` 的

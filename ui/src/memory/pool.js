@@ -79,8 +79,8 @@ async function save(target, enabled, expectedPair) {
       if (!plugin.wired || !plugin.requestedEnabled) {
         const result = await toggleBuiltin('memory', true);
         if (request !== sequence) return;
-        if (!result?.ok || !result.view?.wired) throw new Error(result?.error || '记忆插件尚未接入，请停止 DSH 工作台后重试。');
-        memoryPool.connectionNote = 'DSH 记忆插件已接入，下次启动工作台生效；当前会话需要重新打开。';
+        if (!result?.ok || !result.view?.wired) throw new Error(result?.error || '记忆插件尚未连接，请停止 DeepSeek 工作台后重试。');
+        memoryPool.connectionNote = 'DeepSeek 记忆插件已连接，重启工作台后生效。';
       }
     }
     if (request !== sequence) return;
@@ -92,7 +92,7 @@ async function save(target, enabled, expectedPair) {
       // 写入或回读失败都不能继续展示旧的「已启用」。
       memoryPool.status = null;
       memoryPool.targets = [];
-      memoryPool.error = `记忆开关状态未确认：${String(error)} 请刷新核对。${memoryPool.connectionNote ? '插件接入已完成，但池开关仍需核对。' : ''}`;
+      memoryPool.error = `记忆开关状态待确认：${String(error)} 请刷新核对。${memoryPool.connectionNote ? '插件已连接，但开关状态未同步。' : ''}`;
     }
   } finally { if (request === sequence) memoryPool.changing = ''; }
 }

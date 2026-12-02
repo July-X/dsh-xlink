@@ -135,10 +135,10 @@ const usageDayText = computed(() => (usage.data ? formatTokens(today.value.token
 // tooltip 上，卡片本身不按内核分叉。
 const usageDayTip = computed(() => {
   const tip = usage.data
-    ? `今日 ${today.value.tokens} tokens · ${today.value.requests} 次请求；模型用量统计只保留最近 ${RETENTION_DAYS} 天，更早的记录自动丢弃`
-    : `统计今日的模型用量，历史记录保留最近 ${RETENTION_DAYS} 天，更早的自动丢弃`;
+    ? `今日共 ${today.value.tokens} tokens（${today.value.requests} 次请求），仅保留最近 ${RETENTION_DAYS} 天记录。`
+    : `统计今日的模型用量，仅保留最近 ${RETENTION_DAYS} 天记录。`;
   return mcodeExperience.value
-    ? tip + '；MiniMax 工作台自身的用量尚未接入，这份统计只含 DSH 内核的模型调用'
+    ? tip + '暂不含 MiniMax 用量。'
     : tip;
 });
 const usageTodayRequestsText = computed(() => `${today.value.requests} 次请求`);
@@ -194,7 +194,7 @@ const mcodeNode = computed(() => {
   // snake_case。两者别写成同一种风格（判据 ipc-fields 双向检查）。
   return mcodeView.value.nodeVersion
     ? { ok: true, path: mcodeView.value.node_path, version: mcodeView.value.nodeVersion, reason: '' }
-    : { ok: false, path: mcodeView.value.node_path, version: '', reason: '未检测到受支持的 Node.js' };
+    : { ok: false, path: mcodeView.value.node_path, version: '', reason: '未检测到可用版本的 Node.js' };
 });
 const shownNode = computed(() => (isMcode.value ? mcodeNode.value : detectedNode.value || node.value));
 
@@ -220,7 +220,7 @@ const mcodeKernelStatus = computed(() => {
   if (mcode.error || !mcodeView.value) return { text: '未知', cls: '' };
   const view = mcodeView.value;
   if (view.running) return { text: '运行中', cls: 'ok' };
-  if (view.stale_pid || view.stop_required) return { text: '需停止', cls: 'bad' };
+  if (view.stale_pid || view.stop_required) return { text: '未正常停止', cls: 'bad' };
   return view.installed ? { text: '已停止', cls: 'bad' } : { text: '未安装', cls: '' };
 });
 const kernelStatus = computed(() => (isMcode.value ? mcodeKernelStatus.value : dshKernelStatus.value));
@@ -305,8 +305,8 @@ const nodeRequirementText = computed(() => {
       : '未检测到 MiniMax 工作台可用的 Node.js';
   }
   return n.ok
-    ? 'node ' + n.version + ' 满足 dsh 要求（^22.19 || >=24）'
-    : '未检测到满足 dsh 要求（^22.19 || >=24）的 Node.js';
+    ? 'Node.js ' + n.version + '（符合运行要求）'
+    : '未检测到符合要求的 Node.js（需要 22.19 或 24 以上版本）';
 });
 
 // MiniMax 的错误与「旧记录挡住恢复」都在同一张卡里说清，不另开一张卡。
@@ -339,9 +339,9 @@ const guardVisible = computed(() => quarantined.value.length > 0 || hasUnrecover
 const guardText = computed(() => {
   if (quarantined.value.length > 0) {
     return (
-      '为保证工作台可以启动，启动看护已停用以下插件：' +
+      '以下插件导致工作台启动异常，已自动停用：' +
       quarantined.value.map((q) => q.name).join('、') +
-      '。请查看错误原因并决定移除或恢复。'
+      '。请查看原因后选择卸载或重新启用。'
     );
   }
   return (store.lastIncident && store.lastIncident.message) || '上次工作台启动失败。';
@@ -400,7 +400,7 @@ function goVersions() {
 }
 
 // 页头说明收进标题旁的 ⓘ（Kami 合同 §3.1：不常驻一整句 page-desc）。
-const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日用量和最近操作。';
+const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。';
 </script>
 
 <template>
@@ -453,8 +453,8 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
             <el-icon><Warning /></el-icon>
           </div>
           <div class="callout-body">
-            <h3>欢迎使用 DeepSeek Harness 桌面端</h3>
-            <p>当前尚未安装任何 dsh 内核版本。请先选择一个版本安装，再启动工作台。</p>
+            <h3>欢迎使用 Dsh-Xlink</h3>
+            <p>尚未安装工作台内核，请先安装一个版本后再启动。</p>
             <div class="btn-row">
               <el-button type="primary" :icon="Box" :disabled="globalBusy" @click="goVersions">
                 选择并安装内核
@@ -505,10 +505,10 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                   :icon="Delete"
                   :loading="isLoading('discardMcodeRunRecord')"
                   :disabled="mcodeBusy"
-                  title="重启电脑后清理旧运行记录和占位，不结束进程"
+                  title="若已重启电脑且旧服务已停止，点此清理残留状态（不会结束正在运行的进程）"
                   @click="discardMcodeRunRecord"
                 >
-                  重启后清理记录
+                  清理残留记录
                 </el-button>
                 <!-- 主按钮与 DSH 同一台状态机：文案恒为「工作台」，▶ 启动 / ⏸ 停止，
                      窗口入口放次级排（2026-11-09 用户要求：MiniMax 也长出和 DSH
@@ -606,7 +606,7 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                    20px 并用主文字色，它才是这一卡真正的主读数。 -->
               <div
                 class="kernel-version"
-                :title="'活动内核版本：' + kernelVersionText"
+                :title="'当前内核版本：' + kernelVersionText"
               >
                 {{ kernelVersionText }}
               </div>
@@ -650,10 +650,10 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                     :icon="TopRight"
                     :loading="isLoading('openHarness')"
                     :disabled="globalBusy"
-                    title="在面板会话区打开工作台"
+                    title="在「会话」页中打开工作台"
                     @click="openHarnessWindow"
                   >
-                    工作台窗口
+                    进入工作台
                   </el-button>
                   <el-button
                     v-if="isMcode && mcodeView?.running"
@@ -662,10 +662,10 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                     :icon="TopRight"
                     :loading="isLoading('openMcode')"
                     :disabled="mcodeBusy"
-                    :title="mcodeView.window_open ? '切到 MiniMax 工作台窗口' : '打开 MiniMax 工作台窗口'"
+                    :title="mcodeView.window_open ? '切换到 MiniMax 工作台' : '打开 MiniMax 工作台'"
                     @click="openMcode"
                   >
-                    工作台窗口
+                    进入工作台
                   </el-button>
                   <el-button
                     v-if="officialChatOpen"
@@ -674,10 +674,10 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                     :icon="TopRight"
                     :loading="isLoading('openOfficialChatWindow')"
                     :disabled="globalBusy"
-                    title="唤起 / 聚焦 DeepSeek 官网网页版窗口"
+                    title="切换到 DeepSeek 官网网页版"
                     @click="openOfficialChatWindow"
                   >
-                    官网网页版窗口
+                    切到官网网页版
                   </el-button>
                 </div>
               </Transition>
@@ -712,7 +712,7 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                     text
                     :loading="isLoading('installNode')"
                     :disabled="globalBusy"
-                    title="自动下载并安装官方 Node.js 到数据目录（需联网）"
+                    title="联网自动下载并安装 Node.js"
                     @click="onInstallNode"
                   >
                     自动安装
@@ -723,7 +723,7 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                     :icon="Monitor"
                     :loading="isLoading('detectNode')"
                     :disabled="globalBusy"
-                    title="重新探测本机环境里的 Node.js（不改设置；刚装完 Node 时用它刷新）"
+                    title="重新检测本机已安装的 Node.js"
                     @click="onDetectNode"
                   >
                     重新检测
@@ -740,7 +740,7 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                   text
                   :icon="FolderOpened"
                   :loading="isLoading('openDataDir')"
-                  title="在系统文件管理器中打开应用数据根目录 ~/.dsh-xlink"
+                  title="打开数据文件夹（~/.dsh-xlink）"
                   @click="openDataDir"
                 >
                   打开
@@ -750,7 +750,7 @@ const PAGE_DESC = '当前内核的状态与系统健康，以及共用的今日�
                    实例实际在哪儿」。两者都要有——只给一个，用户就只能二选一。 -->
               <div
                 class="metric-value metric-value--path"
-                :title="'应用数据根目录：' + dataDirText + '\n当前实例目录：' + instanceDataDir"
+                :title="'数据目录：' + dataDirText + '\n当前工作区：' + instanceDataDir"
               >
                 {{ dataDirText }}
               </div>

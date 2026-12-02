@@ -30,7 +30,7 @@ function stillCurrent(request, target) {
   mcodeMemory.status = null;
   mcodeMemory.memories = [];
   mcodeMemory.target = null;
-  mcodeMemory.error = 'MiniMax 实例已改变，请刷新页面。';
+  mcodeMemory.error = '当前 MiniMax 环境已切换，请刷新页面。';
   return false;
 }
 

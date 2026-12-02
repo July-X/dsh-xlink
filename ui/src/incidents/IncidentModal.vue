@@ -134,10 +134,10 @@ async function resolveSuspect(id, action) {
       <el-tag class="incident-cause" effect="plain" size="small">{{ causeLabel }}</el-tag>
 
       <details v-if="healthSections.length" class="incident-health">
-        <summary>查看前端自检证据</summary>
+        <summary>查看页面检查详细信息</summary>
         <div class="evidence-toolbar">
           <el-button size="small" text :icon="CopyDocument" @click="copyEvidence">
-            {{ copied ? '已复制' : '复制证据' }}
+            {{ copied ? '已复制' : '复制信息' }}
           </el-button>
         </div>
         <div v-for="section in healthSections" :key="section.label" class="evidence-row">
@@ -147,7 +147,7 @@ async function resolveSuspect(id, action) {
               {{ name }}
             </el-tag>
             <span v-if="section.members.length > 16" class="muted">
-              …另有 {{ section.members.length - 16 }} 个，点「复制证据」取完整列表
+              …另有 {{ section.members.length - 16 }} 个，点「复制信息」查看完整列表
             </span>
           </div>
           <pre v-else class="evidence-text">{{ section.text }}</pre>
@@ -164,11 +164,11 @@ async function resolveSuspect(id, action) {
 
           <div v-if="suspect.evidence" class="suspect-evidence">
             <el-button size="small" text :icon="expanded.has(suspect.id) ? Hide : View" @click="toggleEvidence(suspect.id)">
-              {{ expanded.has(suspect.id) ? '收起证据' : '错误证据' }}
+              {{ expanded.has(suspect.id) ? '收起日志' : '查看错误日志' }}
             </el-button>
             <pre v-if="expanded.has(suspect.id)">{{ suspect.evidence }}</pre>
           </div>
-          <p v-else class="muted" style="margin: 0">{{ suspect.kind === 'kernel' ? '暂未捕获该内核组件的直接日志证据。' : '该插件没有直接的日志证据（安全模式批量停用时无具体归因）。' }}</p>
+          <p v-else class="muted" style="margin: 0">{{ suspect.kind === 'kernel' ? '暂未捕获到该组件的直接错误日志。' : '未捕获到该插件的直接错误日志（可能因安全模式批量停用而未单独记录）。' }}</p>
 
           <div v-if="suspect.kind === 'plugin'" class="btn-row suspect-actions">
             <el-button
@@ -182,8 +182,8 @@ async function resolveSuspect(id, action) {
               重新启用
             </el-button>
             <el-popconfirm
-              title="确认移除并清理该插件？"
-              confirm-button-text="移除并清理"
+              title="确认移除这个插件并清理相关文件？"
+              confirm-button-text="移除插件"
               cancel-button-text="取消"
               width="260"
               @confirm="resolveSuspect(suspect.id, 'remove')"
@@ -197,11 +197,11 @@ async function resolveSuspect(id, action) {
                   :loading="isLoading('incidentResolve:' + suspect.id)"
                   :disabled="globalBusy"
                 >
-                  移除并清理
+                  移除插件
                 </el-button>
               </template>
             </el-popconfirm>
-            <span class="muted" style="font-size: var(--fs-5)">会删除本地插件文件和接线；诊断日志会保留</span>
+            <span class="muted" style="font-size: var(--fs-5)">会删除本地插件文件并停用配置；诊断日志仍会保留</span>
           </div>
         </div>
 

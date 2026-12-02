@@ -195,55 +195,60 @@ const kpiCards = computed(() => {
       foot: coverageEnough.value
         ? '占活跃对话 ' + rateText + '（共 ' + formatCount(sessionsActive) + ' 个）'
         : '活跃对话共 ' + formatCount(sessionsActive) + ' 个；样本不足 ' + MIN_SAMPLE + ' 时只给计数',
-      hint: '有至少一次记忆进入上下文的对话 / 窗口内有请求的对话。样本不足 ' + MIN_SAMPLE + ' 时只给计数、不给百分比。',
+      hint: '统计期间至少带入过一次记忆的对话数。样本不足 ' + MIN_SAMPLE + ' 个对话时不计算比例。',
     },
     {
       key: 'snapshots',
-      label: '记忆被带进对话',
+      label: '记忆带入次数',
       // 账本优先：账本记插件真正上报的次数；账本未启用时退回扫描口径并注明。
       value: ledgerAvailable.value
         ? formatCount(pick(ledger.value, 'injected_events'))
         : formatCount(pick(data, 'injection_snapshots')),
       unit: '次',
-      badge: ledgerAvailable.value ? (ledgerEmpty.value ? '账本·窗口空' : '账本口径') : '扫描口径',
+      badge: '',
       foot: ledgerAvailable.value
-        ? '按插件上报的账本计数' + clearedInjectText.value
-        : '账本未启用，按日志扫描估算',
+        ? '插件实时记录' + clearedInjectText.value
+        : '按日志估算',
       hint: ledgerAvailable.value
-        ? '插件上报「内容真的变了、已进入上下文」的次数（账本口径）。扫描快照是日志里记忆段出现的次数，两个口径分列、不相加。'
-        : '账本未启用：这里读会话日志扫描口径（记忆段在 runtime-context 快照里出现的次数）。',
+        ? '对话中实际将记忆带给模型的次数（仅在带入内容变化时计数）。'
+        : '根据会话日志估算的带入次数。',
     },
     {
       key: 'bytes',
-      label: '占用的上下文',
+      label: '占用篇幅',
       value: formatBytes(pick(data, 'injected_bytes')),
       unit: '',
       foot: '约 ' + formatTokens(pick(data, 'injected_tokens_est')) + ' tokens（估算）',
-      hint: '记忆段的原始字节合计；token 由字节标定估算，只看量级。',
+      hint: '带入对话的记忆总大小；token 数为估算值。',
     },
     {
       key: 'ratio',
-      label: '带记忆的请求比例',
+      label: '带记忆请求占比',
       // 分母 <30 时只显示计数：这是首屏最大数字，不能被当成稳定比率。
       value: pick(health.value, 'has_enough_requests') === true
         ? formatRatio(pick(data, 'memory_request_ratio'))
-        : '样本不足',
+        : EMPTY,
       unit: '',
-      foot: formatCount(memoryRequests) + ' / ' + formatCount(requests) + ' 次请求',
-      hint: '请求上下文里有有效记忆的请求占比（压缩后原样重发的也算）。与「记忆被带进对话」是两个口径。',
+      foot: pick(health.value, 'has_enough_requests') === true
+        ? formatCount(memoryRequests) + ' / ' + formatCount(requests) + ' 次请求'
+        : '请求不足 30 次，暂不算比例（' + formatCount(memoryRequests) + ' / ' + formatCount(requests) + ' 次）',
+      hint: '包含记忆内容的模型请求占比。',
     },
     {
       key: 'calls',
-      label: '模型主动查记忆',
+      label: '模型主动查阅',
       // 两个字段都缺时只给一个「—」；有一个就给「读 · 检索」两个位置。
-      value: callsText(formatCount(pick(data, 'memory_read_calls')), formatCount(pick(data, 'memory_search_calls'))),
-      unit: '次',
-      foot: '其中提出候选 ' + formatCount(pick(data, 'memory_propose_calls')) + ' 次',
+      value: (() => {
+        const r = formatCount(pick(data, 'memory_read_calls'));
+        const s = formatCount(pick(data, 'memory_search_calls'));
+        if (r === EMPTY && s === EMPTY) return EMPTY;
+        return `查阅 ${r} / 检索 ${s}`;
+      })(),
+      unit: '',
+      foot: '主动提炼候选 ' + formatCount(pick(data, 'memory_propose_calls')) + ' 次',
       hint:
-        '模型主动调 memory_read（按 id 读全文）/ memory_search（检索）/ memory_context（读交接与经验）/ ' +
-        'memory_effect（读效果摘要）。前两个 0 次不是故障；后两个是插件自省的只读调用，' +
-        '不算「模型采纳记忆」的证据。' +
-        '（本窗口：读交接 ' + formatCount(pick(data, 'memory_context_calls')) + ' 次、读摘要 ' +
+        '模型主动查询记忆库的次数。记忆已自动带入对话时为 0 属正常现象。' +
+        '（读交接 ' + formatCount(pick(data, 'memory_context_calls')) + ' 次、读摘要 ' +
         formatCount(pick(data, 'memory_effect_calls')) + ' 次）',
     },
   ];
@@ -659,7 +664,7 @@ const experimentRows = computed(() => {
 const experimentCaveat = computed(
   () =>
     pick(experiment.value, 'caveat') ||
-    '这是随机分组后的比较（L3 对照实验），和上面「有记忆和没记忆」的对比不是同一证据级别；样本够之前不下结论。'
+    '仅统计实验期间随机分组的新对话，与日常对比不属于同一证据级别；样本达标前结果仅供参考。'
 );
 
 /** 开始实验：先过一次二次确认，把「比例 / 影响范围 / 停止入口」写在确认文案里（合同 §1 / §3）。 */
@@ -672,11 +677,11 @@ function startExperimentFlow() {
   experimentStore.loading = true;
   return confirmDialog(
     '开启对照实验？',
-    '实验期间约 ' +
-      ratio +
-      '% 的新会话不会带记忆（也不会自动提取）。只影响开始之后新创建的会话，已存在的会话照常；持续 ' +
+    '未来 ' +
       days +
-      ' 天，结束前可在本卡随时停止。实验只统计随机分组后的会话级指标，用于回答「记忆是否有效」。',
+      ' 天内，约 ' +
+      ratio +
+      '% 的新对话将关闭记忆（也不自动提炼），用于对比有无记忆的效果差异。已有对话不受影响，随时可在本页停止。',
     '开始实验'
   ).then(function (ok) {
     if (!ok) {
@@ -848,10 +853,10 @@ function refresh() {
     <!-- 小标题行：数据来源 + 时间窗 + 刷新 + 数据更新时刻（合同 §3.3）。 -->
     <div class="effect-toolbar">
       <p class="effect-source">
-        数据来源：工作台会话日志与记忆库（只读，不采集对话正文）
-        <template v-if="windowText !== '—'"> · 窗口 {{ windowText }}</template>
+        统计范围：{{ windowText }}
         <template v-if="updatedText"> · 更新于 {{ updatedText }}</template>
-        <template v-if="inventoryText !== '—'"> · 库存 {{ inventoryText }}</template>
+        <template v-if="inventoryText !== '—'"> · 当前已有 {{ inventoryText }}</template>
+        （仅本地统计，不读取对话正文）
       </p>
       <div class="effect-actions">
         <div class="effect-range" role="group" aria-label="记忆效果时间范围">
@@ -941,7 +946,7 @@ function refresh() {
                   <i :style="{ width: row.width + '%' }"></i>
                 </div>
                 <b class="effect-funnel__count">{{ row.count }}</b>
-                <span class="effect-funnel__rate">{{ row.rate === '—' ? '' : '上一步 ' + row.rate }}</span>
+                <span class="effect-funnel__rate">{{ row.rate === '—' ? '' : '占上一步 ' + row.rate }}</span>
               </div>
             </div>
           </div>
@@ -955,8 +960,7 @@ function refresh() {
                 <el-tooltip placement="bottom-start" :show-after="80">
                   <template #content>
                     <div class="card-info-tooltip">
-                      柱 = 每天记忆被带进对话的次数；线 = 当天带记忆的请求比例。两者量纲不同，共用绘图区高度：
-                      柱读左侧次数刻度，线按 0–100% 铺满同一高度。少于 3 天数据不出图，只给上面的总数。
+                      柱状图表示每天带入记忆的次数（看左侧刻度），折线表示带记忆请求的占比（0–100%）。数据满 3 天后显示趋势图。
                     </div>
                   </template>
                   <el-icon class="card-info-icon" tabindex="0" aria-label="趋势图的读法">
@@ -1030,10 +1034,7 @@ function refresh() {
               <el-tooltip placement="bottom-start" :show-after="80">
                 <template #content>
                   <div class="card-info-tooltip">
-                    按窗口内「被带进对话」的次数排序，标题来自记忆库（已删除或不活跃的只显示状态，不显示正文）。
-                    「请求数」= 带着这条记忆的请求数；「对话数」= 出现过它的对话数；
-                    「被提及」是弱代理：模型回复里出现这条标题的次数，启发式、会漏报也会误报，不能当采用证据。
-                    榜单只用于人工判断，不自动删除。
+                    按近期带入对话的次数排序，点击可查看详情。「回复提及」仅按标题粗略统计模型回复中是否提到过它，仅供参考。
                   </div>
                 </template>
                 <el-icon class="card-info-icon" tabindex="0" aria-label="记忆榜单的口径">
@@ -1044,11 +1045,11 @@ function refresh() {
             <span class="effect-pill">Top 8</span>
           </div>
           <p v-if="!leaderboardRows.length" class="effect-placeholder">
-            窗口内还没有记忆被带进对话。打开「使用已批准的记忆」并聊几轮后出现。
+            请先打开顶部的 DeepSeek 记忆开关，在工作台聊几轮后再回来刷新。
           </p>
           <div v-else class="effect-rank">
             <div class="effect-rank__row effect-rank__row--head">
-              <span>记忆</span><span>注入次数</span><span>请求数</span><span>对话数</span><span>被提及</span>
+              <span>记忆</span><span>带入次数</span><span>请求数</span><span>对话数</span><span>回复提及</span>
             </div>
             <div
               v-for="row in leaderboardRows"
@@ -1083,9 +1084,7 @@ function refresh() {
               <el-tooltip placement="bottom-start" :show-after="80">
                 <template #content>
                   <div class="card-info-tooltip">
-                    实验开始后，新创建的对话按比例随机领一次分组：对照组不注入记忆、也不排自动提取，实验组照常；
-                    已存在的对话不参与。只比较随机分组后的两组数据（L3），与上面「有记忆和没记忆的对比」不是同一证据级别。
-                    默认关闭，开始前会二次确认，可随时停止。
+                    开启后，新对话将按比例随机分入对照组（不带记忆、也不自动提炼）或实验组，用于对比有无记忆的效果差异；已有对话不受影响。默认关闭，随时可停止。
                   </div>
                 </template>
                 <el-icon class="card-info-icon" tabindex="0" aria-label="随机对照实验的口径">
@@ -1121,16 +1120,12 @@ function refresh() {
 
           <template v-if="!experimentConfigured">
             <p class="effect-note">
-              默认关闭。开启后，实验期间的<b>新对话</b>按上面选择的比例随机分组：对照组不注入记忆、也不自动提取；
-              已存在的对话不受影响。可随时停止；数据只用于回答「记忆有没有帮助」。
+              开启后，将按比例让部分新对话暂时关闭记忆，与正常对话对比效果。已有对话不受影响，随时可停止。
             </p>
             <div class="effect-experiment__actions">
               <el-button type="primary" :loading="experimentLoading" :disabled="experimentLoading" @click="startExperimentFlow">
                 开始 {{ experimentDays }} 天实验
               </el-button>
-              <span class="effect-note">
-                开始前会再确认一次（比例 {{ experimentRatio }}%、可随时停止、只影响实验开始后的新对话）。
-              </span>
             </div>
           </template>
 
@@ -1188,8 +1183,8 @@ function refresh() {
                 aria-label="随机对照实验的会话级指标"
               >
                 <div class="effect-compare__row effect-compare__row--head">
-                  <span>指标</span><span>对照组</span><span>实验组</span><span>差值</span>
-                  <span>95% CI</span><span>样本（对照/实验）</span><span></span>
+                  <span>指标</span><span>对照组（无记忆）</span><span>实验组（有记忆）</span><span>差值</span>
+                  <span>95% 置信区间</span><span>对话数</span><span></span>
                 </div>
                 <div v-for="row in experimentRows" :key="row.key" class="effect-compare__row">
                   <span class="effect-compare__label">{{ row.label }}</span>
@@ -1225,10 +1220,7 @@ function refresh() {
                   <el-tooltip placement="bottom-start" :show-after="80">
                     <template #content>
                       <div class="card-info-tooltip">
-                        账本里「跳过」事件按插件上报的原因分桶：开关关闭 / 零命中 / 同回合已查过 /
-                        预算用尽 / 桥失败 / 内容未变。「同回合已查过」是正常去抖（内核每个 step 都跑一次），
-                        「预算用尽」才是预算真的到顶。同一对话每种原因只上报一次（避免每回合打 HTTP），所以这些数是
-                        「出现过该原因」的下限，不是逐回合计数；跳过占比 = 跳过 /（注入 + 跳过）。
+                        记录对话中跳过带入记忆的原因（如开关关闭、未匹配到、同回合已查过、达到上限、插件连接失败等）。每种原因同一对话只记一次，跳过占比 = 跳过 /（带入 + 跳过）。
                       </div>
                     </template>
                     <el-icon class="card-info-icon" tabindex="0" aria-label="未注入原因的口径">
@@ -1253,7 +1245,7 @@ function refresh() {
                 </div>
               </template>
               <p v-else class="effect-placeholder">
-                账本未启用：打开「使用已批准的记忆」并更新内置记忆插件后，这里会按原因分解跳过事件。
+                请先打开顶部的 DeepSeek 记忆开关并确保内置记忆插件为最新版本，在工作台聊几轮后再回来刷新。
               </p>
             </div>
 
@@ -1302,7 +1294,7 @@ function refresh() {
               <template v-else>
                 <p class="effect-placeholder">
                   样本不足：需要至少 {{ comparisonCounts.required }} 个「既有带记忆、也有没带记忆请求」的对话（当前 {{ comparisonCounts.both }}）。
-                  记忆从对话第一回合就带上，没带记忆的请求通常不出现——这里只作参考，别等它攒够；只能说明同时发生，不能证明因果。
+                  开启记忆后，同一对话内很少出现不带记忆的请求，本表仅作补充参考。
                 </p>
               </template>
             </div>
@@ -1429,14 +1421,14 @@ function refresh() {
                 </div>
                 <div class="effect-ledger-events">
                   <div v-if="ledgerRecentRows.length" class="effect-events">
-                    <p class="effect-table__caption">最近事件（点行打开会话下钻）</p>
+                    <p class="effect-table__caption">最近事件（点击查看对话时间线）</p>
                     <button
                       v-for="row in ledgerRecentRows"
                       :key="row.key"
                       type="button"
                       class="effect-event"
                       :disabled="!row.session"
-                      :title="row.session ? '查看会话下钻（只读，无正文）' : '这条事件没有会话 id'"
+                      :title="row.session ? '查看对话记忆时间线（只读，无正文）' : '这条事件没有会话 id'"
                       @click="openSessionTimeline(row.session)"
                     >
                       <span class="effect-event__time">{{ row.time }}</span>
@@ -1513,15 +1505,14 @@ function refresh() {
             </div>
             <div v-if="queueRow" class="effect-cost__row">
               <span class="effect-cost__label">队列</span>
-              <b class="effect-cost__value">{{ queueRow.pending }} 条待跑</b>
+              <b class="effect-cost__value">{{ queueRow.pending }} 条排队中</b>
               <span class="effect-tag effect-tag--empty">{{ queueRow.oldest }}</span>
             </div>
           </div>
         </details>
 
         <p class="effect-foot">
-          本页只读 DSH 工作台会话日志与记忆库，不采集对话正文；所有数字都是计数与分布，缺字段显示「—」、不补 0。
-          「有记忆和没记忆的对比」只说明同时发生（不是因果）；只有随机对照实验在样本足够时才能回答「记忆有没有帮助」。
+          统计仅基于本地日志，不采集对话正文；缺失项以「—」表示。
         </p>
 
       </template>
@@ -1530,8 +1521,8 @@ function refresh() {
       <div v-else-if="!loading" class="card effect-empty">
         <h2>还没有记忆效果数据</h2>
         <p class="effect-placeholder">
-          先打开「使用已批准的记忆」并在工作台里聊几轮，让记忆真的进入过会话；之后回到这里点刷新。
-          统计只读 DSH 工作台会话日志与记忆库，不采集任何正文。
+          请先打开顶部的 DeepSeek 记忆开关，在工作台聊几轮后再回来刷新。
+          统计只读取本地日志与记忆库，不采集对话正文。
         </p>
         <el-button type="primary" :loading="isLoading('memoryEffect')" @click="refresh">刷新数据</el-button>
       </div>

@@ -80,7 +80,7 @@ function hint(card, marker) {
 }
 
 function assertMcodeHint(src) {
-  const { block, expression } = hint(notificationCard(src), '未连接 MiniMax 事件流');
+  const { block, expression } = hint(notificationCard(src), 'MiniMax 工作台连接已断开');
   // v-if 只看真假：短路表达式在 view 为空时返回 undefined，按不显示处理。
   const visible = ({ experience = true, view = { running: true }, watchingMcode = false }) =>
     Boolean(
@@ -108,15 +108,15 @@ function assertMcodeHint(src) {
 }
 
 function assertDshHint(src) {
-  const { block, expression } = hint(notificationCard(src), '未连接 DSH 事件流');
+  const { block, expression } = hint(notificationCard(src), 'DeepSeek 工作台未启动或连接已断开');
   assert.equal(expression.trim(), '!notificationStore.watching', 'DSH 提示仍只在 DSH 事件流断开时出现');
   assert.equal(evalWith(expression, { notificationStore: { watching: false } }), true);
   assert.equal(evalWith(expression, { notificationStore: { watching: true } }), false);
   // 两条提示可能同时出现，文案要分得清是哪一侧断了。
   const text = block.replace(/<[^>]+>/g, '');
-  assert.match(text, /未连接/);
-  assert.match(text, /DSH/);
-  assert.match(text, /不会提醒/);
+  assert.match(text, /断开/);
+  assert.match(text, /DeepSeek/);
+  assert.match(text, /无法接收/);
 }
 
 test('设置页任务通知卡标题恒为「任务通知」', () => {
@@ -128,7 +128,7 @@ test('任务通知卡的 ⓘ 说明两个工作台都会通知、列表标出来
   const tip = /<div class="card-info-tooltip">([\s\S]*?)<\/div>/.exec(card);
   assert.ok(tip, '缺少 ⓘ 说明');
   const text = tip[1].replace(/\s+/g, '');
-  assert.match(text, /DSH/);
+  assert.match(text, /DeepSeek/);
   assert.match(text, /MiniMax/);
   assert.match(text, /都会通知/);
   assert.match(text, /标出来源/);

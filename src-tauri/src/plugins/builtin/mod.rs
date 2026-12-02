@@ -110,7 +110,7 @@ fn read_patch(dsh_home: &Path, profile: &str) -> Result<String, String> {
         Ok(text) => Ok(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(error) => Err(format!(
-            "读取接线文件失败（{}）：{error}；请确认磁盘可写后重试",
+            "读取插件配置文件失败（{}）：{error}；请确认磁盘可写后重试",
             path.display()
         )),
     }
@@ -179,7 +179,7 @@ pub(crate) fn ensure_wired(
         }
         crate::shell::process::atomic_write(&path, next.as_bytes()).map_err(|e| {
             format!(
-                "写入接线文件失败（{}）：{e}；未写入的行不会生效，可安全重试",
+                "写入插件配置文件失败（{}）：{e}；当前设置未生效，可安全重试",
                 path.display()
             )
         })?;
@@ -206,7 +206,7 @@ pub(crate) fn ensure_unwired(
     let path = patch_path(dsh_home, profile);
     crate::shell::process::atomic_write(&path, next.as_bytes()).map_err(|e| {
         format!(
-            "写入接线文件失败（{}）：{e}；接线未变化，可安全重试",
+            "写入插件配置文件失败（{}）：{e}；配置未变化，可安全重试",
             path.display()
         )
     })?;

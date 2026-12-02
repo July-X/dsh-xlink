@@ -219,15 +219,15 @@ const health = computed(() => [
   // 什么」，与右侧那列读数是两种信息。原先只有文字，四行读数靠右对齐排成一块，
   // 用户得逐字读才知道哪一格是哪一格。
   props.isMcode
-    ? cell('wiring', '插件接线', mcodeWiringText.value.text, mcodeWiringText.value.tone, 'plugins', '', Connection)
-    : cell('wiring', '插件接线', wiringText.value.text, wiringText.value.tone, 'plugins', '', Connection),
+    ? cell('wiring', '插件状态', mcodeWiringText.value.text, mcodeWiringText.value.tone, 'plugins', '', Connection)
+    : cell('wiring', '插件状态', wiringText.value.text, wiringText.value.tone, 'plugins', '', Connection),
   props.isMcode
-    ? cell('skills', '技能注册', mcodeSkillText.value.text, mcodeSkillText.value.tone, 'skills', '', Grid)
-    : cell('skills', '技能注册', skillText.value.text, skillText.value.tone, 'skills', '', Grid),
+    ? cell('skills', '技能状态', mcodeSkillText.value.text, mcodeSkillText.value.tone, 'skills', '', Grid)
+    : cell('skills', '技能状态', skillText.value.text, skillText.value.tone, 'skills', '', Grid),
   // 读失败时把原因挂在 title 上：只显示「读取失败」的话，用户点了重试还是
   // 失败，却不知道是磁盘满了还是文件被轮转掉了。
-  cell('logs', '日志系统', logText.value.text, logText.value.tone, logRowAction.value, logModal.listState === 'failed' ? logModal.listError : '', Document),
-  cell('snapshot', '最近快照', latestSnapshotLabel.value || '暂无', '', null, '', Clock),
+  cell('logs', '运行日志', logText.value.text, logText.value.tone, logRowAction.value, logModal.listState === 'failed' ? logModal.listError : '', Document),
+  cell('snapshot', '最近备份', latestSnapshotLabel.value || '暂无', '', null, '', Clock),
 ]);
 
 const healthCaption = computed(() => {
@@ -240,8 +240,8 @@ const healthCaption = computed(() => {
 // 值为 0 时只说「无隔离」：绿色本身已经说了「正常」，再写一遍是同一句话。
 const wiringText = computed(() => {
   const count = quarantined.value.length;
-  if (count === 0) return { text: '无隔离', tone: 'ok' };
-  return { text: `${count} 个被隔离`, tone: 'warn' };
+  if (count === 0) return { text: '一切正常', tone: 'ok' };
+  return { text: `${count} 个已停用`, tone: 'warn' };
 });
 
 // 技能：view 为 null = 还没拉过或拉失败，两种情况都不能说「正常」。
@@ -256,8 +256,8 @@ const mcodeWiringText = computed(() => {
   if (!mcode.view) return { text: mcode.loading ? '读取中…' : '尚未读取', tone: '' };
   if (!mcode.view.installed) return { text: '未安装', tone: '' };
   return mcode.view?.ponytail_enabled
-    ? { text: 'Ponytail 已接入', tone: 'ok' }
-    : { text: '未接入', tone: '' };
+    ? { text: 'Ponytail 已启用', tone: 'ok' }
+    : { text: '未启用', tone: '' };
 });
 
 /** MiniMax 的技能注册读的是共享技能库本次启动的同步结果（状态词与技能页共用）。 */
@@ -330,9 +330,9 @@ const runsByKind = computed(() => latestRunByKind(diagnosticStore.recentRuns));
  */
 const RUN_KIND_TABS = [
   { kind: 'startup', label: '启动' },
-  { kind: 'plugin-precheck', label: '预检' },
-  { kind: 'restore', label: '恢复' },
-  { kind: 'bisect', label: '排查' },
+  { kind: 'plugin-precheck', label: '插件检查' },
+  { kind: 'restore', label: '环境恢复' },
+  { kind: 'bisect', label: '故障排查' },
 ];
 
 /** 用户点过页签就固定在该类；没点过则跟随「全类型最近一条」的那一类。 */
@@ -342,7 +342,7 @@ const activeKind = computed(() => active.value.kind);
 const activeTab = computed(() => RUN_KIND_TABS.find((tab) => tab.kind === activeKind.value) || null);
 const activeRun = computed(() => active.value.run);
 const emptyRunText = computed(() =>
-  activeTab.value ? `还没有「${activeTab.value.label}」记录：这一类操作还没运行过。` : ''
+  activeTab.value ? `暂无「${activeTab.value.label}」记录，还没有执行过这类操作。` : ''
 );
 function selectRunKind(kind) {
   selectedKind.value = kind;
@@ -359,7 +359,7 @@ const runDetail = computed(() => {
   const cause = causeLabel(run.cause);
   if (cause) parts.push(cause);
   if (run.summary) parts.push(run.summary);
-  else if (run.eventCount) parts.push(`${run.eventCount} 条阶段记录`);
+  else if (run.eventCount) parts.push(`${run.eventCount} 条记录`);
   return parts.join(' · ');
 });
 
@@ -577,7 +577,7 @@ function openDiagnosis() {
           <el-icon aria-hidden="true"><Delete /></el-icon>{{ isLoading('diagnosticRunsClear') ? '清除中…' : '清除记录' }}
         </button>
       </span>
-      <span v-else class="diag-card__aside">还没有运行记录 · 启动工作台后显示上次结果</span>
+      <span v-else class="diag-card__aside">暂无运行记录 · 启动工作台后可查看最近结果</span>
     </h3>
     <div
       v-if="activeRun"

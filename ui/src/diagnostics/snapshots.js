@@ -38,7 +38,7 @@ export function loadSnapshots(manual = false) {
       // 拉不到就保持上一次的视图。**不清空**：一个只读卡突然变空会被读成
       // "我的回退点全没了"，而真相只是这次没拉到。
       if (manual) {
-        snapshotStore.warning = '读取环境快照失败：' + String(e);
+        snapshotStore.warning = '读取环境备份失败：' + String(e);
       }
     } finally {
       snapshotStore.loading = false;
@@ -77,7 +77,7 @@ export function runRestore(id) {
   return withProgress(
     {
       cmd: 'snapshot_restore',
-      start: '正在恢复环境 …',
+      start: '正在恢复环境设置…',
       // 结果逐条读（动了什么 / 跳过了什么 / 恢复前的备份 id），所以在
       // withProgress 的 onResult 里消费，不走 done 那句固定文案。
       onResult: (outcome) => {
@@ -97,11 +97,11 @@ export function runRestore(id) {
 export function reasonLabel(reason) {
   switch (reason) {
     case 'startup-ok':
-      return '成功启动过';
+      return '正常启动';
     case 'pre-change':
-      return '变更之前';
+      return '修改配置前';
     case 'manual':
-      return '手动回退点';
+      return '手动备份';
     default:
       return reason || '未知来源';
   }
@@ -111,13 +111,13 @@ export function reasonLabel(reason) {
 export function reasonHint(reason) {
   switch (reason) {
     case 'startup-ok':
-      return '这台实例在这种配置下成功启动过，是最可信的"良好"证据。';
+      return '工作台在此配置下成功启动过，是最可靠的正常状态备份。';
     case 'pre-change':
-      return '你改动配置（装 / 卸 / 切版本 / 切模式）之前的现场。';
+      return '安装/卸载插件、切换版本或切换安装方式前自动保存的备份。';
     case 'manual':
-      return '你手动标记的回退点。';
+      return '你手动保存的环境备份。';
     default:
-      return '来源未知的快照。';
+      return '来源未知的备份。';
   }
 }
 
@@ -161,18 +161,18 @@ export function diffKindLabel(kind) {
 export function diffHeadline(diff) {
   if (!diff) return '';
   if (!diff.changes.length) {
-    return '当前环境与这个回退点完全一致，恢复不会做任何改动。';
+    return '当前环境与这份备份完全一致，无需做任何更改。';
   }
   const n = diff.changes.length;
-  return `将把环境恢复到这个回退点，共 ${n} 处改动。`;
+  return `即将恢复到这份备份，共 ${n} 处变更。`;
 }
 
 /** 有动不了的条目时，确认框必须把这个数摆出来。 */
 export function diffBlockedNote(diff) {
   if (!diff || !diff.blockedCount) return '';
   return (
-    `其中 ${diff.blockedCount} 处无法自动完成` +
-    '（已标注原因）。可以先恢复能恢复的部分，剩下的手动处理。'
+    `其中 ${diff.blockedCount} 处无法自动恢复` +
+    '（已标注原因）。你可以先恢复支持自动处理的部分，其余项需手动调整。'
   );
 }
 
@@ -190,16 +190,16 @@ export function verificationView(outcome) {
   const state = (outcome && outcome.verification) || 'not-needed';
   switch (state) {
     case 'verified':
-      return { type: 'success', label: '启动实测通过：恢复后的配置在一次性沙盒内核里正常应答。' };
+      return { type: 'success', label: '启动验证通过：恢复后的配置已在隔离环境中正常启动。' };
     case 'failed':
       return {
         type: 'warning',
-        label: '启动实测未通过：恢复后的配置在沙盒内核里没能起来。这不代表回退失败——请点「启动工作台」看真实结果，或回到更早的回退点再试。',
+        label: '启动验证未通过：恢复后的配置在隔离环境中未能正常启动。请点击「工作台」测试实际效果，或选择更早的备份重试。',
       };
     default:
       return {
         type: 'info',
-        label: '本次没有改动任何条目，因此没有做启动实测（没有东西需要验证）。',
+        label: '本次没有修改任何配置，因此未执行启动验证。',
       };
   }
 }
@@ -213,20 +213,20 @@ export function outcomeHeadline(outcome) {
   const applied = (outcome.applied || []).length;
   const skipped = (outcome.skipped || []).length;
   const base = applied
-    ? `已按回退点改了 ${applied} 处`
-    : '没有需要改动的条目';
+    ? `已按备份修改 ${applied} 处配置`
+    : '没有需要修改的配置';
   if (!skipped) return base;
-  return `${base}；另有 ${skipped} 处没能完成，见下方列表。`;
+  return `${base}；另有 ${skipped} 处未能完成，详见下方列表。`;
 }
 
 /** 面板顶部的结论句。空列表与"有回退点"必须说不同的话。 */
 export function headline(view) {
   if (!view) return '';
   if (!view.entries.length) {
-    return '还没有回退点。启动一次工作台，或改动一次配置，这里就会记下当时那套配置。';
+    return '暂无环境备份。成功启动工作台或更改配置时，系统会自动记录备份。';
   }
   if (!view.hasLastKnownGood) {
-    return '已经记下 ' + view.entries.length + ' 个回退点，但还没有一次「成功启动」记录——';
+    return `已保存 ${view.entries.length} 份环境备份，但暂无「成功启动」记录。`;
   }
-  return '已记下 ' + view.entries.length + ' 个回退点。';
+  return `已保存 ${view.entries.length} 份环境备份。`;
 }

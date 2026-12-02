@@ -112,10 +112,10 @@ function assertCloseContract(scriptText) {
   assert.match(toggle.slice(confirmAt, saveAt), /return;/,
     '取消（confirmDialog 返回 false）直接返回，不改状态');
 
-  assert.match(scriptText, /const EXPERIENCE_CLOSE_TITLE = '关闭 MiniMax 体验入口？'/, '确认框标题');
-  assert.match(scriptText, /不会停止工作台，也不会删除数据或撤销已有授权/, '关闭只隐藏入口，正文要说清');
-  assert.match(scriptText, /MiniMax 工作台仍在运行，已授权的共享记忆仍可能被使用/, '运行 / 授权仍在时的下一句');
-  assert.match(scriptText, /无法确认当前状态，仍可能生效/, '状态读不出来时的下一句');
+  assert.match(scriptText, /const EXPERIENCE_CLOSE_TITLE = '隐藏 MiniMax 入口？'/);
+  assert.match(scriptText, /隐藏入口不会停止服务，也不会删除数据或取消记忆共享/);
+  assert.match(scriptText, /当前 MiniMax 工作台仍在运行，或仍有已开启的记忆共享/);
+  assert.match(scriptText, /暂时无法确认 MiniMax 运行状态/);
 }
 
 /** 隐藏端口组 + 不提交隐藏字段 + 草稿保留。 */
@@ -152,7 +152,7 @@ test('体验开关行：名称 + 实验 chip + ⓘ + 开关，落在端口分组
   assert.match(row, /aria-label="MiniMax 内核体验"/, '开关要有可访问名');
   assert.match(row, /@change="onToggleExperience"/, 'el-switch 派发新值');
   // 只做「入口显示」这一件事：不自动安装 / 启动 / 停止，也不动授权。
-  assert.match(script, /const EXPERIENCE_NOTE = '只控制 MiniMax 相关入口的显示，不自动安装、启动或停止内核，也不修改授权。'/);
+  assert.match(script, /const EXPERIENCE_NOTE = '开启后显示 MiniMax 相关入口，不会自动安装或启停服务。'/);
   // 「实验」chip 的颜色走实验档，组件里不另拼手写体字族。
   const rule = /\.settings-experience-chip\s*\{([^}]*)\}/.exec(style);
   assert.ok(rule, '缺少 .settings-experience-chip 规则');

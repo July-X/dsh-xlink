@@ -33,13 +33,8 @@ import { openUsageWindow } from '../usage/usage.js';
 import PartitionErrorTip from './PartitionErrorTip.vue';
 
 const CAPABILITY_TIP =
-  'MiniMax 展示 Token Plan 的 5 小时 / 周窗口剩余百分比（云端 API 不提供绝对剩余 token 数）；' +
-  'DeepSeek 展示按量计费账户的货币余额；智谱 GLM 展示编程套餐的 5 小时 / 周窗口剩余百分比' +
-  '（组织 / 项目上下文未配置时按错误提示补配）；opencode（厂商）展示它的 Go 套餐：滚动 5 小时 /' +
-  ' 周 / 月三窗口的剩余百分比（密钥在 opencode.ai 生成）；2api.store 这类自定义 provider' +
-  '（Base URL 指向该中转的模型 provider）展示 `/v1/usage` 里的密钥剩余额度。OpenAI / Codex 额度分区与' +
-  '「使用本机 Codex 登录查询额度」开关，仅在启用 OpenAI-OAuth-Plugin 后显示。数据约 5 分钟' +
-  '更新一次，「刷新」立即重新查询。';
+  '展示已配置服务商的套餐剩余额度或账户余额（仅支持提供查询接口的服务商）。' +
+  '数据约 5 分钟缓存一次，点击「刷新」可立即更新；OpenAI / Codex 额度需先启用 OpenAI-OAuth-Plugin 才会显示。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。
 watchEffect(() => {
@@ -77,7 +72,7 @@ const instanceText = computed(() => {
 function openModelSettings() {
   withLoading('openModelSettings', () =>
     invoke('open_harness').catch((e) =>
-      toastActionError('打开工作台失败', e, '请先启动工作台，再从工作台的模型设置更新凭据', 5000)
+      toastActionError('打开工作台失败', e, '请先启动工作台，再在模型设置中修改 API Key', 5000)
     )
   );
 }
@@ -103,7 +98,7 @@ const lastFetched = computed(() => {
         text
         :icon="Refresh"
         :loading="subscription.loading"
-        title="立即重新查询（越过 5 分钟缓存；Key 已失效时也会重试）"
+        title="立即重新查询最新额度"
         @click="refreshSubscription()"
       >
         刷新
@@ -112,7 +107,7 @@ const lastFetched = computed(() => {
 
     <main v-loading="subscription.loading && !subscription.data" class="subwin-main">
       <CodexUsageConsent />
-      <el-empty v-if="subscription.data && !hasConfigured" description="当前内核未配置可查询的模型凭据">
+      <el-empty v-if="subscription.data && !hasConfigured" description="尚未配置可查询的模型 API Key">
         <el-button type="primary" @click="openModelSettings">前往模型设置</el-button>
       </el-empty>
       <template v-else>
@@ -127,7 +122,7 @@ const lastFetched = computed(() => {
 
         <section v-for="row in rows" :key="row.provider.id" class="sub-section">
           <div class="sub-section-head">
-            <h3>{{ row.provider.label }}{{ row.provider.id === 'openai_codex' ? '' : row.provider.kind === 'plan' ? ' Token Plan' : ' 按量余额' }}</h3>
+            <h3>{{ row.provider.label }}{{ row.provider.id === 'openai_codex' ? '' : row.provider.kind === 'plan' ? ' 套餐额度' : ' 按量余额' }}</h3>
             <span
               v-if="row.queriedCompact"
               class="age-pill"
@@ -186,8 +181,8 @@ const lastFetched = computed(() => {
         <template v-if="instanceText">{{ instanceText }} · </template>
         {{
           lastFetched
-            ? `本次查询于 ${lastFetched}；失败时保留上次成功数据`
-            : '失败时保留上次成功数据；凭据复用工作台模型设置'
+            ? `上次更新：${lastFetched}（失败时保留上次数据）`
+            : '使用工作台中的模型密钥查询，失败时保留上次数据'
         }}
       </span>
       <span class="subwin-footer-actions">
@@ -195,7 +190,7 @@ const lastFetched = computed(() => {
           前往模型设置
         </el-button>
         <el-button text size="small" :icon="TopRight" :loading="isLoading('openUsageWindow')" @click="openUsageWindow">
-          本地 token 用量见模型用量窗口
+          查看模型用量
         </el-button>
       </span>
     </footer>

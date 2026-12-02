@@ -435,8 +435,8 @@ export function clearDiagnosticRuns() {
   const run = async () => {
     const ok = await confirmDialog(
       '清除诊断记录',
-      '将删除本实例的全部启动、预检、恢复与排查记录，无法恢复。'
-        + '内核、插件与技能不受影响。',
+      '将删除本环境的全部启动、检查、恢复与排查记录，且无法恢复。'
+        + '内核、插件与技能数据不受影响。',
       '清除',
     );
     if (!ok) return false;
@@ -446,7 +446,7 @@ export function clearDiagnosticRuns() {
       toastSuccess(`已清除 ${removed} 条诊断记录`);
       return true;
     } catch (e) {
-      toastActionError('清除诊断记录失败', e, '请重试；若仍失败，重启桌面端会再扫一次');
+      toastActionError('清除诊断记录失败', e, '请重试；如果仍然失败，重启桌面应用会重新清理');
       return false;
     }
   };

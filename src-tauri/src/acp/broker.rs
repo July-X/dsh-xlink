@@ -627,13 +627,13 @@ fn check_cli(
             match verify::handshake(&program, &std::env::temp_dir()) {
                 Err(error) => Probe {
                     state: "incompatible".to_string(),
-                    detail: Some(format!("无法完成 ACP 握手：{error}")),
+                    detail: Some(format!("无法与 CLI 建立连接：{error}")),
                     ..Probe::default()
                 },
                 Ok(handshake) if !handshake.compatible => Probe {
                     state: "incompatible".to_string(),
                     detail: Some(format!(
-                        "CLI 报告的 ACP 协议版本是 {}，本壳只支持 v1",
+                        "CLI 使用的通信协议版本为 {}，当前仅支持 v1",
                         handshake.protocol_version
                     )),
                     handshake: Some(handshake),
@@ -710,7 +710,7 @@ fn prepare_open(
     with_inner(state, |inner| -> Result<OpenOutcome, String> {
         ensure_loaded(inner);
         if native_id.is_none() && !inner.config.enabled {
-            return Err("Gemini · Antigravity 未启用；请先在设置页打开实验开关".to_string());
+            return Err("Gemini · Antigravity 尚未启用，请先在「设置」中开启".to_string());
         }
         let raw = inner
             .config
@@ -865,7 +865,7 @@ pub(super) fn open_native(
             Some(record)
                 if std::path::Path::new(&record.project) != std::path::Path::new(&project) =>
             {
-                Err("Antigravity 绑定的项目目录已变化，请新建 DSH 会话".to_string())
+                Err("原会话关联的项目目录已发生变化，请新建会话".to_string())
             }
             record => Ok(record.is_some_and(|record| record.acp_session_id.is_some())),
         }
@@ -976,7 +976,7 @@ fn connect(
             generation,
             "incompatible",
             format!(
-                "CLI 报告的 ACP 协议版本是 {}，本壳只支持 v1",
+                "CLI 使用的通信协议版本为 {}，当前仅支持 v1",
                 handshake.protocol_version
             ),
         );
@@ -1125,7 +1125,7 @@ fn connect(
                     inner.probe = Some(Probe {
                         state: "needs_login".to_string(),
                         detail: Some(
-                            "需要在官方 CLI 中完成登录（agy）后重新检测；本壳不接管登录凭据"
+                            "请先在官方 CLI（agy）中完成登录后重新检测；应用不会读取或接管登录凭据"
                                 .to_string(),
                         ),
                         handshake: Some(handshake.clone()),
@@ -1405,7 +1405,7 @@ fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, pa
                             + text.len()
                             > 1024 * 1024)
                 {
-                    live.error = Some("Antigravity 原型回复超过 1 MiB".into());
+                    live.error = Some("CLI 回复内容过大（超过 1 MiB）".into());
                     return;
                 }
                 if let Some(entry) = append_agent_chunk(live, id, text) {
@@ -1665,7 +1665,7 @@ pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String
                 _ => return Err("会话当前不可发送；请重新连接会话".to_string()),
             }
             if live.read_only {
-                return Err("当前是只读视图（恢复失败）；请重新连接会话".to_string());
+                return Err("当前会话仅显示历史记录，请重新连接后再发送".to_string());
             }
             let Some(agent) = live.agent.clone() else {
                 return Err("CLI 连接已断开；请重新连接会话".to_string());
@@ -1862,7 +1862,7 @@ pub(crate) fn set_config(
                 return Err("该会话没有打开的连接".to_string());
             };
             if live.status != "idle" {
-                return Err("发送中或有待答权限时不能切换配置".to_string());
+                return Err("回复生成中或有待确认权限请求时无法切换配置".to_string());
             }
             let option = live
                 .config_options
@@ -2086,7 +2086,7 @@ pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
     emit_closed(app, id);
     if let Some(outcome) = outcome {
         if outcome != "已停止" && outcome != "已关闭" {
-            return Err(format!("{outcome}；可重试关闭或手动结束该进程"));
+            return Err(format!("{outcome}，可重试关闭或手动结束该进程"));
         }
     }
     Ok(())

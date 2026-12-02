@@ -51,7 +51,7 @@ function nodeRows(node, index) {
   const exposure = node && node.exposure === true;
   const rows = [];
   if (kind === 'injection') {
-    rows.push('ids ' + formatCount(node && node.ids) + ' 条');
+    rows.push('带入 ' + formatCount(node && node.ids) + ' 条');
     rows.push(formatBytes(node && node.bytes));
   } else if (kind === 'request') {
     rows.push('输入 ' + formatTokens(node && node.input) + ' / 输出 ' + formatTokens(node && node.output));
@@ -59,7 +59,7 @@ function nodeRows(node, index) {
     rows.push('工具 ' + formatCount(node && node.tool_calls) + ' 次 / 错误 ' + formatCount(node && node.tool_errors));
   } else if (kind === 'compaction') {
     const reason = node && node.reason ? String(node.reason) : '';
-    rows.push('压缩 / 剪枝' + (reason ? '：' + reason : ''));
+    rows.push('上下文整理' + (reason ? '：' + reason : ''));
   }
   if (node && node.reason && kind !== 'compaction') rows.push('原因 ' + node.reason);
   return {
@@ -69,8 +69,8 @@ function nodeRows(node, index) {
     time: timestampShort(node && node.at),
     turn: turnText(node && node.turn),
     step: stepText(node && node.step),
-    // 压缩节点本身没有「是否暴露」的语义，给「—」而不是假的「未暴露」。
-    exposureText: kind === 'compaction' ? '—' : exposure ? '暴露' : '未暴露',
+    // 压缩节点本身没有「是否带入」的语义，给「—」而不是假的「未带入」。
+    exposureText: kind === 'compaction' ? '—' : exposure ? '已带入' : '未带入',
     exposure,
     detail: rows.join(' · '),
   };
@@ -100,7 +100,7 @@ function retry() {
   <el-dialog
     class="memory-dialog effect-session"
     :model-value="true"
-    :title="'会话下钻 · ' + shortId"
+    :title="'对话记忆时间线 · ' + shortId"
     width="min(640px, 92vw)"
     append-to-body
     :close-on-click-modal="false"
@@ -112,11 +112,10 @@ function retry() {
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              节点来自会话日志只读解析：注入 = 记忆段进入快照；请求 = 带 usage 的模型请求，暴露表示
-              该请求上下文里有有效记忆快照；压缩 = compaction / prune。不返回任何正文或标题。
+              按时间列出本次对话的记忆事件：注入 = 带入记忆；请求 = 模型调用（「已带入」表示包含记忆）；整理 = 上下文压缩。不显示任何对话正文。
             </div>
           </template>
-          <el-icon class="card-info-icon" tabindex="0" aria-label="下钻节点的口径">
+          <el-icon class="card-info-icon" tabindex="0" aria-label="时间线说明">
             <InfoFilled />
           </el-icon>
         </el-tooltip>

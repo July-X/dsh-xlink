@@ -51,7 +51,7 @@ test('DSH 读取失败时保留旧记录并明确提示，成功后清除错误'
     };
     await refreshMemory({ silent: true });
     assert.equal(memoryStore.view, previousView, '保留上次成功的列表');
-    assert.match(memoryStore.listError, /读取 DSH 记忆失败/);
+    assert.match(memoryStore.listError, /读取 DeepSeek 记忆失败/);
     assert.match(memoryStore.listError, /请刷新重试/);
     const template = templateOf(read('../src/memory/MemoryPanel.vue'));
     assert.match(template, /<el-alert v-if="memoryStore\.listError"[^>]*:title="memoryStore\.listError"/);
@@ -95,16 +95,16 @@ test('状态还没读回来时不算「没启用」——那句提示会误报',
 
 test('「最近注入」那行话把三种状态分开（开关关着 / 没匹配到 / 注入了哪几条）', async () => {
   const { injectionText } = await import('../src/memory/memory.js');
-  assert.equal(injectionText({ enabled: false, hits: [] }), '开关关着，这一回合没有注入');
-  // 「没有命中」是检索术语，用户读不出「命中」的主语是谁；写成「没有匹配到记忆」。
-  assert.equal(injectionText({ enabled: true, hits: [] }), '没有匹配到记忆');
+  assert.equal(injectionText({ enabled: false, hits: [] }), '记忆开关已关闭，本轮未带入');
+  // 「没有命中」是检索术语，用户读不出「命中」的主语是谁；写成「未匹配到记忆」。
+  assert.equal(injectionText({ enabled: true, hits: [] }), '未匹配到记忆');
   assert.equal(
     injectionText({ enabled: true, hits: ['提交前先跑检查', '构建用 pnpm'] }),
-    '注入了 2 条：提交前先跑检查、构建用 pnpm'
+    '带入了 2 条：提交前先跑检查、构建用 pnpm'
   );
   // 缺字段（老壳、或记录被截断）不许抛：这是一条辅助显示，不该把面板带崩。
-  assert.equal(injectionText(null), '开关关着，这一回合没有注入');
-  assert.equal(injectionText({ enabled: true }), '没有匹配到记忆');
+  assert.equal(injectionText(null), '记忆开关已关闭，本轮未带入');
+  assert.equal(injectionText({ enabled: true }), '未匹配到记忆');
 });
 
 test('项目名只取最后一段，完整路径交给 title（一行放得下，信息一个字不丢）', async () => {
@@ -186,7 +186,7 @@ test('面板有范围筛选，行里显示来源与验证状态', () => {
   const tpl = templateOf(read('../src/memory/MemoryPanel.vue'));
   // 「按项目」而不是「本项目」（用户 2026-10-17 第二问）：这一档列的是**所有**项目范围的
   // 记忆，不是「当前这个项目」——旧名字会让人以为它按当前目录过滤。
-  for (const label of ['全部', '按项目', '通用偏好']) {
+  for (const label of ['全部', '项目记忆', '通用偏好']) {
     assert.match(tpl, new RegExp(`<el-radio value="[a-z]+">${label}</el-radio>`), label);
   }
   // 行渲染 2026-10-14 拆进了 `MemoryRow.vue`（面板连着五轮长大，每次都靠上调预算过关）。
@@ -253,11 +253,11 @@ test('「清空」按钮接在确认框与那条命令上，确认文案说清�
 
   const src = read('../src/memory/memory.js');
   assert.match(src, /invoke\('memory_clear'\)/, '走的是 memory_clear');
-  assert.match(src, /confirmDialog\('清空 DSH 记忆？'/, '必须过一次确认框');
+  assert.match(src, /confirmDialog\('清空 DeepSeek 记忆？'/, '必须过一次确认框');
   // 三件必须说清的事：清掉的范围、清不掉的东西、防再生（§7.3）。
-  assert.match(src, /将清空 \$\{memories\} 条记忆与 \$\{candidates\} 条待确认候选/);
-  assert.match(src, /已导出的文件与已经发给模型的旧请求不会被撤回/);
-  assert.match(src, /记下正文指纹防止模型把同一条重新提回来/);
+  assert.match(src, /将清空 DeepSeek 的 \$\{memories\} 条记忆、\$\{candidates\} 条待审核/);
+  assert.match(src, /已导出文件和历史对话不受影响/);
+  assert.match(src, /系统不会再自动重复提炼相同内容/);
 });
 
 test('面板真的画了「最近注入」并读后端那条命令', () => {
@@ -265,7 +265,7 @@ test('面板真的画了「最近注入」并读后端那条命令', () => {
   // 标题里自 2026-10-16 起还挂着那枚 ⓘ（常驻说明收进 tooltip），所以只钉**标题文字**
   // 而不钉 `<h2>最近注入</h2>` 这个字面形状——判据该钉「这张卡片在不在」，
   // 钉死标签形状会让每次往标题加东西都变成一次假红。
-  assert.match(tpl, /最近注入\s*<span[^>]*>DSH<\/span>\s*<el-tooltip/, '卡片标题');
+  assert.match(tpl, /最近引用\s*<span[^>]*>DSH<\/span>\s*<el-tooltip/, '卡片标题');
   assert.match(tpl, /injectionText\(note\)/, '每行要说清注入了什么');
   // 2026-10-16 用户要求这一屏不出现纵向滚动条：项目名只留最后一段（实测 5 条 × 18px
   // = 90px，多过整页溢出量），完整路径进 `title`——截的是显示，不是这条信息。
@@ -297,29 +297,29 @@ test('提取任务卡片：全零也要说话，失败那行要带原因（评�
   // 还没读到：如实说「还没读到」，不要假装「没有任务」。
   assert.match(jobsSummaryText(null), /还没读到/);
   // 全零：**「一条任务都没有」本身就是答案**（说明这一轮压根没排），不能只显示一个空串。
-  assert.match(jobsSummaryText({ summary: { pending: 0, running: 0, done: 0, failed: 0 } }), /还没有提取任务/);
+  assert.match(jobsSummaryText({ summary: { pending: 0, running: 0, done: 0, failed: 0 } }), /暂无提取任务/);
   assert.equal(
     jobsSummaryText({ summary: { pending: 2, running: 1, done: 7, failed: 1 } }),
-    '待跑 2 · 在跑 1 · 完成 7 · 失败 1'
+    '排队中 2 · 处理中 1 · 已完成 7 · 失败 1'
   );
   // 失败那行要带 stage：用户问「为什么一条都没提取出来」时，答案就是这一列。
   // **阶段名要中文化**：插件把 `${stage}：${reason}` 原样拼进错误串，中文句子里夹一个
   // `model` 读起来像乱码；映射表与 `plugins/memory/host/run.js` 的 `STAGES` 同一套值。
   assert.equal(jobLine({ state: 'failed', key: { cursor: 42 }, error: 'model：模型没有返回任何内容' }),
-    '第 42 条事件 · 失败：模型调用：模型没有返回任何内容');
+    '对话片段 #42 · 失败：模型调用：模型没有返回任何内容');
   assert.equal(jobLine({ state: 'failed', key: { cursor: 7 }, error: 'parse：解析不了' }),
-    '第 7 条事件 · 失败：解析输出：解析不了');
+    '对话片段 #7 · 失败：解析输出：解析不了');
   // 认不出的阶段名原样留着（插件将来加阶段时至少看得见），正文里的英文不许被顺手改掉。
   assert.equal(stageText('weird'), 'weird');
   assert.equal(stageText(''), '');
   assert.equal(
     jobLine({ state: 'failed', key: { cursor: 1 }, error: 'not a stage: keep me' }),
-    '第 1 条事件 · 失败：not a stage: keep me'
+    '对话片段 #1 · 失败：not a stage: keep me'
   );
   // **中文界面里不许冒英文状态**：`pending` / `running` 是 `jobs.rs` 里的常量，
-  // 而摘要那句写的是「待跑 / 在跑 / 完成 / 失败」——同一屏里同一件事只能有一个名字。
-  assert.equal(jobLine({ state: 'pending', key: { cursor: 9 } }), '第 9 条事件 · 待跑');
-  for (const [raw, label] of [['pending', '待跑'], ['running', '在跑'], ['done', '完成'], ['failed', '失败']]) {
+  // 而摘要那句写的是「排队中 / 处理中 / 已完成 / 失败」——同一屏里同一件事只能有一个名字。
+  assert.equal(jobLine({ state: 'pending', key: { cursor: 9 } }), '对话片段 #9 · 排队中');
+  for (const [raw, label] of [['pending', '排队中'], ['running', '处理中'], ['done', '已完成'], ['failed', '失败']]) {
     assert.equal(jobStateText(raw), label, `${raw} 要有中文标签`);
     assert.ok(!jobLine({ state: raw, key: { cursor: 1 } }).includes(raw), '行里不许出现英文状态');
   }
@@ -333,7 +333,7 @@ test('提取任务卡片：阶段与失败类别是两个独立字段（旧记�
   // 新格式：插件分开上报阶段与类别，错误串只留人话原因。
   assert.equal(
     jobLine({ state: 'failed', key: { cursor: 42 }, stage: 'model', error_kind: 'empty_stream', error: '模型没有返回正文' }),
-    '第 42 条事件 · 失败（模型调用 · 空响应）：模型没有返回正文'
+    '对话片段 #42 · 失败（模型调用 · 空响应）：模型没有返回正文'
   );
   // 类别认不出时原样留着（插件将来加类别时至少看得见）。
   assert.equal(errorKindText('weird'), 'weird');
@@ -346,14 +346,14 @@ test('提取任务卡片：阶段与失败类别是两个独立字段（旧记�
     ['transport', '传输失败'],
     ['provider_error', '服务端拒绝'],
     ['context_overflow', '输入超出上下文上限'],
-    ['missing_route', '没有可用路由'],
+    ['missing_route', '无可用模型通道'],
   ]) {
     assert.equal(errorKindText(raw), label, `${raw} 要有中文标签`);
   }
   // 旧记录：阶段只在错误串前缀里（`parse：…`），没有独立字段——老路不许被改坏。
   assert.equal(
     jobLine({ state: 'failed', key: { cursor: 7 }, error: 'parse：解析不了' }),
-    '第 7 条事件 · 失败：解析输出：解析不了'
+    '对话片段 #7 · 失败：解析输出：解析不了'
   );
 });
 
@@ -369,7 +369,7 @@ test('提取任务卡片真的接在模板上（helper 有测试、接线没有�
   assert.ok(!template.includes('P2'), '面板里不许留内部阶段名');
   // 自动提取归上面那个开关管（`jobs_routes.rs` 的 enqueue 在 `!use_approved` 时回 disabled）——
   // 不说的话，想停掉自动提取的人找不到开关，想留着它的人也不知道关掉会一起停。
-  assert.match(template, /提取结果先进入「待审核」，不会直接进入记忆池/);
+  assert.match(template, /对话结束后，系统会自动提炼值得记住的内容并放入「待审核」/);
 });
 
 test('面板的文案不许把内部术语、英文状态或会读错的计数摆给用户（2026-10-18 消歧义）', async () => {
@@ -387,11 +387,11 @@ test('面板的文案不许把内部术语、英文状态或会读错的计数�
   assert.ok(!/最多 6 条/.test(raw), '不许把上限写死在页头');
   // 「固定项**优先**带上」而不是「每次都带」：pinned 只影响排序，它与命中项一起占那几个
   // 名额（pin 超过上限时排最后的那条进不去），项目范围的固定项还只在它自己的工作区生效。
-  assert.match(raw, /固定项优先带上/, '固定项是有条件地优先，不是无条件地每次都带');
+  assert.match(raw, /置顶项优先/, '固定项是有条件地优先，不是无条件地每次都带');
   const tpl = templateOf(raw);
   assert.match(tpl, /:content="pageIntro"/, '页头说明要接到标题旁的 ⓘ tooltip');
   // 开关自己的文字只写了「记忆」，而它同时管自动提取：那句作用域必须留在 tooltip 里。
-  assert.match(raw, /审核通过后进入公共池/, '开关的作用域要说清');
+  assert.match(raw, /审核通过后才会加入记忆库/, '开关的作用域要说清');
   // 卡头计数：筛选之后列表短了，而计数还是全库的数——两个数要分开写。
   assert.match(
     panel,
@@ -404,27 +404,27 @@ test('面板的文案不许把内部术语、英文状态或会读错的计数�
   // 给全时它恒为 0。原先只露后者，用户会以为记忆没生效。
   for (const file of ['MemoryRow.vue', 'MemoryDetail.vue']) {
     const tpl = templateOf(read(`../src/memory/${file}`));
-    assert.match(tpl, /被注入 \{\{ row\.recall_count/, `${file} 要把「被注入」摆出来`);
-    assert.match(tpl, /模型读过/, `${file} 也要说清主动读全文的那个数`);
+    assert.match(tpl, /row\.recall_count \? `已引用 \$\{row\.recall_count\} 次` : '尚未引用'/, `${file} 要把「已引用」摆出来`);
+    assert.match(tpl, /主动查阅/, `${file} 也要说清主动读全文的那个数`);
     assert.match(tpl, /MEMORY_COUNT_TIP/, `${file} 的两个计数要有同一句悬停说明`);
     assert.ok(!tpl.includes('已用'), `${file} 里不该再有「已用 N 次」`);
   }
   const handoff = templateOf(read('../src/memory/MemoryHandoffDetail.vue'));
-  assert.match(handoff, /被注入 \{\{ row\.recall_count/, '交接详情也要显示被注入次数');
+  assert.match(handoff, /row\.recall_count \? `已引用 \$\{row\.recall_count\} 次` : '尚未引用'/, '交接详情也要显示引用次数');
   // `use_count=0` 不能画成「模型读过 0 次」：短记忆正文已随注入给全，这个 0 是
-  // 正常的「不需要再读」，不是「记忆没生效」。详情里明说「未主动读全文」。
+  // 正常的「不需要再读」，不是「记忆没生效」。详情里明说「未额外查阅」。
   const detailTpl = templateOf(read('../src/memory/MemoryDetail.vue'));
   assert.match(
     detailTpl,
-    /v-if="row\.use_count"[\s\S]{0,100}?模型读过/,
+    /v-if="row\.use_count"[\s\S]{0,100}?主动查阅/,
     '主动读全文有值时仍要显示次数',
   );
-  assert.match(detailTpl, /未主动读全文/, 'use_count=0 时要说「未主动读全文」而不是 0 次');
+  assert.match(detailTpl, /未额外查阅/, 'use_count=0 时要说「未额外查阅」而不是 0 次');
   // 悬停说明要能**同时解释两个数**，不是把标签再抄一遍。
   const { MEMORY_COUNT_TIP } = await import('../src/memory/memory.js');
-  assert.match(MEMORY_COUNT_TIP, /被注入/);
-  assert.match(MEMORY_COUNT_TIP, /模型读过/);
-  assert.match(MEMORY_COUNT_TIP, /未主动读全文/, '悬停也要解释 0 值不是失败');
+  assert.match(MEMORY_COUNT_TIP, /已引用/);
+  assert.match(MEMORY_COUNT_TIP, /主动查阅/);
+  assert.match(MEMORY_COUNT_TIP, /通常为 0/, '悬停也要解释 0 值不是失败');
   // 同一个 `stale` 在两处是**两件事**：候选行那个是「来源那段话被改过」（H7，会话压缩或
   // 编辑之后重提同一段），记忆行那个是「这条事实可能过时」（verification，而候选被批准时
   // 后端会把它重置成 verified）。用同一套词，用户会按错的那个去理解。
@@ -434,13 +434,13 @@ test('面板的文案不许把内部术语、英文状态或会读错的计数�
   // 固定项是有条件地优先（见上面那条），编辑器里也一样。
   assert.match(
     templateOf(read('../src/memory/MemoryEditor.vue')),
-    /固定项（优先带上）/,
-    '编辑器里的固定项也要说「优先」'
+    /置顶（对话时优先带入）/,
+    '编辑器里的置顶项也要说「优先」'
   );
   // **方位引用会随布局过期**：「权威记录是上面那份文件」在文件行挪到下面那张卡之后就错了。
-  // 这一格现在点名说清是哪份文件（磁盘上的 memory.json），不再指方位。
+  // 这一格现在点名说清是哪份文件（baseName(status.file)），不再指方位。
   assert.ok(!panel.includes('上面那份文件'), '权威记录的指引不许指方位');
-  assert.match(panel, /磁盘上的 memory\.json/, '要说清权威记录到底是哪份文件');
+  assert.match(panel, /记录文件：[\s\S]*?baseName\(status\.file\)/, '要说清记录文件位置');
   // 卡头计数**含停用条目**（`memory_list` 带 `include_disabled`），不写出来会被读成
   // 「启用了 N 条」——而右栏那行才是分开数的。
   assert.match(panel, /含停用/, '总数里有停用条目时要说出来');
@@ -503,7 +503,7 @@ test('开关的生效语义：有确切判据就用确切的，没有就不许�
   assert.ok(!/已生效|立即生效|即时生效/.test(unknown), '不知道就不说已生效');
   assert.match(unknown, /还没读到状态/);
   const template = templateOf(read('../src/memory/MemoryPanel.vue'));
-  assert.match(read('../src/memory/MemoryModulePanel.vue'), /已经发送到会话的内容不能收回/);
+  assert.match(read('../src/memory/MemoryModulePanel.vue'), /只停止后续对话使用/);
 });
 
 test('正文按**字节**判，与后端同一个数（评审第 4 条）', async () => {
@@ -586,7 +586,7 @@ test('检索预览的查询存在 store 里：关掉编辑器之后仍然发得�
       /:disabled="globalBusy \|\| !memoryStore\.previewQuery"/,
       '没有查询时「试一次」必须禁用（否则按钮点下去会报出一批与输入无关的命中）',
     );
-    assert.match(panel, /先在编辑器里填标题或关键词/, '空查询那一路要给一句可执行的下一步');
+    assert.match(panel, /编辑任意记忆后，可点「测试匹配」/, '空查询那一路要给一句可执行的下一步');
   } finally {
     core.invoke = original;
   }
@@ -1511,8 +1511,8 @@ test('公共池审核按来源解析冲突，不自动停用旧记录', () => {
   const source = read('../src/memory/PoolReviewList.vue');
   assert.match(source, /conflicts_with/);
   assert.match(source, /row.source_namespace === item.source_namespace/);
-  assert.match(source, /与这些记忆冲突/);
-  assert.match(source, /审核不会替你停用旧记忆/);
+  assert.match(source, /可能与已有记忆冲突/);
+  assert.match(source, /通过本条不会自动停用旧记忆/);
   assert.match(templateOf(read('../src/memory/MemoryPanel.vue')), /:records="memoryModule.records"/);
 });
 
@@ -1529,15 +1529,15 @@ test('公共池审核显示被取代候选，按来源隔离并允许分别忽�
   assert.match(source, /value\(item\).supersedes/);
   assert.match(source, /poolReview.candidates.find/);
   assert.match(source, /row.source_namespace === item.source_namespace/);
-  assert.match(source, /系统没有自动忽略这些候选/);
+  assert.match(source, /系统不会自动忽略旧条目/);
   assert.match(source, /decide\(item, false\)/);
 });
 
 test('取代块的文案只摆事实，不说「已经替你作废」', () => {
   const src = read('../src/memory/MemorySuperseded.vue');
   const tpl = templateOf(src);
-  assert.match(tpl, /由你决定丢弃哪几条/, '要说清这一步在用户手里');
-  assert.match(src, /已经不在「待确认」里了/, '引用的那条不在时要如实说，不能静默隐藏');
+  assert.match(tpl, /按需点击「丢弃这条」/, '要说清这一步在用户手里');
+  assert.match(src, /已经不在「待审核」里了/, '引用的那条不在时要如实说，不能静默隐藏');
   // **先剥注释再判**：组件的文档注释里原样写着「已自动作废」作为**反例**，
   // 不剥的话这条判据会命中自己写的解释（判据命中解释 = 判据不判代码）。
   const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -1629,12 +1629,12 @@ test('stale 那句话只说发生了什么，不说系统已经处理掉', () =>
   const tpl = templateOf(read('../src/memory/MemoryCandidateRow.vue'));
   const flag = tpl.slice(tpl.indexOf('class="memory-flag">', tpl.indexOf("item.verification === 'stale'")));
   const lead = flag.slice(0, flag.indexOf('</p>'));
-  assert.match(lead, /同一段/, '要说清是「同一段来源被重提」，否则用户看不懂为什么这条忽然过期');
+  assert.match(lead, /原对话/, '要说清是原对话变更引发过期，否则用户看不懂为什么这条忽然过期');
   assert.ok(
     !/已自动|已经替你|已为你处理|以新的为准|不再需要确认/.test(lead),
     '出现「已经替你处理」这类话，就与「只标不执行」相反'
   );
-  assert.match(lead, /系统没有替你处理掉/, '反过来要把「没替你处理」明说出来');
+  assert.match(lead, /不会自动替你移除/, '反过来要把「没替你移除」明说出来');
 });
 
 test('冲突块的文案只摆事实，不代做判断', () => {
@@ -1851,9 +1851,9 @@ test('候选详情摆出完整正文与来源凭据，弹窗写法与记忆详�
  */
 test('所有会话提取先审核，界面不再声称自动接受', () => {
   const panel = read(`${MEM_DIR}MemoryPanel.vue`);
-  assert.match(panel, /会话产生的候选先进入「待审核」/);
-  assert.match(panel, /审核通过后进入公共池/);
-  assert.match(panel, /提取结果先进入「待审核」，不会直接进入记忆池/);
+  assert.match(panel, /对话中提炼的新记忆会先进入「待审核」/);
+  assert.match(panel, /审核通过后才会加入记忆库/);
+  assert.match(panel, /对话结束后，系统会自动提炼值得记住的内容并放入「待审核」/);
   assert.doesNotMatch(panel, /直接存成记忆|直接存成项目记忆|只有与既有记忆冲突/);
   assert.match(panel, /一条记忆都没提取出来时先看这里/);
   assert.match(panel, /memory-jobs/);

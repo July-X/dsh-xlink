@@ -196,7 +196,7 @@ test('记忆页有记忆库、待确认与效果页签，切到效果页才拉�
     );
     assert.ok(tpl.includes("@click=\"selectTab('" + tab + "')\""), '页签 ' + tab + ' 没接线');
   }
-  assert.ok(tpl.includes('>记忆池') || /记忆池\s*<\/button>/.test(tpl), '要有「记忆库」页签');
+  assert.ok(tpl.includes('>记忆库') || /记忆库\s*<\/button>/.test(tpl), '要有「记忆库」页签');
   assert.ok(/效果\s*<\/button>/.test(tpl), '要有「效果」页签');
   assert.match(source, /const activeTab = ref\(memoryStore\.listScope === 'candidates' \? 'candidates' : 'library'\)/, '默认记忆库，重新进入时保留待确认页签');
   assert.match(source, /if \(tab === 'effect'\) loadEffectReport\(\)/, '切到效果页要拉数据');
@@ -211,7 +211,7 @@ test('记忆页有记忆库、待确认与效果页签，切到效果页才拉�
   // 2026-11-01：页头说明收进标题旁的 ⓘ，按页签切换文案；效果页那句话在 computed 里。
   assert.match(tpl, /:content="pageIntro"/, '页头说明要接到 ⓘ tooltip');
   assert.match(source, /const pageIntro = computed/, '页头说明要随页签切换');
-  assert.ok(source.includes('DSH 工作台会话日志的只读扫描与记忆库聚合'), '效果页要换一句自己的页头口径');
+  assert.ok(source.includes('仅统计本地 DeepSeek 对话中的记忆使用情况、开销与数据完整度'), '效果页要换一句自己的页头口径');
 });
 
 test('effect.js 调用的就是合同命令；面板读的字段名全是合同 §2.2 的 snake_case', () => {
@@ -278,7 +278,7 @@ test('效果面板：首屏四块 + 默认收起的技术细节；趋势是手�
   assert.ok(detailsAt > tpl.indexOf('哪些记忆在起作用'), '技术细节要排在榜单之后');
   assert.ok(detailsAt > tpl.indexOf('随机对照实验'), '技术细节要排在实验卡之后');
   assert.equal((tpl.match(/class="card-head"/g) || []).length, 10, '四块首屏 + 六块细节各有一个卡头');
-  for (const label of ['用到记忆的对话', '记忆被带进对话', '占用的上下文', '带记忆的请求比例', '模型主动查记忆']) {
+  for (const label of ['用到记忆的对话', '记忆带入次数', '占用篇幅', '带记忆请求占比', '模型主动查阅']) {
     assert.ok(src.includes(label), '读数条缺一块：' + label);
   }
 
@@ -381,11 +381,11 @@ test('P1 展示映射：原因中文名、CI 文本、对比单位、带符号�
     library_change: '库变化',
     probe: '探测',
     disabled: '开关关闭',
-    no_hit: '零命中',
-    budget: '旧桶：预算/本回合不取（未区分）',
+    no_hit: '未匹配到记忆',
+    budget: '旧版合并记录（预算或去重）',
     already_queried_this_turn: '同回合已查过',
     budget_exhausted: '预算用尽',
-    bridge_failed: '桥失败',
+    bridge_failed: '插件连接失败',
     no_change: '内容未变',
     experiment_control: '对照实验',
     control: '对照组',
@@ -527,8 +527,8 @@ test('P1 四块卡的字段与口径文案都接上了：原因分解 / L2 对�
   const tpl = templateOf(src);
 
   // KPI「记忆被带进对话」：账本优先，账本不可用退回扫描口径并写明。
-  assert.ok(src.includes("'账本口径'") && src.includes("'扫描口径'"), '读数条要有来源角标');
-  assert.ok(src.includes('账本未启用，按日志扫描估算'), '账本不可用时要写清退回哪条口径');
+  assert.ok(src.includes("'插件实时记录'") && src.includes("'按日志估算'"), '读数条要有来源说明');
+  assert.ok(src.includes('按日志估算'), '账本不可用时要写清退回哪条口径');
 
   // 未注入原因分解：固定桶集（文案来自 effect.js 的 reasonText）+ 跳过率。
   // **budget 已拆成两个**：同回合已查过（正常去抖）与预算用尽（真触顶）。
@@ -585,7 +585,7 @@ test('P1 四块卡的字段与口径文案都接上了：原因分解 / L2 对�
   assert.ok(src.includes('失败任务是终态、不会自动重试'), '历史失败要写清不会被自动重试');
 
   // 榜单的「被提及」列（弱代理，tooltip 写清是启发式）。
-  assert.ok(tpl.includes('<span>被提及</span>'), '榜单要有被提及列');
+  assert.ok(tpl.includes('<span>回复提及</span>'), '榜单要有回复提及列');
   assert.match(tpl, /\{\{ row\.mentions \}\}/);
   assert.ok(src.includes('弱代理'), '引用列必须标注是弱代理');
 });
@@ -599,7 +599,7 @@ test('数据健康按扫描覆盖率判可信度；记忆库存与空库历史�
   assert.ok(src.includes('窗口有请求会话'), '活跃会话只作背景计数');
   // 库存字段后端已经下发（store.memories / experiences / handoffs），页面必须读它。
   assert.ok(src.includes('storeCounts') && src.includes("'memories'"), '要读 store 库存字段');
-  assert.match(tpl, /库存 \{\{ inventoryText \}\}/, '工具栏要显示库存');
+  assert.match(tpl, /当前已有 \{\{ inventoryText \}\}/, '工具栏要显示库存');
   assert.ok(src.includes('当前记忆库存为空'), '库空但有历史注入时提示读数来自历史');
 });
 
@@ -776,9 +776,9 @@ test('对照实验（L3）卡：默认关闭说明 + 二次确认 + 进行中停
 
   // 二次确认：ElMessageBox（经 confirmDialog）文案含比例 / 影响范围 / 停止入口。
   assert.match(src, /confirmDialog\(\s*'开启对照实验？'/, '开始前必须过一次确认框');
-  assert.ok(src.includes("'实验期间约 '"), '确认文案要写比例');
-  assert.ok(src.includes('% 的新会话不会带记忆（也不会自动提取）'), '确认文案要写影响范围');
-  assert.ok(src.includes('可在本卡随时停止'), '确认文案要写停止入口');
+  assert.ok(src.includes('未来 '), '确认文案要写天数与比例');
+  assert.ok(src.includes('% 的新对话将关闭记忆（也不自动提炼）'), '确认文案要写影响范围');
+  assert.ok(src.includes('随时可在本页停止'), '确认文案要写停止入口');
 
   // 进行中：状态 / 结束时间 / 两组会话数 / 停止按钮。
   assert.ok(tpl.includes('停止实验'), '进行中要有停止入口');
@@ -789,14 +789,14 @@ test('对照实验（L3）卡：默认关闭说明 + 二次确认 + 进行中停
   assert.ok(src.includes('停止后，对照组对话最迟从下一步起恢复注入记忆'), '停止语义要写清');
 
   // metrics：表头两组均值 / 差值 / CI / 两组 n；CI 跨 0 标「未见差异」，不给显著性结论。
-  for (const text of ['对照组', '实验组', '95% CI', '样本（对照/实验）', '未见差异']) {
+  for (const text of ['对照组', '实验组', '95% 置信区间', '对话数', '未见差异']) {
     assert.ok(src.includes(text), '指标表缺：' + text);
   }
   assert.match(tpl, /v-if="experimentMetricsAvailable"/, 'metrics_available 分支');
   assert.ok(src.includes('样本不足（每组至少'), '样本不足要给空态');
   assert.ok(src.includes('先只给计数，不出结论'), '样本不足只给计数');
   assert.ok(src.includes("'同一证据级别'") || src.includes('同一证据级别'), '固定 caveat 要写与 L2 的证据级别差异');
-  assert.ok(src.includes('L3 对照实验'), 'caveat 要标明 L3');
+  assert.ok(src.includes('随机对照实验'), '卡片标题应标明随机对照实验');
 
   // 已停止 / 到期且一组样本都没有：必须写「不能下结论」，不能只显示「已到期」。
   assert.ok(src.includes('experimentNoSamples'), '要判断「已结束且无样本」');

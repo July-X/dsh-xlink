@@ -40,7 +40,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         // 的明暗由系统决定（浅色桌面 = 菜单栏深色，反之亦然），我们既拿不到
         // 变化事件，也无法预知当前值。模板图让系统替我们反色。
         .icon_as_template(true)
-        .tooltip("Dsh-Xlink 桌面管理台")
+        .tooltip("Dsh-Xlink")
         // 右键出菜单；左键在共用接线里处理成「显示管理面板」——点菜单栏图标
         // 就把面板叫回来，比先右键再选更符合 macOS 肌肉记忆。
         .show_menu_on_left_click(false);

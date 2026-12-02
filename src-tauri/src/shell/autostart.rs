@@ -92,8 +92,8 @@ pub fn status() -> Result<AutostartStatus, String> {
             stale: true,
             kernel,
             note: Some(format!(
-                "自启条目仍指向旧位置（{stored}），系统登录时拉不起当前这个版本。\
-                 关掉再打开开关即可更新。"
+                "开机自启仍指向旧版程序路径（{stored}）。\
+                 请关闭再重新开启「开机自启动」以更新。"
             )),
         },
         None => AutostartStatus {

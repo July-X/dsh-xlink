@@ -40,7 +40,7 @@ watch(
            到达再补上又是一次跳动。空的时候放一句占位。 -->
       <div ref="logBox" class="install-log">
         <pre v-if="progress.logText">{{ progress.logText }}</pre>
-        <p v-else class="muted install-log-empty">等待输出…</p>
+        <p v-else class="muted install-log-empty">正在准备…</p>
       </div>
       <div class="progress-pulse" aria-hidden="true"></div>
       <div class="btn-row dialog-actions">

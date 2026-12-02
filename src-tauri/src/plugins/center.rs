@@ -3741,9 +3741,9 @@ pub fn status_for_instance(
             let kept = marked_store_dirs(data_dir);
             if !kept.is_empty() {
                 integrity_warning = Some(format!(
-                    "插件清单（store.json）不存在，但中央库里还保留着 {} 个插件目录。\
-                     这些目录不会被清理，但面板在恢复清单之前无法显示它们；\
-                     请恢复备份的 store.json，或对每个插件点「安装」重新记账。",
+                    "未找到插件清单（store.json），但本地插件目录中仍保留着 {} 个插件。\
+                     这些文件不会被删除，但在恢复清单前无法在列表显示；\
+                     请恢复备份的 store.json，或重新安装以恢复列表显示。",
                     kept.len()
                 ));
             }
@@ -3751,10 +3751,10 @@ pub fn status_for_instance(
         }
         crate::shell::process::StateRead::Corrupt { reason } => {
             integrity_warning = Some(format!(
-                "插件清单损坏，已安装插件的记录暂时读不出来（{reason}）。\
-                 请优先修复该文件（它记录着每个插件的来源与接线状态）；\
-                 若只能删除，中央库里的插件目录会被保留，但需要重新安装这些插件才能恢复面板显示。\
-                 在修复之前不会写入任何插件状态，工作台仍可正常启动"
+                "插件清单损坏，已安装插件的记录暂时无法读取（{reason}）。\
+                 请优先修复该文件（记录着插件来源与启用状态）；\
+                 若只能删除，本地插件目录中的文件会被保留，需重新安装才能恢复列表显示。\
+                 修复前不会修改任何插件状态，工作台仍可正常启动"
             ));
             Store::default()
         }

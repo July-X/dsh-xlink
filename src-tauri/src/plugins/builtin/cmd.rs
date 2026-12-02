@@ -219,7 +219,7 @@ fn resolve_target() -> Result<
     let (family, id) = default_instance_key();
     if family != crate::shell::instance::KERNEL_FAMILY_DSH {
         return Err(format!(
-            "内嵌 OpenAI 插件只在 dsh 内核族上提供（当前默认实例是 {family}）；请先切换到 dsh 实例"
+            "内置插件仅支持 DeepSeek 内核（当前默认实例为 {family}），请先切换到 DeepSeek 实例"
         ));
     }
     let Some(record) = instance::load_record_from_disk(&family, &id) else {
@@ -334,7 +334,7 @@ pub async fn builtin_set_enabled(
         if enabled {
             let source = resolve_plugin_source(&app, spec).ok_or_else(|| {
                 format!(
-                    "找不到内嵌插件资源（builtin-plugins/{}）；请重新安装 dsh-xlink",
+                    "找不到内置插件资源（builtin-plugins/{}），请重新安装 Dsh-Xlink",
                     spec.id
                 )
             })?;
@@ -352,8 +352,7 @@ pub async fn builtin_set_enabled(
                 let state = builtin::upstream::sync(&dsh_home, spec, false);
                 if state.version.is_empty() {
                     return Err(format!(
-                        "首次启用 {} 需要从上游下载内容，而这一步没成功：{}。\
-                         请检查网络后重试；下载好了再启用。",
+                        "首次启用 {} 需要联网下载组件，但下载失败：{}。请检查网络后重试启用。",
                         spec.display_name,
                         if state.error.is_empty() {
                             "原因未知"
@@ -421,7 +420,7 @@ pub async fn builtin_check_upstream(
         .ok_or_else(|| format!("本版本没有名为 {plugin} 的内置插件；请刷新面板后重试"))?;
     if spec.upstream.is_none() {
         return Err(format!(
-            "{} 的内容随应用分发，没有可检查的上游",
+            "{} 随应用内置更新，无需单独检查更新",
             spec.display_name
         ));
     }

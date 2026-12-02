@@ -154,7 +154,7 @@ async function submit() {
 async function remove(record) {
   const ok = await confirmDialog(
     '删除这份分析材料？',
-    '将删除材料包「' + record.handoffId + '」与壳侧记录；工作台里的会话与历史不受影响。删除不可恢复。',
+    '将删除材料包「' + record.handoffId + '」及相关本地记录；工作台里的会话与对话历史不受影响。此操作无法恢复。',
     '删除',
   );
   if (!ok) return;
@@ -186,18 +186,18 @@ function close() {
   >
     <template #header>
       <div class="hook-analysis-head">
-        <span class="hook-analysis-title">{{ isPrepare ? '准备分析' : isManage ? '管理分析材料' : '查看分析（' + (plan?.handoffs?.length || 0) + '）' }}</span>
-        <span v-if="isPrepare" class="hook-analysis-sub">选择会话、材料与工作空间</span>
+        <span class="hook-analysis-title">{{ isPrepare ? '准备分析' : isManage ? '管理分析材料' : '查看分析记录（' + (plan?.handoffs?.length || 0) + '）' }}</span>
+        <span v-if="isPrepare" class="hook-analysis-sub">选择目标会话、材料与工作目录</span>
       </div>
     </template>
 
-    <div v-if="analysis.loading" v-loading="true" class="hook-analysis-loading" aria-label="正在读取分析准备信息"></div>
+    <div v-if="analysis.loading" v-loading="true" class="hook-analysis-loading" aria-label="正在加载分析配置"></div>
     <el-alert v-else-if="analysis.planError" type="error" :closable="false" :title="analysis.planError" />
 
     <!-- 记录页:同一实例/会话/工作空间恢复;删除只清材料与壳侧记录。 -->
     <template v-else-if="!isPrepare">
-      <p v-if="isManage" class="muted">材料包独立于收件箱，已删除原事件的材料也可在这里管理。总量上限 {{ formatBytes(plan?.totalBudgetBytes) }}。</p>
-      <p v-if="!plan?.handoffs?.length" class="muted">{{ isManage ? '没有分析材料。' : '这条事件还没有交给过分析。' }}</p>
+      <p v-if="isManage" class="muted">分析材料独立于收件箱保存，原事件删除后仍可在这里管理。总空间上限 {{ formatBytes(plan?.totalBudgetBytes) }}。</p>
+      <p v-if="!plan?.handoffs?.length" class="muted">{{ isManage ? '暂无分析材料。' : '这条事件还没有提交过 AI 分析。' }}</p>
       <div v-for="record in plan?.handoffs || []" :key="record.handoffId" class="hook-analysis-record">
         <div class="hook-analysis-record__main">
           <div class="hook-analysis-record__title">{{ record.eventTitle || 'Hook 分析' }}</div>
@@ -216,8 +216,8 @@ function close() {
 
     <template v-else-if="plan">
       <dl class="hook-meta">
-        <div><dt>内核</dt><dd><span class="deepseek-wordmark">DeepSeek</span> 工作台</dd></div>
-        <div><dt>实例</dt><dd class="hook-mono">{{ plan.instanceLabel }}</dd></div>
+        <div><dt>工作台</dt><dd><span class="deepseek-wordmark">DeepSeek</span> 工作台</dd></div>
+        <div><dt>环境</dt><dd class="hook-mono">{{ plan.instanceLabel }}</dd></div>
       </dl>
 
       <section class="hook-analysis-section">
@@ -243,15 +243,15 @@ function close() {
             </el-select>
             <el-button text @click="loadAnalysisSessions">刷新会话</el-button>
             <p v-if="selectedSession()" class="muted hook-analysis-workspace-note">
-              原工作空间：<span class="hook-mono">{{ selectedSession().cwd || '（未记录）' }}</span>
+              原工作目录：<span class="hook-mono">{{ selectedSession().cwd || '（未记录）' }}</span>
             </p>
           </template>
         </template>
       </section>
 
       <section class="hook-analysis-section">
-        <h3>分析来源</h3>
-        <p class="muted">只读快照，单次合计上限 {{ formatBytes(plan.inputLimitBytes) }}；日志可选行段。</p>
+        <h3>分析内容</h3>
+        <p class="muted">以只读副本提供给工作台，单次总大小上限 {{ formatBytes(plan.inputLimitBytes) }}；日志支持选择指定行范围。</p>
         <label v-if="bodyRow()" class="hook-analysis-material">
           <el-checkbox v-model="includeBody" :disabled="!bodyRow().selectable">{{ bodyRow().filename }}</el-checkbox>
           <span class="page-list-meta">{{ formatBytes(bodyRow().sizeBytes) }}</span>
@@ -292,9 +292,9 @@ function close() {
             <el-button text @click="copyText(customPath.trim() || plan.defaultWorkspacePath, '工作空间路径')">复制</el-button>
           </div>
           <el-input v-model="customPath" placeholder="默认分析工作空间；输入绝对路径可改为项目目录（可用 ~ 开头）" clearable />
-          <p class="muted">仅更改本次新会话的工作空间；不改实例默认目录，不迁移已有会话。</p>
+          <p class="muted">仅用于本次新建的工作台会话，不会修改默认环境目录或现有会话。</p>
         </template>
-        <p v-else class="muted hook-analysis-workspace-note">沿用所选会话的工作空间，只读。</p>
+        <p v-else class="muted hook-analysis-workspace-note">将沿用所选会话原有的工作目录。</p>
       </section>
     </template>
 

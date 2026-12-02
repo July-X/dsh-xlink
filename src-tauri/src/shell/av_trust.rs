@@ -406,16 +406,16 @@ fn apply_exclusion(add: bool) -> Result<AvTrustStatus, String> {
             .collect();
         record_failure(&format!("退出码 {exit_code:?}，stderr：{detail}"));
         return Err(format!(
-            "排除项改动没有成功（提权进程退出码 {exit_code:?}）。\
-             {detail}。下一步：确认「Windows 安全中心 → 病毒和威胁防护」里的 Defender 正在运行，\
-             然后重试；仍失败请打开「查看日志」把 av-trust 那几行发给维护者。"
+            "未能修改 Defender 排除项（{detail}）。\
+             请确认「Windows 安全中心 → 病毒和威胁防护」里的 Defender 正在运行后重试；\
+             仍失败可在概览页打开「运行日志」查看详情并反馈。"
         ));
     }
     if report.accepted.is_empty() {
         record_failure("提权进程没有回报逐条结果（报告为空）");
-        return Err("这次没有改动任何排除项（提权进程没有回报结果）。\
-             下一步：确认「Windows 安全中心 → 病毒和威胁防护」里的 Defender 正在运行，然后重试；\
-             也可以手动在「管理设置 → 排除项」里添加上面列出的目录。"
+        return Err("未能修改任何 Defender 排除项。\
+             请确认「Windows 安全中心 → 病毒和威胁防护」里的 Defender 正在运行后重试，\
+             也可以在「Windows 安全中心 → 管理设置 → 排除项」中手动添加以上目录。"
             .to_string());
     }
 

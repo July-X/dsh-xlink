@@ -35,7 +35,7 @@ test('失败诊断显示带确认的本地插件清理动作', () => {
   const button = read('ui/src/diagnostics/PluginCleanupButton.vue');
   assert.match(button, /removeDiagnosedPlugin/);
   assert.match(button, /<el-popconfirm/);
-  assert.match(button, /移除并清理/);
+  assert.match(button, /移除插件/);
   assert.match(button, /diagnosticPluginCleanup/);
 });
 
@@ -49,6 +49,6 @@ test('清理动作复用完整卸载链路并明确反馈本地文件', () => {
   assert.match(plugins, /插件及其本地文件已清理/);
 
   const incident = read('ui/src/incidents/IncidentModal.vue');
-  assert.match(incident, /确认移除并清理该插件/);
-  assert.match(incident, /会删除本地插件文件和接线/);
+  assert.match(incident, /确认移除这个插件并清理相关文件/);
+  assert.match(incident, /会删除本地插件文件并停用配置/);
 });

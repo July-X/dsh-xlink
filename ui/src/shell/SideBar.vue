@@ -203,8 +203,8 @@ watch(collapsed, (value) => {
         <button
           type="button"
           class="sidebar__icon-btn"
-          title="检查桌面端是否有新版本"
-          aria-label="检查桌面端是否有新版本"
+          title="检查应用更新"
+          aria-label="检查应用更新"
           :disabled="globalBusy"
           @click="checkShellUpdate(true)"
         >

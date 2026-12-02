@@ -81,7 +81,7 @@ function reload() {
     </div>
     <p class="diag-meta">
       <template v-if="hasRun">
-        {{ run?.kernelVersion || '未知版本' }} · 实例 {{ run?.instanceId }} · 耗时
+        {{ run?.kernelVersion || '未知版本' }} · 环境 {{ run?.instanceId }} · 耗时
         {{ cost || '未知' }}
         <template v-if="progress.total"> · 阶段 {{ progress.done }} / {{ progress.total }}</template>
         <template v-if="runAgeLabel(run)"> · {{ runAgeLabel(run) }}</template>
@@ -109,12 +109,12 @@ function reload() {
        最需要说清「问题出在哪一步」的一类；用 kernelLog 当门槛等于把它们的
        证据卡整块藏起来，页面只剩一句没法点的「请查看下方日志」。 -->
   <div v-if="evidence.kernelLog || evidence.sandboxLog" class="diag-card">
-    <h3 class="diag-card__title"><span>证据</span></h3>
+    <h3 class="diag-card__title"><span>相关日志</span></h3>
     <p v-if="evidence.kernelLog" class="diag-meta">
-      内核日志：{{ evidenceLabel(evidence.kernelLog) }}
+      工作台日志：{{ evidenceLabel(evidence.kernelLog) }}
     </p>
     <p v-if="evidence.sandboxLog" class="diag-meta">
-      沙盒日志：{{ evidenceLabel(evidence.sandboxLog) }}
+      测试日志：{{ evidenceLabel(evidence.sandboxLog) }}
     </p>
   </div>
 

@@ -17,26 +17,26 @@ const TARGETS = {
   'openai-oauth': {
     builtin: true,
     supportedKey: 'openai_oauth_supported',
-    tip: 'MiniMax 自带 ChatGPT（Codex）登录，默认可用。打开 MiniMax 工作台 → 设置 → 用量与模型 → 自定义模型，点「连接 Codex OAuth」登录；账号与 DSH 的 OpenAI 登录相互独立，DSH 这边不用退出。',
+    tip: 'MiniMax 自带 ChatGPT（Codex）登录，默认可用。打开 MiniMax 工作台 → 设置 → 用量与模型 → 自定义模型，点「连接 Codex OAuth」登录；账号与 DeepSeek 相互独立，无需退出 DeepSeek 登录。',
     unsupported: '当前 MiniMax 版本没有内置 ChatGPT 登录，请先在内核版本页升级到 0.1.7 或更新版本。',
   },
   'official-chat': {
     enabledKey: 'official_chat_enabled',
     errorKey: 'official_chat_error',
     supportedKey: 'official_chat_supported',
-    tip: '开启后，MiniMax 工作台里的模型可以按需读取你在 DeepSeek / MiniMax / ChatGPT 官网的会话正文。MiniMax 没有 @ 菜单与发送前固定快照，引用由模型在对话中按需工具读取，正文可能不完整。',
-    unsupported: '官方 MiniMax WebUI 还不支持工作台式 @ 引用，MiniMax 侧官网引用已暂时停用；等上游支持后再接入。',
+    tip: '开启后，MiniMax 对话中可按需读取你在 DeepSeek / MiniMax / ChatGPT 官网的会话内容（当前不支持 @ 菜单选择，由模型自动读取，内容可能不完整）。',
+    unsupported: 'MiniMax 官方界面暂不支持 @ 引用，该功能已暂停，待后续适配。',
   },
 };
 
-// 两个内核共用的阻塞态：状态读不到、实例没装、有旧记录、工作台在跑都不能改接线。
+// 两个内核共用的阻塞态：状态读不到、实例没装、有旧记录、工作台在跑都不能改开关。
 function unavailable(state, hasInstance, errorKey) {
   const reason = state.error || (errorKey ? state.view?.[errorKey] : null) || state.catalogError;
   if (reason) return { disabled: true, text: '状态不可用', tip: String(reason) + '，请刷新后重试。' };
-  if (state.loading || !state.view) return { disabled: true, text: '读取中', tip: '正在读取 MiniMax 接入状态。' };
+  if (state.loading || !state.view) return { disabled: true, text: '读取中', tip: '正在读取 MiniMax 插件状态。' };
   if (!hasInstance) return { disabled: true, text: '未安装内核', tip: '请先在内核版本页安装 MiniMax。' };
-  if (state.view.recovery_snapshot) return { disabled: true, text: '需清理旧记录', tip: '请先重启电脑并确保其他窗口没有运行 MiniMax，再到概览页点「重启后清理记录」，之后修改插件接入。' };
-  if (state.view.stop_required) return { disabled: true, text: '需先停止', tip: '请先停止 MiniMax 工作台，再修改插件接入。' };
+  if (state.view.recovery_snapshot) return { disabled: true, text: '需清理旧记录', tip: '请先重启电脑并确保其他窗口没有运行 MiniMax，再到概览页点「清理残留记录」，之后修改插件开关。' };
+  if (state.view.stop_required) return { disabled: true, text: '需先停止', tip: '请先停止 MiniMax 工作台，再修改插件开关。' };
   return null;
 }
 
@@ -47,15 +47,15 @@ function ponytailTarget(state, hasInstance) {
   return {
     enabled,
     disabled: false,
-    text: enabled ? '已接入' : '未接入',
-    tip: '独立控制 MiniMax 的 Ponytail 接入，不影响 DSH；原生插件实际生效仍待验证。关闭仅撤销授权，不删除共享插件文件。',
+    text: enabled ? '已启用' : '未启用',
+    tip: '单独控制 MiniMax 是否启用 Ponytail，不影响 DeepSeek；关闭后仅停用，不删除插件文件。',
   };
 }
 
 function builtinTarget(spec, state, hasInstance) {
   if (spec.builtin) {
     // 内置能力：没有壳可拨的开关，只如实报能力是否在这个版本里。
-    if (state.loading || !state.view) return { enabled: false, disabled: true, text: '读取中', tip: '正在读取 MiniMax 接入状态。' };
+    if (state.loading || !state.view) return { enabled: false, disabled: true, text: '读取中', tip: '正在读取 MiniMax 插件状态。' };
     if (!hasInstance) return { enabled: false, disabled: true, text: '未安装内核', tip: '请先在内核版本页安装 MiniMax。' };
     const supported = state.view?.[spec.supportedKey] !== false;
     return { enabled: supported, disabled: true, text: supported ? '已内置' : '需升级内核', tip: supported ? spec.tip : spec.unsupported };
@@ -73,14 +73,14 @@ function builtinTarget(spec, state, hasInstance) {
   if (state.view?.[spec.supportedKey] === false) {
     return { enabled, disabled: true, text: '暂不支持', tip: spec.unsupported };
   }
-  return { enabled, disabled: false, text: enabled ? '已接入' : '未接入', tip: spec.tip };
+  return { enabled, disabled: false, text: enabled ? '已启用' : '未启用', tip: spec.tip };
 }
 
 export function minimaxPluginTarget(id, state, hasInstance = false, memoryGranted = null) {
   if (id === 'memory') {
     // 记忆能力没有「给 MiniMax 装一份插件包」这回事：权限统一在记忆页（页顶的
     // 接收方开关）维护。这里只把那份授权的现状带过来——已授权时显示成
-    // 「已接入」，否则用户在记忆页开完了回到这里，看到的仍是「未授权」，
+    // 「已启用」，否则用户在记忆页开完了回到这里，看到的仍是「未授权」，
     // 会以为那次操作没生效。改权限仍只回记忆页，不在这条行上开第二个入口。
     if (memoryGranted === null) {
       return { enabled: false, disabled: true, text: '读取中', tip: '正在读取记忆页的授权状态。' };
@@ -88,7 +88,7 @@ export function minimaxPluginTarget(id, state, hasInstance = false, memoryGrante
     return {
       enabled: memoryGranted,
       disabled: true,
-      text: memoryGranted ? '已接入' : '未接入',
+      text: memoryGranted ? '已启用' : '未启用',
       tip: memoryGranted
         ? '已在记忆页允许 MiniMax 使用记忆；记忆权限统一在记忆页修改。'
         : '请到记忆页允许 MiniMax 使用记忆；此处不重复修改记忆权限。',

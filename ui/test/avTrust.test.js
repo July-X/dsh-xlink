@@ -98,7 +98,7 @@ test('Defender 没在跑时两颗按钮都禁用：不弹无意义的授权，�
   // 禁用按钮必须配一句话说清为什么，不能只是灰着。
   assert.match(
     panel,
-    /Defender 未启用（可能已被第三方杀软接管）/,
+    /Microsoft Defender 未启用（可能由其他安全软件防护）/,
     '状态句要说清为什么不给点',
   );
 });
@@ -130,5 +130,5 @@ test('排除项已加入后「加入排除项」不可点，没有加入时「�
     '「全都加过」由目录数与前端的已加入计数比较得出',
   );
   assert.match(panel, /avTargetState\(target\) === '已加入'/, '计数只认后端记账，不另存一份');
-  assert.match(panel, /数据主目录已经在 Defender 排除项里/, '禁用时要说清为什么，而不是一颗灰按钮');
+  assert.match(panel, /已添加到 Defender 排除项，无需重复操作/, '禁用时要说清为什么，而不是一颗灰按钮');
 });

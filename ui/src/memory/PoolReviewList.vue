@@ -18,7 +18,7 @@ function supersededCandidates(item) {
 }
 const detail = computed(() => items.value.find(item => reviewKey(item) === detailKey.value));
 const value = item => item.candidate || item.record;
-const kindText = item => ({ handoff: '交接 · 本来源使用', experience: '经验 · 本来源使用' })[value(item).kind] || '普通记忆 · 公共池';
+const kindText = item => ({ handoff: '工作交接（仅本工作台）', experience: '复盘经验（仅本工作台）' })[value(item).kind] || '长期记忆（可跨工作台共享）';
 const scopeText = item => value(item).scope === 'general' ? '通用偏好' : baseName(value(item).workspace_path) || '项目记忆';
 function readonly(item) { return item.origin_label === 'MiniMax' && !mcodeExperience.value; }
 async function decide(item, accept) {
@@ -30,7 +30,7 @@ async function decide(item, accept) {
 <template>
   <el-alert v-if="poolReview.error" type="error" :closable="false" :title="poolReview.error" />
   <p v-if="!poolReview.loaded" class="memory-note">{{ poolReview.loading ? '正在读取待审核记忆…' : '待审核记忆暂时无法读取，请刷新重试。' }}</p>
-  <p v-else-if="!items.length" class="memory-note">没有待审核的记忆。会话产生的候选会在这里显示来源，审核通过后进入记忆池。</p>
+  <p v-else-if="!items.length" class="memory-note">没有待审核的记忆。对话中提炼的新记忆会显示在这里，审核通过后加入记忆库。</p>
   <div v-else class="page-list memory-list">
     <!-- 行形状与记忆行 / 候选行同一族（2026-11-12 用户截图：待审核 27 条整片叠字）：
          正文占满整行、两行截断，动作排沉到行底贴右。复用 `.memory-row--candidate` +
@@ -40,7 +40,7 @@ async function decide(item, accept) {
       <button type="button" class="memory-row__main pool-review-main" @click="detailKey = reviewKey(item)">
         <span class="memory-row__title"><span class="origin-chip origin-chip-kernel">{{ item.origin_label }}</span><strong class="memory-row__name">{{ value(item).title || '（无标题）' }}</strong></span>
         <span class="memory-row__body memory-row__body--clamp">{{ value(item).body || value(item).goal }}</span>
-        <span class="memory-row__meta">{{ kindText(item) }} · {{ scopeText(item) }} · {{ item.record ? '旧版未审核记录' : '待审核' }}</span>
+        <span class="memory-row__meta">{{ kindText(item) }} · {{ scopeText(item) }} · {{ item.record ? '升级前未审核' : '待审核' }}</span>
       </button>
       <div class="memory-actions memory-row__actions">
         <el-button class="memory-badge" :loading="poolReview.changing === reviewKey(item)" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(item)" @click="decide(item, true)">审核通过</el-button>
@@ -50,8 +50,7 @@ async function decide(item, accept) {
   </div>
   <el-dialog :model-value="!!detail" :title="detail ? value(detail).title || '审核记忆' : '审核记忆'" width="min(620px, 92vw)" append-to-body :close-on-click-modal="false" @update:model-value="open => !open && (detailKey = '')">
     <template v-if="detail">
-      <p class="memory-note">来源：{{ detail.origin_label }} · {{ kindText(detail) }} · {{ scopeText(detail) }}</p>
-      <p class="memory-note">{{ detail.source_namespace }}</p>
+      <p class="memory-note" :title="detail.source_namespace">来源：{{ detail.origin_label }} · {{ kindText(detail) }} · {{ scopeText(detail) }}</p>
       <p v-if="readonly(detail)" class="memory-note">MiniMax 体验已关闭，此来源仅供查看。</p>
       <p v-if="value(detail).workspace_path" class="memory-note">项目：{{ value(detail).workspace_path }}</p>
       <p class="pool-review-body">{{ value(detail).body || value(detail).goal }}</p>
@@ -63,9 +62,9 @@ async function decide(item, accept) {
         <p v-if="value(detail)[field]?.length" class="memory-note">{{ ({ done: '已完成', todo: '待办', blocked: '阻塞' })[field] }}：{{ value(detail)[field].join('；') }}</p>
       </template>
       <p v-if="value(detail).source?.session" class="memory-note">会话：{{ value(detail).source.session }}</p>
-      <p v-if="value(detail).verification === 'stale'" class="memory-note">来源已变，请重新核对正文后再审核。</p>
-      <div v-if="relatedRecords(detail).length"><h3>与这些记忆冲突</h3><p v-for="record in relatedRecords(detail)" :key="record.id" class="pool-review-body">{{ record.title }}：{{ record.body }}</p><p class="memory-note">审核不会替你停用旧记忆；请在记忆池核对并处理。</p></div>
-      <div v-if="supersededCandidates(detail).length"><h3>提出取代这些候选</h3><p v-for="candidate in supersededCandidates(detail)" :key="candidate.id" class="pool-review-body">{{ candidate.title }}：{{ candidate.body }}</p><p class="memory-note">系统没有自动忽略这些候选，可在待审核列表分别处理。</p></div>
+      <p v-if="value(detail).verification === 'stale'" class="memory-note">原对话内容此后有变动，请核对正文后再审核。</p>
+      <div v-if="relatedRecords(detail).length"><h3>可能与已有记忆冲突</h3><p v-for="record in relatedRecords(detail)" :key="record.id" class="pool-review-body">{{ record.title }}：{{ record.body }}</p><p class="memory-note">通过本条不会自动停用旧记忆，如需替换请到记忆库手动停用。</p></div>
+      <div v-if="supersededCandidates(detail).length"><h3>可能覆盖以下待审核项</h3><p v-for="candidate in supersededCandidates(detail)" :key="candidate.id" class="pool-review-body">{{ candidate.title }}：{{ candidate.body }}</p><p class="memory-note">系统不会自动忽略旧条目，可在待审核列表按需处理。</p></div>
       <p v-if="value(detail).scope === 'general'" class="memory-note">通用偏好会用于其他项目，先确认正文里没有路径、客户名之类的私有信息。</p>
     </template>
     <template #footer>

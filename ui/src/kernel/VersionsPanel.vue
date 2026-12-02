@@ -247,15 +247,15 @@ const USAGE_TYPES = {
   },
   instances: {
     color: 'var(--chart-2)',
-    tip: '实例的数据目录，装的是你的会话与附件。这是你的数据，删了就没了，壳不提供删除。',
+    tip: '存放你的聊天记录与附件。删除后无法恢复，应用不提供一键清理。',
   },
   stores: {
     color: 'var(--chart-3)',
-    tip: '插件、技能与备份的中央库。删掉会在下次需要时重新下载。',
+    tip: '存放已下载的插件、技能与备份文件。插件与技能清理后可按需重新下载。',
   },
   logs: {
     color: 'var(--chart-4)',
-    tip: '壳自身的运行日志，出问题排查时要看。可以随时清空。',
+    tip: '应用的运行日志，用于排查问题，可随时清理。',
   },
 };
 
@@ -273,7 +273,7 @@ function groupTip(group) {
   return extra ? base + '（' + extra + '）' : base;
 }
 // 页头说明收进标题旁的 ⓘ（Kami 合同 §3.1）。
-const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘用量。';
+const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用的磁盘空间。';
 </script>
 
 <template>
@@ -344,7 +344,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
             </p>
             <el-empty
               v-else-if="!isLoading('mcodeInstalledVersions') && mcode.installedVersions.length === 0"
-              description="壳内尚未安装 MiniMax，可在右侧查询官方版本后安装。"
+              description="尚未安装 MiniMax，可从官方版本列表中安装。"
               :image-size="64"
             />
             <div v-for="item in mcode.installedVersions" :key="item.version" class="installed-row">
@@ -362,9 +362,9 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                     size="small"
                     :icon="Promotion"
                     :disabled="globalBusy || !!mcode.view?.stop_required"
-                    title="工作台运行期间不能切换安装位置"
+                    :title="(globalBusy || !!mcode.view?.stop_required) ? '请先停止工作台再切换版本' : undefined"
                     @click="useMcodeInstallation(item)"
-                  >选用</el-button>
+                  >切换</el-button>
                   <!-- 删除与 DSH 内核同形：确认后删目录；运行期间与当前选用版本
                        由后端拒绝，按钮只按运行状态提前置灰。 -->
                   <el-popconfirm
@@ -382,7 +382,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                         :icon="Delete"
                         :loading="isLoading('removeMcodeVersion:' + item.version)"
                         :disabled="globalBusy || !!mcode.view?.stop_required"
-                        title="工作台启动或运行期间不能删除 MiniMax 版本"
+                        :title="(globalBusy || !!mcode.view?.stop_required) ? '请先停止工作台再删除版本' : undefined"
                       >删除</el-button>
                     </template>
                   </el-popconfirm>
@@ -399,7 +399,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                    标记随之消失。旧后端没有该字段时标记隐藏。 -->
               <el-tooltip
                 v-if="v.shared_storage"
-                content="旧版方式安装：文件仍与其他目录共享存储，删除或重装会短暂惊动对面正在用的工作台（会自动恢复）。卸载后重装一次即彻底隔离。"
+                content="旧版安装与其他实例共用部分文件，删除或重装时可能导致运行中的其他工作台短暂中断（会自动恢复）。卸载后重新安装即可独立存储。"
                 placement="top"
               >
                 <el-tag
@@ -419,7 +419,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                     :icon="Promotion"
                     :loading="isLoading('activate:' + v.version)"
                     :disabled="globalBusy || workbenchActiveNow()"
-                    title="工作台启动或运行期间不能切换内核"
+                    :title="(globalBusy || workbenchActiveNow()) ? '请先停止工作台再切换版本' : undefined"
                     @click="activateVersion(v.version)"
                   >
                     切换
@@ -443,7 +443,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                       :icon="Delete"
                       :loading="isLoading('remove:' + v.version)"
                       :disabled="globalBusy || workbenchActiveNow()"
-                      title="工作台启动或运行期间不能删除内核版本"
+                      :title="(globalBusy || workbenchActiveNow()) ? '请先停止工作台再删除版本' : undefined"
                     >
                       删除
                     </el-button>
@@ -469,7 +469,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                 :icon="Refresh"
                 :loading="isLoading('mcodeVersions')"
                 :disabled="globalBusy"
-                title="重新查询 MiniMax 官方发布列表"
+                title="重新查询 MiniMax 可用版本"
                 aria-label="检查 MiniMax 官方版本"
                 @click="loadMcodeAvailableVersions({ force: true })"
               />
@@ -480,9 +480,9 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
           <div class="release-list-box" v-loading="isLoading('mcodeVersions')">
             <div class="release-list">
               <p v-if="!mcode.versionsLoaded" class="muted" style="margin: 0">
-                {{ mcode.availableVersionsError ? '官方发布列表未获取，可点标题右侧的刷新图标重试。' : '正在获取官方发布列表…' }}
+                {{ mcode.availableVersionsError ? '获取版本列表失败，请点击右上角刷新重试。' : '正在获取可用版本…' }}
               </p>
-              <p v-else-if="mcode.availableVersions.length === 0" class="muted" style="margin: 0">暂无官方发布版本。</p>
+              <p v-else-if="mcode.availableVersions.length === 0" class="muted" style="margin: 0">暂无可用版本。</p>
               <div v-for="item in mcode.availableVersions" :key="item.version" class="release-row">
                 <span class="release-ver">{{ item.version }}</span>
                 <span class="release-actions">
@@ -495,10 +495,10 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                     type="primary"
                     :icon="Download"
                     :disabled="globalBusy || !!mcode.view?.stop_required"
-                    title="工作台启动或运行期间不能安装内核版本"
+                    :title="(globalBusy || !!mcode.view?.stop_required) ? '请先停止工作台再安装版本' : undefined"
                     @click="installMcode(item.version)"
                   >安装</el-button>
-                  <el-tag v-else size="small" effect="plain">{{ !item.has_digest ? '缺少下载摘要' : !item.has_tarball ? '缺少下载地址' : '兼容性待验证' }}</el-tag>
+                  <el-tag v-else size="small" effect="plain">{{ !item.has_digest ? '缺少校验信息' : !item.has_tarball ? '缺少下载地址' : '兼容性待验证' }}</el-tag>
                 </span>
               </div>
             </div>
@@ -550,7 +550,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                 :icon="Refresh"
                 :loading="isLoading('checkUpdates')"
                 :disabled="globalBusy"
-                title="重新查询官方发布列表"
+                title="重新查询可用版本"
                 aria-label="检查官方版本"
                 @click="checkUpdates()"
               />
@@ -578,7 +578,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
           <div class="release-list-box">
             <div class="release-list">
               <p v-if="releases.list.length === 0" class="muted" style="margin: 0">
-                点击标题右侧的刷新图标获取官方发布列表。
+                点击右上角刷新按钮获取可用版本。
               </p>
               <div v-for="r in releases.list" :key="r.version" class="release-row">
                 <span class="release-ver">{{ r.version }}</span>
@@ -590,7 +590,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
                     type="primary"
                     :icon="Download"
                     :disabled="globalBusy || workbenchActiveNow()"
-                    title="工作台启动或运行期间不能安装内核版本"
+                    :title="(globalBusy || workbenchActiveNow()) ? '请先停止工作台再安装版本' : undefined"
                     @click="installVersion(r.version)"
                   >
                     安装
@@ -617,16 +617,14 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
             <el-tooltip placement="bottom-start" :show-after="80">
               <template #content>
                 <div class="card-info-tooltip">
-                  dsh-xlink 在本机占用的磁盘分布，只读。<br />
-                  按目录树展开统计，不跟随软链（内核树里 pnpm 的软链指向
-                  store，跟随会把同一份字节数数两遍），因此这是上界。
-                  硬链接复用也无法在纯目录遍历层面识别。<br />
+                  本应用占用的磁盘空间统计（仅查看，不支持直接删除）。<br />
+                  结果为估算上限，实际占用可能因文件共享而略低。<br />
                   <!-- 「多久扫一次、这组数字什么时候的」都收在这里：它们是
                        解释「该信几分」的注脚，不是每屏都要读的主信息。
                        占一行位置只为说「一天刷一次」，不值。扫描时刻尤其
                        不能丢——它挪进来后仍要能被随时问到。 -->
                   <span v-if="diskUsage.loaded && diskUsage.measuredAt">
-                    {{ formatStamp(diskUsage.measuredAt) }}统计，每 24 小时后台自动刷新一次。
+                    {{ formatStamp(diskUsage.measuredAt) }}更新，每 24 小时自动刷新一次。
                   </span>
                 </div>
               </template>
@@ -646,7 +644,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
               text
               :icon="Refresh"
               :loading="diskUsage.loading"
-              :title="'立即重新统计（平时每天自动扫一次）'"
+              :title="'立即重新计算（每天自动更新一次）'"
               @click="loadDiskUsage(true)"
             >
               刷新
@@ -705,7 +703,7 @@ const PAGE_DESC = '管理内核安装与运行环境，查看整个壳的磁盘�
           </div>
 
           <p v-if="diskUsage.unreadable.length" class="muted usage-unreadable">
-            以下目录读不到，未计入合计：{{ diskUsage.unreadable.join('、') }}
+            以下目录无读取权限或无法访问，未计入合计：{{ diskUsage.unreadable.join('、') }}
           </p>
         </div>
 

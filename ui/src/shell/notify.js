@@ -107,7 +107,7 @@ export function formatActionError(prefix, error, nextStep) {
   if (hasGuidance) {
     return `${prefix}：${detail}`;
   }
-  const hint = nextStep || '请重试；若反复失败，打开「查看日志」把最近的日志发给维护者';
+  const hint = nextStep || '请稍后重试；若反复失败，可在概览页「运行日志」中查看详情并反馈';
   return `${prefix}：${detail}。${hint}`;
 }
 

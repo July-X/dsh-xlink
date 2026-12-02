@@ -57,14 +57,14 @@ export function checkUpdates(manual = true) {
     try {
       const reply = await fetchReleaseList();
       if (!releases.list.length) {
-        if (manual) toast('没有获取到官方发布，请稍后再试', 4000, 'warning');
+        if (manual) toast('暂未获取到可用版本，请稍后再试', 4000, 'warning');
       } else if (!manual && reply.upgrade) {
         toast('内核有新版本 ' + reply.upgrade + '，可到「内核版本」页安装', 6000);
       }
     } catch (e) {
       if (!manual) return;
       releases.list = [];
-      toastActionError('获取发布失败', e, '请检查网络或代理设置后重试；也可到 GitHub Releases 手动下载', 6000);
+      toastActionError('获取版本列表失败', e, '请检查网络或代理设置后重试；也可到 GitHub Releases 手动下载', 6000);
     }
   };
   return manual ? withLoading('checkUpdates', run) : run();

@@ -90,7 +90,7 @@ onUnmounted(() => { if (memoryStore.editorVisible) closeMemoryEditor(); });
     :before-close="beforeClose"
   >
     <div class="memory-form">
-      <p class="memory-note">保存至：<span v-if="memoryStore.editorTarget" class="minimax-wordmark">MiniMax</span><span v-else class="deepseek-wordmark">DeepSeek</span> · {{ memoryStore.editorTarget ? `${memoryStore.editorTarget.instanceId} / ${memoryStore.editorTarget.profile}` : memoryStore.status?.namespace || '读取中…' }}</p>
+      <p class="memory-note" :title="memoryStore.editorTarget ? `${memoryStore.editorTarget.instanceId} / ${memoryStore.editorTarget.profile}` : memoryStore.status?.namespace || ''">保存至：<span v-if="memoryStore.editorTarget" class="minimax-wordmark">MiniMax</span><span v-else class="deepseek-wordmark">DeepSeek</span></p>
       <!-- 范围档叫「项目记忆」，不跟着「当前项目」命名：下面那个下拉让用户**任选**一个工作区
            路径（也能手填目录），选中的未必是他此刻所在的项目；而列表筛选那一档「按项目」列的
            是**所有**项目范围的记忆。同一屏里两个名字指同一件事是 ui/AGENTS.md 禁的形状
@@ -133,7 +133,7 @@ onUnmounted(() => { if (memoryStore.editorVisible) closeMemoryEditor(); });
           placeholder="写清约定本身与适用条件；可能过期的事实请标出来"
         />
         <p class="memory-note" :class="{ 'memory-over-limit': bodyBytes > MAX_BODY_BYTES }">
-          正文 {{ bodyBytes }} / {{ MAX_BODY_BYTES }} 字节（中文一个字 3 字节；超了就保存不了）
+          长度 {{ bodyBytes }} / {{ MAX_BODY_BYTES }} 字节（约 2700 汉字）<template v-if="bodyBytes > MAX_BODY_BYTES"> · 已超出长度上限</template>
         </p>
       </div>
       <template v-if="draft.kind === 'experience'">
@@ -159,13 +159,13 @@ onUnmounted(() => { if (memoryStore.editorVisible) closeMemoryEditor(); });
            换成一句他能自己验的（用户 2026-10-18 要求消歧义）。 -->
       <el-input
         v-model="draft.keywordsText"
-        placeholder="关键词，用逗号分隔（用户的话里出现这些词时，这条会被优先挑中）"
+        placeholder="关键词，用逗号分隔（对话中提到这些词时优先匹配本条）"
       />
       <!-- 「优先带上」不是「一定带上」：固定项只影响排序，而注入有**条数上限**
            （`query.rs::MAX_HITS`），固定项与命中项一起占那几个名额——pin 超过上限时排在
            最后的那条固定项进不去。另外项目范围的固定项只在它自己那个工作区里生效
            （`query.rs::scope_matches_fields`）。写「每次都带上」是把有条件的事说成无条件。 -->
-      <el-checkbox v-if="draft.kind === 'memory'" v-model="draft.pinned" :disabled="globalBusy">固定项（优先带上）</el-checkbox>
+      <el-checkbox v-if="draft.kind === 'memory'" v-model="draft.pinned" :disabled="globalBusy">置顶（对话时优先带入）</el-checkbox>
       <!--
         验证范围**不是**置信分数（§6.1）：只三档。给「已过期」一个入口，是因为
         一条过时的技术事实既不该继续当权威，也不该被悄悄删掉——标出来，让它排在

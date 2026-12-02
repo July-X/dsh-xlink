@@ -121,7 +121,7 @@ test('两个内核共用同一页：套餐卡与模型用量卡都常驻，不�
     '公共页不读内核状态',
   );
   // MiniMax 工作台自身的用量还没接入：降成卡里的一行说明，不再占掉一整块。
-  assert.match(tpl, /已有的 MiniMax Desktop 外部统计是独立来源，需要单独授权，不能代表此工作台的用量。/);
+  assert.match(tpl, /下方「外部工具」里的 MiniMax Desktop 仅统计桌面端应用本身的数据，不包含此处的 MiniMax 工作台。/);
   assert.doesNotMatch(tpl, /当前实例用量暂不可用/, '整块占位已降级成一行说明');
 });
 
@@ -359,10 +359,10 @@ test('套餐卡并入独立窗口的两处信息：查询实例 tooltip 与「�
     /const instanceLabel = computed\(\(\) => \{[\s\S]{0,220}?subscription\.data\.instance[\s\S]{0,200}?profile \$\{info\.profile\}/,
     '卡必须从 subscription.data.instance 拼出实例 / profile 标识',
   );
-  assert.match(card, /<template v-if="instanceLabel">[\s\S]{0,160}?当前查询实例/, 'tooltip 里要展示查询实例');
+  assert.match(card, /<template v-if="instanceLabel">[\s\S]{0,160}?当前查询环境/);
   assert.match(card, /\{\{ row\.queriedCompact \|\| '尚未查询' \}\}/, '从未查询成功时要写「尚未查询」，不能空白');
   assert.match(card, /function agePillTitle\(row\)/, '年龄胶囊的悬停说明要走同一个判据');
-  assert.match(card, /尚未查询成功，点击查询/, '悬停说明要覆盖从未查询成功的情形');
+  assert.match(card, /尚未获取到数据，点击重试/, '悬停说明要覆盖从未查询成功的情形');
 });
 
 // --- 反向验：断言真的能命中它要拦的回归 --------------------------------------

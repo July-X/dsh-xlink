@@ -37,7 +37,7 @@ onMounted(() => {
   }).then((stop) => {
     if (disposed) stop?.();
     else unlisten = stop;
-  }).catch((error) => toastActionError('额度开关跨窗同步不可用', error, '下次刷新会重新读取磁盘许可'));
+  }).catch((error) => toastActionError('额度开关状态同步失败', error, '下次刷新时会自动同步最新设置'));
 });
 onUnmounted(() => { disposed = true; unlisten?.(); });
 </script>

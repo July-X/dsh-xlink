@@ -52,8 +52,8 @@ test('MiniMax 侧官网引用暂时停用：只读显示暂不支持，不给可
     const target = minimaxPluginTarget('official-chat', { ...ready, view }, true);
     assert.equal(target.disabled, true);
     assert.equal(target.text, '暂不支持');
-    assert.match(target.tip, /暂时停用/);
-    assert.match(target.tip, /上游/);
+    assert.match(target.tip, /已暂停/);
+    assert.match(target.tip, /官方|后续/);
     assert.equal(!!target.retryDisable, false);
   }
   // 阻塞态仍然优先：工作台运行中先显示「需先停止」。
@@ -87,12 +87,12 @@ test('记忆授权在记忆页：插件页反映现状，不把已授权显示�
   const granted = minimaxPluginTarget('memory', ready, false, true);
   assert.equal(granted.enabled, true, '已授权时勾选框应打勾');
   assert.equal(granted.disabled, true, '权限仍在记忆页改，本行不给第二个入口');
-  assert.equal(granted.text, '已接入');
+  assert.equal(granted.text, '已启用');
   assert.match(granted.tip, /记忆页/);
 
   const denied = minimaxPluginTarget('memory', ready, false, false);
   assert.equal(denied.enabled, false);
-  assert.equal(denied.text, '未接入');
+  assert.equal(denied.text, '未启用');
 });
 
 test('失败保留已知授权状态，但禁用开关，不伪装成未安装', () => {
@@ -144,5 +144,5 @@ test('安全占位残留时指向旧记录恢复入口，不要求重复停止',
   const target = minimaxPluginTarget('ponytail', { view: { instance_id: 'test', recovery_snapshot: 'snapshot-a', stop_required: true } }, true);
   assert.equal(target.disabled, true);
   assert.equal(target.text, '需清理旧记录');
-  assert.match(target.tip, /重启后清理记录/);
+  assert.match(target.tip, /清理残留记录/);
 });

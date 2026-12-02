@@ -212,7 +212,7 @@ export function sourcesText(row) {
 /// - 模型读过：只由模型主动调 `memory_read` 按 id 读全文时给 `use_count` +1
 ///   （`store.rs::read_and_note_use`）。正文本来就在注入块里时，模型没有理由再读一遍。
 export const MEMORY_COUNT_TIP =
-  '被注入 = 自动放进会话上下文，模型因此看到过它；模型读过 = 模型主动按 id 读全文。正文已随注入给全时不会主动读，所以「未主动读全文」是正常的。两个数各记各的；旧版本没有持久化「被注入」，升级后从 0 开始累计。';
+  '已引用 = 对话时系统自动带给模型的次数；主动查阅 = 模型额外展开全文的次数（自动带入已含全文时通常为 0）。';
 
 /// 验证范围的中文标签（§2：列表要显示验证状态）。**不是置信分数**，只三档。
 /// 三档的名字与注入给模型的说法**逐字相同**（`src-tauri/src/memory/query.rs::verification_label`）：
@@ -232,9 +232,9 @@ export function verificationText(value) {
  * 里就只能靠读源码文本断言（本仓栽过：helper 有测试、接线没有）。
  */
 export function injectionText(note) {
-  if (!note || !note.enabled) return '开关关着，这一回合没有注入';
-  if (!note.hits || !note.hits.length) return '没有匹配到记忆';
-  return `注入了 ${note.hits.length} 条：${note.hits.join('、')}`;
+  if (!note || !note.enabled) return '记忆开关已关闭，本轮未带入';
+  if (!note.hits || !note.hits.length) return '未匹配到记忆';
+  return `带入了 ${note.hits.length} 条：${note.hits.join('、')}`;
 }
 
 export function setListScope(scope) {
@@ -289,18 +289,18 @@ export function jobsSummaryText(view) {
   if (!summary) return '还没读到提取任务的状态。';
   const { pending = 0, running = 0, done = 0, failed = 0 } = summary;
   if (!pending && !running && !done && !failed) {
-    return '还没有提取任务。聊一轮之后这里会出现「排了、领了、成了还是没成」；记忆开关关闭时也不会排任务。';
+    return '暂无提取任务。开启记忆并在工作台对话后，系统会自动在后台提炼记忆。';
   }
-  return `待跑 ${pending} · 在跑 ${running} · 完成 ${done} · 失败 ${failed}`;
+  return `排队中 ${pending} · 处理中 ${running} · 已完成 ${done} · 失败 ${failed}`;
 }
 
-/// 任务状态的中文标签。**与 `jobsSummaryText` 用同一套词**：那张摘要写「待跑 / 在跑 /
-/// 完成 / 失败」，而这一行原先把 `pending` / `running` 原样拼出来——同一屏里同一件事
+/// 任务状态的中文标签。**与 `jobsSummaryText` 用同一套词**：那张摘要写「排队中 / 处理中 /
+/// 已完成 / 失败」，而这一行原先把 `pending` / `running` 原样拼出来——同一屏里同一件事
 /// 两个名字，中文界面里还冒出一串英文。取值来自 `src-tauri/src/memory/jobs.rs` 的四个常量。
 export function jobStateText(state) {
-  if (state === 'pending') return '待跑';
-  if (state === 'running') return '在跑';
-  if (state === 'done') return '完成';
+  if (state === 'pending') return '排队中';
+  if (state === 'running') return '处理中';
+  if (state === 'done') return '已完成';
   if (state === 'failed') return '失败';
   return state || '未知';
 }
@@ -330,7 +330,7 @@ export function errorKindText(kind) {
   if (kind === 'transport') return '传输失败';
   if (kind === 'provider_error') return '服务端拒绝';
   if (kind === 'context_overflow') return '输入超出上下文上限';
-  if (kind === 'missing_route') return '没有可用路由';
+  if (kind === 'missing_route') return '无可用模型通道';
   if (kind === 'unknown') return '未分类';
   return kind || '';
 }
@@ -351,7 +351,7 @@ function errorText(error) {
 /// 没人猜得到它是什么，而任务失败时它正是「哪一段对话没被提出来」的唯一线索。
 export function jobLine(job) {
   const cursor = job?.key?.cursor ?? 0;
-  return `第 ${cursor} 条事件 · ${jobStateText(job?.state)}${jobFailureText(job)}`;
+  return `对话片段 #${cursor} · ${jobStateText(job?.state)}${jobFailureText(job)}`;
 }
 
 /// 失败任务的原因那段：`（模型调用 · 空响应）：模型没有返回正文`。
@@ -388,7 +388,7 @@ export function refreshMemory({ silent = false } = {}) {
         return view;
       })
       .catch((error) => {
-        memoryStore.listError = `读取 DSH 记忆失败：${String(error)} 请刷新重试。`;
+        memoryStore.listError = `读取 DeepSeek 记忆失败：${String(error)} 请刷新重试。`;
         if (!silent) toastError('读取记忆失败：' + error, 6000);
         throw error;
       })
@@ -574,11 +574,9 @@ export function clearMemory() {
     return Promise.resolve(false);
   }
   const detail =
-    `仅清空 DSH 当前实例：将清空 ${memories} 条记忆与 ${candidates} 条待确认候选（含已停用的）。` +
-    `同时清空 ${handoffs} 条交接（含归档）与 ${experiences} 条经验。` +
-    '删除后不再参与检索，正文会被移除，并记下正文指纹防止模型把同一条重新提回来；' +
-    '已导出的文件与已经发给模型的旧请求不会被撤回——那些要另行处理会话历史。';
-  return confirmDialog('清空 DSH 记忆？', detail, '清空').then((ok) => {
+    `将清空 DeepSeek 的 ${memories} 条记忆、${candidates} 条待审核、${handoffs} 条交接与 ${experiences} 条经验（含停用和归档）。` +
+    '清空后系统不会再自动重复提炼相同内容；已导出文件和历史对话不受影响。';
+  return confirmDialog('清空 DeepSeek 记忆？', detail, '清空').then((ok) => {
     if (!ok) return false;
     return withLoading('memoryClear', () =>
       invoke('memory_clear')
@@ -612,8 +610,8 @@ export function removeMemory(record) {
   const scope = record.scope === 'general' ? '通用偏好' : '项目记忆';
   const detail =
     (record.kind === 'handoff' ? `将永久删除交接「${record.title || '（无标题）'}」。需要保留历史时请改用归档。` :
-    `将删除「${record.title || '（无标题）'}」（${scope}）。删除后不再参与检索，并记下正文指纹防止自动重建；`) +
-    '已导出的文件与已经发给模型的旧请求不会被撤回——那些要另行处理会话历史。';
+    `确定删除「${record.title || '（无标题）'}」（${scope}）吗？删除后不会再被自动重新提炼；`) +
+    '已导出文件和历史对话不受影响。';
   return confirmDialog('删除这条记忆？', detail, '删除').then((ok) => {
     if (!ok) return false;
     return withLoading('memoryDelete:' + record.id, () =>
@@ -641,8 +639,8 @@ export function setMemoryEnabled(enabled) {
         // 检索就生效，只有预算用尽时才要等压缩或新会话（面板分不清，所以不把话说死）。
         toast(
           enabled
-            ? '已打开：工作台会按当前对话挑出相关记忆带进会话；自动提取也一起打开'
-            : '已关闭：不再注入记忆，也不再排自动提取任务',
+            ? '已打开记忆：工作台会在对话时自动引用相关记忆，并开启对话提炼'
+            : '已关闭记忆：后续对话不再引用记忆，也不再自动提炼',
           3000,
           'success'
         );

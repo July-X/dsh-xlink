@@ -46,16 +46,16 @@ const SHADOW_KEY = 'moveAsideShadowed';
 // 两个「改名让路」确认框共用的那句：改的是名不是内容。两个对话框只差
 // 「为什么移」与「移走之后做什么」，那段共用的话不必各写一遍——上一次就是
 // 因为各写一遍才出现逐字重复。
-const RENAME_NOTICE = '下面这些条目会被改名（文件名加时间戳后缀），不会删除；改回原名即可恢复：';
+const RENAME_NOTICE = '下面这些文件会被改名备份（文件名加时间戳后缀），不会删除；改回原名即可恢复：';
 
 async function moveAsideShadowed() {
-  const lines = shadowed.value.map((e) => tildePath(e.path) + '（盖住 ' + e.skill + '）');
+  const lines = shadowed.value.map((e) => tildePath(e.path) + '（覆盖 ' + e.skill + '）');
   const ok = await confirmDialog(
-    '移走被盖住的条目？',
+    '移走同名旧文件？',
     RENAME_NOTICE + '\n' +
       lines.join('\n') +
-      '\n\n移走后，壳管理的启停与更新才会对它们生效。',
-    '改名让路'
+      '\n\n移走后，在此处的启停和更新操作才会生效。',
+    '改名备份'
   );
   if (!ok) return;
   await withLoading(SHADOW_KEY, moveAsideShadowedSkills);
@@ -72,12 +72,12 @@ async function moveAsideConflicts() {
     (e) => tildePath(e.path) + '（' + e.detail + '）'
   );
   const ok = await confirmDialog(
-    '移走占位的同名条目？',
-    '下面这些条目占着技能在活动视图里的位置，但它们不归技能库所有，所以启用一定失败。\n' +
+    '移走冲突的同名文件？',
+    '技能生效目录中已有非本应用管理的同名文件，继续启用会冲突。\n' +
       RENAME_NOTICE + '\n' +
       lines.join('\n') +
-      '\n\n移走之后回到上面的开关上点「启用」即可。',
-    '改名让路'
+      '\n\n移走后，回到上方开关点「启用」即可。',
+    '改名备份'
   );
   if (!ok) return;
   await withLoading(CONFLICT_KEY, moveAsideConflictingSkills);
@@ -118,17 +118,17 @@ const mcodeTargetReady = computed(() => {
 });
 
 function skillMcodeTip(skill) {
-  const state = skill.mcode_enabled ? '已接入' : '未接入';
+  const state = skill.mcode_enabled ? '已启用' : '未启用';
   if (!mcode.view?.instance_id) {
-    return 'MiniMax：' + state + '。还没有 MiniMax 实例，装好内核后这里控制它读取哪些技能。';
+    return 'MiniMax：' + state + '。尚未安装 MiniMax，安装后可在此控制是否启用。';
   }
   if (mcode.view.skills_state === 'legacy_unavailable') {
-    return 'MiniMax：' + state + '。此实例创建于技能同步接入之前，壳暂不自动更改它的技能目录。';
+    return 'MiniMax：' + state + '。当前为早期创建的实例，暂不支持自动同步技能。';
   }
   if (mcode.view.skills_state === 'platform_unavailable') {
-    return 'MiniMax：' + state + '。当前平台的技能同步尚未接入。';
+    return 'MiniMax：' + state + '。当前操作系统暂不支持 MiniMax 技能同步。';
   }
-  return 'MiniMax：' + state + '，下次启动 MiniMax 工作台时生效；与 DSH 的开关互不影响。';
+  return 'MiniMax：' + state + '，下次启动 MiniMax 工作台后生效，与 DeepSeek 互不影响。';
 }
 
 // 存储位置与生效规则原本占整整一段正文（窄窗口下换行成两三行），收进标题旁的
@@ -140,11 +140,11 @@ const storeTip = computed(() => {
   const v = view.value || {};
   const store = tildePath(v.store_root) || '~/.dsh-xlink/skills/packages/';
   const active = tildePath(v.skills_root) || '~/.dsh-xlink/skills/active/';
-  if (mcodeExperience.value) return '技能统一存放于 ' + store + '。安装是全局的；每个技能有 DSH / MiniMax 两个开关：DSH 对运行中的工作台即时生效，MiniMax 在下次启动时同步，实际发现情况以验证为准。';
+  if (mcodeExperience.value) return '技能统一存放在 ' + store + '，安装后两个工作台均可按需启用：DeepSeek 即时生效，MiniMax 在下次启动时生效。';
   return (
-    '技能统一存放于 ' + store +
-    '，以链接方式进入内核读取的 ' + active +
-    '（链接失败自动降级复制）。安装与卸载对运行中的工作台即时生效，无需重启。'
+    '技能统一存放在 ' + store +
+    '，启用后自动映射到 ' + active +
+    '。安装与卸载对运行中的工作台即时生效，无需重启。'
   );
 });
 
@@ -198,7 +198,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
            都不会改变内核的 rank 次序）——一句对两条都不成立的建议，比没有更糟。 -->
       <el-alert
         v-if="view && view.warning"
-        :title="mcodeExperience ? 'DSH 技能视图：' + view.warning : view.warning"
+        :title="mcodeExperience ? 'DeepSeek 技能：' + view.warning : view.warning"
         type="warning"
         :closable="false"
         show-icon
@@ -207,7 +207,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
            文案自带的「删掉上面列出的条目」是兜底——判据与路径都由后端给出。 -->
       <div v-if="shadowed.length" class="shadow-actions">
         <span class="muted">
-          这 {{ shadowed.length }} 份盖住了壳管理的同名条目，移走前请确认下面列出的路径。
+          发现 {{ shadowed.length }} 个更高优先级的本地同名文件，会覆盖此处管理的技能；移走前请核对路径。
         </span>
         <el-button
           size="small"
@@ -217,12 +217,12 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           :disabled="globalBusy"
           @click="moveAsideShadowed"
         >
-          移走被盖住的条目
+          移走同名旧文件
         </el-button>
       </div>
       <div v-if="conflicts.length" class="shadow-actions">
         <span class="muted">
-          这 {{ conflicts.length }} 个技能的位置被占着，现在点启用一定会失败，移走前请确认下面列出的路径。
+          发现 {{ conflicts.length }} 个同名文件冲突，继续启用会失败；移走前请核对路径。
         </span>
         <el-button
           size="small"
@@ -232,7 +232,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           :disabled="globalBusy"
           @click="moveAsideConflicts"
         >
-          移走冲突条目
+          移走冲突文件
         </el-button>
       </div>
 
@@ -241,7 +241,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           <span role="columnheader">技能 / 包名</span>
           <span role="columnheader">来源</span>
           <span role="columnheader">版本</span>
-          <span role="columnheader">目标</span>
+          <span role="columnheader">启用范围</span>
           <span role="columnheader">操作</span>
         </div>
         <el-empty v-if="!view || !view.rows || view.rows.length === 0" description="尚未安装任何技能包。" :image-size="48" />
@@ -271,7 +271,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           <div class="skills-row__targets" role="cell">
             <div v-for="skill in row.skills" :key="'skill-control-' + skill.name" class="skill-targets">
               <el-tag v-if="skill.enabled && !skill.present" size="small" type="warning" effect="plain">
-                条目缺失
+                文件缺失
               </el-tag>
               <!-- 安装与中央库是全局的，开关只决定哪个内核读到这份技能：
                    DSH 对运行中的工作台即时生效，MiniMax 在下次启动时同步。
@@ -390,7 +390,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
         <div class="community-resource-main">
           <div class="community-title">技能社区</div>
           <div class="community-meta community-resource-meta">
-            当前通过 GitHub topic 浏览，面板内没有技能目录查询、筛选和排序列表。
+            可在 GitHub 社区浏览更多公开技能，复制仓库地址到下方即可安装。
           </div>
         </div>
         <el-button
@@ -400,7 +400,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           aria-label="打开 GitHub dsh-skill topic"
           @click="openExternalLink(SKILL_TOPIC_URL, '技能社区')"
         >
-          浏览 topic
+          前往 GitHub 浏览
         </el-button>
       </div>
       <div class="community-install">
@@ -452,7 +452,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
       </div>
       <div class="skill-remediation-note">
         <span>异常时</span>
-        <span>{{ mcodeExperience ? '遮蔽或冲突条目可移走到带时间戳的备份名，不删除源文件；MiniMax 同步遇到冲突时会保留已有文件，请根据提示检查。' : '遮蔽或冲突条目可移走到带时间戳的备份名，不删除源文件。' }}</span>
+        <span>{{ mcodeExperience ? '遇到同名覆盖或文件冲突时，可将旧文件改名备份（自动加时间戳后缀），不会删除原文件；MiniMax 同步遇冲突时也会保留已有文件，按提示检查即可。' : '遇到同名覆盖或文件冲突时，可将旧文件改名备份（自动加时间戳后缀），不会删除原文件。' }}</span>
       </div>
     </div>
   </section>

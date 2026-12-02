@@ -15,7 +15,7 @@ onUnmounted(() => dispose?.());
   <div class="account-actions">
     <span class="account-status" role="status" aria-live="polite">{{ accountText() }}</span>
     <span class="account-buttons">
-      <el-button v-if="!accountStore.status || accountStore.readError" size="small" :loading="isLoading('openaiAccountRefresh')" :disabled="busy" @click="refreshAccount">重试状态</el-button>
+      <el-button v-if="!accountStore.status || accountStore.readError" size="small" :loading="isLoading('openaiAccountRefresh')" :disabled="busy" @click="refreshAccount">刷新状态</el-button>
       <el-button v-if="phase === 'authorizing'" size="small" :loading="busy" @click="runAccountAction('openai_authorize_cancel')">取消登录</el-button>
       <template v-else-if="accountStore.status">
         <el-button v-if="phase !== 'authorized'" size="small" :loading="busy" :disabled="!!accountStore.readError || !pluginView.pluginSourceAvailable || !!pluginView.stateError" @click="runAccountAction('openai_authorize_start')">登录 ChatGPT</el-button>

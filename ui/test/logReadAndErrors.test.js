@@ -103,7 +103,7 @@ test('render errors are captured with a readable message and can be cleared', as
   assert.equal(renderErrors.count, 1);
   // 只有渲染函数 / 组件更新会让组件树渲染不出来，标题才该说"部分界面无法显示"。
   assert.equal(renderErrors.stage, 'render');
-  assert.match(renderErrors.title, /渲染出错/);
+  assert.match(renderErrors.title, /显示出错/);
 
   // Vue 的 errorHandler 也接事件处理器、生命周期钩子、watcher 里的同步抛出
   // （'component event handler' 等真实 info 字符串）：那时面板通常还活着，
@@ -117,7 +117,7 @@ test('render errors are captured with a readable message and can be cleared', as
   }
   assert.equal(renderErrors.stage, 'runtime');
   assert.match(renderErrors.title, /运行出错/);
-  assert.doesNotMatch(renderErrors.title, /渲染出错/);
+  assert.doesNotMatch(renderErrors.title, /显示出错/);
   assert.equal(renderErrors.count, 2);
 
   clearRenderError();

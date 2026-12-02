@@ -104,7 +104,7 @@ async function retry() {
     </div>
     <p class="diag-meta">
       <template v-if="hasRun">
-        {{ run?.kernelVersion || '未知版本' }} · 实例 {{ run?.instanceId }} ·
+        {{ run?.kernelVersion || '未知版本' }} · 环境 {{ run?.instanceId }} ·
         耗时 {{ cost || '未知' }}
         <template v-if="progress.total">
           · 完成 {{ progress.done }} / {{ progress.total }} 个阶段
@@ -131,10 +131,10 @@ async function retry() {
   </div>
 
   <div v-if="evidence.kernelLog || evidence.sandboxLog" class="diag-card">
-    <h3 class="diag-card__title"><span>证据</span></h3>
-    <p v-if="evidence.kernelLog" class="diag-meta">内核日志：{{ evidenceLabel(evidence.kernelLog) }}</p>
+    <h3 class="diag-card__title"><span>相关日志</span></h3>
+    <p v-if="evidence.kernelLog" class="diag-meta">工作台日志：{{ evidenceLabel(evidence.kernelLog) }}</p>
     <p v-if="evidence.sandboxLog" class="diag-meta">
-      沙盒日志：{{ evidenceLabel(evidence.sandboxLog) }}
+      测试日志：{{ evidenceLabel(evidence.sandboxLog) }}
     </p>
   </div>
 
@@ -143,7 +143,7 @@ async function retry() {
       刷新
     </el-button>
     <!-- 事故面板负责处置嫌疑插件，启动诊断只给入口不重复那份动作。 -->
-    <el-button v-if="incident" @click="openIncident">查看事故</el-button>
+    <el-button v-if="incident" @click="openIncident">查看异常详情</el-button>
     <!-- 主动作只有一个（设计 §5.2）：成功去看工作台，失败再来一次。
          两个都放会让用户在最需要做决定的时刻多一次分辨。 -->
     <el-button

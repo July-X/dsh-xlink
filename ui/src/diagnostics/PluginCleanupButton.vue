@@ -17,8 +17,8 @@ async function remove() {
 
 <template>
   <el-popconfirm
-    title="确认移除并清理这个插件？"
-    confirm-button-text="移除并清理"
+    title="确认移除这个插件并清理相关文件？"
+    confirm-button-text="移除插件"
     cancel-button-text="取消"
     width="260"
     @confirm="remove"
@@ -30,7 +30,7 @@ async function remove() {
         :icon="Trash2Icon"
         :loading="isLoading('diagnosticPluginCleanup')"
       >
-        移除并清理
+        移除插件
       </el-button>
     </template>
   </el-popconfirm>

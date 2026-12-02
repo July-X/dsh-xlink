@@ -8,7 +8,7 @@ import {
 } from './sessionSurfaces.js';
 import GeminiSessionPanel from '../acp/GeminiSessionPanel.vue';
 
-const placementLabel = computed(() => activeSessionPoppedOut.value ? '归位到面板' : '弹出独立窗口');
+const placementLabel = computed(() => activeSessionPoppedOut.value ? '收回主窗口' : '在独立窗口打开');
 const slot = ref(null);
 let resizeObserver;
 let overlayObserver;
@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
       <GeminiSessionPanel v-if="activeSession?.kind === 'gemini'" />
       <div v-if="!activeSession" class="session-hint session-hint--empty">
         <p>暂无会话，请在概览中打开工作台或官网网页版。</p>
-        <el-button size="small" @click="openGeminiSession">Gemini · Antigravity（实验）</el-button>
+        <el-button size="small" @click="openGeminiSession">新建 Gemini 会话（实验）</el-button>
       </div>
       <p v-else-if="activeSessionPoppedOut" class="session-hint">{{ activeSession.label }}正在独立窗口中运行。</p>
     </div>

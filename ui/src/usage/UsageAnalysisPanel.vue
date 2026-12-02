@@ -43,16 +43,16 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
          还没接入——那只是一行说明，不占掉一整块，也不另起一页。 -->
     <div class="card usage-model-card">
       <p v-if="mcodeExperience" class="memory-note usage-model-note">
-        MiniMax 工作台未接入
+        暂未统计 MiniMax 工作台用量
         <el-tooltip
           placement="top"
           effect="dark"
-          content="已有的 MiniMax Desktop 外部统计是独立来源，需要单独授权，不能代表此工作台的用量。"
+          content="下方「外部工具」里的 MiniMax Desktop 仅统计桌面端应用本身的数据，不包含此处的 MiniMax 工作台。"
         >
           <el-icon
             class="head-tip-icon"
             tabindex="0"
-            :aria-label="'MiniMax 工作台未接入：已有的 MiniMax Desktop 外部统计是独立来源，需要单独授权，不能代表此工作台的用量。'"
+            :aria-label="'暂未统计 MiniMax 工作台用量：下方「外部工具」里的 MiniMax Desktop 仅统计桌面端应用本身的数据，不包含此处的 MiniMax 工作台。'"
           ><InfoFilled /></el-icon>
         </el-tooltip>
       </p>

@@ -182,9 +182,9 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         ],
         entry: "host/index.js",
         display_name: "OpenAI-OAuth-Plugin",
-        summary: "随应用交付的 OpenAI 套餐接入；启用不需要联网安装，关闭不删除账号",
-        note: "把 ChatGPT 套餐接进当前内核的模型列表。令牌只存在本机（系统凭据库），\
-               不进工作台页面；关闭只摘接线，不删账号，随时可再启用。",
+        summary: "内置的 ChatGPT 账号登录支持，无需联网安装，停用不删除已登录账号",
+        note: "将你的 ChatGPT 订阅账号接入工作台模型列表。登录凭据仅保存在本机系统钥匙串/凭据管理器中，\
+               停用后不会删除账号，随时可重新启用。",
         has_account_card: true,
         upstream: None,
     },
@@ -222,12 +222,10 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         ],
         entry: "host/index.js",
         display_name: "Ponytail",
-        summary: "把「懒惰的资深开发者」这套规则接进工作台：会话启动即生效，可按档位调松紧",
-        note: "来自 DietrichGebert/ponytail（MIT）的技能包：会话启动时把规则注入上下文，\
-               /ponytail lite|full|ultra 可当场调松紧。**首次启用需要联网**从上游拉取，\
-               之后每次启动工作台自动检查更新（一天一次），也可随时用 \
-               /ponytail-update 立刻拉最新。规则是指令文本、会进入模型上下文，\
-               因此**默认关闭**；同名时你自己装的技能优先。规则正文是上游英文原文。",
+        summary: "精简开发规则集：开箱约束 AI 输出最少必要改动，可用 /ponytail 调整严格程度",
+        note: "来自 DietrichGebert/ponytail（MIT）的规则与技能包，支持用 /ponytail lite|full|ultra 调整严格度。\
+               首次启用需联网下载，之后每天启动时自动检查更新（也可用 /ponytail-update 手动更新）。\
+               规则会自动加入对话提示词，因此默认关闭；如与自装技能同名，优先使用你的版本。规则正文为英文。",
         has_account_card: false,
         upstream: Some(UpstreamSpec {
             npm_package: "@dietrichgebert/ponytail",
@@ -267,13 +265,11 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         ],
         entry: "host/index.js",
         display_name: "本地记忆",
-        summary: "把本机保存的长期偏好与项目约定接进会话：模型只能读取与提候选，批准在面板里",
-        note: "开着「使用已批准的记忆」时，工作台的相关会话会带上一份有界、带来源的\
-               记忆（每条注明是通用偏好还是本项目）。模型只能**读取**与**提出候选**：\
-               候选必须你到面板点保存才生效，它改不了开关、也删不掉东西。记忆存在本机\
-               实例目录里（面板底部有路径）；选远端模型时它会随请求一起出网。\
-               必须始终生效、要随仓库走的规则写 `AGENTS.md`（它每次都在上下文里）；\
-               需要能检索、能停用、能删掉的条目才放这里。",
+        summary: "在对话中自动参考你的长期偏好与项目约定，新增记忆需经你批准后生效",
+        note: "开启「启用记忆」后，工作台对话会自动参考相关的长期偏好和项目记录。\
+               模型只能读取记录或提交候选，需你审核通过后才生效，无法自行修改或删除。\
+               记忆保存在本机（可在记忆页查看路径），使用云端模型时会随对话一并发送。\
+               需长期随仓库生效的固定规则建议写在 AGENTS.md 中。",
         has_account_card: false,
         upstream: None,
     },
@@ -301,11 +297,10 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         peers: &[],
         entry: "host/index.js",
         display_name: "官网对话引用",
-        summary: "把官网对话按需读进当前会话：工作台里 @ 选中，正文落成文件，模型自己去读",
-        note: "从 DeepSeek、MiniMax、ChatGPT 官网读取最近会话，选中后保存固定正文。\
-               请先在壳内官网页签登录；当前不保证取全历史。账户无法确认时拒绝引用，早期引用需重新选择。\
-               MiniMax 侧官网引用暂时停用：官方 WebUI 还不支持工作台式 @ 引用，等上游支持后再移植；\
-               DSH 侧不受影响。",
+        summary: "在工作台输入 @ 即可引用 DeepSeek、MiniMax 或 ChatGPT 官网的最近对话",
+        note: "在应用内登录对应官网后，可在工作台用 @ 选中最近会话并引用到当前对话\
+               （暂不保证拉取全部历史，未确认登录状态时会拒绝引用）。\
+               目前仅支持 DeepSeek 工作台，MiniMax 暂未开放。",
         has_account_card: false,
         upstream: None,
     },
@@ -318,10 +313,10 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         peers: &[],
         entry: "host/index.js",
         display_name: "侧边对话",
-        summary: "在主会话右侧用其他模型临时提问与追问，确认有价值后再通过原生 fork 转为正式会话",
-        note: "默认关闭，仅适配 DSH 工作台（0.2.3-alpha.3 及已验证版本）。启用后可在工作台右侧临时提问：\
-               不带工具、不注入本地记忆、不改 profile 默认模型；转正通过原生 fork 生成新正式会话并归档源侧聊，\
-               首版转正后的正式会话沿用侧聊无工具预设。",
+        summary: "在主对话右侧随时用其他模型临时提问，需要时可一键转为正式会话",
+        note: "默认关闭，仅支持 DeepSeek 工作台（0.2.3-alpha.3 及以上版本）。启用后可在右侧栏发起轻量提问，\
+               不调用工具、不加载本地记忆，也不影响主会话默认模型；转为正式会话后会保留对话记录并归档原侧边提问\
+               （当前转正后仍不带工具）。",
         has_account_card: false,
         upstream: None,
     },

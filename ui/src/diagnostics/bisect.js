@@ -73,7 +73,7 @@ export function startBisect() {
       bisectStore.view = view;
     } catch (e) {
       progress.fail('排查未能开始：' + e);
-      toastError('排查未能开始，详情见进度窗口与日志', 6000);
+      toastError('排查未能开始，详情请查看进度弹窗与日志', 6000);
       return null;
     }
 
@@ -84,7 +84,7 @@ export function startBisect() {
         bisectStore.view = view;
       } catch (e) {
         progress.fail('第 ' + (round + 1) + ' 轮排查失败：' + e);
-        toastError('排查中断，详情见进度窗口与日志。已排除的结果会保留', 6000);
+        toastError('排查已中断，详情请查看进度弹窗与日志，已排除的结果会保留', 6000);
         // 拉一次真实状态，别让面板继续显示"排查进行中"。
         return loadBisect();
       }
@@ -92,7 +92,7 @@ export function startBisect() {
 
     if (view && view.running) {
       progress.fail(
-        `已跑到前端轮次上限（${MAX_DRIVE_ROUNDS} 轮）仍未收尾，已停止驱动。已排除的结果保留。`
+        `已达到单次最大排查轮次（${MAX_DRIVE_ROUNDS} 轮）仍未得出结论，排查已停止，已排除的结果会保留。`
       );
       return view;
     }
@@ -115,7 +115,7 @@ export function abortBisect() {
       bisectStore.view = view;
       return view;
     } catch (e) {
-      toastError('停止排查失败：' + String(e) + '。可稍后重试，或查看进度窗口与日志', 6000);
+      toastError('停止排查失败：' + String(e) + '。可稍后重试，或查看进度弹窗与日志', 6000);
       return loadBisect();
     }
   });
@@ -132,30 +132,30 @@ export function conclusionView(conclusion) {
   switch (conclusion.kind) {
     case 'minimal-bad-set':
       return {
-        label: '定位到最小可疑集合',
+        label: '已定位到可疑插件范围',
         type: 'warning',
         members,
         // 优先用 Rust 写好的那句话：它带着"这不等于根因"的免责声明，
         // 前端另写一句很容易把这层意思丢掉。
-        text: conclusion.text || `能解释现象的最小集合是 { ${members.join('、')} }。`,
+        text: conclusion.text || `能复现问题的最小插件组合为 { ${members.join('、')} }。`,
       };
     case 'not-in-set':
       return {
         // 候选集现在只含插件（技能是全局的，沙盒二分不了），所以措辞也
         // 不能再说"技能"——那会让用户去一个没查过的地方找原因。
-        label: '原因不在插件里',
+        label: '问题不在插件中',
         type: 'info',
         members: [],
         text:
           conclusion.text ||
-          '把插件全停掉也起不来——问题不在插件这一层，请查内核版本、Node 环境或端口。',
+          '停用所有插件后工作台仍无法启动。问题不在插件中，建议检查内核版本、Node.js 环境或端口设置。',
       };
     case 'aborted':
       return {
-        label: '排查已中断',
+        label: '排查已停止',
         type: 'info',
         members: [],
-        text: conclusion.text || '排查已中断。已排除的结果保留，重新发起会接着缩小范围。',
+        text: conclusion.text || '排查已停止，已排除的插件结果会保留，再次排查时会从当前进度继续。',
       };
     default:
       // 未知 kind 不能被吞成"排查中"——那会让一次已结束的排查看起来还在跑。
@@ -185,14 +185,14 @@ export function bisectHeadline(view) {
   if (!view) return '';
   if (view.running) {
     return (
-      `排查进行中：${view.remaining} 个待排除，` +
-      `大约还需 ${roundsLeft(view.remaining)} 轮。每一轮都要真的启动一次临时内核，请耐心等。`
+      `正在排查（剩余 ${view.remaining} 个插件待测），` +
+      `预计还需 ${roundsLeft(view.remaining)} 轮。每轮都需要启动一次隔离环境测试，请稍候。`
     );
   }
   if (!view.conclusion) {
     return view.candidateCount
-      ? '上次排查已中断。重新发起会接着上次已排除的结果缩小范围。'
-      : '还没有排查记录。点「深入排查」会按嫌疑度逐轮缩小范围。';
+      ? '上次排查已停止，再次排查时会从已排除的结果继续。'
+      : '暂无排查记录。点击「开始排查」将逐轮测试插件以缩小问题范围。';
   }
   return conclusionView(view.conclusion).text;
 }
@@ -200,9 +200,9 @@ export function bisectHeadline(view) {
 /** 一轮试探的标题。 */
 export function stepTitle(step) {
   const tried = (step.tried || []).join('、');
-  if (step.outcome === 'fail') return `第 ${step.round} 轮：启用 ${tried} → 起不来`;
-  if (step.outcome === 'pass') return `第 ${step.round} 轮：启用 ${tried} → 正常`;
-  return `第 ${step.round} 轮：启用 ${tried} → 这一轮没能真正试起来`;
+  if (step.outcome === 'fail') return `第 ${step.round} 轮：启用 ${tried} → 无法启动`;
+  if (step.outcome === 'pass') return `第 ${step.round} 轮：启用 ${tried} → 启动正常`;
+  return `第 ${step.round} 轮：启用 ${tried} → 本轮未能完成启动测试`;
 }
 
 export function stepClassName(step) {

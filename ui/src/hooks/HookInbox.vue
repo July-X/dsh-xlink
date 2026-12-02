@@ -122,10 +122,10 @@ onUnmounted(() => {
       <el-select v-model="inbox.filter.state" class="hook-select" aria-label="按接收状态筛选" @change="applyFilter">
         <el-option label="全部状态" value="" />
         <el-option label="接收中" value="receiving" />
-        <el-option label="已入箱" value="ready" />
+        <el-option label="已接收" value="ready" />
         <el-option label="不可用" value="unavailable" />
         <el-option label="已过期" value="expired" />
-        <el-option label="已清理（容量）" value="evicted" />
+        <el-option label="已清理（超限）" value="evicted" />
       </el-select>
       <el-select v-model="inbox.filter.kind" class="hook-select" aria-label="按附件类型筛选" @change="applyFilter">
         <el-option label="全部内容" value="" />

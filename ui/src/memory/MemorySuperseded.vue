@@ -42,7 +42,7 @@ const rows = computed(() =>
       id,
       candidate,
       missing: !candidate,
-      reason: !candidate ? '（这条已经不在「待确认」里了——你可能刚保存或丢弃了它。）' : candidate.body || '（无正文）',
+      reason: !candidate ? '（这条已经不在「待审核」里了——你可能刚保存或丢弃了它。）' : candidate.body || '（无正文）',
     };
   })
 );
@@ -51,7 +51,7 @@ const rows = computed(() =>
 <template>
   <div v-if="rows.length" class="memory-flag">
     <p class="memory-flag__lead">
-      你说这句时推翻了先前提出的 {{ rows.length }} 条。它们还在「待确认」里，由你决定丢弃哪几条——系统没有替你作废任何一条。
+      你在对话中纠正了以下 {{ rows.length }} 条待审核内容。它们仍保留在列表中，可按需点击「丢弃这条」。
     </p>
     <div v-for="row in rows" :key="row.id" class="memory-flag__pair">
       <p class="memory-flag__body">

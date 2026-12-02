@@ -112,9 +112,9 @@ test('共用页面在标题下显示开关，授权对话框保留范围与只�
   assert.ok(panel.indexOf('<MemoryModulePanel />') < panel.indexOf('role="tablist"'));
   assert.match(panel, /<MemoryDetail v-if="sharedDetail"[^>]*readonly/);
   const header = source('MemoryModulePanel');
-  assert.match(header, /通用偏好可跨项目/);
-  assert.match(header, /MiniMax 首次启用后需要重启工作台/);
-  assert.match(header, /另一内核的开关不会被打开/);
+  assert.match(header, /通用偏好跨项目/);
+  assert.match(header, /首次开启后需重启工作台生效/);
+  assert.match(header, /只停止后续对话使用/);
 });
 
 test('来源改变警告仍可确认当前有效配对，不静默授权新来源', async () => {
@@ -160,5 +160,5 @@ test('新开关显示旧范围，错误态提供刷新，不隐藏迁移状态',
   assert.match(source, /memoryPool.error \|\| memoryPool.status\?\.warning/);
   assert.match(source, /@click="refreshMemoryPool"/);
   assert.match(source, /requestPoolTarget\(target.key, enabled\)/);
-  assert.match(source, /沿用旧范围/);
+  assert.match(source, /沿用旧设置/);
 });

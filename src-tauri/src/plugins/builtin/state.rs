@@ -48,7 +48,7 @@ pub(crate) fn state_key(mode: &str, profile: &str) -> String {
 fn parse(text: &str, path: &Path) -> Result<HashMap<String, StateEntry>, String> {
     let parsed: HashMap<String, StateEntry> = serde_json::from_str(text).map_err(|error| {
         format!(
-            "内嵌插件状态文件损坏（{}）：{error}；请手工检查该文件后重试，不会自动重置你的选择",
+            "内置插件状态文件损坏（{}）：{error}；为避免丢失你的开关设置，未自动重置，请检查该文件后重试",
             path.display()
         )
     })?;
@@ -65,7 +65,7 @@ pub(crate) fn load(
         Ok(text) => parse(&text, &path),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
         Err(error) => Err(format!(
-            "读取内嵌插件状态文件失败（{}）：{error}",
+            "读取内置插件状态文件失败（{}）：{error}",
             path.display()
         )),
     }
@@ -80,14 +80,14 @@ pub(crate) fn save(
     let path = state_path(dsh_home, spec);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("创建内嵌插件状态目录失败（{}）：{e}", parent.display()))?;
+            .map_err(|e| format!("创建内置插件状态目录失败（{}）：{e}", parent.display()))?;
     }
     let text = format!(
         "{}\n",
         serde_json::to_string_pretty(entries).unwrap_or_default()
     );
     crate::shell::process::atomic_write(&path, text.as_bytes())
-        .map_err(|e| format!("写入内嵌插件状态文件失败（{}）：{e}", path.display()))
+        .map_err(|e| format!("写入内置插件状态文件失败（{}）：{e}", path.display()))
 }
 
 #[cfg(test)]
@@ -176,7 +176,7 @@ mod tests {
         fs::create_dir_all(home.join(spec().instance_base_segment())).unwrap();
         fs::write(state_path(&home, spec()), "{ not json").unwrap();
         let error = load(&home, spec()).unwrap_err();
-        assert!(error.contains("不会自动重置"));
+        assert!(error.contains("未自动重置"));
         let _ = fs::remove_dir_all(&home);
     }
 }

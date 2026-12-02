@@ -19,7 +19,7 @@ export function homeDir() {
 
 export function invoke(cmd, args) {
   if (!core) {
-    return Promise.reject(new Error('Tauri bridge 未注入（请通过桌面应用运行本页面）'));
+    return Promise.reject(new Error('当前未在桌面应用中运行，无法执行此操作'));
   }
   return core.invoke(cmd, args || {});
 }

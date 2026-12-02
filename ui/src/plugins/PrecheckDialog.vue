@@ -18,9 +18,9 @@ const report = computed(() => store.precheckReport || {});
 // 三态 → 展示元数据。`type` 交给 el-tag 的 type，语义与 el-tag 的
 // success / danger / warning 一一对应。
 const VERDICTS = {
-  pass: { label: '兼容性预检通过', type: 'success' },
-  fail: { label: '兼容性预检未通过', type: 'danger' },
-  inconclusive: { label: '兼容性预检未能完成', type: 'warning' },
+  pass: { label: '兼容性检查通过', type: 'success' },
+  fail: { label: '兼容性检查未通过', type: 'danger' },
+  inconclusive: { label: '兼容性检查未能完成', type: 'warning' },
 };
 
 // 分阶段结果：passed / failed / not_run / skipped。UI 只照实展示，不给「整体
@@ -53,7 +53,7 @@ function openFullDiagnosis() {
 // 这件事藏起来，而这恰恰是最值得用户停一下看一眼的情况。
 const title = computed(() =>
   report.value.verdict === 'pass' && (report.value.warnings || []).length
-    ? '兼容性预检通过，但有告警'
+    ? '兼容性检查通过，但有告警'
     : verdict.value.label
 );
 
@@ -77,14 +77,14 @@ const canApply = computed(
 );
 
 const applyDisabledReason = computed(() => {
-  if (report.value.installed) return '已经装到当前实例了，不用再应用一次。';
+  if (report.value.installed) return '该插件已安装，无需重复操作。';
   if (report.value.verdict === 'fail')
-    return '兼容性预检没通过，应用会把这个插件装进一个已经确认起不来的实例。要装的话请在插件页顶部关闭「兼容性预检」开关后重试。';
+    return '兼容性检查未通过，继续安装可能导致工作台无法启动。如需强制安装，请先在插件页顶部将「预检」切换为「直装」后重试。';
   if (report.value.verdict === 'inconclusive')
-    return '兼容性预检没能完成，这次没有拿到「装上去能起来」的证据。要装的话请在插件页顶部关闭「兼容性预检」开关后重试。';
+    return '兼容性检查未能完成，无法确认插件是否可用。如需跳过检查直接安装，请先在插件页顶部将「预检」切换为「直装」后重试。';
   if (report.value.verdict === 'pass' && !(report.value.plan && report.value.plan.planId))
-    return '这次兼容性预检没有生成可应用的安装计划（无法保证应用时装上同一份产物），请重新预检。';
-  return '兼容性预检还没跑，先做一次安装预检。';
+    return '未生成可用的安装记录，请重新检查后再安装。';
+  return '请先执行兼容性检查。';
 });
 
 function apply() {
@@ -129,7 +129,7 @@ function close() {
            「预检通过」就以为插件在里面了，点「知道了」之后去工作台里找半天，
            是这套工具最容易犯的错。 -->
       <p v-if="!report.installed" class="precheck-notinstalled">
-        这次兼容性预检<b>没有改动</b>当前实例。插件只有在你点「应用变更」之后才会装上。
+        本次检查<b>不会改动</b>当前环境，点击「确认安装」后才会正式安装。
       </p>
 
       <el-alert
@@ -140,14 +140,14 @@ function close() {
         show-icon
         class="precheck-warning"
       >
-        <template #title>启动日志里的可疑标记：{{ warning }}</template>
+        <template #title>启动日志告警：{{ warning }}</template>
       </el-alert>
 
       <p v-if="report.hint" class="precheck-hint">{{ report.hint }}</p>
 
       <div v-if="report.evidence" class="precheck-evidence">
         <el-button text :icon="View" @click="evidenceOpen = !evidenceOpen">
-          {{ evidenceOpen ? '收起启动日志' : '查看启动日志证据' }}
+          {{ evidenceOpen ? '收起启动日志' : '查看启动日志' }}
         </el-button>
         <pre v-if="evidenceOpen" class="precheck-log">{{ report.evidence }}</pre>
       </div>
@@ -190,7 +190,7 @@ function close() {
             :loading="isLoading('pluginPrecheckApply')"
             @click="apply"
           >
-            应用变更
+            确认安装
           </el-button>
         </span>
       </el-tooltip>

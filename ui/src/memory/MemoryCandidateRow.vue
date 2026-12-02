@@ -119,8 +119,7 @@ function openFromSpace(event) {
            「已自动作废」：那是「只标不执行」，说成「已经替你决定了」就反了。 -->
       <div v-if="item.verification === 'stale'" class="memory-flag">
         <p class="memory-flag__lead">
-          这条是从会话里<strong>同一段话</strong>提的，而那段内容在这次提取之前被改动过
-          （压缩或编辑都会）。系统没有替你处理掉它——要不要留，按下面的「保存」决定。
+          提取前，这段原对话曾被编辑或整理过，系统不会自动替你移除它，请核对正文后再决定是否保存。
         </p>
       </div>
     </div>

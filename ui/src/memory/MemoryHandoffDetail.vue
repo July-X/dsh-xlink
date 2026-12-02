@@ -12,7 +12,7 @@ const lists = [{ key: 'done', label: '已完成' }, { key: 'todo', label: '待�
       <!-- 交接也会被注入（插件回报里带 handoff id），所以「被注入」在这里同义。 -->
       <p class="memory-row__meta" :title="MEMORY_COUNT_TIP">
         {{ row.workspace_path }} · {{ row.state === 'active' ? '进行中' : '已归档' }} ·
-        {{ shortTime(row.updated_at) }} · 被注入 {{ row.recall_count || 0 }} 次
+        {{ shortTime(row.updated_at) }} · {{ row.recall_count ? `已引用 ${row.recall_count} 次` : '尚未引用' }}
       </p>
       <h3 class="memory-handoff-heading">目标</h3>
       <p class="memory-row__body">{{ row.goal || '未填写' }}</p>

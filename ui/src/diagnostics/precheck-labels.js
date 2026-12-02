@@ -21,10 +21,10 @@ export const SOURCE_LABELS = {
 
 /** 完整性摘要 → 文案 + 语义色 + 是否为弱保证。 */
 export const INTEGRITY_META = {
-  sha512: { label: '已通过 sha512 校验', tone: 'ok', weak: false },
-  sha256: { label: '已通过 sha256 校验', tone: 'ok', weak: false },
+  sha512: { label: '已完成 sha512 校验', tone: 'ok', weak: false },
+  sha256: { label: '已完成 sha256 校验', tone: 'ok', weak: false },
   // sha1 存在但抗碰撞已破：显示成「已校验」是误导，措辞必须带上这句。
-  sha1: { label: '已通过 sha1 校验（摘要算法较弱）', tone: 'warn', weak: true },
+  sha1: { label: '已完成 sha1 校验（校验强度较弱）', tone: 'warn', weak: true },
   // 没能校验：不是「通过」，是「没验」。
-  none: { label: '未能校验完整性', tone: 'bad', weak: true },
+  none: { label: '缺少完整性校验信息', tone: 'bad', weak: true },
 };

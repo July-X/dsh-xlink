@@ -11,21 +11,21 @@
 const KNOWN_CAUSES = ['plugin', 'kernel', 'kernel-boot', 'frontend', 'env', 'unknown'];
 
 const TITLES = {
-  plugin: '工作台异常：疑似插件问题',
-  kernel: '工作台异常：疑似内核问题',
-  'kernel-boot': '工作台异常：内核启动顺序未就绪',
-  frontend: '工作台异常：前端 bundle 异常',
-  env: '工作台异常：运行环境问题',
-  unknown: '工作台异常：暂未能归因',
+  plugin: '工作台异常：疑似插件冲突',
+  kernel: '工作台异常：疑似内核组件异常',
+  'kernel-boot': '工作台异常：组件初始化顺序异常',
+  frontend: '工作台异常：工作台前端资源异常',
+  env: '工作台异常：本地运行环境异常',
+  unknown: '工作台异常：暂未定位到具体原因',
 };
 
 const CAUSE_LABELS = {
-  plugin: '判断：疑似插件问题',
-  kernel: '判断：疑似内核问题',
-  'kernel-boot': '判断：内核前端模块启动顺序未就绪（非插件问题）',
-  frontend: '判断：前端 bundle 异常（未定位到包名）',
-  env: '判断：运行环境问题（本次未改动插件配置）',
-  unknown: '判断：暂未能归因',
+  plugin: '原因判断：疑似插件引起',
+  kernel: '原因判断：疑似内核组件引起',
+  'kernel-boot': '原因判断：组件初始化尚未就绪（非插件问题）',
+  frontend: '原因判断：前端页面资源加载异常（暂未定位到具体插件）',
+  env: '原因判断：本地运行环境问题（未修改插件配置）',
+  unknown: '原因判断：暂未定位到具体原因',
 };
 
 /// 事故的归因。缺字段时按嫌疑对象回退，避免老记录（无 `cause`）显示成空白。
@@ -68,10 +68,10 @@ export function incidentCauseLabel(value) {
 export function incidentBannerTitle(value) {
   const cause = incidentCause(value);
   // 装配未就绪是唯一一种页面会自愈的：工作台正在自动重载，横幅只说明发生过。
-  if ((value && value.health && value.health.kind) === 'slot-assembly') return '工作台自检：客户端模块重新装配中（已自动恢复）';
-  if (cause === 'frontend') return '工作台自检：前端异常（页面正常）';
-  if (cause === 'env') return '工作台启动失败：运行环境问题';
-  return '启动容错已介入';
+  if ((value && value.health && value.health.kind) === 'slot-assembly') return '页面检查：界面模块正在重新加载（已自动恢复）';
+  if (cause === 'frontend') return '页面检查：界面出现异常（页面可正常使用）';
+  if (cause === 'env') return '工作台启动失败：本地运行环境异常';
+  return '安全恢复已生效';
 }
 
 /// 事故的「下一步」该去哪个面板：插件问题（或确有被隔离的插件）→ 插件页；
@@ -92,11 +92,11 @@ export function incidentDestinationLabel(destination) {
 /// 自检类型的可读名。`health.kind` 是后端契约字面量，直接印在面板上等于把契约
 /// 丢给用户读；未知值原样透出，后端加了新类型也不至于显示成空白。
 const HEALTH_KIND_LABELS = {
-  blank: '页面空白（无可见内容）',
+  blank: '页面空白（未显示内容）',
   'runtime-error': '运行时错误',
-  'unhandled-rejection': '未处理的 Promise 异常',
-  'bundle-load-failure': '内核客户端模块 bundle 加载失败',
-  'slot-assembly': '客户端模块装配未就绪（页面已自动重载一次）',
+  'unhandled-rejection': '未捕获的异步异常',
+  'bundle-load-failure': '前端界面资源加载失败',
+  'slot-assembly': '界面模块未就绪（页面已自动刷新恢复）',
 };
 
 export function incidentHealthKindLabel(kind) {
@@ -140,13 +140,13 @@ export function incidentHealthSections(health) {
   const kind = incidentHealthKindLabel(health.kind);
   if (kind) sections.push({ label: '类型', text: kind });
   const members = bundleRouteMembers(`${health.message || ''}\n${health.stack || ''}`);
-  if (members.length) sections.push({ label: `涉及的客户端模块（${members.length} 个）`, text: '', members });
+  if (members.length) sections.push({ label: `涉及插件模块（${members.length} 个）`, text: '', members });
   const message = String(health.message || '').trim();
   const stack = String(health.stack || '').trim();
   // bundle 加载失败时消息是「前缀 + 那个地址」，地址已单列成一节、证据里也原样
   // 在——按「包含」而非「相等」去重，否则带前缀的那份会把重复项漏出去。
-  if (message && !(stack && message.includes(stack))) sections.push({ label: '消息', text: message });
-  if (stack) sections.push({ label: '原始证据', text: stack });
+  if (message && !(stack && message.includes(stack))) sections.push({ label: '错误信息', text: message });
+  if (stack) sections.push({ label: '详细堆栈', text: stack });
   const page = String(health.page_url || '').trim();
   if (page) sections.push({ label: '页面', text: page });
   return sections;

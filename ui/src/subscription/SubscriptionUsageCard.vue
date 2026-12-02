@@ -110,16 +110,15 @@ function onRefreshProvider(id) {
 function agePillTitle(row) {
   if (isProviderRefreshing(row.provider.id)) return '正在查询…';
   return row.queriedCompact
-    ? `查询于 ${row.queried}，点击只刷新 ${row.provider.label}`
-    : `尚未查询成功，点击查询 ${row.provider.label}`;
+    ? `上次更新：${row.queried}，点击刷新 ${row.provider.label}`
+    : `尚未获取到数据，点击重试`;
 }
 
-// 右侧重置列：厂商控制台通用写法「Resets in 4h22m」。缺席窗口、无限额度、
-// 没有倒计时都显示「-」，窗口名不再在这一列重复（左侧已有 5h / 7d）。
+// 右侧重置列：缺席窗口、无限额度、没有倒计时都显示「-」。
 function resetText(tier) {
   if (!tier.countdown) return '-';
-  if (tier.countdown === '已重置') return 'Resets now';
-  return `Resets in ${tier.countdown}`;
+  if (tier.countdown === '已重置') return '即将重置';
+  return `${tier.countdown} 后重置`;
 }
 
 // 「查不到数据 → 是否隐藏」提示：configured 但处于失败态的分区，本会话内
@@ -133,8 +132,8 @@ watch(
       const reason = providerShortState(provider) || '查询失败';
       const hide = await confirmDialog(
         '套餐用量',
-        `${provider.label} 无法取到数据（${reason}）。是否隐藏该项？` +
-          '隐藏后不会再展示与报错，下次查询成功（包括重启后的首次查询）会自动恢复显示。',
+        `${provider.label} 暂无法获取额度（${reason}）。是否先隐藏它？` +
+          '隐藏后不再提示报错，恢复正常查询后会自动重新显示。',
         '隐藏',
         '保留'
       );
@@ -153,13 +152,11 @@ watch(
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              MiniMax（国内站 / 国际站）与智谱的 5 小时 / 周窗口余额、DeepSeek 按量余额（多币种）、
-              opencode 的 Go 套餐三窗口余额，以及 2api.store 自定义 provider 的剩余额度（来自 /v1/usage）。
-              数据缓存 5 分钟，点「刷新」立即重新查询。凭据复用工作台模型设置；
-              未在内核配置对应厂商时，相应分区自动隐藏。
-              OpenAI / Codex 额度分区与「使用本机 Codex 登录查询额度」开关，仅在启用 OpenAI-OAuth-Plugin 后显示。
+              展示已配置服务商的套餐剩余额度或账户余额（使用工作台中的模型密钥，未配置的服务商不显示）。
+              数据缓存 5 分钟，点击「刷新」可立即更新，失败时保留上次结果。
+              OpenAI / Codex 额度需先启用 OpenAI-OAuth-Plugin 才会显示。
               <template v-if="instanceLabel">
-                当前查询实例：{{ instanceLabel }}；查询失败时保留上一次成功的数据。
+                当前查询环境：{{ instanceLabel }}。
               </template>
             </div>
           </template>
@@ -179,7 +176,7 @@ watch(
           size="small"
           :icon="Refresh"
           :loading="subscription.loading || subscription.initialLoading"
-          title="立即重新查询（越过 5 分钟缓存）"
+          title="立即重新查询最新额度"
           @click="onRefreshPlan"
         >
           刷新
@@ -191,7 +188,7 @@ watch(
         size="small"
         type="primary"
         :icon="Setting"
-        title="凭据在工作台的模型设置里配置（外壳不保存任何 Key）"
+        title="请在工作台的模型设置中配置 API Key（本应用不会单独保存密钥）"
         @click="openHarnessWindow"
       >
         前往模型设置
@@ -225,7 +222,7 @@ watch(
       </div>
       <div v-else-if="!anyKeyConfigured" key="empty" class="plan-empty">
         <p v-if="!subscription.errors.length" class="muted" style="margin: 0">
-          当前实例未配置可查询的模型凭据；到工作台的模型设置配置后，这里展示套餐剩余额度与余额。
+          尚未配置模型 API Key，请前往工作台的「模型设置」添加后查看额度与余额。
         </p>
       </div>
       <div v-else key="body" class="plan-body">
@@ -311,7 +308,7 @@ watch(
         </div>
       </div>
       <p v-if="allHidden" class="muted" style="margin: 0">
-        查不到数据的分区已按你的选择隐藏；修复凭据并成功查询（或重启后自动首查）后会自动恢复。
+        异常项已按你的选择隐藏；待密钥恢复有效并重新查询成功后，会自动恢复显示。
       </p>
       <p v-else-if="!planRows.length" class="muted" style="margin: 0">尚未查询，点击右上角「刷新」获取。</p>
     </div>

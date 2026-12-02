@@ -37,7 +37,7 @@ function openStartupRun() {
     <div class="card-head">
       <h2>
         <span class="card-title-icon" aria-hidden="true"><el-icon><Tools /></el-icon></span>
-        环境回退与诊断
+        诊断与恢复
       </h2>
       <span class="head-meta"><span class="muted">出问题时使用</span></span>
     </div>
@@ -49,7 +49,7 @@ function openStartupRun() {
       <div class="page-list-row">
         <div class="page-list-main">
           <h3 class="page-list-title">启动诊断</h3>
-          <p class="page-list-meta">这次启动停在哪一步、接下来做什么。</p>
+          <p class="page-list-meta">查看最近一次启动各步骤耗时与失败原因。</p>
         </div>
         <div class="page-list-actions">
           <el-button

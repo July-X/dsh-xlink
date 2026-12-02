@@ -24,14 +24,14 @@ export const renderErrors = reactive({
 
   get title() {
     return this.stage === 'render'
-      ? '面板渲染出错，部分界面可能无法显示'
-      : '面板运行出错，界面可能停在出错前的状态';
+      ? '页面显示出错，部分内容可能无法加载'
+      : '页面运行出错，当前内容可能未更新';
   },
 });
 
 export function reportRenderError(error, info) {
   const detail = error && error.message ? error.message : String(error);
-  renderErrors.message = info ? `${detail}（${info}）` : detail;
+  renderErrors.message = info ? `${detail} (${info})` : detail;
   renderErrors.stage = RENDER_STAGES.has(String(info)) ? 'render' : 'runtime';
   renderErrors.count += 1;
   // 控制台留档：UI 上看不到的调用栈只有这里能看到。

@@ -8,29 +8,29 @@ import { relativeTimeLabel, tildePath } from '../shell/labels.js';
 
 /** 启动 / 预检 / 恢复 / 排查的阶段。顺序即时间线默认展示顺序。 */
 export const STAGE_LABELS = {
-  'resolve-instance': '解析实例',
+  'resolve-instance': '定位当前环境',
   'detect-node': '检查 Node.js',
   'resolve-pnpm': '准备 pnpm',
-  'prepare-wiring': '准备插件接线',
-  'spawn-kernel': '启动内核',
-  'wait-ready': '等待端口就绪',
+  'prepare-wiring': '准备插件配置',
+  'spawn-kernel': '启动工作台进程',
+  'wait-ready': '等待服务就绪',
   'health-check': '检查工作台状态',
-  'record-startup-ok': '保存成功快照',
+  'record-startup-ok': '保存正常状态备份',
   retry: '自动重试',
-  'sandbox-create': '创建沙盒环境',
-  baseline: '建立环境基线',
-  'install-candidate': '安装候选插件',
-  'probe-candidate': '启动沙盒并探测',
-  report: '生成预检报告',
+  'sandbox-create': '准备隔离测试环境',
+  baseline: '确认基础环境正常',
+  'install-candidate': '试装目标插件',
+  'probe-candidate': '启动隔离环境并验证',
+  report: '生成检查报告',
   // 恢复（后端 `operation_run::restore_stage`）
   prepare: '检查恢复条件',
-  apply: '写入回退点内容',
-  verify: '恢复后自检',
-  backup: '保存恢复前快照',
+  apply: '写入备份配置',
+  verify: '恢复后检查',
+  backup: '保存恢复前备份',
   // 排查（后端 `operation_run::bisect_stage`）
-  select: '选定候选',
-  probe: '逐轮试探',
-  conclude: '收出结论',
+  select: '选择待查插件',
+  probe: '逐轮验证插件组合',
+  conclude: '整理排查结果',
   abort: '中止排查',
 };
 
@@ -56,7 +56,7 @@ export const RUN_HEADLINE = {
   success: '工作台已启动',
   warning: '已启动，有告警',
   failure: '工作台未能启动',
-  inconclusive: '证据不足，暂时无法判断失败原因',
+  inconclusive: '原因线索不足，暂无法判断具体问题',
   canceled: '用户中止了本次操作',
 };
 
@@ -79,10 +79,10 @@ export const CAUSE_LABELS = {
 export const KIND_LABELS = {
   startup: '启动诊断',
   // 概览「查看状态」打开的就是这一类：它读的是状态快照，不是一次运行记录。
-  kernel: '内核状态',
-  'plugin-precheck': '插件安全诊断',
-  restore: '恢复诊断',
-  bisect: '排查诊断',
+  kernel: '工作台状态',
+  'plugin-precheck': '插件安全检查',
+  restore: '恢复详情',
+  bisect: '排查详情',
 };
 
 /**
@@ -98,19 +98,19 @@ export const KIND_LABELS = {
  */
 export const OPERATION_HEADLINE = {
   restore: {
-    running: '正在恢复到所选回退点',
-    success: '已恢复到所选回退点',
-    warning: '已恢复，但有条目被跳过',
+    running: '正在恢复到所选备份',
+    success: '已恢复到所选备份',
+    warning: '已恢复，但有部分配置被跳过',
     failure: '恢复没有完成',
-    inconclusive: '恢复已尝试，但证据不足以确认环境可用',
+    inconclusive: '已执行恢复，但暂无法确认环境是否可用',
     canceled: '已取消恢复',
   },
   bisect: {
-    running: '正在排查插件组合',
-    success: '已收窄到最小可疑组合',
-    warning: '排查收出了结论，但有轮次没能试成',
-    failure: '排查没能进行下去',
-    inconclusive: '证据不足，暂时无法判断',
+    running: '正在逐轮排查插件问题',
+    success: '已缩小到最小可疑插件范围',
+    warning: '已得到初步排查结果，但部分轮次未能完成测试',
+    failure: '排查没能继续进行',
+    inconclusive: '线索不足，暂时无法判断',
     canceled: '已取消排查',
   },
 };
@@ -287,7 +287,7 @@ export function staleRunHint(run) {
   const started = Number(run?.startedAtMs || 0);
   if (!ended || !Number.isFinite(started) || started <= 0) return '';
   if (Date.now() - started < STALE_RUN_MS) return '';
-  return `这是 ${runAgeLabel(run)}那次运行的结果，不代表当前状态。重跑一次才会有新的结论。`;
+  return `这是 ${runAgeLabel(run)}那次运行的结果，不代表当前状态。重新检查一次可查看最新结果。`;
 }
 
 /**
@@ -302,25 +302,25 @@ export function nextStepFor(run) {
   const cause = String(run?.cause ?? '');
   if (status === 'success') return '';
   if (status === 'inconclusive') {
-    return '证据不足，暂时无法判断失败原因。请先打开完整日志确认现场；若日志也不完整，重启一次工作台会产生新的运行记录。';
+    return '信息不足，暂时无法判断失败原因。请先打开完整日志查看现场；如果日志也不完整，重启一次工作台会生成新的记录。';
   }
-  if (status === 'canceled') return '你中止了这次操作，可以重新发起一次。';
+  if (status === 'canceled') return '你中止了这次操作，可以随时重试。';
   if (cause === 'environment') {
-    return '端口被占用就换一个端口（设置页）或结束占用该端口的进程；权限 / 磁盘问题请检查数据目录是否可写、磁盘是否已满。';
+    return '端口被占用时请到「设置」页更换端口，或先结束占用进程；权限与磁盘问题请检查数据目录是否可写、磁盘空间是否充足。';
   }
   if (cause === 'plugin') {
-    return '当前证据指向插件。请打开事故面板逐个查看嫌疑插件的处置动作，或用「插件安全诊断」验证某一个插件。';
+    return '问题可能与插件有关。请打开故障说明逐个查看可疑插件的处理方式，或用「插件安全检查」单独测试。';
   }
   if (cause === 'kernel') {
-    return '当前证据指向内核本身。可在「内核版本」页切换到其他已安装版本，或重新安装当前版本。';
+    return '问题可能与当前版本有关。可在「内核版本」页切换到其他已安装版本，或重新安装当前版本。';
   }
   if (cause === 'frontend') {
-    return '当前证据指向工作台页面。先关闭并重新打开工作台窗口；反复出现时打开完整日志并把自检消息一并反馈。';
+    return '问题可能出在工作台界面。先关闭并重新打开工作台窗口；如果反复出现，请打开完整日志并连同报错信息一起反馈。';
   }
   if (cause === 'skill') {
-    return '当前证据指向技能。可在「技能」页逐个停用后重启工作台验证。';
+    return '问题可能与技能有关。可在「技能」页逐个停用后重启工作台确认。';
   }
-  return '暂时无法归因。请打开完整日志查看内核侧的记录，再决定换版本、换端口还是回退配置。';
+  return '暂时无法确定原因。请打开完整日志查看详细信息，再决定切换版本、更换端口还是恢复配置。';
 }
 
 /** 证据路径 → 折叠 home 后的显示文本。 */

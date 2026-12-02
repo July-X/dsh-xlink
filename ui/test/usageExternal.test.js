@@ -183,11 +183,11 @@ test('窗口模板上有两个 checkbox，且都接了勾选变化后的重扫',
 });
 
 test('外部来源在详情页里是独立一块，不与内核那份用量相加', () => {
-  assert.match(template, /外部 Agent 工具用量/, '独立一块');
-  assert.match(template, /口径与上面那份不同，不相加/, '说清为什么不相加');
+  assert.match(template, /外部工具用量/, '独立一块');
+  assert.match(template, /各工具统计方式不同，单独展示/, '说清为什么不相加');
   // 外部那一块**只读自己那份**的合计，不碰内核那份的 `rangeSummary`——
   // 两套口径加到一起没有意义。
-  const start = template.indexOf('外部 Agent 工具用量');
+  const start = template.indexOf('外部工具用量');
   assert.ok(start > 0, '外部来源那一块必须存在');
   const section = template.slice(start);
   assert.doesNotMatch(section, /rangeSummary/, '外部用量不进内核那份的汇总');
@@ -393,20 +393,20 @@ test('外部来源那一块必须滚得到：窗口模式自己滚，内嵌模�
 // 两边名字都带「MiniMax」时（内核自己也在调 MiniMax 的模型），用户分不清
 // 哪一行是谁的账——2026-10-24 用户就是这么问的。所以每一块都得挂来源牌：
 // 内核那几块挂「内核」，外部那块由卡片标题给出工具名。
-test('每块数据都标了来源：内核那几块挂「内核」，外部那块给出工具名', () => {
-  const externalStart = template.indexOf('外部 Agent 工具用量');
+test('每块数据都标了来源：工作台那几块挂「工作台」，外部那块给出工具名', () => {
+  const externalStart = template.indexOf('外部工具用量');
   assert.ok(externalStart > 0, '外部来源那一块必须存在');
 
-  // 内核那几块：热力图 / 按天趋势 / 模型用量，各挂一枚「内核」牌。
+  // 工作台那几块：热力图 / 按天趋势 / 模型用量，各挂一枚「工作台」牌。
   const kernelPart = template.slice(0, externalStart);
   const chipParts = kernelPart.split('class="usage-source-chip"').slice(1);
   assert.ok(
     chipParts.length >= 3,
-    `内核那几块（热力图 / 按天趋势 / 模型用量）都得挂来源牌，只挂了 ${chipParts.length} 枚`
+    `工作台那几块（热力图 / 按天趋势 / 模型用量）都得挂来源牌，只挂了 ${chipParts.length} 枚`
   );
   for (const part of chipParts) {
     const chip = part.slice(0, part.indexOf('</span>'));
-    assert.match(chip, /内核/, '来源牌必须写明是内核的用量');
+    assert.match(chip, /工作台/, '来源牌必须写明是工作台的用量');
   }
 
   // 外部那一块不挂「内核」牌——它的来源是工具名，由卡片标题给出。
@@ -439,13 +439,13 @@ test('每块数据都标了来源：内核那几块挂「内核」，外部那�
   );
   assert.match(
     externalPart,
-    /:title="`\$\{m\.tool\} 的 provider · \$\{m\.provider\}`"/,
-    '外部模型行的 provider 必须说明是哪个工具的'
+    /:title="`服务商：\$\{m\.provider\}`"/,
+    '外部模型行的 provider 悬停说明存在'
   );
   assert.match(
     kernelPart,
-    /:title="`内核的 provider · \$\{m\.provider\}`"/,
-    '内核模型行的 provider 必须说明它是内核的'
+    /:title="`服务商：\$\{m\.provider\}`"/,
+    '工作台模型行的 provider 悬停说明存在'
   );
 });
 

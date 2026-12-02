@@ -50,7 +50,7 @@ impl RpcError {
     pub(crate) fn unsupported(method: &str) -> Self {
         Self {
             code: -32601,
-            message: format!("本客户端未声明该能力，拒绝执行 {method}"),
+            message: format!("应用暂不支持该操作：{method}"),
         }
     }
 }
@@ -85,11 +85,11 @@ pub(crate) type Handler = Arc<dyn Fn(&Frame) -> Reply + Send + Sync>;
 pub(crate) type ExitHook = Arc<dyn Fn(String) + Send + Sync>;
 
 pub(crate) fn parse_frame(line: &str) -> Result<Frame, String> {
-    let value: Value =
-        serde_json::from_str(line).map_err(|error| format!("不是合法 JSON：{error}"))?;
+    let value: Value = serde_json::from_str(line)
+        .map_err(|error| format!("CLI 返回格式异常（非有效 JSON）：{error}"))?;
     let object = value
         .as_object()
-        .ok_or_else(|| "帧不是 JSON 对象".to_string())?;
+        .ok_or_else(|| "CLI 返回格式异常（应为 JSON 对象）".to_string())?;
     let id = object.get("id");
     let method = object.get("method").and_then(Value::as_str);
     match (id, method) {
@@ -169,9 +169,12 @@ pub(crate) fn read_frame_line<R: BufRead>(reader: &mut R) -> std::io::Result<Opt
     if buffer.last() == Some(&b'\r') {
         buffer.pop();
     }
-    String::from_utf8(buffer)
-        .map(Some)
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "帧不是合法 UTF-8"))
+    String::from_utf8(buffer).map(Some).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "CLI 返回内容编码无效（非 UTF-8）",
+        )
+    })
 }
 
 struct Shared {
@@ -430,13 +433,12 @@ fn write_value(writer: &Mutex<Option<ChildStdin>>, value: &Value) -> Result<(), 
     let Some(stdin) = guard.as_mut() else {
         return Err("CLI 连接已关闭".to_string());
     };
-    let mut line =
-        serde_json::to_vec(value).map_err(|error| format!("序列化协议帧失败：{error}"))?;
+    let mut line = serde_json::to_vec(value).map_err(|error| format!("消息序列化失败：{error}"))?;
     line.push(b'\n');
     stdin
         .write_all(&line)
         .and_then(|_| stdin.flush())
-        .map_err(|error| format!("写入 CLI 失败：{error}"))
+        .map_err(|error| format!("发送消息给 CLI 失败：{error}"))
 }
 
 fn fail_pending(shared: &Shared, reason: &str) {

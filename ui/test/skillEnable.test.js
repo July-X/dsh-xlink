@@ -44,7 +44,7 @@ test('启停开关位于包头动作区，不渲染下方技能清单', () => {
 test('条目该在却不在时给出提示，而不是静默显示为已启用', () => {
   const panel = read('ui/src/skills/SkillsPanel.vue');
   assert.match(panel, /skill\.enabled && !skill\.present/);
-  assert.match(panel, /条目缺失/);
+  assert.match(panel, /文件缺失/);
 });
 
 test('启停开关不依赖技能清单或弹层', () => {

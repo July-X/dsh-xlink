@@ -96,7 +96,7 @@ test('已安装版本没在用时提供删除，与 DSH 内核同形', () => {
   assert.match(tpl, /removeMcodeVersion\(item\.version\)/);
   assert.match(tpl, /确认删除该版本？/);
   assert.match(tpl, /:loading="isLoading\('removeMcodeVersion:' \+ item\.version\)"/);
-  assert.match(tpl, /工作台启动或运行期间不能删除 MiniMax 版本/);
+  assert.match(tpl, /请先停止工作台再删除版本/);
   assert.match(panel, /removeMcodeVersion,/);
   const mcodeSource = readFileSync(new URL('../src/kernel/mcode.js', import.meta.url), 'utf8');
   assert.match(mcodeSource, /invoke\('remove_mcode_version'/);

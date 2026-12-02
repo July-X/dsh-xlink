@@ -148,34 +148,20 @@ async function onQuitConfirmRequest(event) {
   // 无法确认的旧记录不代表当前壳仍管理着进程，也不能断言进程已退出。
   const mcodeStale = !!payload.mcode_stale_record;
   const chatOpen = !!payload.official_chat_open;
-  let title = '完全退出？';
+  let title = payload.from_background ? '退出 Dsh-Xlink？' : '完全退出？';
+  const runningItems = [];
+  if (kernelRunning) runningItems.push('DeepSeek 工作台');
+  if (mcodeRunning) runningItems.push('MiniMax 工作台');
+  if (chatOpen) runningItems.push('官网网页版');
   let detail;
-  if (kernelRunning && chatOpen) {
-    detail = '工作台与官网网页版窗口仍在运行。关闭主壳会一并关闭它们；继续吗？';
-  } else if (chatOpen) {
-    detail = '官网网页版窗口仍打开。关闭主壳会一并关闭它（登录状态已保留）；继续吗？';
-  } else if (kernelRunning) {
-    detail = '工作台仍在运行。关闭主壳前需要先关闭工作台；继续吗？';
+  if (runningItems.length > 0) {
+    const hasWorkbench = kernelRunning || mcodeRunning;
+    detail = `退出将停止 ${runningItems.join('、')}${hasWorkbench ? '（会中断未完成的任务）' : ''}，确认退出吗？`;
   } else {
-    // 图标菜单「退出」是无条件广播的：内核没跑、官方对话也没开时同样会走到这里，
-    // 旧文案却断言"工作台仍在运行"，与实际状态相反（P1-4）。
-    detail = '本窗口没有管理运行中的工作台，也未打开官网网页版窗口。退出会关闭管理面板与常驻图标；继续吗？';
+    detail = '当前没有由本应用启动的运行中工作台，退出后将关闭所有窗口并退出后台常驻，确认退出吗？';
   }
-  if (mcodeRunning) {
-    detail = kernelRunning || chatOpen
-      ? 'MiniMax 工作台也在运行，退出将停止它。' + detail
-      : 'MiniMax 工作台仍在运行，退出将停止它；继续吗？';
-  } else if (mcodeStale) {
-    detail = 'MiniMax 留有旧记录或运行占位，无法确认旧进程状态；退出会保留记录，不会自动结束未知进程。' + detail;
-  }
-  // 常驻入口图标（托盘 / 菜单栏）的「退出」走同一条确认流程，但语义是终止
-  // 后台常驻进程，而不是关闭一个已经收起的窗口——标题直说「退出」避免误解。
-  //
-  // 2026-10-02 起这条分支两平台共用：关闭按钮一律只收起窗口，退出只从这里
-  // 发起（此前只有 Windows 走托盘，macOS 的关闭按钮会直接落到本函数）。
-  if (payload.from_background) {
-    title = '退出 Dsh-Xlink？';
-    detail = '退出后本窗口管理的内核与工作台会停止，常驻图标也会消失。' + detail;
+  if (mcodeStale && !mcodeRunning) {
+    detail = '无法确认上次 MiniMax 进程是否仍在运行（仅检测到残留记录），退出将保留该记录且不会自动结束未知进程。' + detail;
   }
   quitConfirmPending = true;
   return confirmDialog(title, detail, payload.from_background ? '退出' : '关闭并退出')
@@ -206,7 +192,7 @@ async function onQuitConfirmRequest(event) {
             toastError('退出失败：' + e, 6000);
             return;
           }
-          toastError('退出失败：' + e + '（请手动关闭窗口）', 6000);
+          toastError('退出失败：' + e + '，请稍后从菜单栏 / 托盘重试退出', 6000);
         });
     })
     .finally(() => {
@@ -323,7 +309,7 @@ onMounted(() => {
   registerAppListener('shell-restored-from-background', () => {
     if (localStorage.getItem(RESTORE_HINT_SUPPRESSED_KEY) === '1') return;
     toastWithCheckbox(
-      '刚才只是把窗口收进了后台：程序继续运行，点菜单栏 / 托盘的鲸鱼图标可重新打开，右键菜单里可退出',
+      '窗口已收进后台继续运行；点菜单栏 / 托盘鲸鱼图标可重新打开，右键可退出',
       '不再提示',
       () => localStorage.setItem(RESTORE_HINT_SUPPRESSED_KEY, '1'),
       8000
@@ -351,7 +337,7 @@ onMounted(() => {
   registerAppListener('workbench-activate-failed', (e) => {
     const reason = String((e && e.payload) || '未知原因');
     toastError(
-      `回到工作台失败：${reason}。可先在概览页确认工作台状态（若已停止，重新启动后任务现场仍会保留）`,
+      `无法切换到工作台：${reason}。可在概览页查看状态，重新启动后对话记录不会丢失`,
       8000
     );
   });
@@ -389,7 +375,7 @@ onUnmounted(() => {
         :description="renderErrors.message"
       />
       <div class="render-error-actions">
-        <el-button type="primary" size="small" @click="reloadPanel">重新加载面板</el-button>
+        <el-button type="primary" size="small" @click="reloadPanel">重新加载</el-button>
         <el-button size="small" @click="clearRenderError">忽略并继续</el-button>
       </div>
     </div>

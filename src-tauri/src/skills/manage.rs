@@ -1789,11 +1789,10 @@ fn status_for_home(home: &Path) -> SkillStatus {
             .collect::<Vec<_>>()
             .join("、");
         format!(
-            "这些技能在更高优先级的根里有同名条目，内核读的是那一份，壳管理的更新对它们不生效：{listed}。\
-             原因：内核从会话工作目录向上找第一个带 .git 的目录当项目根，而你的家目录里有 .git，\
-             于是家目录下的 .dsh/skills 与 .agents/skills 排在壳的活动视图之前。\
-             点下面的「移走被盖住的条目」即可让路（只改名，不删除）；\
-             也可以自己删掉上面列出的条目，或换一个技能名。"
+            "检测到用户目录下的同名技能文件优先级更高，当前会覆盖技能库中的版本：{listed}。\
+             原因：你的用户目录中存在 .git，导致 .dsh/skills 与 .agents/skills 会被优先加载。\
+             点击下方「移走同名旧文件」将其改名备份（不删除），\
+             或手动移除/重命名。"
         )
     });
     let conflicts = crate::skills::skill_conflict::list();

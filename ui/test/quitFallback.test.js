@@ -78,7 +78,7 @@ test('只剩一条旧运行记录时不停止 MiniMax，退出照常走', async 
   assert.match(quit, /未知的 MiniMax 进程不会自动停止/);
   const unknown = fixture({ mcodeStale: true, kernelRunning: false });
   await unknown.request();
-  assert.match(unknown.messages[0], /本窗口没有管理/);
+  assert.match(unknown.messages[0], /本应用启动的运行中工作台/);
   assert.doesNotMatch(unknown.messages[0], /当前没有运行中的工作台/);
 });
 

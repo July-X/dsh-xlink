@@ -47,9 +47,9 @@ const canStart = computed(() => {
 });
 
 const startHint = computed(() => {
-  if (workbenchRunning.value) return '工作台正在运行，请先关闭工作台再排查';
-  if (running.value) return '排查进行中';
-  return '按嫌疑度逐轮缩小可疑范围';
+  if (workbenchRunning.value) return '工作台正在运行，请先关闭工作台再开始排查';
+  if (running.value) return '正在排查问题';
+  return '逐轮启用不同插件组合，快速定位冲突或异常插件';
 });
 
 function onStart() {
@@ -82,17 +82,14 @@ onMounted(() => {
   <div class="page-list-row">
     <div class="page-list-main">
       <h3 class="page-list-title">
-        深入排查
+        插件冲突排查
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              工作台起不来时，这里用二分法把范围缩到「能解释现象的最小集合」：
-              按嫌疑度排序后每次启用一半，看内核起不来就排除另一半，
-              直到剩下的就是可疑的那几个。
+              当工作台无法启动时，这里会通过二分法分批测试已安装的插件，逐轮缩小出问题的范围。
               <br />
-              它给出的**不是根因**——组合效应（两个扩展单独都正常、一起就炸）
-              会让二分停在一个不可修的答案上。每一轮都会真的启动一次临时内核，
-              整个过程可能需要几分钟。
+              需注意，测试结果只代表能复现问题的最小插件组合（有时两个插件单独使用都正常，
+              但同时启用就会冲突）。每一轮都需要单独启动一次隔离测试环境，完整排查可能需要几分钟。
             </div>
           </template>
           <el-icon class="card-info-icon"><InfoFilled /></el-icon>
@@ -130,7 +127,7 @@ onMounted(() => {
         round
         size="small"
         :icon="open ? ArrowUp : ArrowDown"
-        :title="open ? '收起逐轮明细' : '展开逐轮明细'"
+        :title="open ? '收起每轮测试记录' : '展开每轮测试记录'"
         @click="open = !open"
       >
         {{ open ? '收起' : '查看' }}
@@ -165,7 +162,7 @@ onMounted(() => {
        排查带进诊断层，和启动 / 预检的记录放在同一套口径下看。它跟着
        逐轮明细一起收起——结论本身在闸门之外常驻，用户不会以为没跑过。 -->
   <el-button v-if="open && view && view.conclusion" size="small" @click="openRun">
-    查看排查诊断
+    查看排查详情
   </el-button>
 </template>
 

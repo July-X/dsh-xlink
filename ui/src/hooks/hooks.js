@@ -63,11 +63,11 @@ let latestNotifiedEvent;
 
 export function stateLabel(state) {
   return {
-    ready: '已入箱',
+    ready: '已接收',
     receiving: '接收中',
     unavailable: '不可用',
     expired: '已过期',
-    evicted: '已清理（容量）',
+    evicted: '已清理（超限）',
   }[state] || state || '未知';
 }
 
@@ -100,10 +100,10 @@ export function attachmentSummary(row) {
 }
 
 export function inboxEmptyText(status, filtersActive) {
-  if (filtersActive) return '没有符合筛选的事件';
-  if (!status || status.running) return '还没有收到事件';
-  if (status.config?.enabled) return '接收服务已暂停：请在「设置」里重新选择可信网卡并启用';
-  return '接收服务未启用：在「设置」里启用后，发送方才连得上';
+  if (filtersActive) return '没有符合筛选条件的事件';
+  if (!status || status.running) return '暂未收到事件';
+  if (status.config?.enabled) return '接收服务已暂停：请在「设置」中重新选择可信网卡并启用';
+  return '接收服务未开启：在「设置」中开启后，发送方才能连接';
 }
 
 /// 发送方要填的地址由服务实际绑定的内网 IP、端口与接入点 ID 拼出，不含令牌。
@@ -433,7 +433,7 @@ export function rotateEndpointToken(id) {
       if (seq === credentialSeq) hookStore.created = created;
       return created;
     } catch (e) {
-      toastActionError('轮换令牌失败', e, '刷新接入点列表后重试');
+      toastActionError('更换密钥失败', e, '请刷新接入点列表后重试');
       throw e;
     }
   });
@@ -471,7 +471,7 @@ export function deleteEndpoint(id) {
       toastActionError('删除接入点失败', e, '刷新接入点列表后重试');
       throw e;
     }
-    toastSuccess('接入点已删除，旧令牌立即失效；已收到的事件仍保留在收件箱');
+    toastSuccess('接入点已删除，旧密钥已立即失效；已收到的事件仍保留在收件箱');
     await Promise.all([loadEndpoints(), refreshHooksStatus()]);
   });
 }
@@ -530,7 +530,7 @@ async function fetchPlan({ background = false } = {}) {
   } catch (e) {
     if (seq !== analysisPlanSeq || background) return;
     analysis.plan = null;
-    analysis.planError = '读取分析准备信息失败：' + e;
+    analysis.planError = '读取分析配置失败：' + e;
   } finally {
     if (seq === analysisPlanSeq && !background) analysis.loading = false;
   }
@@ -606,24 +606,24 @@ async function waitForAnalysis(handoffId, seq, opening = false) {
     }
     if (status?.state === 'unconfirmed') {
       analysis.waiting = '';
-      analysis.submitError = '已打开原会话，请核对草稿；需要重新加入时可在「管理分析材料」中选择恢复材料。';
+      analysis.submitError = '已打开原有会话，请检查输入框草稿；如需重新填入内容，可在「管理分析材料」中选择恢复材料。';
       return opening;
     }
     if (status?.state === 'failed' || status?.state === 'unavailable') {
       analysis.waiting = '';
-      analysis.submitError = (status.failure || '工作台未完成交接') + '；材料与选择已保留，可重试';
+      analysis.submitError = (status.failure || '未能发送到工作台') + '；所选内容已保留，可重试';
       return false;
     }
     if (status?.state === 'receipt-pending') pendingReceipt = status.failure;
     if (Date.now() >= deadline) break;
-    analysis.waiting = status?.failure || '正在等待工作台确认，内核启动可能需要一些时间…';
+    analysis.waiting = status?.failure || '正在等待工作台响应，启动可能需要一点时间…';
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   if (seq === analysisSeq && analysis.visible) {
     analysis.waiting = '';
     analysis.submitError = pendingReceipt || (lastReadError
-      ? '工作台暂未确认，读取状态失败：' + lastReadError
-      : '工作台长时间未确认；材料包与记录已保留，可在「管理分析材料」重试');
+      ? '工作台暂未响应，读取状态失败：' + lastReadError
+      : '工作台响应超时；材料包与记录已保留，可在「管理分析材料」中重试');
   }
   return false;
 }
@@ -651,7 +651,7 @@ export async function submitAnalysisHandoff({ includeBody, logs, workspace }) {
     return ok;
   } catch (e) {
     if (seq !== analysisSeq) return false;
-    analysis.submitError = '准备分析材料失败：' + e + '；选择已保留，可调整后重试';
+    analysis.submitError = '准备分析材料失败：' + e + '；当前选择已保留，可调整后重试';
     return false;
   } finally {
     if (seq === analysisSeq) analysis.submitting = false;
@@ -690,7 +690,7 @@ export function deleteAnalysisRecord(handoffId) {
       toastActionError('删除分析材料失败', e, '请检查数据目录权限后重试');
       throw e;
     }
-    toastSuccess('材料包与记录已删除；工作台里的会话不受影响');
+    toastSuccess('材料包与记录已删除；工作台中的会话不受影响');
     if (hookStore.analysis.visible) await fetchPlan();
     else await refreshAnalysisPlan();
   });

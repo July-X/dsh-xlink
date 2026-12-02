@@ -61,12 +61,12 @@ export const loadBuiltinStatus = singleFlight(async () => {
 /** 行内状态文字。`view` 为 null（加载中）时返回空串，不画「未知」。 */
 export function builtinStateText(view) {
   if (!view) return '';
-  if (view.stateError) return '状态文件异常，悬停查看';
+  if (view.stateError) return '状态异常，悬停查看';
   if (view.noteStatus) return view.noteStatus;
-  // 行内只留状态词；「下次启动才生效」「重新接线」这类描述由悬停说明承担，
+  // 行内只留状态词；「下次启动才生效」「重新启用」这类描述由悬停说明承担，
   // 内置插件有四行，重复的长句会把列表铺成一段段说明文。
-  if (view.loadState === 'prepared') return '已接线';
-  if (view.loadState === 'incompatible') return '待重新接线';
+  if (view.loadState === 'prepared') return '已启用';
+  if (view.loadState === 'incompatible') return '需重新启用';
   return '未启用';
 }
 
@@ -140,9 +140,9 @@ export async function toggleBuiltin(id, enabled) {
 export function builtinUpstreamText(view) {
   const upstream = view && view.upstream;
   if (!upstream) return '';
-  if (upstream.error) return `上游检查失败（继续用 ${upstream.version || '当前版本'}）`;
-  if (upstream.version) return `上游 ${upstream.version}`;
-  return '尚未同步（启用时自动下载）';
+  if (upstream.error) return `更新检查失败（当前 ${upstream.version || '本地版本'}）`;
+  if (upstream.version) return upstream.version;
+  return '未下载（启用时自动获取）';
 }
 
 /**
@@ -168,7 +168,7 @@ export async function checkBuiltinUpstream(id) {
     );
   } else {
     toastSuccess(
-      `已同步到 ${name} ${next.upstream ? next.upstream.version : ''}，重启工作台后生效`,
+      `已获取 ${name} ${next.upstream ? next.upstream.version : ''}，重启工作台后生效`,
     );
   }
 }

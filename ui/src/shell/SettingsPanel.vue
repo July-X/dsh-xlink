@@ -55,7 +55,7 @@ watch(() => [store.activePanel, mcodeExperience.value], ([panel, experience]) =>
 // main.js 同步打在 body 上的平台类决定「环境回退与诊断」落哪栏——不用异步的
 // avTrustStore.supported，免得首帧先画在一栏、状态回来后整张卡跳到另一栏。
 const isWindowsPlatform = document.body.classList.contains('platform-windows');
-const WINDOWS_RENDERING_LABEL = 'Windows 渲染优化（实验性）';
+const WINDOWS_RENDERING_LABEL = '字体显示优化（实验）';
 const port = ref(undefined);
 // 固定值（默认 web）：保存时仍要原样回传，否则 Rust 侧的合并会把 profile 覆盖。
 const profile = ref('');
@@ -125,8 +125,8 @@ function onSavePorts() {
 }
 
 // 开关的语义只写在 ⓘ 里，面板上常驻的只有名称、状态词与开关。
-const EXPERIENCE_NOTE = '只控制 MiniMax 相关入口的显示，不自动安装、启动或停止内核，也不修改授权。';
-const ACP_NOTE = '只启动你从 Google 官方渠道安装的 Antigravity CLI，默认关闭；不接管 Google 登录，也不读取或保存凭据。启用后到「会话」页新建 Gemini 会话。';
+const EXPERIENCE_NOTE = '开启后显示 MiniMax 相关入口，不会自动安装或启停服务。';
+const ACP_NOTE = '调用你本机已安装的官方 Antigravity CLI，不读取或保存账号凭据。开启后可在「会话」页使用。';
 const acpStateWord = computed(() => {
   if (acpStore.statusError) return '状态未知';
   if (!acpStore.status) return '读取中…';
@@ -137,7 +137,7 @@ const acpStateWord = computed(() => {
 async function forgetApprovedProjects() {
   const confirmed = await confirmDialog(
     '清除已记住的项目授权？',
-    '之后每个项目会重新弹出 Antigravity 项目确认。',
+    '清除后，下次打开各项目时需要重新确认授权。',
     '清除',
   );
   if (!confirmed) return;
@@ -160,10 +160,10 @@ async function checkSettingsCli() {
 // 关闭入口本身没有副作用，但「什么都不会发生」只在工作台没跑、也没有共享授权时
 // 成立：任一项读出来为真就说明仍可能生效；读不出来时按同一方向提示「无法确认」，
 // 不能显示成已停止或没有授权。确认才保存 false，取消不动状态。
-const EXPERIENCE_CLOSE_TITLE = '关闭 MiniMax 体验入口？';
-const EXPERIENCE_CLOSE_BASE = '关闭后只隐藏相关入口，不会停止工作台，也不会删除数据或撤销已有授权。';
-const EXPERIENCE_CLOSE_ACTIVE = 'MiniMax 工作台仍在运行，已授权的共享记忆仍可能被使用。取消后可到「概览」停止工作台或到「记忆」管理授权；隐藏后可重新开启体验入口。';
-const EXPERIENCE_CLOSE_UNKNOWN = '无法确认当前状态，仍可能生效；取消后可到「概览」停止工作台或到「记忆」管理授权，隐藏后可重新开启体验入口。';
+const EXPERIENCE_CLOSE_TITLE = '隐藏 MiniMax 入口？';
+const EXPERIENCE_CLOSE_BASE = '隐藏入口不会停止服务，也不会删除数据或取消记忆共享。';
+const EXPERIENCE_CLOSE_ACTIVE = '\n当前 MiniMax 工作台仍在运行，或仍有已开启的记忆共享；如需停止服务或取消共享，请前往「概览」或「记忆」页处理。';
+const EXPERIENCE_CLOSE_UNKNOWN = '\n暂时无法确认 MiniMax 运行状态；隐藏后可随时在此重新开启。';
 
 async function experienceCloseDetail() {
   let active = false;
@@ -244,10 +244,10 @@ async function onTestNotification() {
 // 2026-11-02 精简：时间戳与结果压到一行，逗号替掉括号。
 const avSummary = computed(() => {
   if (!avTrustStore.supported) return avTrustStore.platformNote || '本平台不需要。';
-  if (!avTrustStore.defenderPresent) return '本机没有 Microsoft Defender，排除项没有意义。';
-  if (!avTrustStore.defenderRealtime) return 'Defender 未启用（可能已被第三方杀软接管），排除项不会起作用；请改用该杀软的信任区。';
+  if (!avTrustStore.defenderPresent) return '本机未检测到 Microsoft Defender，无需设置。';
+  if (!avTrustStore.defenderRealtime) return 'Microsoft Defender 未启用（可能由其他安全软件防护），请在对应安全软件中添加信任。';
   const last = avTrustStore.last;
-  if (!last) return '还没加入：启动后会自动试一次（会弹管理员授权）。';
+  if (!last) return '尚未添加，启动应用时会自动请求一次管理员授权。';
   switch (last.outcome) {
     case 'applied':
       return `已加入 · ${last.at}`;
@@ -290,18 +290,18 @@ const avAllExcluded = computed(
 const avAddDisabled = computed(() => !avCanAct.value || avTargetMissing.value || avAllExcluded.value);
 const avRemoveDisabled = computed(() => !avCanAct.value || avAddedCount.value === 0);
 const avAddHint = computed(() => {
-  if (avTargetMissing.value) return '数据主目录还未创建，暂时没有可加入排除项的路径';
-  if (avAllExcluded.value) return '数据主目录已经在 Defender 排除项里，不需要重复加入';
+  if (avTargetMissing.value) return '数据目录尚未创建，暂无需添加';
+  if (avAllExcluded.value) return '已添加到 Defender 排除项，无需重复操作';
   if (!avCanAct.value) return avSummary.value;
-  return '会弹出管理员授权窗口，请在弹窗里点「是」';
+  return '将弹出管理员权限请求，请点击「是」';
 });
 const avRemoveHint = computed(() => {
-  if (avAddedCount.value === 0) return '本程序当前没有加入过排除项，无需移除';
+  if (avAddedCount.value === 0) return '尚未添加排除项，无需移除';
   if (!avCanAct.value) return avSummary.value;
-  return '移除后会恢复 Defender 对整个数据主目录的实时扫描';
+  return '移除后，Defender 将恢复扫描该数据目录';
 });
 // 页头说明收进标题旁的 ⓘ（Kami 合同 §3.1）。
-const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。';
+const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。';
 </script>
 
 <template>
@@ -340,8 +340,8 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
           <template #content>
             <div class="card-info-tooltip">
               {{ mcodeExperience
-                ? 'profile 固定为 web，随端口保存；Node 环境与「重新检测」在概览页。MiniMax 的两个端口只作用于当前 MiniMax 实例，保存后重启工作台生效。'
-                : 'profile 固定为 web，随端口保存；Node 环境与「重新检测」在概览页。' }}
+                ? '修改端口后，需重启对应工作台生效。Node.js 环境可在「概览」页查看。'
+                : '修改端口后，需重启工作台生效。Node.js 环境可在「概览」页查看。' }}
             </div>
           </template>
           <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
@@ -476,7 +476,7 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
               :disabled="globalBusy"
               @click="onSavePorts"
             >
-              保存配置
+              保存端口
             </el-button>
           </div>
         </el-form-item>
@@ -490,11 +490,9 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              关窗只是收进后台，内核与工作台继续运行；重新打开与退出在菜单栏 / 托盘图标的
-              右键菜单里，退出前若内核在跑会先确认。
+              关闭窗口后应用会留在后台继续运行，可从菜单栏 / 托盘图标重新打开或退出。
               <br />
-              「开机自启动」只把程序拉进后台，不显示面板，也不启动内核；打开「开机启动工作台」
-              才开机即起，占端口并订阅事件。
+              「开机自启动」仅在后台静默启动应用；同时开启「开机启动工作台」才会在开机时自动启动工作台。
             </div>
           </template>
           <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
@@ -502,7 +500,10 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
       </h2>
       <el-form class="notify-form" label-width="152px" label-position="left">
         <el-form-item label="关窗后留在后台">
-          <el-switch :model-value="true" disabled />
+          <div class="notify-inline">
+            <el-switch :model-value="true" disabled />
+            <span class="muted">默认开启</span>
+          </div>
         </el-form-item>
         <el-form-item label="开机自启动">
           <el-switch
@@ -538,9 +539,7 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              内核冷启动要打开大量依赖文件，Defender 的首次扫描是主要开销。启动后自动把
-              数据主目录加入排除项，冷启动更快；加的时候会弹一次管理员授权，点「是」才生效。
-              整个主目录（含会话、凭据、设置）都不再被实时扫描。
+              将数据目录加入 Microsoft Defender 排除项，可明显加快工作台启动速度；添加时会请求管理员权限。
             </div>
           </template>
           <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
@@ -611,7 +610,7 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
       <div v-if="isWindowsPlatform" class="windows-rendering-option">
         <div>
           <div>{{ WINDOWS_RENDERING_LABEL }}</div>
-          <p>改善应用自有界面的小字显示，不影响会话和工作台。</p>
+          <p>提升管理界面的小字清晰度，不影响工作台和会话内容。</p>
         </div>
         <el-switch
           :model-value="windowsTextRendering"
@@ -627,7 +626,7 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              DSH 与 MiniMax 工作台的任务完成都会通知；列表标出来源，并带最近一问一答与完成时间。
+              DeepSeek 与 MiniMax 工作台任务完成时都会通知，下方列表会标出来源。
             </div>
           </template>
           <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
@@ -692,13 +691,13 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
       </div>
       <p v-if="testNote" class="muted notify-hint">{{ testNote }}</p>
       <p v-if="!notificationStore.watching" class="muted notify-hint">
-        未连接 DSH 事件流，DSH 任务完成后不会提醒。
+        DeepSeek 工作台未启动或连接已断开，暂无法接收任务完成提醒。
       </p>
       <p
         v-if="mcodeExperience && mcode.view?.running && !notificationStore.watchingMcode"
         class="muted notify-hint"
       >
-        未连接 MiniMax 事件流，MiniMax 任务完成后不会提醒<template v-if="notificationStore.mcodeError">（{{ notificationStore.mcodeError }}）</template>。
+        MiniMax 工作台连接已断开，暂无法接收任务完成提醒<template v-if="notificationStore.mcodeError">（{{ notificationStore.mcodeError }}）</template>。
       </p>
       <p v-if="notificationStore.notificationsBlocked && notificationStore.environmentNote" class="muted notify-hint">
         {{ notificationStore.environmentNote }}
@@ -738,7 +737,7 @@ const PAGE_DESC = '外观、端口、后台常驻、自启动与任务通知。'
         </li>
       </ul>
       <p v-else class="muted notify-hint">
-        还没有完成记录；完成后会显示会话名、最近问答与完成时间。
+        暂无已完成任务，任务完成后会在此显示摘要与时间。
       </p>
     </div>
 

@@ -77,21 +77,21 @@ fn move_aside_for(
     let roots = paths::shadowing_skill_roots(home);
     let shadowed = paths::shadowing_skill_entries(active, home);
     if shadowed.is_empty() {
-        on_progress("没有被同名条目盖住的技能，无需处理");
+        on_progress("没有检测到高优先级同名覆盖文件，无需处理");
         return Ok(());
     }
     let mut moved = 0usize;
     for (skill, path) in shadowed {
         if !roots.iter().any(|root| path.starts_with(root)) {
             on_progress(&format!(
-                "跳过 {skill}：{} 已不在高优先级根内，判据可能已过期",
+                "跳过 {skill}：{} 已不在高优先级目录内，文件状态已变化",
                 path.display()
             ));
             continue;
         }
         let new_path = crate::skills::manage::keep_aside(
             &path,
-            "它盖住了活动视图里的同名技能，壳管理的启停与更新对它不生效",
+            "它覆盖了技能库中的同名技能，导致此处的启停与更新无法生效",
         )?;
         moved += 1;
         on_progress(&format!(

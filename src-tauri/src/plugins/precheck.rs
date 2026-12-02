@@ -307,15 +307,15 @@ fn fill_stages(
         .unwrap_or(false);
     report.stages.push(sandbox::PrecheckStage::new(
         "sandbox",
-        "兼容性预检环境",
+        "准备临时环境",
         sandbox_status,
         sandbox_detail,
     ));
     for (id, label) in [
-        ("source", "取源与完整性校验"),
-        ("build", "依赖准备 / 构建"),
-        ("spec", "插件规范校验"),
-        ("wiring", "物化与 profile 接线"),
+        ("source", "下载与校验"),
+        ("build", "依赖与构建"),
+        ("spec", "格式校验"),
+        ("wiring", "配置加载"),
     ] {
         let (status, detail) = if !install_executed {
             (stage_status::NOT_RUN, install_reason)
@@ -323,12 +323,12 @@ fn fill_stages(
             match id {
                 "build" if git => (
                     stage_status::PASSED,
-                    "Git 来源已执行依赖安装 / prepare 构建（以当前用户权限运行）",
+                    "Git 来源已执行依赖安装与构建脚本（以当前用户权限运行）",
                 ),
-                "build" => (stage_status::SKIPPED, "npm 发布产物无需 prepare 构建"),
-                "source" => (stage_status::PASSED, "取源、来源解析与完整性校验已完成"),
-                "spec" => (stage_status::PASSED, "插件清单与规范校验已完成"),
-                _ => (stage_status::PASSED, "已在沙盒实例完成物化与 profile 接线"),
+                "build" => (stage_status::SKIPPED, "npm 插件无需额外构建"),
+                "source" => (stage_status::PASSED, "已完成下载与文件校验"),
+                "spec" => (stage_status::PASSED, "已完成插件格式校验"),
+                _ => (stage_status::PASSED, "已在临时环境中加载插件配置"),
             }
         };
         report
@@ -337,15 +337,15 @@ fn fill_stages(
     }
     report.stages.push(sandbox::PrecheckStage::new(
         "boot",
-        "沙盒内核启动探测",
+        "启动测试",
         boot_status,
         boot_detail,
     ));
     report.stages.push(sandbox::PrecheckStage::new(
         "plan",
-        "安装计划绑定",
+        "锁定安装包",
         stage_status::NOT_RUN,
-        "安装计划尚未生成",
+        "尚未生成安装记录",
     ));
 }
 
@@ -519,7 +519,7 @@ pub fn plugin_install(
     if !baseline.ready {
         let mut report = sandbox::PrecheckReport::new("", spec_str, Verdict::Inconclusive);
         report.summary = format!(
-            "环境基线就没能起来，兼容性预检无法进行：{}。没有安装任何东西",
+            "基础环境启动失败，无法继续检查（{}），未安装任何插件",
             baseline.detail
         );
         // 报告里的证据会原样渲染进对话框的 <pre>，而内核启动那行带
@@ -543,7 +543,7 @@ pub fn plugin_install(
                 &format!("环境基线未能启动，内核日志已存至 {}", path.display()),
             );
         }
-        report.hint = "先不装任何插件时内核在沙盒里也起不来，问题不在候选插件。请查看下方日志确认是内核版本、Node 环境还是端口问题；也可以在插件页关闭兼容性预检。"
+        report.hint = "不安装插件时临时工作台也无法启动，说明问题出在当前运行环境而非该插件。请展开启动日志排查内核版本、Node.js 或端口问题，或在插件页切换为「直装」。"
             .into();
         precheck_stage!(
             on_progress,
@@ -768,15 +768,15 @@ pub fn plugin_install(
         // **到此为止，什么都没装**（两阶段契约，2026-10-06 用户拍板）：预检只负责
         // 取证，改接线是用户点「应用变更」之后的事。真实实例的 extensions/ 与
         // wiring.json 在这一刻仍然与点「安装」之前逐字节相同。
-        on_progress("兼容性预检通过，等待你确认是否安装");
+        on_progress("兼容性检查通过，等待确认是否安装");
         report.summary = format!(
-            "兼容性预检通过：{} 已在沙盒实例中成功启动内核。**尚未安装**到当前实例。",
+            "兼容性检查通过：{} 已在临时环境中成功启动。当前尚未安装，请点击下方按钮确认。",
             item.name
         );
         if report.warnings.is_empty() {
-            report.hint = "点「应用变更」把它装到当前实例；应用前会自动打一份可回退的快照。兼容性预检只覆盖启动阶段（进程存活、端口监听、HTTP 应答与启动日志），工作台页面加载后的运行时异常仍由工作台窗口的健康自检负责。".into();
+            report.hint = "点击「确认安装」正式安装，安装前会自动保存可回退的环境备份。检查仅覆盖启动阶段，不包含打开工作台后的页面异常。".into();
         } else {
-            report.hint = "兼容性预检通过，但启动日志里出现了可疑标记（见上）。你可以选择不装；要装的话点「应用变更」，应用后第一次打开工作台请留意是否白屏或报错。".into();
+            report.hint = "兼容性检查通过，但启动日志中存在告警（见上）。你可以选择放弃安装；若继续安装，首次打开工作台时请留意是否异常。".into();
         }
         precheck_stage!(
             on_progress,
@@ -833,7 +833,7 @@ pub fn plugin_install(
                     &mut report,
                     sandbox::stage_status::PASSED,
                     &format!(
-                        "已固定来源 {}，插件树摘要 {}…",
+                        "已锁定版本 {}（校验码 {}…）",
                         plan.pinned_spec, short_digest
                     ),
                 );
@@ -1015,19 +1015,15 @@ pub fn plugin_apply(
     // OPT-06：应用只消费预检产出的不可变计划。计划缺失 / 过期 / 环境变化时
     // 拒绝应用并要求重新预检——按原始 spec 重新解析就是「验的是 A、装的是 B」
     // 的老问题，不能在这里降级成普通安装。
-    let plan_id = plan_id.filter(|id| !id.trim().is_empty()).ok_or_else(|| {
-        AppError::Plugin(
-            "这次兼容性预检没有可应用的安装计划（旧报告或计划生成失败）：请重新预检后再应用".into(),
-        )
-    })?;
+    let plan_id = plan_id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| AppError::Plugin("本次未生成可用的安装记录，请重新检查后再安装".into()))?;
     let plan = crate::plugins::install_plan::load(plan_id).ok_or_else(|| {
-        AppError::Plugin(
-            "兼容性预检计划已过期或不存在（超过 30 分钟或缓存已清理）：请重新预检后再应用".into(),
-        )
+        AppError::Plugin("检查记录已过期或缓存已清理（超过 30 分钟），请重新检查后再安装".into())
     })?;
     if plan.spec != strip_url_credentials(spec_str) {
         return Err(AppError::Plugin(
-            "要应用的来源与兼容性预检计划不一致，请重新预检".into(),
+            "要安装的来源与检查记录不一致，请重新检查".into(),
         ));
     }
     plan.validate_for(
@@ -1056,18 +1052,18 @@ pub fn plugin_apply(
     ) {
         Ok(Some(snapshot)) => {
             snapshot_id = snapshot.id;
-            on_progress(&format!("已保存变更前状态（回退点 {snapshot_id}）"));
+            on_progress(&format!("已保存变更前备份（编号 {snapshot_id}）"));
         }
         Ok(None) => {}
         Err(error) => {
             eprintln!("dsh-xlink: 应用前未能打 pre-change 快照：{error}");
             on_progress(&format!(
-                "注意：未能保存变更前快照（{error}），装完无法一键退回"
+                "注意：未能保存变更前备份（{error}），安装后将无法一键恢复"
             ));
         }
     }
 
-    on_progress("正在应用预检通过的本地物料（不下载、不构建）");
+    on_progress("正在安装已验证的本地缓存文件（无需重新下载）");
     let item = plugins::center::install_prepared_for_instance(
         family,
         target_instance,
@@ -1083,13 +1079,10 @@ pub fn plugin_apply(
     report.pre_change_snapshot_id = snapshot_id;
     fill_source_info(&mut report, spec_str, mode, family, target_instance);
     report.summary = if report.pre_change_snapshot_id.is_empty() {
-        format!(
-            "已安装 {} 到当前实例（本次没有可回退的变更前快照）",
-            item.name
-        )
+        format!("已安装 {}（本次未能保存变更前备份）", item.name)
     } else {
         format!(
-            "已安装 {} 到当前实例。变更前的状态存为回退点 {}，结果不对可以退回去。",
+            "已安装 {}。安装前配置已备份（编号 {}），如需回退可在「环境备份」中恢复。",
             item.name, report.pre_change_snapshot_id
         )
     };
@@ -1101,7 +1094,7 @@ pub fn plugin_apply(
     };
     let ago_secs = crate::shell::process::epoch_millis().saturating_sub(verified_at) / 1000;
     report.hint = format!(
-        "本次安装直接复用兼容性预检物料（{}），未重新取源或构建，已核对产物摘要。计划生成于 {ago_secs} 秒前；环境或产物若已变化，应用会被拒绝并要求重新预检。",
+        "本次直接安装了刚才验证通过的缓存文件（{}，生成于 {ago_secs} 秒前），已核对文件完整性。",
         plan.pinned_spec
     );
     report.plan = Some(plan);
@@ -1242,7 +1235,7 @@ mod tests {
         )
         .expect_err("没有计划必须拒绝应用");
         let text = error.to_string();
-        assert!(text.contains("安装计划"), "{text}");
+        assert!(text.contains("安装记录"), "{text}");
         let _ = fs::remove_dir_all(&home);
     }
 

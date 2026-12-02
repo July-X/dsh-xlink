@@ -221,8 +221,8 @@ test('次级入口在版本号右侧靠右：网格第二列 + justify-self: end
   // 工作台窗口两个内核各一枚（DSH / MiniMax），官网网页版窗口两内核共用一枚。
   // 计数取 `<el-button … >文案</el-button>` 的完整形状，删一枚就少一次。
   for (const [label, expected] of [
-    ['工作台窗口', 2],
-    ['官网网页版窗口', 1],
+    ['进入工作台', 2],
+    ['切到官网网页版', 1],
   ]) {
     const re = new RegExp(`<el-button[\\s\\S]*?>\\s*${label}\\s*</el-button>`, 'g');
     const n = (block.match(re) || []).length;
@@ -231,8 +231,8 @@ test('次级入口在版本号右侧靠右：网格第二列 + justify-self: end
   // MiniMax 那枚必须接 `openMcode`，不能只长成 DSH 那枚的形状。
   assert.match(
     block,
-    /v-if="isMcode && mcodeView\?\.running"[\s\S]*?@click="openMcode"[\s\S]*?工作台窗口/,
-    'MiniMax 的「工作台窗口」应打开它自己的工作台窗口',
+    /v-if="isMcode && mcodeView\?\.running"[\s\S]*?@click="openMcode"[\s\S]*?进入工作台/,
+    'MiniMax 的「进入工作台」应打开它自己的工作台窗口',
   );
   // 靠右：网格项默认 `stretch`，不钉 `justify-self: end` 就会被拉满整列、
   // 贴着版本号而不是右边。`justify-self` 不带伪类也不带后代条件，可以走
@@ -800,7 +800,7 @@ test('「数据目录」那一格指向应用根 ~/.dsh-xlink，实例目录退�
   );
   assert.match(
     templateOf(overview),
-    /class="metric-value metric-value--path"[\s\S]*?当前实例目录/,
+    /class="metric-value metric-value--path"[\s\S]*?当前工作区/,
     '实例目录仍要出现在 title 里——一个信息都不许丢',
   );
 });
@@ -980,7 +980,7 @@ test('收起开关在底部控件行，排在刷新之前；品牌行不再有�
   // `.sidebar-footer` 只有标签/版本/刷新/主题四个元素，`.sidebar-toggle` 画在
   // `.brand` 右端）。判据钉的是**位置与顺序**这两件事实。
   const collapseAt = sidebar.indexOf(':aria-expanded="!collapsed"');
-  const refreshAt = sidebar.indexOf('检查桌面端是否有新版本');
+  const refreshAt = sidebar.indexOf('检查应用更新');
   const footerAt = sidebar.indexOf('class="sidebar__footer"');
   assert.ok(collapseAt > 0, '应有收起开关');
   assert.ok(collapseAt > footerAt, '收起开关必须落在 .sidebar__footer 之后');
@@ -1898,7 +1898,7 @@ test('社区资源卡不画设计稿那张「技能状态」卡（后端没返�
   assert.doesNotMatch(skillsTpl, /活动视图/);
   assert.doesNotMatch(skillsTpl, /技能状态/);
   // 说明句照实写：面板里**没有**目录查询 / 筛选 / 排序。
-  assert.match(skillsTpl, /面板内没有技能目录查询、筛选和排序列表/);
+  assert.match(skillsTpl, /可在 GitHub 社区浏览更多公开技能/);
 });
 
 test('手动安装有显式按钮，按钮与回车同一个 installSkill，且不挂假 loading', () => {
@@ -1947,8 +1947,8 @@ test('插件页的共享能力也用「接入」措辞，不再混「授权」�
   assert.match(pluginsTpl, /<MinimaxPluginTarget/);
   const target = readFileSync('ui/src/plugins/MinimaxPluginTarget.vue', 'utf8');
   const state = readFileSync('ui/src/plugins/targetState.js', 'utf8');
-  assert.match(target, /MiniMax 接入 /);
-  assert.match(state, /实际生效仍待验证/);
+  assert.match(target, /MiniMax/);
+  assert.match(state, /不影响 DeepSeek/);
 });
 
 // --- 同一页里不再有两个名字指同一份东西 ----------------------------------
@@ -1998,7 +1998,7 @@ test('插件页统一列表：内置在前、自装在后同一张表，安装�
   assert.match(pluginsTpl, /v-model="pluginStore\.spec"/);
   assert.match(pluginsTpl, /@keyup\.enter="installFromSpec"/);
   assert.match(pluginsTpl, /@click="installFromSpec"/);
-  assert.match(pluginsTpl, /预检并安装/);
+  assert.match(pluginsTpl, /检查后安装/);
   // 双目标安装勾选与远端目录都不存在（合同 §7.4）。
   assert.doesNotMatch(pluginsTpl, /安装目标|installTargets|target-checkbox/);
   // 记忆入口是「操作」列里的按钮，不再挂在目标列里。
@@ -2254,10 +2254,10 @@ test('端口行只放输入框；保存按钮单独一行（存的是这张卡�
   assert.match(settingsTpl, /class="btn-row settings-port-row"/);
   // 保存按钮不在任何一行端口里：这张卡上摆着两个内核的端口，一个按钮把两套各存
   // 各的；挂在其中一行的格子里会让人以为它只存那一个。
-  const saveAt = settingsTpl.indexOf('保存配置');
+  const saveAt = settingsTpl.indexOf('保存端口');
   assert.ok(saveAt > 0, '保存按钮必须在模板里');
   const portsBeforeSave = settingsTpl.slice(settingsTpl.indexOf('Web UI 端口'), saveAt);
-  assert.doesNotMatch(portsBeforeSave, /保存配置/, '保存按钮不许挂在某个端口那一行里');
+  assert.doesNotMatch(portsBeforeSave, /保存端口/, '保存按钮不许挂在某个端口那一行里');
 });
 
 test('全局 .btn-row 仍然允许折行（不许拿它当这次修复的杠杆）', () => {
@@ -2269,7 +2269,7 @@ test('全局 .btn-row 仍然允许折行（不许拿它当这次修复的杠杆�
 
 test('「环境回退与诊断」的 caption 走 head-meta + muted', () => {
   const { left } = settingsColumns();
-  assert.match(environmentTpl, cardTitle('环境回退与诊断'));
+  assert.match(environmentTpl, cardTitle('诊断与恢复'));
   // caption 走既有的 head-meta + muted，不为这一处新增 .card-caption。
   assert.match(environmentTpl, /出问题时使用/);
   // 左栏是共用的工作台卡 / 后台常驻 / Defender 三张；
@@ -2294,8 +2294,8 @@ test('「环境回退与诊断」是一张卡里的三个行式条目', () => {
   // 两个组件必须在列表**内部**：它们是 Fragment，行与明细直接落进这个栅格。
   assert.match(environmentTpl.slice(listStart), /<SnapshotCard \/>\s*<BisectPanel \/>/);
   for (const [label, tpl, title] of [
-    ['环境回退点', templateOf(snapshotCard), '环境回退点'],
-    ['深入排查', templateOf(bisectPanel), '深入排查'],
+    ['环境备份', templateOf(snapshotCard), '环境备份'],
+    ['插件冲突排查', templateOf(bisectPanel), '插件冲突排查'],
     ['那张卡', environmentTpl.slice(listStart), '启动诊断'],
   ]) {
     // 标题换行排版，所以标题文字前面允许多余空白。

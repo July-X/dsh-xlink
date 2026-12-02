@@ -139,7 +139,7 @@ export function removeMcodeVersion(version) {
       await loadMcodeAvailableVersions();
       return true;
     } catch (error) {
-      toastActionError('删除 MiniMax 版本失败', error, '请先停止工作台，并确认该版本没有被选用');
+      toastActionError('删除 MiniMax 版本失败', error, '请先停止工作台，且不能删除当前正在使用的版本');
       return false;
     }
   });
@@ -198,7 +198,7 @@ export function setMcodePonytail(enabled) {
     mcode.ponytailUpdate = null;
     mcode.ponytailUpdateError = '';
     const result = await withProgress(
-      { cmd: 'set_mcode_ponytail', start: enabled ? '正在准备 MiniMax Ponytail…' : '正在撤销 MiniMax Ponytail 授权…', fail: '修改 MiniMax Ponytail 授权失败' },
+      { cmd: 'set_mcode_ponytail', start: enabled ? '正在启用 MiniMax Ponytail…' : '正在停用 MiniMax Ponytail…', fail: '修改 MiniMax Ponytail 状态失败' },
       onProgress => ({ instanceId, enabled, onProgress }),
     );
     await refreshMcodeStatus();
@@ -220,10 +220,10 @@ export function setMcodePluginTarget(plugin, enabled) {
     try {
       await invoke('set_mcode_plugin_target', { plugin, instanceId, enabled });
       await refreshMcodeStatus();
-      toastSuccess(enabled ? '已开启 MiniMax 接入' : '已关闭 MiniMax 接入');
+      toastSuccess(enabled ? '已为 MiniMax 启用该插件' : '已为 MiniMax 停用该插件');
       return true;
     } catch (error) {
-      toastActionError((enabled ? '开启' : '关闭') + ' MiniMax 接入失败', error);
+      toastActionError((enabled ? '启用' : '停用') + ' MiniMax 插件失败', error);
       await refreshMcodeStatus();
       return false;
     }
@@ -257,7 +257,7 @@ export function upgradeMcodePonytail() {
     if (mcode.view?.instance_id === instanceId && result) {
       mcode.ponytailUpdate = null;
       mcode.ponytailUpdateError = '';
-      toastSuccess(changed ? 'Ponytail 已更新' : 'Ponytail 已是当前版本');
+      toastSuccess(changed ? 'Ponytail 已更新' : 'Ponytail 已是最新版本');
     }
     await refreshMcodeStatus();
     return result;
@@ -306,7 +306,7 @@ export function discardMcodeRunRecord() {
     const target = { instanceId: view?.instance_id, expectedSnapshot: view.recovery_snapshot };
     const confirmed = await confirmDialog(
       '确认已重启电脑？',
-      `实例 ${target.instanceId} 留有无法确认的旧运行记录或占位。请先重启电脑，并确保其他窗口没有运行 MiniMax。程序无法验证是否重启；此操作只删除记录和占位，不结束任何进程。未重启或仍有任务运行时不要继续。`,
+      `检测到环境「${target.instanceId}」存在无法验证状态的旧运行记录。继续前请先重启电脑，并确认没有在其他窗口运行 MiniMax。此操作仅清理旧记录，不结束任何进程。`,
       '已重启，清理记录',
     );
     if (!confirmed) return false;
@@ -315,7 +315,7 @@ export function discardMcodeRunRecord() {
     mcode.cleanupErrorSnapshot = null;
     try {
       await invoke('discard_mcode_run_record', target);
-      toastSuccess('旧运行记录和占位已清理');
+      toastSuccess('已清理异常残留状态');
       return true;
     } catch (error) {
       mcode.cleanupError = String(error);

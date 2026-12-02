@@ -117,7 +117,7 @@ fn detail_for(target: &Path, source: &Path) -> String {
     let store = frontmatter_version(source);
     match (at.as_deref(), store.as_deref()) {
         (Some(a), Some(b)) if a != b => {
-            format!("活动视图里这份是 v{a}，技能库里是 v{b}，是升级后留下的旧副本")
+            format!("生效目录中当前为 v{a}，技能库中为 v{b}，可能是升级遗留的旧文件")
         }
         _ => "与技能库里的同名技能不是同一份，可能来自其他技能包或手动放置".to_string(),
     }
@@ -148,10 +148,9 @@ pub fn warning(entries: &[ConflictEntry]) -> Option<String> {
         .collect::<Vec<_>>()
         .join("、");
     Some(format!(
-        "这些技能在活动视图里的位置被同名条目占住，而占位的那份不归技能库所有，\
-         所以启用一定失败：{listed}。\
-         点下面的「移走冲突条目」即可腾出位置（只改名，不删除，文件名加时间戳后缀）；\
-         移走之后回到开关上点启用，改名后的那份内容仍可随时找回。"
+        "生效目录中已有非本应用管理的同名文件，继续启用会冲突：{listed}。\
+         点击下方「移走冲突文件」将其改名备份（不会删除，文件名加时间戳后缀），\
+         之后回到上方开关点启用即可；改名后的文件仍可随时找回。"
     ))
 }
 
@@ -159,9 +158,9 @@ pub fn warning(entries: &[ConflictEntry]) -> Option<String> {
 /// 用户拿到的第一手信息不该停在「请先处理该条目」这种没有落点的祈使句上。
 pub(crate) fn conflict_error(target: &Path, source: &Path) -> AppError {
     AppError::Skill(format!(
-        "技能名冲突：活动视图里已有一份同名的 {}（{}），它不来自当前技能包，所以启用被拒绝。\
-         可执行的出路：打开「技能」面板，点告警下方的「移走冲突条目」——它只改名不删除，\
-         腾出位置后回到这个开关上点启用即可；也可以自己把那份条目改名或移走。",
+        "技能名冲突：生效目录中已存在非本应用管理的同名文件 {}（{}），无法启用。\
+         请在「技能」页点击告警下方的「移走冲突文件」（仅改名备份不删除），\
+         或手动重命名/移走该文件后重试。",
         target.display(),
         detail_for(target, source)
     ))
@@ -188,25 +187,25 @@ fn move_aside_for(
     // 删除或换掉了。认不出来就不动，与 skill_shadow 同一纪律。
     let found = targets(active, store_root, store);
     if found.is_empty() {
-        on_progress("活动视图里没有占位的同名条目，无需处理");
+        on_progress("生效目录中没有冲突的同名文件，无需处理");
         return Ok(());
     }
     let mut moved = 0usize;
     for (skill, target, _source) in found {
         if !target.starts_with(active) {
             on_progress(&format!(
-                "跳过 {skill}：{} 已不在活动视图内，判据可能已过期",
+                "跳过 {skill}：{} 已不在生效目录内，文件状态已变化",
                 target.display()
             ));
             continue;
         }
         let kept = skills::manage::keep_aside(
             &target,
-            "它占住了活动视图里的同名技能位置，且不是技能库放置的（可能被本地修改过）",
+            "它占用了生效目录中的同名技能位置，且非本应用技能库创建（可能是手动放置或修改过）",
         )?;
         moved += 1;
         on_progress(&format!(
-            "已把占住 {skill} 位置的 {} 改名为 {kept}（改名让路，不是删除；改回原名即可恢复）",
+            "已将占用 {skill} 位置的 {} 改名备份为 {kept}（仅改名不删除，改回原名可恢复）",
             target.display()
         ));
         crate::shell::shell_events::record(
@@ -439,7 +438,7 @@ mod tests {
             "移走之后冲突必须消失"
         );
         assert!(
-            log.iter().any(|l| l.contains("改名让路，不是删除")),
+            log.iter().any(|l| l.contains("仅改名不删除")),
             "进度文案要说清这是改名不是删除：{log:?}"
         );
     }
@@ -471,11 +470,11 @@ mod tests {
         std::fs::write(&target, skill_md("xlink-copy", "3.0.0", "old")).unwrap();
         let text = conflict_error(&target, &source).to_string();
         assert!(
-            text.contains("移走冲突条目"),
+            text.contains("移走冲突文件"),
             "报错要指向面板上的按钮：{text}"
         );
         assert!(text.contains(&target.display().to_string()), "{text}");
-        assert!(text.contains("只改名不删除"), "{text}");
+        assert!(text.contains("仅改名备份不删除"), "{text}");
     }
 
     /// `description: |` 这类块标量不该被读成版本号：判据不受影响，只影响文案。

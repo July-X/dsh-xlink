@@ -63,17 +63,15 @@ onMounted(() => {
   <div class="page-list-row page-list-row--stacked">
     <div class="page-list-main">
       <h3 class="page-list-title">
-        环境回退点
+        环境备份
         <el-tooltip placement="bottom-start" :show-after="80">
           <template #content>
             <div class="card-info-tooltip">
-              每次成功启动工作台、以及你改动配置（装 / 卸插件、切内核版本、切物化模式）
-              之前，桌面端都会记下「当时那套配置长什么样」：内核版本、插件集与物化模式、
-              启用的技能、已应用的补丁。
+              每次成功启动工作台，以及你更改配置（如安装/卸载插件、切换版本）前，
+              应用都会自动保存一份当前配置备份（包含内核版本、已启用插件与技能等）。
               <br />
-              「回到良好状态」会先把将要发生的改动列给你看，确认后才动手；动手前还会自动
-              把当前环境另存一份。插件与技能只会被停用，不会被卸载或删除。
-              快照里不含任何凭据或 API Key。
+              点击「恢复到上次正常状态」后，会先列出具体改动供你确认，并在恢复前自动备份当前环境。
+              插件与技能只会被停用，不会被卸载或删除，也不包含任何账号密码或密钥。
             </div>
           </template>
           <el-icon class="card-info-icon"><InfoFilled /></el-icon>
@@ -92,17 +90,17 @@ onMounted(() => {
         :icon="RefreshLeft"
         :loading="isLoading('snapshotPreview')"
         :disabled="globalBusy"
-        title="回到最近一次被成功启动验证过的那套配置"
+        title="恢复到最近一次成功启动时的配置"
         @click="restoreLastGood"
       >
-        回到良好状态
+        恢复到上次正常状态
       </el-button>
       <el-button
         round
         size="small"
         :icon="Refresh"
         :loading="snapshotStore.loading"
-        title="重新读取回退点"
+        title="重新读取环境备份"
         @click="loadSnapshots(true)"
       >
         刷新
@@ -111,7 +109,7 @@ onMounted(() => {
         round
         size="small"
         :icon="open ? ArrowUp : ArrowDown"
-        :title="open ? '收起回退点明细' : '展开回退点明细'"
+        :title="open ? '收起备份明细' : '展开备份明细'"
         @click="open = !open"
       >
         {{ open ? '收起' : '查看' }}
@@ -130,7 +128,7 @@ onMounted(() => {
 
   <el-alert
     v-if="drifted"
-    title="当前环境的配置与每一个回退点都不同（可能是你手工改过插件目录）。恢复时会按你确认的时刻计算差异。"
+    title="当前环境的配置与已保存的备份不一致（可能是手动修改过插件目录）。确认恢复时会重新计算差异。"
     type="info"
     :closable="false"
     show-icon
@@ -145,10 +143,10 @@ onMounted(() => {
           <span class="snapshot-item-reason">{{ reasonLabel(entry.reason) }}</span>
         </el-tooltip>
         <el-tag v-if="entry.lastKnownGood" type="success" size="small" effect="plain">
-          启动验证过
+          已验证可用
         </el-tag>
         <el-tag v-if="entry.isCurrent" type="info" size="small" effect="plain">
-          当前仍生效
+          当前使用中
         </el-tag>
       </div>
       <span class="snapshot-item-detail">{{ entrySummary(entry) }}</span>

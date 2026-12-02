@@ -15,27 +15,27 @@ import { tildePath } from '../shell/labels.js';
 
 const ACP_DOC_URL = 'https://antigravity.google/docs/cli/acp/';
 const ACP_DOC_LABEL = '官方安装与登录文档';
-const CLI_NOTE = '本壳只启动你从 Google 官方渠道安装的 Antigravity CLI（agy），不接管登录，也不读取或保存 Google 凭据。';
+const CLI_NOTE = '应用仅调用你从 Google 官方渠道安装的 Antigravity CLI（agy），不会接管登录状态，也不读取或保存你的 Google 账号凭据。';
 
 const STATE_HINTS = {
-  disabled: '默认关闭；开启并选择官方 CLI 后才建立连接。',
+  disabled: '默认关闭；开启并选择官方 CLI 后即可建立连接。',
   missing: '尚未选择 CLI 路径。',
-  unchecked: '路径已保存，但还没有完成一次真实握手。',
-  needs_login: '请先在官方 CLI 中完成登录，再点「重新检测」。',
-  incompatible: '当前 CLI 与 ACP v1 不兼容。',
+  unchecked: '路径已保存，但尚未完成连接验证。',
+  needs_login: '请先在官方 CLI 中完成登录，再点击「重新检测」。',
+  incompatible: '当前 CLI 与通信协议（ACP v1）不兼容。',
 };
 
 const SESSION_STATUS_NOTES = {
   opening: '正在启动官方 CLI 并建立连接。',
-  idle: '连接就绪，可以发送。',
-  prompting: '本轮正在回复，可以停止。',
-  awaiting_permission: '等待你批准本次操作。',
-  stopping: '正在停止本轮。',
-  interrupted: '连接已断开；点「重新连接」恢复。',
-  error: '本轮出错；错误说明在对话区。',
-  incompatible: '当前 CLI 与 ACP v1 不兼容；升级 CLI 后点「重新连接」。',
-  needs_login: '需要先在官方 CLI 登录。',
-  cached: '本地缓存；点击恢复连接后才能发送。',
+  idle: '连接正常，可以发送消息。',
+  prompting: '正在回复中，可随时停止。',
+  awaiting_permission: '等待你确认是否允许这次操作。',
+  stopping: '正在停止当前回复。',
+  interrupted: '连接已断开，点击「重新连接」即可恢复。',
+  error: '本次回复出错，具体原因见下方对话区。',
+  incompatible: '当前 CLI 与通信协议（ACP v1）不兼容，升级 CLI 后点击「重新连接」。',
+  needs_login: '需要先在官方 CLI 中完成登录。',
+  cached: '本地缓存记录；点击恢复连接后才能继续发送。',
 };
 
 const ROLE_LABELS = { user: '你', agent: 'Gemini', note: '提示' };
@@ -62,7 +62,7 @@ const canType = computed(() => Boolean(view.value?.live && !view.value.readOnly)
 const canSend = computed(() => canType.value && view.value?.status === 'idle' && !isLoading('acpPrompt'));
 const errorLine = computed(() => acpStore.actionError || view.value?.error || '');
 const turnNote = computed(() => {
-  if (turnBusy.value) return '单轮在途；输入会保留为草稿，不作为后台队列。';
+  if (turnBusy.value) return '正在回复中；此时输入的内容会暂存为草稿，不会自动排队发送。';
   if (view.value?.stopReason === 'cancelled') return '已停止';
   return '';
 });
@@ -73,7 +73,7 @@ const inputPlaceholder = computed(() => {
   if (view.value.readOnly) return '恢复失败，仅显示本地记录';
   if (!view.value.live) return '本地缓存，恢复连接后才能发送';
   if (view.value.status === 'opening') return '正在连接官方 CLI…';
-  return '输入问题；单轮在途时输入会保留为草稿';
+  return '输入问题；回复生成期间输入的内容会存为草稿';
 });
 
 const scroller = ref(null);
@@ -123,7 +123,7 @@ async function createSession() {
   if (!projectNoticeShown) {
     const ok = await confirmDialog(
       '使用 Gemini 前请确认',
-      'Antigravity 可能读取项目内容并交给 Google 服务处理。仅选择你信任的项目；本壳只传入你提交的内容与所选工作目录。',
+      'Antigravity 可能会读取项目目录中的文件，并将相关内容发送给 Google 服务处理。请仅选择信任且不含敏感信息的项目目录；应用只会传入你提交的问题与所选工作目录。',
       '选择项目目录',
     );
     if (!ok) return;
@@ -152,7 +152,7 @@ async function onDeleteSession() {
   if (!current) return;
   const ok = await confirmDialog(
     '删除本地记录？',
-    `只删除本壳缓存的「${current.title || '未命名会话'}」可见记录与本地会话 ID，不删除 Antigravity 官方会话，也不影响登录。`,
+    `仅删除本地缓存的「${current.title || '未命名会话'}」记录与会话列表项，不会删除 Antigravity 官方会话，也不影响账号登录。`,
     '删除记录',
   );
   if (ok) await deleteSession();

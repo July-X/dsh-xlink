@@ -40,15 +40,14 @@ const props = defineProps({
 });
 
 const RETENTION_TIP =
-  `统计最近 ${RETENTION_DAYS} 天的模型用量，超过 ${RETENTION_DAYS} 天的记录自动丢弃。` +
-  `账目只存按「天 × 模型」的聚合值，不保存会话内容。`;
+  `仅保留最近 ${RETENTION_DAYS} 天的用量记录，更早的数据会自动清理。` +
+  `本地只保存每日各模型的汇总数据，不存储对话内容。`;
 
 // 外部来源的说明（挂在标题旁的 ⓘ 上）。**默认不勾**：不勾就不读那些工具
 // 留在本机的目录；勾上之后壳**只读**它们，不写、不改、不刷新凭据。
 const EXTERNAL_TIP =
-  '额外统计本机其他 Agent 工具（Codex、MiniMax Desktop）留在本机的对话 token 用量。' +
-  '默认不勾选；勾选后只读取那些工具的本地记录，不写入、不修改它们。' +
-  '各工具的 token 口径不同（缓存命中算不算在内各家不一样），因此单独列出，不与上面那份相加。';
+  '勾选后可一并查看 Codex、MiniMax Desktop 在本机的对话用量（仅只读，不修改原工具数据）。' +
+  '由于各工具统计方式不同，数据会单独展示，不与上方合并。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。内嵌在「用量分析」
 // 面板里时脉冲由主壳的 App.vue 统一接线，这里不再重复 toggle body 类——
@@ -450,9 +449,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
               <h3>活跃热力图</h3>
               <span
                 class="usage-source-chip"
-                title="本壳内核（dsh）的对话用量——不是外部工具的数据"
+                title="仅统计本应用工作台的对话用量，不包含下方外部工具的数据。"
               >
-                内核
+                工作台
               </span>
               <span class="usage-legend">
                 较少
@@ -490,7 +489,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
           </div>
         </div>
 
-        <el-empty v-if="empty" :description="`${rangeText}暂无用量记录：切换更大范围，或使用工作台对话后回来看统计`" />
+        <el-empty v-if="empty" :description="`${rangeText}暂无用量记录，可切换更长的时间范围，或在工作台发起对话后再查看。`" />
 
         <template v-else>
           <!-- 按天 Token 趋势 -->
@@ -499,9 +498,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
               <h3>按天 Token 趋势</h3>
               <span
                 class="usage-source-chip"
-                title="本壳内核（dsh）的对话用量——不是外部工具的数据"
+                title="仅统计本应用工作台的对话用量，不包含下方外部工具的数据。"
               >
-                内核
+                工作台
               </span>
               <span class="usage-section-hint">按模型堆叠；悬停查看当日各模型明细</span>
             </div>
@@ -573,9 +572,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
               <h3>模型用量</h3>
               <span
                 class="usage-source-chip"
-                title="本壳内核（dsh）的对话用量——内核也调过 MiniMax 的模型，但那是内核的账，不是外部工具的账"
+                title="仅统计本应用工作台的对话用量，不包含下方外部工具的数据。"
               >
-                内核
+                工作台
               </span>
               <span class="usage-section-hint">{{ rangeText }}合计 {{ formatTokens(rangeSummary.tokens) }} tokens</span>
             </div>
@@ -603,7 +602,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                 <div v-for="(m, index) in listRows" :key="m.key" class="usage-model-row">
                   <i class="usage-model-chip" :style="{ background: modelColor(index) }"></i>
                   <span class="usage-model-name" :title="m.key">{{ m.model || m.key }}</span>
-                  <span class="usage-model-provider" :title="`内核的 provider · ${m.provider}`">
+                  <span class="usage-model-provider" :title="`服务商：${m.provider}`">
                     {{ m.provider }}
                   </span>
                   <span class="usage-model-tokens" :title="m.tokens + ' tokens'">{{ formatTokens(m.tokens) }}</span>
@@ -620,9 +619,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                数字跟着上面的范围切换器走。 -->
           <section v-if="externalCards.length" class="usage-section">
             <div class="usage-section-head">
-              <h3>外部 Agent 工具用量</h3>
+              <h3>外部工具用量</h3>
               <span class="usage-section-hint">
-                本机其他 Agent 工具的对话用量 · {{ rangeText }} · 口径与上面那份不同，不相加
+                {{ rangeText }} · 各工具统计方式不同，单独展示
               </span>
               <!-- 外部来源单独一枚刷新：只读本机目录的重扫，用户看完这几张卡想
                    立刻要最新数字时不必回顶部找全局刷新；两者走同一次全量扫描。 -->
@@ -708,9 +707,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                   <span></span>
                   <span>模型</span>
                   <span>工具</span>
-                  <span>provider</span>
+                  <span>服务商</span>
                   <span class="usage-ext-num">tokens</span>
-                  <span class="usage-ext-num">占该工具</span>
+                  <span class="usage-ext-num">占比</span>
                 </div>
                 <div
                   v-for="(m, index) in externalModels"
@@ -722,7 +721,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                     {{ m.model || m.key }}
                   </span>
                   <span class="usage-model-tool" :title="`来自 ${m.tool}`">{{ m.tool }}</span>
-                  <span class="usage-model-provider" :title="`${m.tool} 的 provider · ${m.provider}`">
+                  <span class="usage-model-provider" :title="`服务商：${m.provider}`">
                     {{ m.provider }}
                   </span>
                   <span class="usage-model-tokens" :title="m.tokens + ' tokens'">
@@ -744,8 +743,8 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
     <!-- 窗口状态条：永远吸附在最底部，不随内容区滚动。 -->
     <footer class="usage-footer">
       <template v-if="data">
-        统计范围：{{ rangeText }} · 上次扫描：{{ scannedAt }} · 记录 {{ data.tracked_files }} 个会话文件 ·
-        账目只保留最近 {{ RETENTION_DAYS }} 天，更早的记录已自动丢弃
+        统计范围：{{ rangeText }} · 上次更新：{{ scannedAt }} · 已统计 {{ data.tracked_files }} 个会话 ·
+        仅保留最近 {{ RETENTION_DAYS }} 天数据
       </template>
       <template v-else>正在扫描会话记录…</template>
     </footer>

@@ -39,8 +39,8 @@ const expiryText = computed(() => {
   const row = event.value;
   if (!row) return '—';
   if (row.state === 'receiving') return '未完成接收，' + hookTime(row.expires_at) + ' 后过期';
-  if (row.state === 'ready') return '按容量保留；达到 5 GiB 或 10,000 条事件限制时可能被清理';
-  if (row.state === 'evicted') return '已因容量清理';
+  if (row.state === 'ready') return '按容量保留；达到 5 GiB 或 10,000 条记录上限时可能被自动清理';
+  if (row.state === 'evicted') return '已因超限被清理';
   if (row.state === 'expired') return '接收超时，内容已清理';
   return '—';
 });
@@ -77,9 +77,9 @@ const analysisReady = computed(() => {
 const analysisBlockedReason = computed(() => {
   const row = event.value;
   if (!row) return '';
-  if (row.state !== 'ready') return '只有完整入箱的事件才能交给分析（当前状态：' + stateLabel(row.state) + '）';
+  if (row.state !== 'ready') return '只有已完整接收的事件才能交给 AI 分析（当前状态：' + stateLabel(row.state) + '）';
   if (!row.body_text && !attachments.value.some((item) => item.kind === 'log' && item.state === 'stored')) {
-    return '这条事件没有正文或已归档的文本日志，没有可分析的材料';
+    return '这条事件没有正文或可读取的文本日志，暂无可分析内容';
   }
   return '';
 });
@@ -90,11 +90,11 @@ async function remove() {
   if (!row) return;
   const size = attachments.value.reduce((sum, item) => sum + Math.max(0, item.size_bytes || 0), 0);
   const ok = await confirmDialog(
-    '永久删除这条事件？',
+    '确定永久删除这条事件？',
     '将删除事件「' + (row.title || row.external_id) + '」、' +
-      attachments.value.length + ' 个附件文件（合计 ' + formatBytes(size) + '）与它的登记记录。\n' +
-      '已交给分析的副本与工作台会话不会一并删除。\n' +
-      '删除不可恢复，也不进入墓碑；同 ID 再发送会创建新事件。',
+      attachments.value.length + ' 个附件文件（共 ' + formatBytes(size) + '）及其历史记录。\n' +
+      '已提交给 AI 分析的副本和工作台会话不受影响。\n' +
+      '删除后无法恢复；同一 ID 后续再次推送将作为新事件记录。',
     '永久删除'
   );
   if (!ok) return;
@@ -121,8 +121,8 @@ async function remove() {
         <span
           v-if="event"
           class="hook-detail-source"
-          :title="event.source_ip ? '服务端观测到的投递方 IP（TCP 对端）' : '升级前收到的事件没有记录投递方 IP'"
-        >投递方 IP <span class="hook-mono">{{ event.source_ip || '未记录' }}</span></span>
+          :title="event.source_ip ? '服务端记录到的发送方 IP 地址' : '旧版本收到的事件未记录发送方 IP'"
+        >发送方 IP <span class="hook-mono">{{ event.source_ip || '未记录' }}</span></span>
         <el-tag v-if="event" size="small" :type="stateTagType(event.state)">{{ stateLabel(event.state) }}</el-tag>
       </div>
     </template>
@@ -135,19 +135,19 @@ async function remove() {
         v-if="event.state === 'unavailable'"
         type="error"
         :closable="false"
-        title="附件文件缺失或与记录不一致，内容已标为不可用；已收到的事件不会显示为完整。"
+        title="附件文件缺失或校验异常，当前内容不完整。"
       />
       <el-alert
         v-else-if="event.state === 'expired'"
         type="info"
         :closable="false"
-        title="接收超时：正文与附件已清理，仅保留最小登记（墓碑）用于解释重试。"
+        title="接收超时：正文与附件已清理，仅保留简要记录。"
       />
       <el-alert
         v-else-if="event.state === 'evicted'"
         type="info"
         :closable="false"
-        title="容量或事件数量达到限制：正文与附件已清理；墓碑最多保留 30 天，数量压力下可能提前回收。"
+        title="超出容量或记录数量上限：正文与附件已清理，仅保留简要记录（最多保留 30 天）。"
       />
 
       <dl class="hook-meta">
@@ -198,16 +198,16 @@ async function remove() {
             v-if="preview.invalid_utf8"
             type="warning"
             :closable="false"
-            title="这一页有无法按 UTF-8 解码的字节：可能是编码声明不是 UTF-8，或分页切断了多字节字符。原字节仍保留。"
+            title="当前页面存在无法按 UTF-8 解码的字符，已保留原始字节内容。"
           />
           <img v-if="imageSrc" :src="imageSrc" :alt="'图片预览：' + preview.filename" class="hook-image" />
           <pre v-else class="hook-log">{{ preview.text || '（空）' }}</pre>
           <div v-if="preview.kind === 'log'" class="hook-pager">
             <el-button text :disabled="preview.prev_offset == null" @click="page(preview.prev_offset)">上一页</el-button>
-            <span class="muted">{{ preview.truncated ? '这是文件的一部分' : '已显示整个文件' }}</span>
+            <span class="muted">{{ preview.truncated ? '仅显示文件部分内容' : '已显示全部内容' }}</span>
             <el-button text :disabled="preview.next_offset == null" @click="page(preview.next_offset)">下一页</el-button>
           </div>
-          <p v-if="preview.encoding" class="muted">声明编码：{{ preview.encoding }}；面板按 UTF-8 预览，原字节保留。</p>
+          <p v-if="preview.encoding" class="muted">声明编码：{{ preview.encoding }}；当前按 UTF-8 预览，原始字节保留。</p>
         </template>
       </section>
 
@@ -244,7 +244,7 @@ async function remove() {
         <el-button
           type="primary"
           :disabled="!analysisReady"
-          :title="analysisBlockedReason || '把所选材料交给 DeepSeek 工作台分析；只在打开工作台时准备草稿，不会自动发送'"
+          :title="analysisBlockedReason || '将所选内容带入 DeepSeek 工作台；只会预填草稿，不会自动发送'"
           @click="openAnalysis('prepare')"
         >交给 AI 分析</el-button>
       </div>

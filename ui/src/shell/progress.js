@@ -130,7 +130,7 @@ export function withProgress(labels, task, options = {}) {
     } catch (e) {
       const failLabel = labels.fail || '操作失败';
       progress.fail(failLabel + '：' + e);
-      toastError(labels.failToast || '操作失败，详情见进度窗口与日志', 6000);
+      toastError(labels.failToast || '操作失败，请查看当前详情或前往日志排查', 6000);
       await refreshAll();
       return false;
     } finally {

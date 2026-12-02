@@ -222,7 +222,7 @@ const runRefreshAll = singleFlight(async () => {
     await requestStatus(true, 'refresh');
     outcome.status = true;
   } catch (e) {
-    toastActionError('读取内核状态失败', e, '请确认应用仍在运行；若持续失败，重启应用后重试');
+    toastActionError('读取状态失败', e, '请稍后重试；若持续出现，请重启应用');
   }
   const settled = await Promise.all([refreshPlugins(), refreshSkills()]);
   outcome.plugins = settled[0] === true;
@@ -272,7 +272,7 @@ export function installNode() {
   return withProgress(
     {
       cmd: 'install_node',
-      start: '正在自动安装 Node.js（需联网下载官方二进制）…',
+      start: '正在下载并安装 Node.js…',
       done: 'Node.js 已安装',
       fail: 'Node.js 自动安装失败',
       failToast: 'Node.js 自动安装失败，详情见进度窗口与日志',
@@ -291,8 +291,8 @@ async function maybePromptNodeInstall() {
   const reason = view.node.reason ? '（' + view.node.reason + '）' : '';
   const want = await confirmDialog(
     '需要 Node.js 环境',
-    '未检测到满足 dsh 要求（^22.19 || >=24）的 Node.js。' + reason +
-      '\n是否自动下载并安装官方 Node.js（需联网，安装到本机数据目录）？',
+    '运行工作台需要 Node.js（22.19 及以上或 24 及以上版本）。' + reason +
+      '\n是否联网自动下载并安装？（仅用于本应用）',
     '帮我安装',
     '不需要'
   );
@@ -333,7 +333,7 @@ export function activateVersion(version) {
     }
     try {
       await invoke('activate_version', { version });
-      toastSuccess('已切换活动版本为 ' + version + '（下次启动生效）');
+      toastSuccess('已切换到 ' + version + '，下次启动工作台时生效');
       await refreshAll();
     } catch (e) {
       toastActionError('切换内核版本失败', e, '请先停止工作台再重试');
@@ -348,7 +348,7 @@ export function removeVersion(version) {
       toastSuccess('已删除版本 ' + version);
       await refreshAll();
     } catch (e) {
-      toastActionError('删除内核版本失败', e, '请先停止工作台并确认该版本未被激活');
+      toastActionError('删除内核版本失败', e, '请先停止工作台，并确认该版本不是当前使用中的版本');
     }
   });
 }
@@ -364,13 +364,13 @@ export function installLatestRelease() {
     try {
       await fetchReleaseList();
       if (!releases.list.length) {
-        toast('没有获取到官方发布，请稍后再试', 4000, 'warning');
+        toast('暂未获取到可用版本，请稍后再试', 4000, 'warning');
         return undefined;
       }
       const stable = releases.list.find((r) => !r.prerelease);
       version = (stable || releases.list[0]).version;
     } catch (e) {
-      toastActionError('获取发布失败', e, '请检查网络或代理设置后重试；也可到 GitHub Releases 手动下载', 6000);
+      toastActionError('获取版本列表失败', e, '请检查网络或代理设置后重试；也可到 GitHub Releases 手动下载', 6000);
       return undefined;
     }
     return installVersion(version, { exclusive: false });
@@ -466,9 +466,9 @@ export async function stopWorkbench() {
   }
   // 运行中才确认：内核可能正在思考，停止会中断未完成的回复。
   const ok = await confirmDialog(
-    '确认停止内核？',
-    '内核正在运行。如果它正在思考或处理任务，停止将中断未完成的回复。',
-    '停止内核'
+    '停止工作台？',
+    '停止后会中断正在进行的对话和任务，确认继续吗？',
+    '停止工作台'
   );
   if (ok) {
     return proceed();
@@ -477,7 +477,7 @@ export async function stopWorkbench() {
 
 export function openHarnessWindow() {
   return withLoading('openHarness', () =>
-    invoke('open_harness').catch((e) => toastActionError('无法打开工作台窗口', e, '请先点击「启动工作台」，并确认设置里的端口没有被其它程序占用'))
+    invoke('open_harness').catch((e) => toastActionError('无法打开工作台', e, '请先启动工作台，并确认设置里的端口没有被其他程序占用'))
   );
 }
 
@@ -501,7 +501,7 @@ export function forceReloadHarnessWindow() {
       toastActionError(
         '刷新工作台失败',
         e,
-        '若工作台窗口已经关闭，请改用「工作台窗口」重新打开；内核未运行时先启动工作台',
+        '若工作台已关闭，请改用「进入工作台」重新打开；未运行时请先启动工作台',
         6000
       )
     )
@@ -516,7 +516,7 @@ export function toggleOfficialChat() {
     invoke(command)
       .then(() => refreshAll())
       .catch((e) =>
-        toastActionError(open ? '关闭官网网页版窗口失败' : '无法打开官网网页版窗口', e, '请确认内核正在运行后重试', 5000)
+        toastActionError(open ? '关闭官网网页版窗口失败' : '无法打开官网网页版窗口', e, '请检查网络连接后重试；若仍打不开，可查看日志定位原因', 5000)
       )
   );
 }
@@ -525,7 +525,7 @@ export function toggleOfficialChat() {
 // Rust 侧 open_official_chat 在窗口已存在时只会 set_focus，所以重复点击安全。
 export function openOfficialChatWindow() {
   return withLoading('openOfficialChatWindow', () =>
-    invoke('open_official_chat').catch((e) => toastActionError('打开官网网页版窗口失败', e, '请确认内核正在运行后重试', 5000))
+    invoke('open_official_chat').catch((e) => toastActionError('打开官网网页版窗口失败', e, '请检查网络连接后重试；若仍打不开，可查看日志定位原因', 5000))
   );
 }
 
@@ -589,11 +589,11 @@ export function detectNode() {
     try {
       const info = await invoke('detect_node');
       if (info.ok) {
-        toastSuccess('已检测到 node');
+        toastSuccess('已检测到可用的 Node.js');
       }
       return info;
     } catch (e) {
-      toastActionError('检测 Node.js 失败', e, '请确认 Node.js 已安装且可执行；也可在 settings.json 里手动指定 node_path 后重试', 4000);
+      toastActionError('检测 Node.js 失败', e, '请确认已正确安装 Node.js 后重试，或直接使用「自动安装」', 4000);
       return null;
     }
   });
@@ -610,7 +610,7 @@ export function saveSettings(portRaw, profileRaw) {
   return withExclusiveLoading('saveSettings', async () => {
     try {
       await invoke('save_settings', { settings });
-      toastSuccess('设置已保存（重启内核后生效）');
+      toastSuccess('端口已保存，重启工作台后生效');
       await refreshAll();
       return true;
     } catch (e) {

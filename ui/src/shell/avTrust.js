@@ -79,7 +79,7 @@ export function setAvExclusion(enabled) {
       toastActionError(
         enabled ? '加入 Defender 排除项失败' : '移除 Defender 排除项失败',
         e,
-        '请按提示里的下一步处理；若反复失败，打开「查看日志」把 av-trust 那几行发给维护者',
+        '请按提示处理后重试；若反复失败，可在概览页打开「运行日志」查看详情并反馈',
         9000,
       );
       return false;

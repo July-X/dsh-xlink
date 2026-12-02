@@ -1544,11 +1544,11 @@ function rustFunctionBody(source, name) {
     const conflictSrc = productionRust(shellSource('skill_conflict.rs'));
     const panelSrc = readFileSync(join(root, 'ui', 'src', 'skills', 'SkillsPanel.vue'), 'utf8');
     const errorCopy = /pub\(crate\) fn conflict_error[\s\S]*?\n\}/.exec(conflictSrc)?.[0] ?? '';
-    if (!errorCopy.includes('移走冲突条目')) {
-      misses.push('启用冲突的报错文案不再指向「移走冲突条目」这个按钮');
+    if (!errorCopy.includes('移走冲突文件')) {
+      misses.push('技能面板与后台冲突提示不再一致指向「移走冲突文件」按钮');
     }
-    if (!panelSrc.includes('>\n          移走冲突条目\n        </el-button>')) {
-      misses.push('技能面板上不再有「移走冲突条目」按钮（报错的出路会指向一个不存在的按钮）');
+    if (!panelSrc.includes('>\n          移走冲突文件\n        </el-button>')) {
+      misses.push('技能面板上不再有「移走冲突文件」按钮（报错的出路会指向一个不存在的按钮）');
     }
     if (misses.length > 0) {
       fail(
