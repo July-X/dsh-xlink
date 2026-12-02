@@ -103,6 +103,16 @@ bundle 图标（`icon.ico` / `icon.icns`）是**构建期烘焙**的：Windows �
 - 限制：**启动器 / 开始菜单 / 资源管理器 / Finder 里的图标不会变**（bundle 图标是静态的）。高对比度主题、任务栏强调色下 `SystemUsesLightTheme` 可能与任务栏真实像素对不上（与上文托盘那节的已知边界同源）。
 - **已固定的任务栏按钮跟 exe 的 `icon.ico` 走**（只有浅色白板一套），不会随任务栏深色模式换成 `window-dark` 的深色底板；未固定的窗口和 dev 实例才用运行时那枚。两者几何已一致（见上节），深色下仍会差一个底板颜色。
 
+## 更新安装后的快捷方式图标
+
+**2026-12-02 用户报「固定到任务栏后图标是空白的」。坏的是安装器留下的快捷方式，不是图标文件本身。**
+
+- 现象：开始菜单 / 桌面里的 `dsh-xlink.lnk`、以及从它固定到任务栏的那一份，在资源管理器与任务栏上是通用「空白页」图标；exe 自身、新建的快捷方式、运行中的窗口按钮都正常。
+- 根因：Tauri 的 NSIS 模板在更新模式（注册表里已有本应用）下让 `CreateOrUpdateStartMenuShortcut` / `CreateOrUpdateDesktopShortcut` **直接 return**，不重建快捷方式。`.lnk` 的 `TargetIDList` 仍记着上一版 exe 的文件大小与时间；exe 被换掉后该 item 在 shell 里解析不到，`IShellItemImageFactory`（任务栏与资源管理器取图标走的就是它）返回通用空白页。任务栏固定项是这份 `.lnk` 的独立副本，所以一起空白。
+- 判据（2026-12-02 本机实测）：旧 `.lnk` 的 IDList 记 28,197,376 字节，而 exe 已是 39,597,568 字节；把那段 IDList 元数据拷进一个本来正常的快捷方式，图标立刻变空白页（只拷 LinkInfo 不会）。删除后重建同一路径的快捷方式，图标恢复。
+- 修复：`src-tauri/nsis/hooks.nsh` 的 `NSIS_HOOK_POSTINSTALL` 在每次安装后删除并重建开始菜单快捷方式（桌面那份只在已存在时重建），再补回 `AppUserModelID`；接线在 `tauri.conf.json` 的 `bundle.windows.nsis.installerHooks`。`$NoShortcutMode`（安装器 `/NS`）下不重建。
+- 已经固定上的按钮不会被安装器覆盖：它是独立副本，需取消固定再固定；图标缓存顽固时重启 `explorer.exe`。
+
 ## macOS 菜单栏图标
 
 `src-tauri/icons/menubar-{22,44}.png`（1x / 2x），由 `whale-head.svg` 渲染后**转成模板图**：取原图 alpha 作遮罩，整体填黑。`menu_bar.rs` 建托盘项时必须带 `icon_as_template(true)`，否则图标会带着固定颜色被原样画在菜单栏里。
