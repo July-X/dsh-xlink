@@ -125,6 +125,61 @@ const catalog = (mode = "auto") => Response.json({
 });
 const failure = (code, confirmation) => Response.json({ error: code, code, confirmation }, { status: 409 });
 
+test("Gemini 预设同时提供 DSH 原生权限和独立的 CLI 模式", async () => {
+  const { react } = hooks();
+  const selected = [];
+  const { options } = nativePermission;
+  const slots = client({
+    react, conversation: { blocks: sendBlocks() },
+    nativePermission: {
+      options, component: "native-permission",
+      inject: () => ({ select: async (value) => selected.push(value), hooks: { permissionCatalog: {} } }),
+    },
+  });
+  const permissionSlot = slots.get(permission);
+  const render = (currentValue) => permissionSlot({
+    ...props,
+    useProjection: (key, pick) => pick({
+      agentPreset: preset, modelSelection: { next: { provider: preset } }, permissions: { currentValue },
+    }[key]),
+  });
+  const [dsh, mode] = render("workspace-write").children;
+  assert.equal(dsh.props["aria-label"], "DSH 权限");
+  assert.equal(mode.type.name, "ModeSelect");
+  const native = dsh.children[1];
+  await native.props.select("danger-full-access");
+  assert.deepEqual(selected, ["danger-full-access"]);
+  assert.equal(render("read-only").type, "native-permission");
+  assert.equal(permissionSlot(props).type.name, "ModeSelect");
+});
+
+test("Gemini 预设冷目录只有 DSH 模型时仍提供 Gemini 加载入口", () => {
+  const { react, mount } = hooks();
+  const model = { id: "same-model" };
+  const dshGroups = [{ id: "deepseek", models: [model] }];
+  let value = { status: "ready", groups: dshGroups };
+  let activePreset = preset;
+  const directory = { load() {}, store: { subscribe() {}, getSnapshot: () => value } };
+  const slots = client({
+    react, conversation: { blocks: sendBlocks() }, modelDirectories: { directoryFor: () => directory },
+  });
+  const slot = slots.get("conversation.input.left:" + preset);
+  const view = mount(() => {
+    const entry = slot({ ...props, useProjection: (_key, pick) => pick(activePreset) });
+    return entry.type(entry.props);
+  });
+  const setup = view.render();
+  assert.equal(setup.props.needed, true);
+  const menu = mount(() => setup.type(setup.props));
+  assert.deepEqual(menu.render().children, ["加载 Gemini 模型"]);
+  value = { status: "ready", groups: [...dshGroups, { id: preset, models: [{ id: "gemini" }] }] };
+  assert.equal(view.render().props.needed, false);
+  value = { status: "ready", groups: dshGroups };
+  activePreset = "standard";
+  assert.equal(view.render().props.needed, false);
+  view.close();
+});
+
 test("Gemini 停止收尾超时后可重试连接，成功后解除发送禁用", async () => {
   const { react, mount } = hooks();
   const blocks = sendBlocks();

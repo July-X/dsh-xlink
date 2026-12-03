@@ -289,10 +289,12 @@ window.__ModuleLoader__.load({
         : e(Button, { type: "button", size: "sm", variant: "toolbar", disabled: locked, onClick: () => setOpen(true) }, "加载 Gemini 模型");
     }
 
-    function EmptyModelFallback({ directory, ...props }) {
+    function EmptyModelFallback({ directory, useProjection, ...props }) {
       const { groups, status } = useSyncExternalStore(directory.store.subscribe, directory.store.getSnapshot);
+      const geminiPreset = useProjection("agentPreset", (value) => value === preset);
       useEffect(() => { void directory.load(); }, [directory]);
-      const needed = status !== "idle" && status !== "loading" && !groups.some(({ models }) => models.length);
+      const needed = status !== "idle" && status !== "loading"
+        && !groups.some(({ id, models }) => (!geminiPreset || id === preset) && models.length);
       return e(SetupFallback, { ...props, directory, needed });
     }
     const labels = { "default": "请求批准", "accept-edits": "接受编辑", "auto": "自动审查", "plan": "计划" };
@@ -491,18 +493,23 @@ window.__ModuleLoader__.load({
           function PermissionControl(props) {
             const provider = props.useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
             const readOnly = props.useProjection("permissions", (state) => state?.currentValue === "read-only");
+            const geminiPreset = props.useProjection("agentPreset", (value) => value === preset);
             const native = useSyncExternalStore((listener) => ctx.slots.subscribe(permission, listener), nativeEntry);
             const side = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot()?.byId?.[props.sessionId]?.origin === "side");
             // The side composer renders this slot itself. Its hidden InputBar must not hold a second check block.
             if (side && !props.sideComposer) return null;
-            if (provider === preset && props.sessionId && !readOnly) {
-              return e(ModeSelect, { ...props, key: props.sessionId, blocks });
-            }
+            const mode = provider === preset && props.sessionId && !readOnly
+              ? e(ModeSelect, { ...props, key: props.sessionId, blocks }) : null;
+            if (mode && (!geminiPreset || side)) return mode;
             const face = native?.inject?.(props.sessionId);
             const catalog = face?.hooks?.permissionCatalog;
-            if (!catalog || !face.select) return null;
-            return e(native.component, { ...props, select: face.select, t: ctx.locale.bind(native.locale),
+            if (!catalog || !face.select) return mode;
+            const dsh = e(native.component, { ...props, select: face.select, t: ctx.locale.bind(native.locale),
               usePermissionCatalog: (select) => useSyncExternalStore(catalog.subscribe, () => select(catalog.getSnapshot())) });
+            return mode ? e("span", { style: { display: "inline-flex", alignItems: "center", gap: 8 } },
+              e("span", { role: "group", "aria-label": "DSH 权限", title: "此权限仅用于 DSH，Gemini 使用独立的 CLI 沙箱",
+                style: { display: "inline-flex", alignItems: "center", gap: 4 } }, "DSH", dsh),
+              mode) : dsh;
           }
           register(permission, { id: preset, priority: -1 }, PermissionControl);
         } else {
@@ -531,8 +538,8 @@ window.__ModuleLoader__.load({
               "data-model-menu-pane": preset, onClick: () => openPane(setupPane) }, "加载 Gemini 模型"));
           register("conversation.input.model.pane", { key: preset }, (props) =>
             e(SetupPane, { ...props, key: props.sessionId, directory: directoryFor(props.sessionId), blocks }));
-          register("conversation.input.left", { id: preset }, ({ sessionId }) =>
-            e(EmptyModelFallback, { key: sessionId, sessionId, directory: directoryFor(sessionId), blocks }));
+          register("conversation.input.left", { id: preset }, ({ sessionId, useProjection }) =>
+            e(EmptyModelFallback, { key: sessionId, sessionId, useProjection, directory: directoryFor(sessionId), blocks }));
         }
       },
     };

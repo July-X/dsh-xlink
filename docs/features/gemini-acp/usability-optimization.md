@@ -54,6 +54,8 @@ Gemini 会话登录过期时暂停模式和命令操作。「登录后重检」�
 
 普通会话、侧聊和转正会话使用输入栏同一个权限入口。选择 DSH 模型时显示原生权限，选择 Gemini 时通过 DSH 的原生菜单控件展示 agy 提供的选项。工具审批复用 DSH 原生卡片，按钮仍答复当前 Gemini 会话。已明确设置为「仅可查看」的会话仍显示该约束，发送 Gemini 前须由用户调整权限。DSH 和 Gemini 的偏好各随会话保存。首轮侧聊可通过「Gemini 权限」先建会话并配置模式，建好后立即显示所选模型对应的权限。已关闭或归档的侧聊不能改模式。切换模型本身维持原权限范围。
 
+「Gemini · Antigravity」Agent 预设在 Gemini 目录为空时直接显示「加载 Gemini 模型」，即使其他提供方已有模型。选用 Gemini 后，输入栏并列显示 DSH 权限和 Gemini 模式。DSH 的 `danger-full-access` 由原生「完全权限」菜单设置，仅适用于 DSH。agy 的 `auto` 仍按规则审查工具，ACP 没有等价的完全权限模式。[Google 执行模式](https://antigravity.google/docs/cli/modes)
+
 | 输入栏选项 | 权限行为 |
 | --- | --- |
 | 仅可查看 | 使用 DSH 的只读限制。要发送给 Gemini，先调整会话权限。 |
