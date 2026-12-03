@@ -2,8 +2,9 @@
 //!
 //! 这家没有 API Key，壳也不读 agy 自己的凭据文件：额度由官方 CLI 用它自己的
 //! 登录态查询，壳只读它打印的 JSON。因此本 provider 的「凭据」就是 CLI 路径，
-//! 前置条件复用用户已经给出的授权——「设置 → Gemini · Antigravity」里启用并
-//! 确认过这个 CLI，那是壳获准运行它的唯一入口（见 `crate::acp`）。
+//! 前置条件复用用户已经给出的授权——「设置 → Gemini · Antigravity」里由用户
+//! 确认过的 CLI 路径就是运行许可。2026-12-02 起独立的 ACP 启用开关已移除，
+//! 不能再用它当第二道门（见 `crate::acp`）。
 //!
 //! 为什么不是 Orca 的 `agy -p "/usage"`：1.5.22 起有 `usage` 子命令，不建会话
 //! 也不花额度（真机 `num_turns = 0`）；旧版本没有这个子命令时只报错，不会把
@@ -23,18 +24,17 @@ const SESSION_WINDOW: &str = "5h";
 /// 不画一个每次刷新都「即将重置」的倒计时。
 const RESET_EPOCH_FLOOR_MS: u64 = 1_000_000_000_000;
 
-/// ACP 已启用且能定位到 CLI 时返回凭据（值 = CLI 路径）；其余情况按未配置处理，
-/// 分区不出现，也不会替用户启动一个没启用过的 CLI。
+/// 用户确认过且可执行的 CLI 路径才算凭据（值 = CLI 路径）；没确认或路径失效时
+/// 按未配置处理，分区不出现，也不会替用户启动一个没确认过的 CLI。
 pub(crate) fn resolved() -> Option<ResolvedCredential> {
     let config = crate::acp::store::load_config();
-    if !config.enabled {
-        return None;
-    }
+    // 用户确认过的路径就是授权：`cli_path` 只在显式确认后才落盘（见
+    // `acp::broker::check_cli`）。已移除的 enabled 开关在 release 壳里从未被
+    // 置 true，继续判它会让分区永远不出现。
     let program = config
         .cli_path
         .as_deref()
-        .and_then(|path| crate::acp::verify::check_program(path).ok())
-        .or_else(crate::acp::verify::discover_program)?;
+        .and_then(|path| crate::acp::verify::check_program(path).ok())?;
     Some(ResolvedCredential {
         reference: CLI_REFERENCE.to_string(),
         value: Some(program.to_string_lossy().into_owned()),
@@ -244,10 +244,11 @@ mod tests {
         assert!(parse_usage(r#"{"status":"SUCCESS","command":{"name":"chat"}}"#).is_err());
     }
 
-    /// 这条钉的是授权门控本身：ACP 没启用时不许查，启用且 CLI 可执行时把路径
-    /// 当凭据交给缓存层。删掉 enabled 判断或绕过 check_program 都不会编译失败。
+    /// 这条钉的是授权门控本身：没确认过 CLI 路径时不许查；确认过且可执行时把
+    /// 路径当凭据交给缓存层，与已移除的 ACP 启用开关无关。删掉路径判断或把
+    /// enabled 加回来都不会编译失败，只有这条会红。
     #[test]
-    fn provider_requires_the_acp_switch_and_a_runnable_cli() {
+    fn provider_requires_a_confirmed_cli_path_not_the_removed_enable_switch() {
         let home = std::env::temp_dir().join(format!(
             "xlink-antigravity-gate-{:016x}",
             rand::random::<u64>()
@@ -265,17 +266,20 @@ mod tests {
 
         let mut config = crate::acp::store::load_config();
         config.enabled = false;
-        crate::acp::store::save_config(&config).expect("save disabled config");
-        assert!(resolved().is_none(), "未启用 ACP 时不许启动 CLI");
+        config.cli_path = None;
+        crate::acp::store::save_config(&config).expect("save config without cli");
+        assert!(resolved().is_none(), "未确认 CLI 路径时不许启动它");
 
-        config.enabled = true;
         config.cli_path = Some(program.to_string_lossy().into_owned());
-        crate::acp::store::save_config(&config).expect("save enabled config");
-        let credential = resolved().expect("启用且 CLI 可执行时应有凭据");
+        crate::acp::store::save_config(&config).expect("save config with cli");
+        let credential = resolved().expect("确认过路径就应有凭据，与已移除的开关无关");
         assert_eq!(
             credential.value.as_deref(),
             Some(program.to_string_lossy().as_ref())
         );
+        config.cli_path = Some(home.join("missing-agy").to_string_lossy().into_owned());
+        crate::acp::store::save_config(&config).expect("save stale config");
+        assert!(resolved().is_none(), "失效路径不当作授权");
         let _ = std::fs::remove_dir_all(&home);
     }
 

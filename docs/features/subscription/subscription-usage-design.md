@@ -21,7 +21,7 @@
 > ——由那一行的 `baseURL` 推导；它按余额类展示一个剩余额度读数。
 > Antigravity 一节单列它与其余七家的两处差别：额度由**本机官方 CLI**（`agy usage
 > --json`）读取而不是 HTTPS 端点，且没有 Key——能查询的前提是「设置 → Gemini ·
-> Antigravity」已启用并确认过该 CLI（2026-12-03 起替换原先只展示 ACP 上下文占用的卡片）。
+> Antigravity」里确认过该 CLI 路径（2026-12-03 起替换原先只展示 ACP 上下文占用的卡片）。
 > 参考实现是
 > [cc-switch](https://github.com/farion1231/cc-switch)（Rust + Tauri，MIT）的
 > `services/coding_plan.rs` 与 `services/balance.rs`，接口字段以其源码为核对基准。
@@ -452,7 +452,7 @@ HTTP 200 并包含两个额度窗口。因此此前把问题归为「账号 id �
 | --- | --- |
 | 调用 | `agy usage --json`（2026-12-03 真机 agy 1.5.23；1.5.22 起才有这个子命令，不建会话、`num_turns = 0`，不消耗额度） |
 | 认证 | 不归壳：CLI 用它自己的 Google 登录（Windows 凭据管理器 / macOS 钥匙串 / 文件存储）。壳不读、不解析、不保存该凭据 |
-| 前置条件 | 「设置 → Gemini · Antigravity」已启用且能定位 CLI（保存的路径 `check_program` 通过，否则按 PATH / 官方安装目录探测）。未启用时分区不出现 |
+| 前置条件 | 「设置 → Gemini · Antigravity」里由用户确认过的 CLI 路径通过 `check_program`。没确认或路径失效时分区的 `configured` 为 false、整个分区不出现（2026-12-02 起没有单独的 ACP 启用开关） |
 | 出处 | 官方 CLI 的第一方命令；响应形状 2026-12-03 真机核实（`command.data.groups`）。Orca（`stablyai/orca`）用同一条 CLI 路径（它用 `-p /usage` 兼容更旧的版本） |
 
 响应（真机，节选）：
@@ -511,9 +511,9 @@ DSH 的 `credentials.describe` 只返回 `configured`、来源和可写性，不
 的「复用当前内核模型凭据」前提一字未改。
 
 **Antigravity 是第二个例外，且与 OpenAI 的例外不同**：它既不用内核模型 Key，也不用壳
-自己的 OAuth vault，而是调用**用户已启用并确认过的本机 ACP 集成 CLI**。壳只以
+自己的 OAuth vault，而是调用**用户在设置里确认过的本机官方 CLI**。壳只以
 `usage --json` 读一次 JSON：不读 CLI 的凭据文件、不接收令牌、不保存任何账号信息；
-ACP 开关就是这条查询的显式许可（未启用时整个分区不出现）。
+确认过的 CLI 路径就是这条查询的显式许可（没确认或路径失效时整个分区不出现）。
 
 这条兼容性是本功能的硬前提：如果 MiniMax Token Plan 接口拒绝当前 dsh provider 的模型凭据，
 就不能通过 Shell 另加一个“订阅 Key”输入框绕过；应暂停 MiniMax 展示，并在 dsh 内核增加
