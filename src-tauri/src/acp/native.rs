@@ -4,7 +4,7 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -65,17 +65,17 @@ impl<'a> ActiveRequest<'a> {
         let mut draining = false;
         loop {
             let mut requests = crate::lock(&active.0);
-            if source.is_some_and(|id| requests.contains_key(id)) {
-                return Err("session_in_use");
-            }
-            match requests.get(binding).copied() {
-                Some(ActivePhase::Stopping) if !draining => {
+            let source_phase = source.and_then(|id| requests.get(id).copied());
+            match (requests.get(binding).copied(), source_phase) {
+                (_, Some(ActivePhase::Running)) => return Err("session_in_use"),
+                (Some(ActivePhase::Stopping), _) | (_, Some(ActivePhase::Stopping))
+                    if !draining =>
+                {
                     deadline = Instant::now() + timeout;
                     draining = true;
                 }
-                Some(ActivePhase::Running) if draining => return Err("session_in_use"),
-                Some(_) => {}
-                None => {
+                (Some(ActivePhase::Running), None) if draining => return Err("session_in_use"),
+                (None, None) => {
                     requests.insert(binding.to_owned(), ActivePhase::Running);
                     if let Some(source) = source {
                         requests.insert(source.to_owned(), ActivePhase::Running);
@@ -86,6 +86,7 @@ impl<'a> ActiveRequest<'a> {
                         source,
                     });
                 }
+                _ => {}
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -108,8 +109,17 @@ impl<'a> ActiveRequest<'a> {
     }
 
     fn stopping(&self) {
-        crate::lock(&self.active.0).insert(self.binding.to_owned(), ActivePhase::Stopping);
+        let mut active = crate::lock(&self.active.0);
+        active.insert(self.binding.to_owned(), ActivePhase::Stopping);
+        if let Some(source) = self.source {
+            active.insert(source.to_owned(), ActivePhase::Stopping);
+        }
         self.active.1.notify_all();
+    }
+
+    fn close_session(&self, close: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        self.stopping();
+        close()
     }
 }
 
@@ -260,8 +270,9 @@ fn resolve_project(app: &AppHandle, binding: &str, cwd: &str) -> Result<PathBuf,
 }
 
 fn pick_project(app: &AppHandle, binding: &str) -> Value {
-    let Ok(_activation) = CONFIRMING.try_lock() else {
-        return json!({"error":"busy"});
+    let _activation = match try_confirmation() {
+        Ok(activation) => activation,
+        Err(error) => return error,
     };
     if broker::native_project(app, binding).is_some() {
         return json!({"error":"project_already_bound"});
@@ -400,8 +411,12 @@ fn move_once_consent(
     }
 }
 
+fn try_confirmation() -> Result<MutexGuard<'static, ()>, Value> {
+    CONFIRMING.try_lock().map_err(|_| json!({"error":"busy"}))
+}
+
 fn prepare(app: &AppHandle, binding: &str, project: &Path) -> Result<(), Value> {
-    let _activation = CONFIRMING.try_lock().map_err(|_| json!({"error":"busy"}))?;
+    let _activation = try_confirmation()?;
     let Some(program) = broker::configured_program(app) else {
         let candidate =
             super::verify::discover_program().ok_or_else(|| json!({"error":"cli_missing"}))?;
@@ -587,7 +602,7 @@ pub(crate) fn serve(
                 unreachable!("handled before opening")
             }
         };
-        let closed = broker::close_session(app, &binding);
+        let closed = active.close_session(|| broker::close_session(app, &binding));
         if let Err(error) = &closed {
             crate::shell::shell_events::record("acp-native", error);
         }
@@ -691,10 +706,7 @@ fn run_turn(
     choice: TurnChoice<'_>,
     shutdown: &AtomicBool,
 ) -> Option<String> {
-    if http::write_stream_start(stream, "application/x-ndjson").is_err() {
-        active.stopping();
-        return None;
-    }
+    http::write_stream_start(stream, "application/x-ndjson").ok()?;
     let id = active.binding;
     let mut started = false;
     let mut sent = 0;
@@ -832,6 +844,72 @@ mod tests {
             crate::lock(&active.0).get("binding"),
             Some(ActivePhase::Stopping)
         ));
+    }
+
+    #[test]
+    fn close_marks_the_binding_stopping_before_calling_the_broker() {
+        let active = ActiveRequests::default();
+        let shutdown = AtomicBool::new(false);
+        let (_old_peer, old) = bridge_connection();
+        let (_next_peer, next) = bridge_connection();
+        let acquire = |stream, timeout| {
+            ActiveRequest::acquire(&active, "binding", None, stream, &shutdown, timeout)
+        };
+        let previous = acquire(&old, STOP_DRAIN_TIMEOUT).unwrap();
+        previous
+            .close_session(|| {
+                assert_eq!(acquire(&next, Duration::ZERO).err(), Some("stopping"));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(acquire(&next, Duration::ZERO).err(), Some("stopping"));
+        drop(previous);
+        assert!(acquire(&next, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn promotion_waits_for_its_stopping_source_and_reclaims_both_bindings() {
+        let active = ActiveRequests::default();
+        let shutdown = AtomicBool::new(false);
+        let (_old_peer, old) = bridge_connection();
+        let (_next_peer, next) = bridge_connection();
+        let previous = ActiveRequest::acquire(
+            &active,
+            "formal",
+            Some("side"),
+            &old,
+            &shutdown,
+            STOP_DRAIN_TIMEOUT,
+        )
+        .unwrap();
+        let promote = |timeout| {
+            ActiveRequest::acquire(&active, "target", Some("side"), &next, &shutdown, timeout)
+        };
+        assert_eq!(promote(Duration::ZERO).err(), Some("session_in_use"));
+        previous.stopping();
+        assert_eq!(promote(Duration::ZERO).err(), Some("stopping"));
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| sent.send(promote(STOP_DRAIN_TIMEOUT)).unwrap());
+            assert!(received.recv_timeout(Duration::from_millis(40)).is_err());
+            drop(previous);
+            let next = received
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            let requests = crate::lock(&active.0);
+            assert_eq!(requests.len(), 2);
+            assert!(requests.contains_key("side") && requests.contains_key("target"));
+            drop(requests);
+            drop(next);
+        });
+        assert!(crate::lock(&active.0).is_empty());
+    }
+
+    #[test]
+    fn confirmation_lock_contention_still_reports_busy() {
+        let _activation = crate::lock(&CONFIRMING);
+        assert_eq!(try_confirmation().unwrap_err(), json!({"error":"busy"}));
     }
 
     #[test]

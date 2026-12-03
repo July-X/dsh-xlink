@@ -125,6 +125,42 @@ const catalog = (mode = "auto") => Response.json({
 });
 const failure = (code, confirmation) => Response.json({ error: code, code, confirmation }, { status: 409 });
 
+test("Gemini 停止收尾超时后可重试连接，成功后解除发送禁用", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const snapshot = blocks.storeFor(props.sessionId).getSnapshot;
+  const actions = [];
+  const retried = Promise.withResolvers();
+  const error = "正在停止上一轮 Gemini 请求，请稍候。";
+  const slots = client({
+    react, conversation: { blocks },
+    fetch: async (_url, { body }) => {
+      actions.push(JSON.parse(body).action);
+      return actions.length === 1 ? Response.json({ error, code: "stopping" }, { status: 409 }) : retried.promise;
+    },
+  });
+  const entry = slots.get("conversation.input.right:" + preset)(props);
+  const picker = entry.type(entry.props);
+  const mode = mount(() => picker.type({ ...picker.props, locked: Boolean(snapshot()) }));
+  mode.render();
+  await setImmediate();
+  const stopping = mode.render();
+  assert.equal(stopping.children.find((node) => node?.props?.role === "alert")?.children[0], error);
+  assert.ok(snapshot());
+  button(stopping, "重试连接").props.onClick();
+  mode.render();
+  await setImmediate();
+  assert.deepEqual(actions, ["modes", "modes"]);
+  assert.ok(snapshot());
+  retried.resolve(catalog());
+  await setImmediate();
+  const ready = mode.render();
+  assert.equal(snapshot(), undefined);
+  assert.equal(component(ready, "ToolbarMenu").props.disabled, false);
+  assert.ok(!button(ready, "重试连接"));
+  mode.close();
+});
+
 test("生产权限槽保留原控件回退，草稿超限也能保存模式且各自解除发送锁", async () => {
   const { react, mount } = hooks();
   const blocks = sendBlocks();
