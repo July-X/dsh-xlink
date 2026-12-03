@@ -37,6 +37,12 @@
 - 新增启动恢复或后台接管逻辑时，验证生产调用链已接线，不能只验证纯函数或测试调用。
 - 门禁判据放共享脚本，不在 workflow 复制或内联；缺少前置产物必须报错退出。改源码扫描判据须做反向验证，确认破坏的是本轮被测产物、失败原因命中目标断言。
 
+## Worktree 同步
+
+- 开始任务前：`git fetch origin`，确认 `git status --short` 干净后执行 `git rebase origin/main`。有未提交改动时先提交或报告，禁止自动 stash、丢弃或提交不属于本任务的改动。
+- 推送或更新 PR 前再同步一次 `origin/main`，并重跑命中范围的验证。已推送且多人共用的分支用 `git merge origin/main`，不要改写共享历史。
+- 各自只同步自己所在的 worktree；不要替其他 worktree 执行 rebase 或改写分支。
+
 ## 命令与验证
 
 在仓库根运行 npm 命令，Cargo 命令在 `src-tauri/` 运行。
