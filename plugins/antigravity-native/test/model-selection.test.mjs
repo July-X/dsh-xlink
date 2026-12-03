@@ -79,6 +79,28 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
   headers: { "content-type": "application/x-ndjson" },
 });
 
+test("拒绝审批后无正文时保留已有输出，并正常结束本轮", async (t) => {
+  let progress = [];
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog)
+    : reply(...progress, { stop: "permission_rejected" }));
+  const session = agent("reject");
+  session.model.select({ provider: name, model: "cached" });
+  const notice = "已拒绝工具操作，Antigravity 未返回后续回复。";
+  for (const prefix of ["", "工具请求"]) {
+    progress = prefix ? [{ text: prefix }] : [];
+    assert.equal((await step(session)).kind, "enter");
+    const text = prefix ? `${prefix}\n\n${notice}` : notice;
+    assert.deepEqual(await Array.fromAsync(stream(session)), [
+      { type: "block-start", index: 0, blockType: "text" },
+      ...progress.map(({ text }) => ({ type: "text-delta", index: 0, text })),
+      { type: "text-delta", index: 0, text: prefix ? `\n\n${notice}` : notice },
+      { type: "block-end", index: 0, block: { type: "text", text } },
+      { type: "finish", reason: { kind: "stop" } },
+    ]);
+  }
+});
+
 async function settle() { await setImmediate(); await setImmediate(); }
 
 test("选到 Gemini 预设就先把模型目录拉好，菜单不必等首轮", async (t) => {

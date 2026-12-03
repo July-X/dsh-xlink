@@ -429,27 +429,30 @@ class AntigravityAdapter extends LlmAdapter {
     let textSoFar = "";
     try {
       for await (const line of lines) {
-        const event = JSON.parse(line);
-        if (typeof event.text === "string" && event.text) {
-          if (!textSoFar) yield { type: "block-start", index: 0, blockType: "text" };
-          textSoFar += event.text;
-          yield { type: "text-delta", index: 0, text: event.text };
-        } else if (event.stop) {
-          if (event.stop === "end_turn" || event.stop === "max_tokens") {
-            if (!textSoFar) throw new LlmError(errors.no_text, "INVALID_REQUEST");
-            yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
-            yield { type: "finish", reason: { kind: event.stop === "end_turn" ? "stop" : "max-tokens" } };
-            return;
-          }
-          if (textSoFar) yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
-          if (event.stop === "cancelled") {
-            yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
-            return;
-          }
-          if (event.stop === "needs_login" && binding.agent === agent) binding.loginRequired = true;
-          if (Object.hasOwn(errors, event.stop)) throw bridgeFailure(event.stop);
-          throw new LlmError("Antigravity 未完成本轮；没有自动重发，请检查 CLI 登录、权限或额度", "INVALID_REQUEST");
+        let { text, stop } = JSON.parse(line);
+        if (stop === "permission_rejected") {
+          text = (textSoFar ? "\n\n" : "") + "已拒绝工具操作，Antigravity 未返回后续回复。";
+          stop = "end_turn";
         }
+        if (typeof text === "string" && text) {
+          if (!textSoFar) yield { type: "block-start", index: 0, blockType: "text" };
+          textSoFar += text;
+          yield { type: "text-delta", index: 0, text };
+        }
+        if (!stop) continue;
+        if (textSoFar) yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
+        if (stop === "end_turn" || stop === "max_tokens") {
+          if (!textSoFar) throw new LlmError(errors.no_text, "INVALID_REQUEST");
+          yield { type: "finish", reason: { kind: stop === "end_turn" ? "stop" : "max-tokens" } };
+          return;
+        }
+        if (stop === "cancelled") {
+          yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
+          return;
+        }
+        if (stop === "needs_login" && binding.agent === agent) binding.loginRequired = true;
+        if (Object.hasOwn(errors, stop)) throw bridgeFailure(stop);
+        throw new LlmError("Antigravity 未完成本轮；没有自动重发，请检查 CLI 登录、权限或额度", "INVALID_REQUEST");
       }
       throw new LlmError("Antigravity 连接已中断；请检查工作台日志后手动继续", "INVALID_REQUEST");
     } finally {

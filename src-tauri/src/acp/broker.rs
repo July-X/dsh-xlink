@@ -86,6 +86,7 @@ struct Live {
     pending_order: Vec<String>,
     native_approval: Option<NativeApproval>,
     native_has_text: bool,
+    native_permission_rejected: bool,
     stop_reason: Option<String>,
     error: Option<String>,
     read_only: bool,
@@ -888,6 +889,7 @@ fn prepare_open(
                 pending_order: Vec::new(),
                 native_approval: None,
                 native_has_text: false,
+                native_permission_rejected: false,
                 stop_reason: None,
                 error: None,
                 read_only: false,
@@ -1358,6 +1360,7 @@ fn append_user_prompt(live: &mut Live, id: &str, text: String) -> (u128, Entry) 
     let turn = rand::random::<u128>();
     live.turn = Some(turn);
     live.native_has_text = false;
+    live.native_permission_rejected = false;
     let entry = Entry {
         id: turn_entry_id(id, "user", turn),
         role: "user".to_string(),
@@ -1833,14 +1836,19 @@ pub(super) fn answer_native_approval(
     allow: bool,
 ) -> Result<Value, String> {
     let nonce = u128::from_str_radix(request, 16).map_err(|_| "无效的审批编号")?;
-    let (agent, project, pending) = with_inner(state, |inner| -> Result<_, String> {
+    let (agent, project, pending, expired) = with_inner(state, |inner| -> Result<_, String> {
         let live = inner.live.get_mut(id).ok_or("审批所属的会话已关闭")?;
         let agent = live.agent.clone().ok_or("Antigravity 连接已断开")?;
         let pending = take_native_approval(live, live.generation, |pending| pending.nonce == nonce)
             .ok_or("审批已过期或已处理")?;
-        Ok((agent, live.project.clone(), pending))
+        let expired = pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT;
+        if !expired && !allow {
+            // The CLI may finish the turn as soon as it receives the rejection.
+            live.native_permission_rejected = true;
+        }
+        Ok((agent, live.project.clone(), pending, expired))
     })?;
-    if pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT {
+    if expired {
         agent.respond(&pending.request_id, pending.cancelled)?;
         return Err("审批已超时，请重新发起操作".into());
     }
@@ -2421,6 +2429,8 @@ pub(crate) fn prompt_with_images(
 fn native_stop_reason<'a>(live: &Live, reason: &'a str) -> &'a str {
     if live.error.is_some() {
         "error"
+    } else if reason == "end_turn" && !live.native_has_text && live.native_permission_rejected {
+        "permission_rejected"
     } else if matches!(reason, "end_turn" | "max_tokens") && !live.native_has_text {
         "no_text"
     } else {
@@ -3178,7 +3188,6 @@ mod tests {
             live.project = home.clone();
             live.agent = Some(Arc::clone(&agent));
             live.status = "prompting".into();
-            append_user_prompt(live, "s1", "test".into());
             live.generation
         });
 
@@ -3191,6 +3200,9 @@ mod tests {
         .into_iter()
         .enumerate()
         {
+            with_inner(&state, |inner| {
+                append_user_prompt(inner.live.get_mut("s1").unwrap(), "s1", "test".into());
+            });
             let id = json!(index + 1);
             let request = json!({"sessionId":"acp-1","path":path,"content":"approved"});
             assert!(matches!(
@@ -3234,6 +3246,17 @@ mod tests {
                 expire_native_approval(&state, "s1");
             }
             assert!(answer_native_approval(&state, "s1", &request_id, true).is_err());
+            with_inner(&state, |inner| {
+                let live = &inner.live["s1"];
+                let expected = if decision == Some(false) && !expired {
+                    "permission_rejected"
+                } else {
+                    "no_text"
+                };
+                assert_eq!(super::native_stop_reason(live, "end_turn"), expected);
+                assert_eq!(super::native_stop_reason(live, "max_tokens"), "no_text");
+                assert_eq!(super::native_stop_reason(live, "cancelled"), "cancelled");
+            });
             let actual = std::mem::take(&mut *crate::lock(&replies));
             assert_eq!(actual, [(id, reply_error.map(str::to_owned))]);
             if reply_error.is_none() {
@@ -3387,6 +3410,7 @@ mod tests {
             );
             assert!(live.transcript.last().unwrap().text.contains("Read file"));
             assert_eq!(super::native_stop_reason(live, "end_turn"), "no_text");
+            live.native_permission_rejected = true;
             let body = json!({"content":{"type":"text", "text":"reply"}});
             super::apply_native_output(live, "s1", &frame, "agent_message_chunk", &body);
             assert_eq!(super::native_stop_reason(live, "end_turn"), "end_turn");
@@ -3689,6 +3713,7 @@ mod tests {
                     pending_order: Vec::new(),
                     native_approval: None,
                     native_has_text: false,
+                    native_permission_rejected: false,
                     stop_reason: None,
                     error: Some("CLI 连接已断开".to_string()),
                     read_only: true,
