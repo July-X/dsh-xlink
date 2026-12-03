@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { contextForModel, fitRenderedParentContext } from "../../side-chat/host/context.js";
+import { captureTextSurface, contextForModel, fitRenderedParentContext } from "../../side-chat/host/context.js";
 
 const host = new URL("../host/index.js", import.meta.url);
 // 壳侧只读缓存响应。
@@ -183,15 +183,25 @@ test("CLI 无法恢复绑定时保留历史，只在明确重绑后发送本轮"
   assert.equal(requests.at(-1).resume, true);
 });
 
-test("冻结的 50 KiB DSH 父快照切 Gemini 时按实际预算保留最近轮次", async (t) => {
-  const older = "主会话提问：\nOLDER_" + "a".repeat(26_000);
-  const recent = "主会话提问：\nRECENT_" + "航😀".repeat(3_500);
-  const snapshot = contextForModel({ turns: [older, recent], summary: "" }, 1_000_000, 0).text;
+test("冻结的 50 KiB DSH 父快照切 Gemini 时按预算保留摘要和最近轮次", async (t) => {
+  const parent = captureTextSurface({
+    events: [
+      ["compact-checkpoint", "<compacted-summary>SUMMARY_KEEP</compacted-summary>"],
+      ["user", "OLDER_" + "a".repeat(26_000)],
+      ["user", "RECENT_" + "航😀".repeat(3_500)],
+    ].map(([kind, text]) => ({
+      type: "user/message", data: { source: { kind }, content: [{ type: "text", text }] },
+    })),
+    capturedThroughSeq: 3,
+  });
+  const recent = parent.turns.at(-1);
+  const snapshot = contextForModel(parent, 1_000_000, 0).text;
   const question = "q".repeat(20_000);
   assert.ok(Buffer.byteLength(snapshot) > 50_000);
   const { step, stream } = harness(t, ({ action }) => {
     if (action.action === "models") return Response.json(cachedCatalog);
     assert.ok(Buffer.byteLength(action.text) <= 65536);
+    assert.match(action.text, /主会话已有摘要：\nSUMMARY_KEEP/u);
     assert.ok(action.text.endsWith(recent + "\n\n" + question));
     assert.doesNotMatch(action.text, /OLDER_|\ufffd/u);
     return reply({ text: "OK" }, { stop: "end_turn" });

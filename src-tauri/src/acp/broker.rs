@@ -1029,11 +1029,10 @@ pub(super) fn promote_native(
             return Err(OpenError::ProjectChanged);
         }
         if let Some(promoted_to) = previous.config_values.get(NATIVE_PROMOTED_TO) {
-            return if promoted_to == target && target_bound.is_some() {
-                Ok(())
-            } else {
-                Err(OpenError::Promoted)
-            };
+            if promoted_to != target {
+                return Err(OpenError::Promoted);
+            }
+            return target_bound.map(|_| ()).ok_or(OpenError::BindingMissing);
         }
         if let Some(target_record) = target_bound {
             if previous.acp_session_id.is_some()
@@ -3151,6 +3150,44 @@ mod tests {
     }
 
     #[test]
+    fn promotion_missing_target_preserves_the_source_tombstone() {
+        let home =
+            std::env::temp_dir().join(format!("acp-promote-missing-{}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let state = AcpState::default();
+        let project = home.to_string_lossy();
+        let (source, target) = ("native-side", "native-formal");
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.records.push(SessionRecord {
+                id: source.into(),
+                project: project.to_string(),
+                acp_session_id: Some("remote".into()),
+                ..SessionRecord::default()
+            });
+        });
+        promote_native(&state, source, target, &project).unwrap();
+        let mut records = store::load_sessions();
+        records.retain(|record| record.id != target);
+        store::save_sessions(&records).unwrap();
+
+        let reopened = AcpState::default();
+        let error = promote_native(&reopened, source, target, &project).unwrap_err();
+        assert_eq!(error.code(), "binding_missing");
+        assert!(matches!(
+            promote_native(&reopened, source, "native-other", &project),
+            Err(OpenError::Promoted)
+        ));
+        let tombstone = json!(records);
+        assert_eq!(
+            with_inner(&reopened, |inner| json!(inner.records)),
+            tombstone
+        );
+        assert_eq!(json!(store::load_sessions()), tombstone);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn promotion_checks_both_live_slots_and_preexisting_target_binding() {
         let home =
             std::env::temp_dir().join(format!("acp-promote-bound-{}", rand::random::<u64>()));
@@ -3179,12 +3216,18 @@ mod tests {
             promote_native(&state, source, target, &project),
             Err(OpenError::PromotionConflict)
         ));
+        assert!(native_resume_binding(&state, source, &project, true).unwrap());
+        assert!(native_resume_binding(&state, target, &project, true).unwrap());
         with_inner(&state, |inner| {
             assert_eq!(inner.records[0].acp_session_id.as_deref(), Some("original"));
             assert_eq!(
                 inner.records[1].acp_session_id.as_deref(),
                 Some("different")
             );
+            assert!(inner
+                .records
+                .iter()
+                .all(|record| !record.config_values.contains_key(NATIVE_PROMOTED_TO)));
         });
         for id in [source, target] {
             prepare_open(&state, None, Some(id.into()), Some(id)).unwrap();

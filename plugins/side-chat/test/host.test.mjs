@@ -115,7 +115,10 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
   return { registeredRoutes, callRoute, cleanup, services, listeners };
 }
 
-for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后仍预检，失败可重发并保留快照`, async () => {
+for (const [priorTurns, completedWithoutAssistant] of [[0, false], [1, false], [3, false], [0, true]]) test(
+  completedWithoutAssistant
+    ? 'Gemini 回合 completed 但没有助手消息时有意保留草稿，允许改稿重发'
+    : `Gemini 在 ${priorTurns} 轮 DSH 后仍预检，失败可重发并保留快照`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'xlink-side-gemini-draft-'));
   const threadId = '00000000-0000-4000-8000-000000000101';
   const sideSessionId = 'session-xlink-side-' + threadId;
@@ -123,6 +126,7 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
   const sessions = new Map([[parent.id, { header: parent, events: [] }]]);
   const model = { provider: 'xlink-antigravity-native', model: 'gemini' };
   const dsh = { provider: 'fake', model: 'model' };
+  const olderParent = 'OLDER_PARENT_' + 'a'.repeat(400);
   let blockedBy;
   let agent;
   let provider;
@@ -135,6 +139,7 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
       listSessions: async () => [...sessions.values()],
       observeSession: async (id) => ({ ...sessions.get(id), [Symbol.dispose]() {} }),
       readSurface: async () => ({ events: [
+        { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: olderParent }] } },
         { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '父会话标记' }] } },
       ] }),
     },
@@ -188,7 +193,7 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
       effect(fn) { fn(); }, on(_event, fn) { mountPreset = fn; },
     });
     const scope = { parentSessionId: parent.id, threadId };
-    const quotes = priorTurns === 1 ? [{ id: 'quote', text: '保留引用' }] : [];
+    const quotes = priorTurns === 1 || completedWithoutAssistant ? [{ id: 'quote', text: '保留引用' }] : [];
     const prompt = quotes.length ? '[引用材料 1]\n保留引用\n[/引用材料]\n\n保留这段文字' : '保留这段文字';
     const draft = { draft: '保留这段文字', quotes, pendingRequest: { requestId: 'one', text: prompt } };
     const prepared = await h.services.xlinkSideChatSetupSession(parent.id, sideSessionId);
@@ -230,6 +235,13 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
     assert.equal((await h.callRoute('getForParent', scope)).value.parentState.draft, draft.draft);
     const admitted = await h.callRoute('send', send);
     assert.equal(admitted.value.keepDraft, true, JSON.stringify(admitted));
+    if (priorTurns === 3) {
+      const budget = Buffer.byteLength(contexts[0]) - Buffer.byteLength('\n\n主会话提问：\n' + olderParent);
+      const limited = h.services.xlinkSideChatParentContext(agent.session, budget);
+      assert.match(limited, /父会话标记/u);
+      assert.doesNotMatch(limited, /OLDER_PARENT_/u);
+      assert.equal(h.services.xlinkSideChatParentContext({ header: agent.session.header }), contexts[0]);
+    }
     assert.equal((await h.callRoute('send', send)).value.alreadyAdmitted, true);
     assert.equal(admissions, priorTurns + 1);
     if (priorTurns === 3) {
@@ -241,23 +253,36 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
         { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: agent.inbox.nextTurn } },
       );
     }
-    finish(priorTurns === 1 ? 'aborted' : 'error', priorTurns !== 0, false);
-    const failedDraft = (await h.callRoute('getForParent', scope)).value.parentState;
+    const terminal = completedWithoutAssistant ? 'completed' : priorTurns === 1 ? 'aborted' : 'error';
+    finish(terminal, priorTurns !== 0, false);
+    const { active: failedEntry, parentState: failedDraft } = (await h.callRoute('getForParent', scope)).value;
     assert.equal(failedDraft.draft, draft.draft);
     assert.deepEqual(failedDraft.quotes.map(({ id, text }) => ({ id, text })), quotes);
     assert.equal(failedDraft.pendingRequest, null);
+    if (completedWithoutAssistant) {
+      assert.ok(initial);
+      assert.deepEqual(failedDraft.parentContext, initial);
+      assert.equal(Boolean(failedEntry.parentContextCommitted), false);
+    }
     assert.deepEqual(agent.inbox.nextTurn, []);
     assert.equal((await h.callRoute('send', send)).error.code, 'side-chat/request-failed');
-    await h.callRoute('saveDraft', { ...scope, pendingRequest: { ...draft.pendingRequest, requestId: 'two' } });
-    assert.equal((await h.callRoute('send', { ...send, requestId: 'two' })).value.keepDraft, true);
+    const updatedDraft = '修改后的侧聊问题';
+    const updatedText = prompt.replace(draft.draft, updatedDraft);
+    await h.callRoute('saveDraft', { ...scope, draft: updatedDraft, pendingRequest: { requestId: 'two', text: updatedText } });
+    assert.equal((await h.callRoute('send', {
+      ...send, requestId: 'two', content: [{ type: 'text', text: updatedText }],
+    })).value.keepDraft, true);
     assert.equal(admissions, priorTurns + 2);
     finish('completed', true);
     const final = (await h.callRoute('getForParent', scope)).value;
     assert.equal(final.parentState.draft, '');
     assert.equal(final.parentState.pendingRequest, null);
     assert.equal(final.active.parentContextCommitted, true);
-    assert.equal((await h.callRoute('send', { ...send, requestId: 'back-to-dsh', model: dsh })).ok, true);
-    assert.match(contexts.at(-1), /父会话标记/u);
+    if (!completedWithoutAssistant) {
+      assert.equal((await h.callRoute('send', { ...send, requestId: 'back-to-dsh', model: dsh })).ok, true);
+      assert.match(contexts.at(-1), /父会话标记/u);
+      assert.equal(contexts.at(-1), contexts[0]);
+    }
   } finally {
     h.cleanup();
     rmSync(root, { force: true, recursive: true });
