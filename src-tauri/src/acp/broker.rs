@@ -771,6 +771,7 @@ pub(super) enum OpenError {
     ProjectChanged,
     BindingMissing,
     Promoted,
+    PromotionConflict,
 }
 
 impl OpenError {
@@ -782,6 +783,7 @@ impl OpenError {
             Self::ProjectChanged => "project_changed",
             Self::BindingMissing => "binding_missing",
             Self::Promoted => "session_promoted",
+            Self::PromotionConflict => "promotion_conflict",
         }
     }
 
@@ -794,6 +796,9 @@ impl OpenError {
             }
             Self::ProjectChanged => "原会话绑定的项目目录已变更，请新建会话".into(),
             Self::BindingMissing => "原 Antigravity 会话绑定不可用".into(),
+            Self::PromotionConflict => {
+                "正式会话已绑定另一个 Antigravity 会话，原侧聊绑定已保留".into()
+            }
             Self::Promoted => "侧聊已转为正式会话，请打开正式会话继续".into(),
         }
     }
@@ -969,7 +974,7 @@ pub(crate) fn open(
     if session_id.as_deref().is_some_and(is_native) {
         return Err("此会话只由 DSH 工作台管理".into());
     }
-    start_open(app, project, session_id, None).map_err(OpenError::into_message)
+    start_open(app, project, session_id, None, false).map_err(OpenError::into_message)
 }
 
 pub(super) fn open_native(
@@ -977,8 +982,16 @@ pub(super) fn open_native(
     id: &str,
     project: String,
     bound: bool,
+    replace_binding: bool,
 ) -> Result<(), OpenError> {
-    start_open(app, Some(project), bound.then(|| id.to_string()), Some(id)).map(|_| ())
+    start_open(
+        app,
+        Some(project),
+        bound.then(|| id.to_string()),
+        Some(id),
+        replace_binding,
+    )
+    .map(|_| ())
 }
 
 const NATIVE_PROMOTED_TO: &str = "xlink:promoted-to";
@@ -1000,26 +1013,38 @@ pub(super) fn promote_native(
         if inner.live.contains_key(source) || inner.live.contains_key(target) {
             return Err(OpenError::InUse);
         }
-        if let Some(record) = inner.records.iter().find(|record| record.id == target) {
+        let target_record = inner.records.iter().find(|record| record.id == target);
+        if let Some(record) = target_record {
             if !same_project(&record.project, project) {
                 return Err(OpenError::ProjectChanged);
             }
-            if record.acp_session_id.is_some() {
-                return Ok(());
-            }
         }
+        let target_bound = target_record.filter(|record| record.acp_session_id.is_some());
         let mut records = inner.records.clone();
-        let previous = records
-            .iter_mut()
-            .find(|record| record.id == source)
-            .ok_or(OpenError::BindingMissing)?;
+        let Some(previous) = records.iter_mut().find(|record| record.id == source) else {
+            // An explicitly recovered formal session may be the only record left.
+            return target_bound.map(|_| ()).ok_or(OpenError::BindingMissing);
+        };
         if !same_project(&previous.project, project) {
             return Err(OpenError::ProjectChanged);
         }
-        if previous.acp_session_id.is_none() {
+        if let Some(promoted_to) = previous.config_values.get(NATIVE_PROMOTED_TO) {
+            return if promoted_to == target && target_bound.is_some() {
+                Ok(())
+            } else {
+                Err(OpenError::Promoted)
+            };
+        }
+        if let Some(target_record) = target_bound {
+            if previous.acp_session_id.is_some()
+                && previous.acp_session_id != target_record.acp_session_id
+            {
+                return Err(OpenError::PromotionConflict);
+            }
+        } else if previous.acp_session_id.is_none() {
             return Err(OpenError::BindingMissing);
         }
-        let mut promoted = previous.clone();
+        let mut promoted = target_bound.cloned().unwrap_or_else(|| previous.clone());
         promoted.id = target.to_owned();
         previous.acp_session_id = None;
         previous
@@ -1064,6 +1089,7 @@ fn start_open(
     project: Option<String>,
     session_id: Option<String>,
     native_id: Option<&str>,
+    replace_binding: bool,
 ) -> Result<SessionView, OpenError> {
     let state = state_of(app);
     let outcome = prepare_open(&state, project, session_id, native_id)?;
@@ -1071,32 +1097,18 @@ fn start_open(
         OpenOutcome::Running(view) => return Ok(view),
         OpenOutcome::Started(opened) => opened,
     };
-    let Opened {
-        program,
-        project,
-        record,
-        generation,
-        id,
-    } = opened;
+    let id = opened.id.clone();
+    let generation = opened.generation;
     let view = with_inner(&state, |inner| view_of(inner, &id))
         .ok_or_else(|| "会话视图不可用".to_string())?;
     emit_session_view(app, &id, generation, &view);
     persist(&state);
     let app_for_thread = app.clone();
     let state_for_thread = state.clone();
-    let id_for_thread = id.clone();
     let result = std::thread::Builder::new()
         .name("acp-open".to_string())
         .spawn(move || {
-            connect(
-                app_for_thread,
-                state_for_thread,
-                id_for_thread,
-                generation,
-                project,
-                record,
-                program,
-            );
+            connect(app_for_thread, state_for_thread, opened, replace_binding);
         });
     if let Err(error) = result {
         let detail = format!("无法启动连接线程：{error}");
@@ -1109,15 +1121,14 @@ fn start_open(
     Ok(view)
 }
 
-fn connect(
-    app: AppHandle,
-    state: AcpState,
-    id: String,
-    generation: u64,
-    project: PathBuf,
-    record: SessionRecord,
-    program: PathBuf,
-) {
+fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: bool) {
+    let Opened {
+        id,
+        generation,
+        project,
+        record,
+        program,
+    } = opened;
     let handler_state = state.clone();
     let handler_app = app.clone();
     let handler_id = id.clone();
@@ -1178,7 +1189,10 @@ fn connect(
         return;
     }
 
-    let resume_id = record.acp_session_id.clone();
+    let resume_id = record
+        .acp_session_id
+        .as_deref()
+        .filter(|_| !replace_binding);
     let outcome: Result<Value, RpcError> = match resume_id {
         Some(acp_session_id) if handshake.resume => agent.request(
             "session/resume",
@@ -1223,12 +1237,10 @@ fn connect(
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
             if is_native(&id)
-                && (record
-                    .acp_session_id
-                    .as_ref()
-                    .zip(acp_session_id.as_ref())
+                && (resume_id
+                    .zip(acp_session_id.as_deref())
                     .is_some_and(|(old, new)| old != new)
-                    || (record.acp_session_id.is_none() && acp_session_id.is_none()))
+                    || (resume_id.is_none() && acp_session_id.is_none()))
             {
                 set_failure(
                     &app,
@@ -1306,6 +1318,12 @@ fn connect(
         Err(error) => {
             let auth = verify::is_auth_required(&error);
             agent.close();
+            if is_native(&id) && resume_id.is_some() && !auth {
+                crate::shell::shell_events::record(
+                    "acp-native",
+                    &format!("session/resume ({}): {}", error.code, error.message),
+                );
+            }
             if auth {
                 with_inner(&state, |inner| {
                     if inner
@@ -1325,6 +1343,17 @@ fn connect(
                     generation,
                     "needs_login",
                     "Antigravity 尚未登录；请先在官方 CLI 中登录，再点「重新检测」".to_string(),
+                );
+            } else if is_native(&id)
+                && resume_id.is_some_and(|id| verify::is_resume_unreadable(&error, id))
+            {
+                set_failure(
+                    &app,
+                    &state,
+                    &id,
+                    generation,
+                    "resume_failed",
+                    "Antigravity CLI 无法读取原会话".into(),
                 );
             } else {
                 set_failure(&app, &state, &id, generation, "error", error.message);
@@ -3074,7 +3103,7 @@ mod tests {
         with_inner(&state, |inner| {
             inner.loaded = true;
             inner.records.push(SessionRecord {
-                id: "side".into(),
+                id: "native-side".into(),
                 project: project.to_string(),
                 acp_session_id: Some("remote".into()),
                 config_values: BTreeMap::from([(MODE_OVERRIDE.into(), "auto".into())]),
@@ -3082,18 +3111,31 @@ mod tests {
             });
         });
         let other = home.join("other");
-        let error = promote_native(&state, "side", "formal", &other.to_string_lossy()).unwrap_err();
+        let error = promote_native(
+            &state,
+            "native-side",
+            "native-formal",
+            &other.to_string_lossy(),
+        )
+        .unwrap_err();
         assert_eq!(error.code(), "project_changed");
         for _ in 0..2 {
-            promote_native(&state, "side", "formal", &project).unwrap();
+            promote_native(&state, "native-side", "native-formal", &project).unwrap();
         }
+        let persisted = crate::shell::paths::acp_dir(crate::shell::paths::ShellMode::current())
+            .join("native-bindings.json");
+        assert!(persisted.is_file());
         let records = store::load_sessions();
-        let formal = records.iter().find(|record| record.id == "formal").unwrap();
+        let formal = records
+            .iter()
+            .find(|record| record.id == "native-formal")
+            .unwrap();
         assert_eq!(formal.acp_session_id.as_deref(), Some("remote"));
         assert_eq!(formal.config_values[MODE_OVERRIDE], "auto");
-        assert!(native_resume_binding(&state, "formal", &project, true).unwrap());
+        let reopened = AcpState::default();
+        assert!(native_resume_binding(&reopened, "native-formal", &project, true).unwrap());
         assert_eq!(
-            native_resume_binding(&state, "side", &project, false)
+            native_resume_binding(&reopened, "native-side", &project, false)
                 .unwrap_err()
                 .code(),
             "session_promoted"
@@ -3105,6 +3147,65 @@ mod tests {
             "binding_missing"
         );
         assert!(!native_resume_binding(&state, "ordinary-fork", &project, false).unwrap());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn promotion_checks_both_live_slots_and_preexisting_target_binding() {
+        let home =
+            std::env::temp_dir().join(format!("acp-promote-bound-{}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let state = AcpState::default();
+        let project = home.to_string_lossy();
+        let (source, target) = ("native-side", "native-formal");
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.config.cli_path = Some(std::env::current_exe().unwrap().to_string_lossy().into());
+            inner
+                .records
+                .extend(
+                    [(source, "original"), (target, "different")].map(|(id, remote)| {
+                        SessionRecord {
+                            id: id.into(),
+                            project: project.to_string(),
+                            acp_session_id: Some(remote.into()),
+                            ..SessionRecord::default()
+                        }
+                    }),
+                );
+        });
+        assert!(matches!(
+            promote_native(&state, source, target, &project),
+            Err(OpenError::PromotionConflict)
+        ));
+        with_inner(&state, |inner| {
+            assert_eq!(inner.records[0].acp_session_id.as_deref(), Some("original"));
+            assert_eq!(
+                inner.records[1].acp_session_id.as_deref(),
+                Some("different")
+            );
+        });
+        for id in [source, target] {
+            prepare_open(&state, None, Some(id.into()), Some(id)).unwrap();
+            assert!(matches!(
+                promote_native(&state, source, target, &project),
+                Err(OpenError::InUse)
+            ));
+            with_inner(&state, |inner| {
+                inner.live.remove(id);
+            });
+        }
+        with_inner(&state, |inner| {
+            inner.records[1].acp_session_id = Some("original".into())
+        });
+        promote_native(&state, source, target, &project).unwrap();
+        promote_native(&state, source, target, &project).unwrap();
+        assert!(matches!(
+            native_resume_binding(&AcpState::default(), source, &project, true),
+            Err(OpenError::Promoted)
+        ));
+        assert!(native_resume_binding(&AcpState::default(), target, &project, true).unwrap());
         std::fs::remove_dir_all(home).unwrap();
     }
 

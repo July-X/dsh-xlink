@@ -40,7 +40,7 @@ export function apply(ctx) {
   const agents = new Map();
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
-    (session) => ctx.get?.("xlinkSideChatParentContext")?.(session),
+    (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments);
   const forSession = (session) => {
     const cwd = session.header.cwd;
@@ -71,15 +71,12 @@ export function apply(ctx) {
       ctx.emit?.("llm/models-updated", name);
       return true;
     }, (error) => {
-      binding.error = error;
-      if (error?.bridgeCode === "needs_login") binding.loginRequired = true;
-      if (error?.bridgeCode === "binding_missing") binding.canRebind = true;
-      if (["project_changed", "session_promoted"].includes(error?.bridgeCode)) binding.canRebind = false;
+      recordAccessFailure(binding, error);
       ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`);
       return false;
     }).finally(() => {
       binding.refresh = undefined;
-      if (agents.get(session.id) === binding && !binding.agent && binding.mode === undefined && !binding.catalog && !binding.loginRequired) {
+      if (agents.get(session.id) === binding && !binding.agent && binding.mode === undefined && !binding.catalog && !binding.loginRequired && !binding.canRebind) {
         agents.delete(session.id);
       }
     });
@@ -149,7 +146,7 @@ export function apply(ctx) {
     if (binding?.agent !== agent) return;
     binding.agent = undefined;
     binding.input = undefined;
-    if (!binding.refresh && binding.mode === undefined && !binding.loginRequired) agents.delete(agent.session.id);
+    if (!binding.refresh && binding.mode === undefined && !binding.loginRequired && !binding.canRebind) agents.delete(agent.session.id);
   });
   ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection, signal }, next) => {
     // ToolStep 在 pre-step 前已捕获；这里只限 Gemini 的桥接输入，不限制 Agent 的工具。
@@ -214,6 +211,8 @@ const errors = {
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
   binding_missing: "原 Antigravity 会话绑定不可用。可在此对话开启新 Gemini 会话，仅发送本轮内容。",
+  resume_failed: "Antigravity CLI 无法读取原会话。可在此对话开启新 Gemini 会话，仅发送本轮内容。",
+  promotion_conflict: "正式会话已绑定另一个 Antigravity 会话，原侧聊绑定已保留。",
   session_limit: "Gemini 会话连接已满，请等待其他会话结束后重试。",
   project_changed: "原 Antigravity 会话的项目目录已变更，请新建会话。",
   session_in_use: "该 Antigravity 会话还在运行或回收，请稍候重试。",
@@ -222,6 +221,16 @@ const errors = {
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
   no_text: "Antigravity 本轮没有返回文本；工具或思考输出不算最终回复。",
 };
+
+function recordAccessFailure(binding, error) {
+  binding.error = error;
+  if (error?.bridgeCode === "needs_login") binding.loginRequired = true;
+  if (["binding_missing", "resume_failed"].includes(error?.bridgeCode)) {
+    binding.canRebind = true;
+    binding.catalog = undefined;
+  }
+  if (["project_changed", "session_promoted", "promotion_conflict"].includes(error?.bridgeCode)) binding.canRebind = false;
+}
 
 async function checkedJson(response) {
   const result = await response.json().catch(() => ({}));
@@ -298,12 +307,15 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       if (readOnly(agent.session)) throw bridgeFailure("read_only");
       if (body.action === "new_binding") {
         if (binding.newBinding) throw bridgeFailure("session_in_use");
-        if (!binding.canRebind) return Response.json({ error: "当前会话无需重新绑定 Gemini" }, { status: 409 });
         binding.newBinding = true;
         try {
           if (binding.refresh) await binding.refresh;
-          if (binding.canRebind && !await refresh(binding, agent.session, true)) throw binding.error;
-          if (!binding.catalog) throw binding.error ?? bridgeFailure("cannot_open");
+          if (!binding.canRebind && !binding.catalog) await refresh(binding);
+          if (!binding.canRebind) {
+            if (!binding.catalog) throw binding.error ?? bridgeFailure("cannot_open");
+            return Response.json({ error: "当前会话无需重新绑定 Gemini", code: "rebind_not_needed" }, { status: 409 });
+          }
+          if (!await refresh(binding, agent.session, true)) throw binding.error;
         } finally {
           binding.newBinding = false;
         }
@@ -403,7 +415,7 @@ class AntigravityAdapter extends LlmAdapter {
   }
 
   async refreshCatalog(session, newBinding) {
-    const response = await this.request(session, "models", {}, undefined, newBinding ? false : undefined);
+    const response = await this.request(session, newBinding ? "new_binding" : "models", {}, undefined, newBinding ? false : undefined);
     const result = await checkedJson(response);
     if (!result.models.length) throw bridgeFailure("model_unavailable");
     return result;
@@ -452,11 +464,14 @@ class AntigravityAdapter extends LlmAdapter {
     }
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
     const resume = hasGeminiHistory(agent.session, options.messages);
-    const sideContext = agent.session.header.origin === "side" && !completedGeminiTurn(agent.session)
-      ? this.parentContext?.(agent.session) : null;
     const textBytes = Buffer.byteLength(text);
     if (textBytes > maxPromptBytes) throw bridgeFailure("text_too_large");
-    const prompt = sideContext && Buffer.byteLength(sideContext) <= maxPromptBytes - textBytes - 2
+    // Side Chat serializes explicit references before the draft. Keep its pinned snapshot for DSH.
+    const quoted = /^\[引用材料 1\]\r?\n[\s\S]*?\r?\n\[\/引用材料\](?:\r?\n\r?\n|$)/u.test(text);
+    const contextBudget = maxPromptBytes - textBytes - 2;
+    const sideContext = agent.session.header.origin === "side" && contextBudget > 0 && !quoted && !completedGeminiTurn(agent.session)
+      ? this.parentContext?.(agent.session, contextBudget) : null;
+    const prompt = sideContext && Buffer.byteLength(sideContext) <= contextBudget
       ? `${sideContext}\n\n${text}` : text;
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
@@ -465,7 +480,7 @@ class AntigravityAdapter extends LlmAdapter {
       { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, resume);
     if (!response.ok || !response.body) {
       try { await checkedJson(response); } catch (error) {
-        if (error?.bridgeCode === "needs_login" && binding.agent === agent) binding.loginRequired = true;
+        if (binding.agent === agent) recordAccessFailure(binding, error);
         throw error;
       }
     }
@@ -499,8 +514,11 @@ class AntigravityAdapter extends LlmAdapter {
           yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
           return;
         }
-        if (stop === "needs_login" && binding.agent === agent) binding.loginRequired = true;
-        if (Object.hasOwn(errors, stop)) throw bridgeFailure(stop);
+        if (Object.hasOwn(errors, stop)) {
+          const error = bridgeFailure(stop);
+          if (binding.agent === agent) recordAccessFailure(binding, error);
+          throw error;
+        }
         throw new LlmError("Antigravity 未完成本轮；没有自动重发，请检查 CLI 登录、权限或额度", "INVALID_REQUEST");
       }
       throw new LlmError("Antigravity 连接已中断；请检查工作台日志后手动继续", "INVALID_REQUEST");

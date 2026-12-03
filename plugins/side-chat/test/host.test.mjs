@@ -172,11 +172,7 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
         const events = agent.session.snapshotEvents();
         const message = { id: requestId, source: { rpcId: requestId } };
         if (priorTurns === 3 && requestId === 'one') {
-          events.push(
-            { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [message] } },
-            { type: 'turn/start', data: { turn: admissions } },
-            { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
-          );
+          events.push({ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [message] } });
         } else {
           events.push({ type: 'turn/start', data: { turn: admissions } }, { type: 'user/message', data: message });
         }
@@ -226,18 +222,26 @@ for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后�
       assert.equal(state.active.parentContextCommitted === true, priorTurns > 0);
       assert.equal(state.parentState.parentContext?.turns[0], priorTurns > 0 ? undefined : initial.turns[0]);
     }
-    blockedBy = '';
+    const modeChecked = await h.services.xlinkSideChatModeAccess(sideSessionId, () => {
+      blockedBy = '';
+      return 'ready';
+    });
+    assert.equal(modeChecked, 'ready');
+    assert.equal((await h.callRoute('getForParent', scope)).value.parentState.draft, draft.draft);
     const admitted = await h.callRoute('send', send);
     assert.equal(admitted.value.keepDraft, true, JSON.stringify(admitted));
     assert.equal((await h.callRoute('send', send)).value.alreadyAdmitted, true);
     assert.equal(admissions, priorTurns + 1);
     if (priorTurns === 3) {
+      assert.equal((await h.callRoute('getForParent', scope)).value.parentState.pendingRequest.requestId, 'one');
       agent.inbox.nextTurn = [{ id: 'one', source: { rpcId: 'one' } }];
-      agent.session.snapshotEvents().push({
-        type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: agent.inbox.nextTurn },
-      });
+      agent.session.snapshotEvents().push(
+        { type: 'turn/start', data: { turn: admissions } },
+        { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+        { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: agent.inbox.nextTurn } },
+      );
     }
-    finish(priorTurns === 1 ? 'aborted' : 'error', priorTurns === 1, true);
+    finish(priorTurns === 1 ? 'aborted' : 'error', priorTurns !== 0, false);
     const failedDraft = (await h.callRoute('getForParent', scope)).value.parentState;
     assert.equal(failedDraft.draft, draft.draft);
     assert.deepEqual(failedDraft.quotes.map(({ id, text }) => ({ id, text })), quotes);

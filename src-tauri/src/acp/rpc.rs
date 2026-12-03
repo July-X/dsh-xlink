@@ -283,9 +283,12 @@ impl AgentChild {
                         Err(error) => break format!("读取 CLI 输出失败：{error}"),
                     }
                 };
-                reader_shared.closed.store(true, Ordering::SeqCst);
+                let already_closing = reader_shared.closed.swap(true, Ordering::SeqCst);
                 fail_pending(&reader_shared, &reason);
-                reader_exit(reason);
+                // The owner reports the actual operation result when it closes the CLI.
+                if !already_closing {
+                    reader_exit(reason);
+                }
             })
             .map_err(|error| format!("无法启动协议读线程：{error}"))?;
         threads.push(reader);

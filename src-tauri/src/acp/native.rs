@@ -82,6 +82,7 @@ enum Action {
         value: String,
     },
     Models {},
+    NewBinding {},
     Prompt {
         text: String,
         model: Option<String>,
@@ -381,6 +382,10 @@ pub(crate) fn serve(
         return reply(stream, 400, json!({"error":"invalid_request"}));
     }
     let binding = binding_id(scope, &turn.session_id);
+    let replace_binding = matches!(turn.action, Action::NewBinding {});
+    if replace_binding && (turn.resume || turn.promotion_source.is_some()) {
+        return reply(stream, 400, json!({"error":"invalid_request"}));
+    }
     let source = turn
         .promotion_source
         .as_deref()
@@ -466,8 +471,14 @@ pub(crate) fn serve(
             .map_err(open_failure)?;
         prepare(app, &binding, &project)?;
         let identity = broker::cli_identity(app);
-        broker::open_native(app, &binding, project_path.into_owned(), bound)
-            .map_err(open_failure)?;
+        broker::open_native(
+            app,
+            &binding,
+            project_path.into_owned(),
+            bound,
+            replace_binding,
+        )
+        .map_err(open_failure)?;
         let outcome = match &turn.action {
             Action::Prompt {
                 text,
@@ -489,7 +500,9 @@ pub(crate) fn serve(
                 shutdown,
             )
             .map(|stop| json!({"stop": stop})),
-            Action::Models {} => Some(model_request(stream, app, &binding, shutdown)),
+            Action::Models {} | Action::NewBinding {} => {
+                Some(model_request(stream, app, &binding, shutdown))
+            }
             Action::Catalog {} | Action::PickProject {} | Action::SaveMode { .. } => {
                 unreachable!("handled before opening")
             }
@@ -500,7 +513,7 @@ pub(crate) fn serve(
         }
         Ok(outcome.map(|value| {
             if closed.is_ok() {
-                if matches!(turn.action, Action::Models {}) {
+                if matches!(turn.action, Action::Models {} | Action::NewBinding {}) {
                     if let Err(error) = save_catalog(app, scope, identity.as_ref(), &value) {
                         crate::shell::shell_events::record("acp-native", &error);
                     }
@@ -575,6 +588,7 @@ fn model_request(
         match broker::native_state(app, binding).0.as_str() {
             "opening" => {}
             "needs_login" => return json!({"error":"needs_login"}),
+            "resume_failed" => return json!({"error":"resume_failed"}),
             "idle" => {
                 let result = broker::native_models(app, binding);
                 if let Err(error) = &result {
@@ -643,6 +657,7 @@ fn run_turn(
             }
             "idle" => return Some(reason.unwrap_or_else(|| "error".into())),
             "needs_login" => return reason,
+            "resume_failed" => return Some(status),
             _ => break,
         }
         std::thread::sleep(Duration::from_millis(15));

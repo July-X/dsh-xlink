@@ -86,7 +86,7 @@ function client({ react, conversation, fetch, invoke, modelDirectories, navigato
         },
       }) },
     },
-    AbortController, EventTarget, Event, TextEncoder, fetch, navigator, setTimeout, clearTimeout, ...timers,
+    AbortController, EventTarget, Event, CustomEvent, TextEncoder, fetch, navigator, setTimeout, clearTimeout, ...timers,
   });
   if (nativePermission) permissionEntries.push(nativePermission);
   return slots;
@@ -398,15 +398,16 @@ test("新建绑定在取消和确认超时后仍重试原操作", async () => {
   await component(mode.render(), "SetupConfirmation").props.onDecision("once");
   mode.render();
   await setImmediate();
-  assert.deepEqual(actions, ["modes", "new_binding", "new_binding", "new_binding", "new_binding", "modes"]);
+  assert.deepEqual(actions, ["modes", "new_binding", "new_binding", "new_binding", "new_binding"]);
   mode.close();
 });
 
 test("模式栏按开会话失败原因提供对应动作", async () => {
   for (const [code, action] of [
     ["binding_missing", "以新 Gemini 会话继续（仅发送本轮）"],
+    ["resume_failed", "以新 Gemini 会话继续（仅发送本轮）"],
     ["session_limit", "重试连接"], ["session_in_use", "重试连接"],
-    ["project_changed", null], ["session_promoted", null],
+    ["project_changed", null], ["session_promoted", null], ["promotion_conflict", null],
   ]) {
     const { react, mount } = hooks();
     const slots = client({ react, conversation: { blocks: sendBlocks() }, fetch: async () => failure(code) });
@@ -421,3 +422,132 @@ test("模式栏按开会话失败原因提供对应动作", async () => {
     mode.close();
   }
 });
+
+test("侧聊只由可见权限控件管理发送门控，取消确认和登录重检后能在原地解除门控", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const side = "side";
+  const snapshot = blocks.storeFor(side).getSnapshot;
+  const calls = [];
+  let ready = false;
+  let running = false;
+  let expired = false;
+  let unlocks = 0;
+  const slots = client({
+    react, nativePermission, conversation: { blocks },
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { [side]: { origin: "side" } } }) } },
+    async fetch(_url, { body }) {
+      const { action } = JSON.parse(body);
+      calls.push(action);
+      if (!ready) return failure("confirmation_required", { id: "confirm", kind: "project" });
+      if (action === "recover") expired = false;
+      return expired ? failure("needs_login") : catalog();
+    },
+    async invoke(_command, { decision }) {
+      if (decision !== "cancel") ready = true;
+      return {};
+    },
+  });
+  const slot = slots.get(permission);
+  assert.equal(slot({ ...props, sessionId: side }), null, "隐藏的原生输入栏不能再创建检查门控");
+  const entry = slot({ ...props, sessionId: side, sideComposer: true, onAccessReady: () => unlocks++,
+    useSession: (select) => select({ running, pendingSubmissions: [] }) });
+  const mode = mount(() => entry.type(entry.props));
+  const render = async () => { mode.render(); await setImmediate(); return mode.render(); };
+  await component(await render(), "SetupConfirmation").props.onDecision("cancel");
+  assert.ok(snapshot());
+  button(mode.render(), "重试连接").props.onClick();
+  await component(await render(), "SetupConfirmation").props.onDecision("once");
+  await render();
+  assert.equal(snapshot(), undefined);
+  expired = true;
+  running = true;
+  mode.render();
+  running = false;
+  const recovery = component(await render(), "LoginRecovery");
+  assert.ok(snapshot());
+  await recovery.props.onRetry();
+  const readyView = await render();
+  assert.equal(snapshot(), undefined);
+  assert.ok(!component(readyView, "ToolbarMenu").props.disabled);
+  assert.equal(unlocks, 2);
+  assert.deepEqual(calls, ["modes", "modes", "modes", "modes", "recover"]);
+  mode.close();
+});
+
+test("明确重绑已无必要时回到 modes，不重复提交 new_binding", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const actions = [];
+  const slots = client({
+    react, conversation: { blocks },
+    async fetch(_url, { body }) {
+      const { action } = JSON.parse(body);
+      actions.push(action);
+      if (action === "new_binding") return failure("rebind_not_needed");
+      return actions.length === 1 ? failure("binding_missing") : catalog();
+    },
+  });
+  const entry = slots.get("conversation.input.right:" + preset)(props);
+  const picker = entry.type(entry.props);
+  const mode = mount(() => picker.type(picker.props));
+  mode.render();
+  await setImmediate();
+  await button(mode.render(), "以新 Gemini 会话继续（仅发送本轮）").props.onClick();
+  mode.render();
+  await setImmediate();
+  assert.deepEqual(actions, ["modes", "new_binding", "modes"]);
+  assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
+  mode.close();
+});
+
+for (const first of [0, 1]) for (const code of ["confirmation_required", "needs_login"]) {
+  test(`同会话实例 ${first} 先占门控时，一次 ${code} 恢复解锁两个实例且不重复请求`, async () => {
+    const { react, mount } = hooks();
+    const blocks = sendBlocks();
+    const snapshot = blocks.storeFor(props.sessionId).getSnapshot;
+    const calls = [];
+    let ready = false;
+    const slots = client({
+      react, conversation: { blocks },
+      async fetch(_url, { body }) {
+        const { action } = JSON.parse(body);
+        calls.push(action);
+        if (action === "recover") ready = true;
+        return ready ? catalog() : failure(code, code === "confirmation_required" ? { id: "one", kind: "project" } : undefined);
+      },
+      async invoke(_command, { decision }) {
+        ready = decision === "once";
+        return {};
+      },
+    });
+    const entry = slots.get("conversation.input.right:" + preset)(props);
+    const picker = entry.type(entry.props);
+    const modes = [mount(() => picker.type(picker.props)), mount(() => picker.type(picker.props))];
+    modes[first].render();
+    modes[1 - first].render();
+    await setImmediate();
+    const visible = modes[0];
+    assert.ok(snapshot());
+    if (code === "needs_login") {
+      await component(visible.render(), "LoginRecovery").props.onRetry();
+      assert.deepEqual(calls, ["modes", "modes", "recover"]);
+    } else {
+      await component(visible.render(), "SetupConfirmation").props.onDecision("cancel");
+      button(visible.render(), "重试连接").props.onClick();
+      visible.render();
+      await setImmediate();
+      await component(visible.render(), "SetupConfirmation").props.onDecision("once");
+      visible.render();
+      await setImmediate();
+      assert.deepEqual(calls, ["modes", "modes", "modes", "modes"]);
+    }
+    assert.equal(snapshot(), undefined);
+    for (const mode of modes) {
+      const view = mode.render();
+      assert.equal(Boolean(component(view, "ToolbarMenu").props.disabled), false);
+      assert.equal(view.children.some((node) => node?.props?.role === "alert"), false);
+      mode.close();
+    }
+  });
+}

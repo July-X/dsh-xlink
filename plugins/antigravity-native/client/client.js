@@ -328,7 +328,7 @@ window.__ModuleLoader__.load({
       return e(ModeSelect, { key: sessionId, sessionId, useSession, blocks });
     }
 
-    function ModeSelect({ sessionId, useSession, blocks, locked }) {
+    function ModeSelect({ sessionId, useSession, blocks, locked, onAccessReady }) {
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
       const removed = useSession((state) => state.removed);
       const store = blocks.storeFor(sessionId);
@@ -345,23 +345,29 @@ window.__ModuleLoader__.load({
         setFailure(null);
         setRevision((value) => value + 1);
       };
+      const publishCatalog = (data) => setupChanges.dispatchEvent(new CustomEvent(sessionId, { detail: data }));
       useEffect(() => {
-        setupChanges.addEventListener(sessionId, retry);
-        const unsubscribe = () => setupChanges.removeEventListener(sessionId, retry);
-        if (running) return unsubscribe;
+        if (running) return;
         setChecking(true);
         setFailure(null);
         const controller = new AbortController();
         const { signal } = controller;
         const release = holdSendBlock(blocks, sessionId, { reason: "请先完成 Antigravity 连接检查" });
+        const onSetupChange = ({ detail }) => {
+          if (!detail) { retry(); return; }
+          controller.abort();
+          setCatalog(detail);
+          setFailure(null);
+          setChecking(false);
+          release();
+          onAccessReady?.();
+        };
+        setupChanges.addEventListener(sessionId, onSetupChange);
         Promise.resolve(pendingSaves.get(sessionId)).catch(() => {}).then(() => {
           if (signal.aborted) return;
           return send({ action: "modes" }, signal);
         }).then((data) => {
-          if (signal.aborted) return;
-          setCatalog(data);
-          setChecking(false);
-          release();
+          if (!signal.aborted) publishCatalog(data);
         }).catch((reason) => {
           if (!signal.aborted) {
             setFailure(reason);
@@ -369,18 +375,20 @@ window.__ModuleLoader__.load({
           }
         });
         return () => {
-          unsubscribe();
+          setupChanges.removeEventListener(sessionId, onSetupChange);
           controller.abort();
           release();
         };
-      }, [sessionId, revision, running]);
+      }, [sessionId, revision, running, onAccessReady]);
       const checkAccess = async (action) => {
         setSaving(true);
         try {
-          await send({ action });
-          retry();
+          const data = await send({ action });
+          if (action === "project") retry();
+          else publishCatalog(data);
         } catch (reason) {
-          setFailure(Object.assign(reason, { action }));
+          if (action === "new_binding" && reason.code === "rebind_not_needed") retry();
+          else setFailure(Object.assign(reason, { action }));
         } finally {
           setSaving(false);
         }
@@ -458,12 +466,12 @@ window.__ModuleLoader__.load({
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
         failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
         failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
-        failure && !failure.confirmation && !["needs_login", "project_changed", "session_promoted"].includes(failure.code) && e(Button, {
+        failure && !failure.confirmation && !["needs_login", "project_changed", "session_promoted", "promotion_conflict"].includes(failure.code) && e(Button, {
           type: "button", size: "sm", disabled: saving || running,
-          onClick: failure.code === "binding_missing" ? () => checkAccess("new_binding")
+          onClick: ["binding_missing", "resume_failed"].includes(failure.code) ? () => checkAccess("new_binding")
             : needsProject ? () => checkAccess("project")
               : ["recover", "new_binding"].includes(failure.action) ? () => checkAccess(failure.action) : retry,
-        }, failure.code === "binding_missing" ? "以新 Gemini 会话继续（仅发送本轮）" : needsProject ? "选择项目目录" : "重试连接"),
+        }, ["binding_missing", "resume_failed"].includes(failure.code) ? "以新 Gemini 会话继续（仅发送本轮）" : needsProject ? "选择项目目录" : "重试连接"),
         failure?.code === "needs_login" && e(LoginRecovery, { busy: saving || running,
           onRetry: () => checkAccess(failure.action === "new_binding" ? "new_binding" : "recover") }),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
@@ -473,6 +481,7 @@ window.__ModuleLoader__.load({
       inject: ["slots", "conversation", "modelDirectories", "locale", "sessions"],
       apply(ctx) {
         const blocks = ctx.conversation.blocks;
+        const sessionList = ctx.sessions?.list ?? emptySessionList;
         const register = (name, entry, component) => {
           ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, ...entry }, component)));
         };
@@ -483,6 +492,9 @@ window.__ModuleLoader__.load({
             const provider = props.useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
             const readOnly = props.useProjection("permissions", (state) => state?.currentValue === "read-only");
             const native = useSyncExternalStore((listener) => ctx.slots.subscribe(permission, listener), nativeEntry);
+            const side = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot()?.byId?.[props.sessionId]?.origin === "side");
+            // The side composer renders this slot itself. Its hidden InputBar must not hold a second check block.
+            if (side && !props.sideComposer) return null;
             if (provider === preset && props.sessionId && !readOnly) {
               return e(ModeSelect, { ...props, key: props.sessionId, blocks });
             }
@@ -505,7 +517,6 @@ window.__ModuleLoader__.load({
           register("conversation.input.dock", { id: `${preset}-draft-limits` }, (props) =>
             e(DraftLimits, { ...props, key: props.sessionId, conversation }));
         }
-        const sessionList = ctx.sessions?.list ?? emptySessionList;
         register("conversation.input.dock", { id: `${preset}-history-switch` }, ({ sessionId, useProjection }) => {
           const switching = useProjection("modelSelection", (state) => state?.next?.provider === preset
             && Boolean(state.lastUsed?.provider) && state.lastUsed.provider !== preset);

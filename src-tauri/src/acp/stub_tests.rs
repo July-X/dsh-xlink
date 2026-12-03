@@ -96,6 +96,30 @@ fn chunks(events: &[Value]) -> Vec<String> {
 }
 
 #[test]
+fn intentional_cli_close_does_not_report_transport_exit() {
+    if !node_available() {
+        return;
+    }
+    let cwd = temp_project("intentional-close");
+    let script = stub_script();
+    let (exit, reported) = std::sync::mpsc::channel();
+    let agent = AgentChild::spawn(
+        Path::new("node"),
+        &[script.to_str().unwrap(), "acp"],
+        &cwd,
+        Arc::new(|_| Reply::Later),
+        Arc::new(move |reason| {
+            let _ = exit.send(reason);
+        }),
+    )
+    .expect("spawn stub agent");
+    verify::initialize(&agent).expect("initialize");
+    agent.close();
+    assert!(reported.try_recv().is_err());
+    std::fs::remove_dir_all(cwd).unwrap();
+}
+
+#[test]
 fn stub_turn_streams_chunks_permission_and_tool_progress() {
     if !node_available() {
         eprintln!("跳过 ACP 测试桩：本机 PATH 里没有 node");

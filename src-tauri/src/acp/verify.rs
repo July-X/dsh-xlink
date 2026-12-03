@@ -198,9 +198,34 @@ pub(crate) fn is_auth_required(error: &RpcError) -> bool {
     error.code == -32000
 }
 
+// agy 1.5.21 uses the generic -32603 code when it cannot read a resumed session.
+pub(super) fn is_resume_unreadable(error: &RpcError, session_id: &str) -> bool {
+    error.code == -32603
+        && error
+            .message
+            .strip_prefix("Failed to read session ")
+            .and_then(|message| message.strip_prefix(session_id))
+            == Some("; retry, or load it with session/load")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_resume_matches_the_observed_cli_response_only() {
+        let mut error = RpcError {
+            code: -32603,
+            message: "Failed to read session old-id; retry, or load it with session/load".into(),
+        };
+        assert!(is_resume_unreadable(&error, "old-id"));
+        assert!(!is_resume_unreadable(&error, "different-id"));
+        error.code = 0;
+        assert!(!is_resume_unreadable(&error, "old-id"));
+        error.code = -32603;
+        error.message = "backend unavailable".into();
+        assert!(!is_resume_unreadable(&error, "old-id"));
+    }
 
     #[test]
     fn handshake_reads_capabilities() {

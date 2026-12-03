@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { contextForModel } from "../../side-chat/host/context.js";
+import { contextForModel, fitRenderedParentContext } from "../../side-chat/host/context.js";
 
 const host = new URL("../host/index.js", import.meta.url);
 // 壳侧只读缓存响应。
@@ -117,7 +117,7 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
       && !seen.some((item) => item.sessionId === "forked" && !item.resume)) {
       return Response.json({ error: "binding_missing" }, { status: 409 });
     }
-    return request.action.action === "models" ? Response.json(cachedCatalog)
+    return request.action.action !== "prompt" ? Response.json(cachedCatalog)
       : reply({ text: "OK" }, { stop: "end_turn" });
   }, cachedCatalog, undefined, {
     xlinkSideChatPromotionSource: (session) => session.id === "formal" ? "archived-side" : undefined,
@@ -134,7 +134,7 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
       const needsConsent = await route(child, { action: "new_binding" });
       assert.equal((await needsConsent.json()).code, "confirmation_required");
       assert.equal((await route(child, { action: "new_binding" })).status, 200);
-      assert.equal((await route(child, { action: "new_binding" })).status, 409);
+      assert.equal((await (await route(child, { action: "new_binding" })).json()).code, "rebind_not_needed");
     } else {
       assert.equal(response.status, 200);
     }
@@ -146,6 +146,85 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
     assert.equal(sent.action.text, input.content[0].text);
   }
   assert.deepEqual(prompts, []);
+});
+
+test("CLI 无法恢复绑定时保留历史，只在明确重绑后发送本轮", async (t) => {
+  const requests = [];
+  let recovered = false;
+  const { events, route, step, stream } = harness(t, (request) => {
+    requests.push(request);
+    if (request.action.action === "new_binding") {
+      assert.equal(request.resume, false);
+      recovered = true;
+      return Response.json(cachedCatalog);
+    }
+    if (request.action.action === "models") {
+      return requests.length === 1 || recovered ? Response.json(cachedCatalog)
+        : Response.json({ error: "resume_failed" }, { status: 409 });
+    }
+    return recovered ? reply({ text: "OK" }, { stop: "end_turn" }) : reply({ stop: "resume_failed" });
+  });
+  let current = agent("remote-lost");
+  current.events.push({ type: "assistant/message", data: { message: { source: { provider: name } } } });
+  current.model.select({ provider: name, model: "cached" });
+  assert.equal((await route(current, { action: "modes" })).status, 200);
+  await step(current);
+  await assert.rejects(Array.fromAsync(stream(current)), /无法读取原会话/);
+  assert.equal((await (await route(current, { action: "modes" })).json()).code, "resume_failed");
+  const beforeDisposal = current;
+  events["agent/disposed"]({ agent: beforeDisposal });
+  current = agent("remote-lost");
+  current.events.push(...beforeDisposal.events);
+  assert.equal((await route(current, { action: "new_binding" })).status, 200);
+  assert.deepEqual(requests.map(({ action }) => action.action), ["models", "prompt", "models", "new_binding"]);
+  await step(current);
+  await Array.fromAsync(stream(current));
+  assert.equal(requests.at(-1).action.text, input.content[0].text);
+  assert.equal(requests.at(-1).resume, true);
+});
+
+test("冻结的 50 KiB DSH 父快照切 Gemini 时按实际预算保留最近轮次", async (t) => {
+  const older = "主会话提问：\nOLDER_" + "a".repeat(26_000);
+  const recent = "主会话提问：\nRECENT_" + "航😀".repeat(3_500);
+  const snapshot = contextForModel({ turns: [older, recent], summary: "" }, 1_000_000, 0).text;
+  const question = "q".repeat(20_000);
+  assert.ok(Buffer.byteLength(snapshot) > 50_000);
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    assert.ok(Buffer.byteLength(action.text) <= 65536);
+    assert.ok(action.text.endsWith(recent + "\n\n" + question));
+    assert.doesNotMatch(action.text, /OLDER_|\ufffd/u);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    xlinkSideChatParentContext: (_session, budget) => {
+      assert.equal(budget, 65536 - Buffer.byteLength(question) - 2);
+      return fitRenderedParentContext(snapshot, budget);
+    },
+  });
+  const side = agent("frozen-dsh-side");
+  side.session.header.origin = "side";
+  side.events.push({ type: "assistant/message", data: { message: { source: { provider: "dsh" } } } });
+  side.model.select({ provider: name, model: "cached" });
+  const messages = [{ ...input, content: [{ type: "text", text: question }] }];
+  await step(side, name, undefined, messages);
+  await Array.fromAsync(stream(side, "cached", messages));
+  assert.equal(fitRenderedParentContext(snapshot, 65536), snapshot);
+});
+
+test("DSH 已冻结的父快照在 Gemini 收到显式引用时跳过，后续仍可读取", async (t) => {
+  const snapshot = "frozen DSH parent";
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    assert.equal(action.text, "[引用材料 1]\nexplicit quote\n[/引用材料]\n\ncurrent question");
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, { xlinkSideChatParentContext: () => snapshot });
+  const side = agent("dsh-side");
+  side.session.header.origin = "side";
+  side.events.push({ type: "assistant/message", data: { message: { source: { provider: "dsh" } } } });
+  side.model.select({ provider: name, model: "cached" });
+  const messages = [{ ...input, content: [{ type: "text", text: "[引用材料 1]\nexplicit quote\n[/引用材料]\n\ncurrent question" }] }];
+  await step(side, name, undefined, messages);
+  await Array.fromAsync(stream(side, "cached", messages));
 });
 
 test("侧聊父快照按 UTF-8 限长，失败后重试仍携带，成功后不重复", async (t) => {

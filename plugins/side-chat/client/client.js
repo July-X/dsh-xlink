@@ -1039,14 +1039,14 @@ window.__ModuleLoader__.load({
       }
 
       const permissionSlot = 'conversation.input.permission';
-      function NativePermissionControl({ locked, sessionId, useProjection, useSession }) {
+      function NativePermissionControl({ locked, sessionId, useProjection, useSession, onAccessReady }) {
         // The native InputBar owns this slot, so the side composer reuses its registered control and catalog.
         const entry = React.useSyncExternalStore(
           (listener) => ctx.slots.subscribe(permissionSlot, listener),
           () => ctx.slots.entriesOfSlot(permissionSlot)[0],
         );
         if (entry?.options?.id === GEMINI_PROVIDER) {
-          return e(entry.component, { locked, sessionId, useProjection, useSession });
+          return e(entry.component, { locked, sessionId, useProjection, useSession, onAccessReady, sideComposer: true });
         }
         const native = entry?.inject?.(sessionId);
         if (!native?.hooks?.permissionCatalog || !native.select) return null;
@@ -1062,7 +1062,9 @@ window.__ModuleLoader__.load({
 
       function NativeComposerDock({ sessionId, useProjection, useSession }) {
         const composer = React.useContext(SideComposer);
-        return composer?.((locked) => e(NativePermissionControl, { locked, sessionId, useProjection, useSession })) ?? null;
+        return composer?.((locked, onAccessReady) => e(NativePermissionControl, {
+          locked, sessionId, useProjection, useSession, onAccessReady,
+        })) ?? null;
       }
 
       function SideChatTabBody(props) {
@@ -1080,6 +1082,11 @@ window.__ModuleLoader__.load({
         const blockStore = (gemini && s.sideSessionId
           ? ctx.get?.('conversation')?.blocks?.storeFor(s.sideSessionId) : null) ?? NO_COMPOSER_BLOCK;
         const blocked = React.useSyncExternalStore(blockStore.subscribe, blockStore.getSnapshot);
+        const onAccessReady = React.useCallback(() => {
+          store.update(stateKey, (previous) => previous.accessError
+            ? { ...previous, error: previous.error === previous.accessError ? '' : previous.error, accessError: '' }
+            : previous);
+        }, [stateKey]);
         const persistState = (patch, options) => persistThreadState(parentId, threadId, patch, options);
         const [catalog, setCatalog] = React.useState(catalogCache.value);
         const [modelPane, setModelPane] = React.useState(null);
@@ -1549,10 +1556,12 @@ window.__ModuleLoader__.load({
             if (error.details?.sideSessionId) {
               store.update(stateKey, { sideSessionId: error.details.sideSessionId, status: 'active' });
             }
+            const message = `发送失败：${String(error?.message ?? error)}`;
             store.update(stateKey, (prev) => ({
               ...prev,
               ...(error.code === 'side-chat/request-failed' && prev.pendingRequest?.requestId === reqId ? { pendingRequest: null } : {}),
-              error: `发送失败：${String(error?.message ?? error)}`,
+              accessError: ['confirmation_required', 'needs_login', 'resume_failed', 'binding_missing'].includes(error.code) ? message : '',
+              error: message,
             }));
           } finally {
             setBusyAction(false);
@@ -1880,7 +1889,7 @@ window.__ModuleLoader__.load({
               },
             }),
             e('div', { className: 'xsc-composer-actions' },
-              renderPermission?.(modelLocked) ?? (hasNativeTranscript && !finished && !s.sideSessionId
+              renderPermission?.(modelLocked, onAccessReady) ?? (hasNativeTranscript && !finished && !s.sideSessionId
                 ? e(Button, { type: 'button', size: 'sm', disabled: modelLocked, onClick: () => void preparePermissions() },
                     e(PermissionIconWorkspaceWriteMedium), gemini ? 'Gemini 权限' : '审核权限')
                 : null),

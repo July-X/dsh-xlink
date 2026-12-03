@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
-import { captureTextSurface, contextForModel, LEGACY_PARENT_QUOTE_ID, PARENT_CONTEXT_SERVICE, previewParentState } from './context.js';
+import { captureTextSurface, contextForModel, fitRenderedParentContext, LEGACY_PARENT_QUOTE_ID, PARENT_CONTEXT_SERVICE, previewParentState } from './context.js';
 import { createFetchRouteHandler } from './rpc.js';
 
 export const name = 'xlink-side-chat';
@@ -206,13 +206,13 @@ function promptState(events, requestId) {
   const queues = { 'next-turn': [], 'next-step': [] };
   let open = false;
   let matched = false;
-  let provider;
+  let hasReply = false;
   let state;
   for (const { type, data } of events) {
     if (type === 'turn/start') {
       open = true;
       matched = false;
-      provider = undefined;
+      hasReply = false;
     } else if (type === 'agent/inbox/spliced' && Object.hasOwn(queues, data.target)) {
       const removed = queues[data.target].splice(data.start, data.removedCount ?? 0,
         ...(data.inserted ?? []).map((message) => message.source?.rpcId));
@@ -220,12 +220,12 @@ function promptState(events, requestId) {
     } else if (type === 'user/message' && data.source?.rpcId === requestId) {
       matched = true;
       state = { kind: 'admitted' };
-    } else if (type === 'assistant/message' && matched && !data.interrupted) {
-      provider = data.message?.source?.provider ?? provider;
+    } else if (type === 'assistant/message' && matched && !data.interrupted && data.message) {
+      hasReply = true;
     } else if (type === 'turn/end') {
       if (matched) {
-        const completed = provider || ['completed', 'max-tokens'].includes(data.reason?.kind);
-        state = completed ? { kind: 'completed', provider } : { kind: 'failed' };
+        const completed = ['completed', 'max-tokens'].includes(data.reason?.kind);
+        state = completed ? { kind: 'completed', hasReply } : { kind: 'failed' };
       }
       open = false;
       matched = false;
@@ -432,18 +432,19 @@ export function apply(ctx) {
       return entry.sideSessionId;
     }
   });
-  ctx.provide?.(PARENT_CONTEXT_SERVICE, (session) => {
+  ctx.provide?.(PARENT_CONTEXT_SERVICE, (session, maxBytes) => {
     if (!pinnedContexts.has(session)) {
       pinnedContexts.set(session, registryInstance()?.get(session.header.id)?.parentContextText ?? null);
     }
-    return pinnedContexts.get(session);
+    const text = pinnedContexts.get(session);
+    return maxBytes === undefined ? text : fitRenderedParentContext(text, maxBytes);
   });
 
   const settlePrompt = (registry, entry, requestId, result) => {
     const { parentSessionId, threadId, sideSessionId } = entry;
     const draft = registry.getParentState(parentSessionId, threadId);
     if (draft?.pendingRequest?.requestId !== requestId) return;
-    if (result?.kind === 'failed' || (result?.kind === 'completed' && !result.provider)) {
+    if (result?.kind === 'failed' || (result?.kind === 'completed' && !result.hasReply)) {
       const inbox = ctx.get('agents')?.get?.(sideSessionId)?.inbox;
       // The kernel may return a claim to the queue when the turn fails before step/start.
       for (const message of [...(inbox?.nextTurn ?? []), ...(inbox?.nextStep ?? [])]) {
@@ -1037,7 +1038,8 @@ export function apply(ctx) {
         }
 
         const requestState = await readPromptState(ctx, resolvedSideId, requestId);
-        if (requestState?.kind === 'failed') {
+        if (requestState?.kind === 'failed'
+          || (selected.provider === GEMINI_PROVIDER && requestState?.kind === 'completed' && !requestState.hasReply)) {
           if (regEntry) settlePrompt(registry, regEntry, requestId, requestState);
           return {
             ok: false,
@@ -1052,7 +1054,7 @@ export function apply(ctx) {
         const keepDraft = selected.provider === GEMINI_PROVIDER && draft?.pendingRequest?.requestId === requestId;
         if (requestState) {
           const settlement = selected.provider === GEMINI_PROVIDER ? requestState
-            : { kind: 'completed', provider: selected.provider };
+            : { kind: 'completed', hasReply: true };
           if (regEntry) settlePrompt(registry, regEntry, requestId, settlement);
           return {
             ok: true,

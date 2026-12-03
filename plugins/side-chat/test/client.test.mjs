@@ -7,6 +7,85 @@ import { MAX_SEND_BYTES } from '../host/registry.js';
 const CLIENT_URL = new URL('../client/client.js', import.meta.url);
 const SOURCE = readFileSync(CLIENT_URL, 'utf8');
 
+test('同一侧聊收到确认失败后，原地解除发送门控并继续发草稿', async () => {
+  const { mod, mockReact } = loadClientModule();
+  const model = { provider: 'xlink-antigravity-native', model: 'gemini' };
+  const draft = '继续发送这条草稿';
+  const threadId = '00000000-0000-4000-8000-000000000001';
+  const sideSessionId = 'session-xlink-side-' + threadId;
+  let renderTab;
+  const effects = [];
+  const hooks = [];
+  const calls = [];
+  let index = 0;
+  let blocked;
+  mockReact.useState = (initial) => {
+    const key = index++;
+    if (!(key in hooks)) hooks[key] = typeof initial === 'function' ? initial() : initial;
+    return [hooks[key], (next) => { hooks[key] = typeof next === 'function' ? next(hooks[key]) : next; }];
+  };
+  mockReact.useEffect = (effect) => effects.push(effect);
+  mod.apply({
+    slots: {
+      inject(_name, register) { register(); },
+      register(meta, component) { if (meta.name === 'sidebar.right.pane.tab') renderTab = component; },
+    },
+    sidebarRightTabs: { register() {} }, inputTriggers: { registerSource() {} }, shortcuts: { register() {} },
+    effect: (register) => register(),
+    get(key) {
+      if (key === 'conversation') return { blocks: { storeFor(id) {
+        assert.equal(id, sideSessionId);
+        return { subscribe: () => () => {}, getSnapshot: () => blocked };
+      } } };
+      return undefined;
+    },
+  }, { rpc: {
+    async remote(method) {
+      if (method === 'session/modelCatalog') return { groups: [
+        { id: model.provider, name: 'Gemini', models: [{ id: model.model, name: 'Gemini' }] },
+      ] };
+      if (method === 'session/state') return { running: false, cursor: 0 };
+      if (method === 'session/events') return { records: [] };
+      assert.fail(method);
+    },
+    async sideChat(method, payload) {
+      if (method === 'getForParent') return { parentState: { draft, selectedModel: model } };
+      if (method !== 'send') return {};
+      calls.push(payload);
+      if (calls.length === 1) {
+        blocked = { reason: '请先完成 Antigravity 连接检查' };
+        throw Object.assign(new Error('需确认'), { code: 'confirmation_required', details: { sideSessionId } });
+      }
+      return { sideSessionId, keepDraft: true };
+    },
+  } });
+  const find = (value, predicate) => Array.isArray(value)
+    ? value.map((child) => find(child, predicate)).find(Boolean)
+    : value && typeof value === 'object' && (predicate(value) ? value : find(value.children, predicate));
+  const render = () => {
+    index = 0;
+    return renderTab({ sessionId: 'parent', useTabInfo: () => ({ tab: { contentId: 'sidebar://xlink-side-chat/' + threadId } }) });
+  };
+  const send = () => find(render(), (node) => node.props?.className === 'xsc-send').props;
+  render();
+  for (const effect of effects) effect();
+  mockReact.useEffect = () => {};
+  await new Promise(setImmediate);
+  assert.equal(send().disabled, false);
+  send().onClick();
+  await new Promise(setImmediate);
+  assert.equal(send().disabled, true);
+  assert.equal(find(render(), (node) => node.type === 'textarea').props.value, draft);
+  blocked = undefined;
+  assert.equal(send().disabled, false);
+  send().onClick();
+  await new Promise(setImmediate);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].sideSessionId, sideSessionId);
+  assert.equal(calls[1].content[0].text, draft);
+  assert.equal(calls[1].requestId, calls[0].requestId, '取消前未入队，可沿用请求 ID');
+});
+
 function stripComments(code) {
   return code
     .replace(/\/\*[\s\S]*?\*\//gu, '')

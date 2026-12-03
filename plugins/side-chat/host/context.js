@@ -86,3 +86,14 @@ export function contextForModel(snapshot, window, questionBytes, outputTokens, m
     truncated: context.truncated,
   };
 }
+
+export function fitRenderedParentContext(text, maxBytes) {
+  if (text === null || bytes(text) <= maxBytes) return text;
+  const budget = maxBytes - bytes(referencePrefix);
+  if (budget <= 0 || !text.startsWith(referencePrefix)) return null;
+  const turns = text.slice(referencePrefix.length).split(/\n\n(?=主会话提问：\n)/u);
+  const summary = turns[0].startsWith('主会话前文摘要：\n') ? turns.shift() : '';
+  const fitted = fitParentContext({ turns, summary }, budget);
+  const content = [fitted.summary, ...fitted.turns].filter(Boolean).join('\n\n');
+  return content ? referencePrefix + content : null;
+}
