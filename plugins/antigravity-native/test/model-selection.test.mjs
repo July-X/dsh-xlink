@@ -300,6 +300,38 @@ test("桥返回的细分开会话错误保留各自机器码", async (t) => {
   assert.equal(messages.size, 6);
 });
 
+test("续发只提交一次，由壳等待停止收尾，停止超时与并发文案分开", async (t) => {
+  let respond;
+  let calls = 0;
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    calls++;
+    return new Promise((resolve) => { respond = resolve; });
+  });
+  const session = agent("stop-and-next");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  const next = Array.fromAsync(stream(session));
+  await settle();
+  assert.equal(calls, 1);
+  respond(reply({ text: "OK" }, { stop: "end_turn" }));
+  assert.deepEqual((await next).at(-1), { type: "finish", reason: { kind: "stop" } });
+  assert.equal(calls, 1);
+
+  for (const [code, message] of [
+    ["stopping", /正在停止上一轮/u],
+    ["session_in_use", /占用|使用|运行/u],
+    ["busy", /正在等待确认/u],
+  ]) {
+    await step(session);
+    const result = Array.fromAsync(stream(session));
+    await settle();
+    respond(Response.json({ error: code }, { status: 409 }));
+    await assert.rejects(result, { bridgeCode: code, message });
+  }
+  assert.equal(calls, 4);
+});
+
 test("拒绝审批后无正文时保留已有输出，并正常结束本轮", async (t) => {
   let progress = [];
   const { step, stream } = harness(t, ({ action }) => action.action === "models"

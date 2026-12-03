@@ -210,6 +210,7 @@ const errors = {
   cannot_save_cli: "无法保存已确认的 CLI 路径，请查看工作台日志。",
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
+  stopping: "正在停止上一轮 Gemini 请求，请稍候。",
   binding_missing: "原 Antigravity 会话绑定不可用。可在此对话开启新 Gemini 会话，仅发送本轮内容。",
   resume_failed: "Antigravity CLI 无法读取原会话。可在此对话开启新 Gemini 会话，仅发送本轮内容。",
   promotion_conflict: "正式会话已绑定另一个 Antigravity 会话，原侧聊绑定已保留。",

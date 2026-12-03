@@ -1,10 +1,10 @@
 //! DSH 工作台经鉴权桥使用官方 CLI，进程与取消仍由 Broker 管理。
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -20,10 +20,98 @@ pub(crate) const ROUTE: &str = "/v1/acp/native-turn";
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static PROJECTS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 static PICKED_PROJECTS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static ACTIVE: OnceLock<ActiveRequests> = OnceLock::new();
 static CONSENTS: OnceLock<Mutex<HashMap<String, Consent>>> = OnceLock::new();
 static CONFIRMING: Mutex<()> = Mutex::new(());
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(180);
+const STOP_DRAIN_TIMEOUT: Duration = broker::STOP_GRACE.saturating_add(Duration::from_secs(7));
+const RUNNING_GRACE: Duration = Duration::from_millis(200);
+
+type ActiveRequests = (Mutex<HashMap<String, ActivePhase>>, Condvar);
+
+#[derive(Clone, Copy)]
+enum ActivePhase {
+    Running,
+    Stopping,
+}
+
+struct ActiveRequest<'a> {
+    active: &'a ActiveRequests,
+    binding: &'a str,
+    source: Option<&'a str>,
+}
+
+impl Drop for ActiveRequest<'_> {
+    fn drop(&mut self) {
+        let mut active = crate::lock(&self.active.0);
+        active.remove(self.binding);
+        if let Some(source) = self.source {
+            active.remove(source);
+        }
+        self.active.1.notify_all();
+    }
+}
+
+impl<'a> ActiveRequest<'a> {
+    fn acquire(
+        active: &'a ActiveRequests,
+        binding: &'a str,
+        source: Option<&'a str>,
+        stream: &TcpStream,
+        shutdown: &AtomicBool,
+        timeout: Duration,
+    ) -> Result<Self, &'static str> {
+        let mut deadline = Instant::now() + RUNNING_GRACE;
+        let mut draining = false;
+        loop {
+            let mut requests = crate::lock(&active.0);
+            if source.is_some_and(|id| requests.contains_key(id)) {
+                return Err("session_in_use");
+            }
+            match requests.get(binding).copied() {
+                Some(ActivePhase::Stopping) if !draining => {
+                    deadline = Instant::now() + timeout;
+                    draining = true;
+                }
+                Some(ActivePhase::Running) if draining => return Err("session_in_use"),
+                Some(_) => {}
+                None => {
+                    requests.insert(binding.to_owned(), ActivePhase::Running);
+                    if let Some(source) = source {
+                        requests.insert(source.to_owned(), ActivePhase::Running);
+                    }
+                    return Ok(Self {
+                        active,
+                        binding,
+                        source,
+                    });
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(if draining {
+                    "stopping"
+                } else {
+                    "session_in_use"
+                });
+            }
+            drop(
+                active
+                    .1
+                    .wait_timeout(requests, remaining.min(Duration::from_millis(40)))
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            if disconnected(stream, shutdown) {
+                return Err("disabled");
+            }
+        }
+    }
+
+    fn stopping(&self) {
+        crate::lock(&self.active.0).insert(self.binding.to_owned(), ActivePhase::Stopping);
+        self.active.1.notify_all();
+    }
+}
 
 struct Consent {
     id: String,
@@ -394,6 +482,32 @@ pub(crate) fn serve(
         let result = pick_project(app, &binding);
         return reply(stream, 200, result);
     }
+    if let Err(error) = validate_prompt(&turn.action) {
+        return reply(stream, 400, json!({"error":error}));
+    }
+    if stream
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .is_err()
+        || stream
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .is_err()
+    {
+        return;
+    }
+    let active = match ActiveRequest::acquire(
+        ACTIVE.get_or_init(ActiveRequests::default),
+        &binding,
+        source.as_deref(),
+        stream,
+        shutdown,
+        STOP_DRAIN_TIMEOUT,
+    ) {
+        Ok(active) => active,
+        Err(error) => return reply(stream, 409, json!({"error":error})),
+    };
+    if disconnected(stream, shutdown) {
+        return reply(stream, 409, json!({"error":"disabled"}));
+    }
     if let Action::SaveMode { value } = &turn.action {
         if value.len() > 64 || value.chars().any(char::is_control) {
             return reply(stream, 400, json!({"error":"invalid_request"}));
@@ -406,9 +520,6 @@ pub(crate) fn serve(
             }
         };
     }
-    if let Err(error) = validate_prompt(&turn.action) {
-        return reply(stream, 400, json!({"error":error}));
-    }
     let project = match resolve_project(app, &binding, &turn.cwd).or_else(|error| {
         if error != "project_required" {
             return Err(error);
@@ -418,38 +529,7 @@ pub(crate) fn serve(
         Ok(project) => project,
         Err(error) => return reply(stream, 400, json!({"error":error})),
     };
-    let active = ACTIVE.get_or_init(Mutex::default);
-    {
-        let mut active = crate::lock(active);
-        if source.as_ref().is_some_and(|id| active.contains(id)) {
-            return reply(stream, 409, json!({"error": "session_in_use"}));
-        }
-        if !active.insert(binding.clone()) {
-            return reply(stream, 409, json!({"error": "busy"}));
-        }
-        active.extend(source.iter().cloned());
-    }
-    let release = || {
-        let mut active = crate::lock(active);
-        active.remove(&binding);
-        if let Some(source) = &source {
-            active.remove(source);
-        }
-    };
-    if stream
-        .set_read_timeout(Some(Duration::from_millis(40)))
-        .is_err()
-        || stream
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .is_err()
-    {
-        release();
-        return;
-    }
     let result = (|| {
-        if disconnected(stream, shutdown) {
-            return Err(json!({"error":"disabled"}));
-        }
         let open_failure = |error: broker::OpenError| {
             let code = error.code();
             crate::shell::shell_events::record("acp-native", &error.into_message());
@@ -489,7 +569,7 @@ pub(crate) fn serve(
             } => run_turn(
                 stream,
                 app,
-                &binding,
+                &active,
                 text,
                 TurnChoice {
                     model: model.as_deref(),
@@ -526,7 +606,7 @@ pub(crate) fn serve(
             }
         }))
     })();
-    release();
+    drop(active);
     match result {
         Ok(Some(value)) if matches!(turn.action, Action::Prompt { .. }) => {
             let _ = writeln!(stream, "{value}");
@@ -606,12 +686,16 @@ fn model_request(
 fn run_turn(
     stream: &mut TcpStream,
     app: &AppHandle,
-    id: &str,
+    active: &ActiveRequest<'_>,
     text: &str,
     choice: TurnChoice<'_>,
     shutdown: &AtomicBool,
 ) -> Option<String> {
-    http::write_stream_start(stream, "application/x-ndjson").ok()?;
+    if http::write_stream_start(stream, "application/x-ndjson").is_err() {
+        active.stopping();
+        return None;
+    }
+    let id = active.binding;
     let mut started = false;
     let mut sent = 0;
     // 工具型模型（Orchestrator 等）会连续读取/搜索项目，单轮放宽到 10 分钟；用户可随时停止。
@@ -662,8 +746,9 @@ fn run_turn(
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    active.stopping();
     if started && broker::stop(app, id).is_ok() {
-        let deadline = Instant::now() + Duration::from_secs(16);
+        let deadline = Instant::now() + broker::STOP_GRACE;
         while broker::native_state(app, id).0 == "stopping" && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(40));
         }
@@ -674,6 +759,80 @@ fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Shutdown, TcpListener};
+
+    fn bridge_connection() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_millis(25)))
+            .unwrap();
+        (peer, server)
+    }
+
+    #[test]
+    fn stopped_prompt_hands_binding_to_the_waiting_prompt_or_mode_change() {
+        for already_stopping in [true, false] {
+            let active = ActiveRequests::default();
+            let shutdown = AtomicBool::new(false);
+            let (_old_peer, old) = bridge_connection();
+            let (_next_peer, next) = bridge_connection();
+            let acquire = |stream| {
+                ActiveRequest::acquire(
+                    &active,
+                    "binding",
+                    None,
+                    stream,
+                    &shutdown,
+                    STOP_DRAIN_TIMEOUT,
+                )
+            };
+            let previous = acquire(&old).unwrap();
+            if already_stopping {
+                previous.stopping();
+            }
+            let (sent, received) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    sent.send(acquire(&next).map(|_| ())).unwrap();
+                });
+                assert!(received.recv_timeout(Duration::from_millis(40)).is_err());
+                previous.stopping();
+                assert!(received.recv_timeout(Duration::from_millis(40)).is_err());
+                drop(previous);
+                assert_eq!(
+                    received.recv_timeout(Duration::from_secs(2)).unwrap(),
+                    Ok(())
+                );
+            });
+            assert!(crate::lock(&active.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn bridge_wait_distinguishes_concurrency_stop_timeout_and_disconnect() {
+        let active = ActiveRequests::default();
+        let shutdown = AtomicBool::new(false);
+        let (_peer, old) = bridge_connection();
+        let (next_peer, next) = bridge_connection();
+        let acquire = |stream, timeout| {
+            ActiveRequest::acquire(&active, "binding", None, stream, &shutdown, timeout)
+        };
+        let previous = acquire(&old, STOP_DRAIN_TIMEOUT).unwrap();
+        assert_eq!(
+            acquire(&next, STOP_DRAIN_TIMEOUT).err(),
+            Some("session_in_use")
+        );
+        previous.stopping();
+        assert_eq!(acquire(&next, Duration::ZERO).err(), Some("stopping"));
+        next_peer.shutdown(Shutdown::Both).unwrap();
+        assert_eq!(acquire(&next, STOP_DRAIN_TIMEOUT).err(), Some("disabled"));
+        assert!(matches!(
+            crate::lock(&active.0).get("binding"),
+            Some(ActivePhase::Stopping)
+        ));
+    }
 
     #[test]
     fn promotion_moves_once_consent_only_for_the_same_project() {

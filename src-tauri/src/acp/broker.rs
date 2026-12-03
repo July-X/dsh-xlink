@@ -28,7 +28,7 @@ pub(crate) const MAX_LIVE: usize = 2;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 /// 停止后等待原 session/prompt 返回终态的上限；过了就回收连接并标「中断」。
-const STOP_GRACE: Duration = Duration::from_secs(15);
+pub(super) const STOP_GRACE: Duration = Duration::from_secs(15);
 pub(super) const NATIVE_PREFIX: &str = "native-";
 
 pub(super) fn is_native(id: &str) -> bool {
@@ -2637,6 +2637,10 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
         );
         return Err(format!("发送停止请求失败：{error}"));
     }
+    if is_native(id) {
+        // The HTTP request waits and closes this child before releasing its binding.
+        return Ok(());
+    }
     let app_for_thread = app.clone();
     let state_for_thread = state.clone();
     let id_for_thread = id.to_string();
@@ -3541,6 +3545,10 @@ mod tests {
             assert_eq!(expired.cancelled.unwrap(), cancelled_outcome());
             assert_eq!(live.status, "prompting");
             live.native_approval = Some(approval(2));
+            let [(request, outcome)] = take_cancelled_pending(live).try_into().unwrap();
+            assert_eq!(request, json!(1));
+            assert_eq!(outcome.unwrap(), cancelled_outcome());
+            assert!(live.native_approval.is_none());
             live.status = "stopping".into();
             assert!(take_native_approval(live, generation, |_| true).is_none());
             assert!(super::expire_stop(live, generation, turn));
