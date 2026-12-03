@@ -244,6 +244,41 @@ mod tests {
         assert!(parse_usage(r#"{"status":"SUCCESS","command":{"name":"chat"}}"#).is_err());
     }
 
+    /// 这条钉的是授权门控本身：ACP 没启用时不许查，启用且 CLI 可执行时把路径
+    /// 当凭据交给缓存层。删掉 enabled 判断或绕过 check_program 都不会编译失败。
+    #[test]
+    fn provider_requires_the_acp_switch_and_a_runnable_cli() {
+        let home = std::env::temp_dir().join(format!(
+            "xlink-antigravity-gate-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).expect("temp home");
+        let program = home.join(if cfg!(windows) { "agy.exe" } else { "agy" });
+        std::fs::write(&program, b"stub").expect("stub cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("executable stub cli");
+        }
+
+        let mut config = crate::acp::store::load_config();
+        config.enabled = false;
+        crate::acp::store::save_config(&config).expect("save disabled config");
+        assert!(resolved().is_none(), "未启用 ACP 时不许启动 CLI");
+
+        config.enabled = true;
+        config.cli_path = Some(program.to_string_lossy().into_owned());
+        crate::acp::store::save_config(&config).expect("save enabled config");
+        let credential = resolved().expect("启用且 CLI 可执行时应有凭据");
+        assert_eq!(
+            credential.value.as_deref(),
+            Some(program.to_string_lossy().as_ref())
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn signed_out_and_old_cli_get_actionable_copy() {
         assert!(failure_message("Authentication required. Please visit the URL").contains("登录"));
