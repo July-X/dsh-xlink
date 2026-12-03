@@ -2,7 +2,7 @@
 
 状态：**已按 Codex 的 Windows 实机报告与 Antigravity 独立复核（均为 2026-12-03）回填 §6**：30 行全部有结论——pass 13、fail 10、not_run 7。工作台结论为**证据不足**（发稿绕过 UI），侧聊与历史会话失败，源码风险点 R1–R4、R6–R8 失败，R5 改判 `not_run`。修正明细见 §6.5。编写日期 2026-12-03，基线提交 `c8058d0b`（分支 `July-X/feat-x-batch`，编写时与 `origin/main` 一致）。
 
-**修复后增量**：第一批修复已在本地链路 `a1a2983a → af809f67 → dedc1ece → 7cedb30b` 完成，原 fail 项多数转 `pass`，仍未覆盖项见 §6.6。§6.2 保留为修复前基线快照，不作为当前结论。**最终全流程复验停在 A4（R5 停止竞态），item #2 暂不放行，见 §6.7。**
+**修复后增量**：第一批修复已在本地链路 `a1a2983a → af809f67 → dedc1ece → 7cedb30b` 完成，原 fail 项多数转 `pass`，仍未覆盖项见 §6.6。§6.2 保留为修复前基线快照，不作为当前结论。**R5 修复（`5d586cfe`，合入 main `de9d041c`）后最终复验 A4/A5/B1–B5/C1–C3 全部通过，item #2 放行，见 §6.8；§6.7 保留修复前快照。**
 
 本矩阵只覆盖「用户看得见的行为」，不替代[设计与验收合同](design.md)的 A1–A7，也不替代[易用性优化方案](usability-optimization.md)的三阶段验收表。契约写「应该是什么」，本矩阵写「在 Windows 桌面上怎么点、看到什么、留下什么证据」。
 
@@ -317,6 +317,23 @@ Codex 在隔离 Windows 实机按 item #2 场景复验，A1/A2/A3 通过，A4 �
 | C1–C3 历史会话 | **not_run** | A4 阻塞后停止。 |
 
 结论：item #2 不能放行；A4 是 R5 的实机复现，R5 不在第一批修复范围。是否先修 R5 由 owner 在 item #2 决策。
+
+> 后续：R5 已在 `5d586cfe` 修复并合入 main `de9d041c`，复验结论见 §6.8。
+
+#### 6.8 R5 修复后最终复验（5d586cfe，2026-12-03）
+
+R5 由 Codex 在 `5d586cfe` 修复（`native.rs` 的 `ActivePhase`/`Condvar`/RAII、`broker.rs` 停止收尾、插件错误码分离），已合入 main `de9d041c`，Desktop CI 全绿（Windows 编译+测试、macOS Rust+Clippy）。Antigravity 只读复核与 DeepSeek 独立复核均通过，无阻塞项。证据 `validation-evidence/2026-12-03-gemini-item6-r5-164103/`，报告 `2026-12-03-item6-r5-windows-report.md`，断言 `2026-12-03-verified-matrix.json`。
+
+| 步骤 | 结果 | 观察 |
+| --- | --- | --- |
+| A4 停止后立即续发 | **pass** | 停止后 9 ms 编辑框恢复、212 ms 发送、328 ms 到达桥、418 ms 桥接等待；长轮 `aborted`、新轮 `completed`（回 `AF809_R5_AFTER_STOP`），`nextNativePrompts=1`、审批卡 0，无「等待确认」文案。 |
+| A4b 审批中停止后切权限 | **pass** | 停止后 258 ms 权限菜单可用，「接受编辑」`save_mode ok`，未批准命令未创建 canary 文件，后续切回 Gemini 保持 `accept-edits`。 |
+| A4c CLI 不回取消 | **pass** | 停止后 307 ms 提交续发，15,616 ms 后旧 PID 已回收、新轮响应；新进程只收到一条 `session/resume` 与一条续发，另一等待者未送达 CLI。 |
+| A5 切回 DSH 再切 Gemini | **pass** | 5 轮终态 `aborted/completed/aborted/completed/completed`。 |
+| B1–B5 侧聊 | **pass** | 两轮原生调用、草稿保留且原地重试、转正经会话记忆、错误后引用保留、冻结上下文保留。 |
+| C1–C3 历史会话 | **pass** | 首轮 hint、回复后 hint 消失、文件记忆、5 轮 `completed`、草稿保留且不自动重放。 |
+
+剩余未实测（不影响本轮结论）：真实 Google 登录过期（B3 用一次性替身）、真实 `agy` 忽略 `session/cancel`（用本机 C# 替身经真实回环桥）、物理 IME 候选窗、Intel macOS。非阻塞收尾缺口（`close_session` 前统一标 `Stopping`、`promotion_source` 等待 `Stopping`、HTTP 级 abort→resend 用例）已转入 item #8。
 
 ## 7. 执行时的现实约束
 
