@@ -6,6 +6,10 @@
  * 拉绳灯要跟这条光带在交界处看起来连续：脚本把同一份渐变暴露成
  * `window.__DSH_TITLEBAR_PULSE_COLOR__(cssX)`，拉绳按接触点横坐标取色。
  *
+ * 光带只在工作台**弹出成独立窗口**时出现；嵌在管理面板里的会话视图不画
+ * （2026-12-03 用户要求）。判据沿用拉绳灯那份 `data-dsh-xlink-popped-out`：
+ * 壳在页面加载完成与视图迁移后同步它，CSS 因此能跟着切换，不必重注入脚本。
+ *
  * **官方对话的内容页不再注入本脚本**（2026-10-24 用户拍板「移除下方的彩色
  * 条」）：此前它也给官方内容页画了一条 3px 的品牌线，而品牌色此后改由**官方
  * 对话页签栏的文字**承担（Rust 侧 `official_chat::OFFICIAL_CHAT_BRAND_COLORS`
@@ -25,6 +29,8 @@
   }
 
   var STYLE_ID = "dsh-titlebar-pulse";
+  // 与 pullstring-launcher.js 共用的弹出标记：只有独立窗口上的工作台才有。
+  var POPOUT_ATTR = "data-dsh-xlink-popped-out";
   // 表面选择：MiniMax 工作台由建窗链先写 `window.__DSH_SHELL_SURFACE__ =
   // "mcode"`（它和 dsh 工作台同为 loopback origin，URL 上分不出来）。dsh 走
   // 与拉绳灯点亮后的灯球同源的 DeepSeek 主题蓝 #4D6BFE（2026-11-20 用户要求，
@@ -67,7 +73,7 @@
       }).join(", ") +
       ")";
     return [
-      "body::after {",
+      ":root[" + POPOUT_ATTR + "] body::after {",
       "  content: '' !important;",
       "  position: fixed !important;",
       "  top: 0 !important;",

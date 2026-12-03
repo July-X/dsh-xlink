@@ -2138,6 +2138,18 @@ MiniMax 卡搬过来的，条件只写 `pluginId === 'ponytail' && target.enable
 **判据**：`scripts/titlebar-pulse.test.mjs` 钉取色函数（色标 / 插值 / 越界 / 两套
 调色板）；`scripts/smoke-pullstring.mjs` 钉两个工作台都把取色结果写进行内变量。
 
+## 顶部光带只在独立窗口显示（2026-12-03，用户要求）
+
+**背景**：用户截图指出嵌在管理面板里的 DSH 工作台照样画着那条 3px 光带——嵌入时会话
+视图上方已经是壳自己的标签栏，这条线没有承载任何信息，只是多了一道色条。
+
+**决定**：`titlebar-pulse.js` 的 `body::after` 规则加上 `:root[data-dsh-xlink-popped-out]`
+门控，复用拉绳灯那份壳同步的弹出标记；拉绳灯本来就只在弹出时挂载，两者语义一致。
+取色函数不受影响（嵌入时没有灯，弹出后两者一起出现）。
+
+**判据**：`scripts/titlebar-pulse.test.mjs` 新增一条——选择器必须带门控，且不许留无
+门控的 `body::after`。
+
 ## 插件 / 技能列表行 hover 底板留出左右内边距（2026-11-10，用户反馈）
 
 **背景**：用户截图指出 Ponytail 行 hover 后，底板左右没有余量，第一列文字直接贴着

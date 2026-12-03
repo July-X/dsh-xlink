@@ -52,6 +52,19 @@ test("标题栏脚本注入静态品牌线", () => {
   assert.doesNotMatch(css, /@keyframes|translateX|blur\(/);
 });
 
+test("光带只在工作台弹出成独立窗口时生效，嵌入管理面板不画", () => {
+  const css = renderFor("127.0.0.1");
+
+  // 标记由壳在页面加载完成与视图迁移后同步到 <html>（与拉绳灯同一份）：
+  // 嵌在管理面板里的会话视图没有它，光带连同这条规则一起不生效。
+  assert.match(css, /:root\[data-dsh-xlink-popped-out\] body::after/);
+  assert.doesNotMatch(
+    css,
+    /(^|\n)body::after\s*\{/,
+    "无门控的 body::after 会让嵌入模式也画光带",
+  );
+});
+
 test("工作台那条线保持原来的渐变（不同表面，不在本次改动范围）", () => {
   const css = renderFor("127.0.0.1");
 
