@@ -2,6 +2,8 @@
 
 状态：**已按 Codex 的 Windows 实机报告与 Antigravity 独立复核（均为 2026-12-03）回填 §6**：30 行全部有结论——pass 13、fail 10、not_run 7。工作台结论为**证据不足**（发稿绕过 UI），侧聊与历史会话失败，源码风险点 R1–R4、R6–R8 失败，R5 改判 `not_run`。修正明细见 §6.5。编写日期 2026-12-03，基线提交 `c8058d0b`（分支 `July-X/feat-x-batch`，编写时与 `origin/main` 一致）。
 
+**修复后增量**：第一批修复已在本地链路 `a1a2983a → af809f67 → dedc1ece → 7cedb30b` 完成，原 fail 项多数转 `pass`，仍未覆盖项见 §6.6。§6.2 保留为修复前基线快照，不作为当前结论。
+
 本矩阵只覆盖「用户看得见的行为」，不替代[设计与验收合同](design.md)的 A1–A7，也不替代[易用性优化方案](usability-optimization.md)的三阶段验收表。契约写「应该是什么」，本矩阵写「在 Windows 桌面上怎么点、看到什么、留下什么证据」。
 
 ## 1. 前置条件
@@ -241,6 +243,59 @@ Antigravity 对 Codex 的报告做了独立复核，核验了引用文件、插�
 3. R5 真实竞态：流式中或审批卡挂起时停止，200ms 内续发；停后立即切到不同显式模式。
 4. 侧聊专项：窄栏审批、多轮侧聊验证 R4 桥接载荷、UIA 树折叠、失败后停止按钮滞留。
 5. 崩溃对照：纯手工鼠标展开工作区树，确认 `STATUS_ACCESS_VIOLATION` 是否复现并收 minidump／渲染器日志。
+
+### 6.6 修复后增量复验（7cedb30b，2026-12-03）
+
+修复链路：`a1a2983a`（第一批）→ `af809f67`（快照预算/失败重发）→ `dedc1ece`（F3 恢复/发送禁用/父快照/转正）→ `7cedb30b`（摘要前缀/转正目标缺失/两条边界测试）。最终本地提交 `7cedb30b`，工作树干净，未推送。
+
+- Windows 实机证据：`validation-evidence/2026-12-03-gemini-recovery-150035/`，报告 `validation-evidence/2026-12-03-gemini-item4-diff-followup/2026-12-03-followup-report.md`。
+- 测试：主管独立重跑 Node 60 pass / 0 fail；Rust ACP 57 pass / 3 真实 CLI ignored / 0 fail。Codex 另跑 `npm run test:plugin`、fmt、clippy、`check:invariants`、`check:duplicates`、`check:cfg-gates`、`prep:builtin` 均通过。
+- 复核：Antigravity 对 `7cedb30b` 6 项全部 agree；DeepSeek 对 `dedc1ece` 无硬阻断，`7cedb30b` delta 见后续回填。
+
+#### 6.6.1 原失败项现状
+
+| 原编号 | 原结论 | 修复后 | 证据/口径 |
+| --- | --- | --- | --- |
+| R1 转正后续聊 `cannot_open` | fail | **pass** | 转正继承原 ACP 绑定；Windows 正式会话续发真实回复 `AF809_MEMORY_TAG`；`dedc1ece` Node/Rust 覆盖。 |
+| R2 冷侧聊/目录刷新 | fail | **pass（部分）** | 冷侧聊通过“加载 Gemini 模型”获得 8 个模型并选中；工作台触发 discover 后已开侧聊跟随刷新。未单独捕获“已开空侧聊仅由工作台从无到有”。 |
+| R3 首发丢草稿 | fail | **pass** | 取消首次确认保留草稿；重新授权、模拟登录过期重检均在原页签解锁，`sameDom:true`、`disabled:false`，重发用新请求 ID 并收到真实回复；turn/end 后 `registry.json` 中 draft 空、pending null。 |
+| R4 父快照撞 64 KiB | fail | **pass（定向测试）** | 50,007 B 冻结父快照 + 20,000 B 本轮，Node 测试断言总长 ≤65536、保留摘要与最近轮、无 `OLDER_`/U+FFFD；Windows 未跑同尺寸极限请求。 |
+| R5 停止竞态 | not_run | **not_run** | 本批未修；需真实流式/审批挂起中停止后 200 ms 内续发。 |
+| R6 审批单槽/4096 B | fail | **fail（未修）** | 本批未修；超长/并发审批留后续。 |
+| R7 `cannot_open` 原因折叠 | fail | **pass（部分）** | `binding_missing`/`resume_failed` 在 UI 有独立文案和“以新 Gemini 会话继续（仅发送本轮）”动作；`max_live`/`project_changed`/`session_in_use` 代码与单测分开，Windows 未逐项制造。 |
+| R8 历史首轮提示 | fail | **pass** | 切 Gemini 后出现“本轮发送当前消息，可引用前文”，回复后消失；再次切回会重新显示。 |
+| 历史 `contextWindow` | fail | **pass** | `131072`；历史 DSH → Gemini → DSH → Gemini 三次切换均成功，Gemini 请求只带本轮。 |
+| S1 侧聊选 Gemini | fail | **pass（部分）** | 同 R2；冷/热侧聊均可选 Gemini，遗留无 `threadId` 旧标签仅显示降级引导。 |
+| S5 侧聊转正 | fail | **pass** | 同 R1；转正后正式会话续聊正常。 |
+| W3 工作台发消息 | not_run | **not_run** | 主输入框键入/IME/回车/发送按钮整条 UI 路径仍未实测，测试消息仍经协议注入。 |
+| W7 切回其他模型再切回 | not_run | **not_run** | 未补。 |
+| S4 侧聊审批拒绝 | not_run | **not_run** | 未补。 |
+| H2/H3/H4 历史上下文/顺序/去重 | not_run | **not_run** | 未补；历史切模只验证了续聊与绑定。 |
+| P1–P6 待实机项 | pass | **沿用** | 本批未回归；审批按钮、只读一致性等沿用 §6.2。 |
+
+#### 6.6.2 本批新增修复
+
+| 项 | 状态 | 证据/口径 |
+| --- | --- | --- |
+| 侧聊授权/登录重检后发送仍禁用 | **pass** | 根因是同一 `sideSessionId` 的可见/隐藏两份 `ModeSelect` 各持 `holdSendBlock`。修复为隐藏侧聊槽不挂载检查 + 同会话成功事件广播释放。Windows：取消确认、重新授权、模拟登录过期重检均在原页签 `sameDom:true` 解锁，真实回复 `AF809_RETRY_SUCCEEDED`。 |
+| F3 远端 `session/resume` 失败无恢复 | **pass** | 真实 `agy` 对不存在 ACP ID 返回 `-32603` + 精确文案，映射 `resume_failed` 并写 `shell_events`；用户确认后 `new_binding`/`resume:false` 建新会话，仅发本轮 46 B，真实回复 `AF809_F3_REBOUND_AFTER_ROLLBACK`。缺失 ID 为脚本人工写入 `native-bindings.json` 的受控复现，不是自然远端数据丢失。 |
+| F5 引用 + 旧父快照同时发送 | **pass（定向测试）** | Gemini 消费侧检测到 `[引用材料 1]` 时跳过 `parentContext`；DSH 侧完整 `parentContextText`/`pinnedContexts` 保留。Windows 未单跑引用场景。 |
+| F6 转正目标已有 ACP ID | **pass（定向测试）** | 同远端 ID 幂等并补源 tombstone；目标绑定不同远端返回 `promotion_conflict` 并保留源；双 live 拒绝迁移；`native-` 前缀持久化测试覆盖 `native-bindings.json`。Windows 未单跑冲突场景。 |
+| 失败回合误清草稿 | **pass** | 完成判据改为 `turn/end.reason.kind`；`completed` 但无 assistant 消息时有意保留草稿、允许改稿重发，成功后才清。Node 覆盖未标 `interrupted` 的 assistant + error/aborted。 |
+| `agent/disposed` 后 `canRebind` 丢失 | **pass** | 两处 `agents.delete` 保留 `canRebind`；409 带 `rebind_not_needed`，客户端回退 `modes` 不循环。 |
+| 摘要前缀笔误 | **pass** | `summaryPrefix` 统一为“主会话已有摘要”；含摘要的 50K 快照重裁保留摘要 + 最近轮；补测试。 |
+| F7 `snapshotEvents` 技术债 | **未修（技术债）** | 侧聊 `turn/end` 仍用同步 `snapshotEvents()`；异步迁移需按侧聊串行、`await readPromptState`、二次状态重检、捕获查询错误，并在真实内核验证 `observeSession` 可见性。 |
+
+#### 6.6.3 仍未验证/不在本批
+
+- 工作台主输入框整条 UI 路径（键入/IME/回车/发送/草稿/DraftLimits）与设置页状态行。
+- R5 停止竞态、R6 超长/并发审批、WebView2 `STATUS_ACCESS_VIOLATION`。
+- H2–H4 历史引用、审批、去重、流式顺序。
+- Windows 上的 50K+20K 父快照极限、F5 引用互斥、F6 冲突场景；这三项目前由 Node/Rust 定向测试覆盖。
+- 真实登录过期仍用替身；真实账号重新登录未跑。
+- F3 依赖 `agy 1.5.21` 的精确错误文案；CLI 改文案会安全回退 `cannot_open` 并落日志。
+- 已开空侧聊“仅由工作台目录从无到有”的因果序列。
+- 本证据目录未记录 `agy` 版本；1.5.21 来自上一轮环境/报告，属外部声明。
 
 ## 7. 执行时的现实约束
 
