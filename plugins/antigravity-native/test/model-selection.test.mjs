@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { contextForModel } from "../../side-chat/host/context.js";
 
 const host = new URL("../host/index.js", import.meta.url);
 // 壳侧只读缓存响应。
@@ -72,7 +73,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
     step: (agent, provider = name, signal, messages = [input]) => events["agent/pre-step"]({
       agent, messages, step: 1, modelSelection: { provider }, signal,
     }, () => ({ kind: "enter" })),
-    stream: (agent, model = "cached") => adapter.stream({ sessionId: agent.session.id, model, messages: [input] }),
+    stream: (agent, model = "cached", messages = [input]) => adapter.stream({ sessionId: agent.session.id, model, messages }),
   };
 }
 
@@ -108,6 +109,10 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
   const seen = [];
   const { route, step, stream, prompts } = harness(t, (request) => {
     seen.push(request);
+    if (request.sessionId === "forked" && !request.resume
+      && seen.filter((item) => item.sessionId === "forked" && !item.resume).length === 1) {
+      return Response.json({ error: "confirmation_required", confirmation: { id: "once" } }, { status: 409 });
+    }
     if (request.sessionId === "forked" && request.resume && request.action.action === "models"
       && !seen.some((item) => item.sessionId === "forked" && !item.resume)) {
       return Response.json({ error: "binding_missing" }, { status: 409 });
@@ -126,7 +131,10 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
     const response = await route(child, { action: "modes" });
     if (id === "forked") {
       assert.equal((await response.json()).code, "binding_missing");
+      const needsConsent = await route(child, { action: "new_binding" });
+      assert.equal((await needsConsent.json()).code, "confirmation_required");
       assert.equal((await route(child, { action: "new_binding" })).status, 200);
+      assert.equal((await route(child, { action: "new_binding" })).status, 409);
     } else {
       assert.equal(response.status, 200);
     }
@@ -143,19 +151,38 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
 test("侧聊父快照按 UTF-8 限长，失败后重试仍携带，成功后不重复", async (t) => {
   const sent = [];
   const original = input.content[0].text;
-  const { step, stream } = harness(t, ({ action }) => {
+  let snapshot;
+  const { adapter, step, stream } = harness(t, ({ action }) => {
     if (action.action === "models") return Response.json(cachedCatalog);
     sent.push(action.text);
     return sent.length === 1 ? reply({ stop: "needs_login" }) : reply({ text: "OK" }, { stop: "end_turn" });
-  }, cachedCatalog, undefined, { xlinkSideChatParentContext: () => "亲😀".repeat(24000) });
+  }, cachedCatalog, undefined, { xlinkSideChatParentContext: () => snapshot });
+  const { context: { contextWindow } } = await adapter.resolveModel(name, "cached");
+  assert.equal(contextWindow, 131072);
+  const turns = ["最旧轮次" + "旧".repeat(23000), "最新轮次" + "亲😀".repeat(1000)];
+  const parent = { turns, summary: "", truncated: false };
+  const makeInput = (text) => [{ ...input, content: [{ type: "text", text }] }];
+  const question = "问".repeat(10922) + "ab";
+  const messages = makeInput(question);
+  const requestBytes = Buffer.byteLength(question);
+  assert.equal(requestBytes, 32768);
+  const fitted = contextForModel(parent, contextWindow, requestBytes, undefined, 65536 - requestBytes - 2);
+  assert.equal(fitted.truncated, true);
+  assert.equal(fitted.turns, 1);
+  snapshot = fitted.text;
   const side = agent("side");
   side.session.header.origin = "side";
   side.model.select({ provider: name, model: "cached" });
-  await step(side);
-  await assert.rejects(Array.fromAsync(stream(side)), { bridgeCode: "needs_login" });
+  await step(side, name, undefined, messages);
+  await assert.rejects(Array.fromAsync(stream(side, "cached", messages)), { bridgeCode: "needs_login" });
   side.events.push({ type: "turn/end", data: { turn: 1, reason: { kind: "error" } } });
-  await step(side);
-  await Array.fromAsync(stream(side));
+  await step(side, name, undefined, messages);
+  await Array.fromAsync(stream(side, "cached", messages));
+  const boundary = "a".repeat(65450);
+  const boundaryInput = makeInput(boundary);
+  assert.equal(contextForModel(parent, contextWindow, 65450, undefined, 65536 - 65450 - 2), null);
+  await step(side, name, undefined, boundaryInput);
+  await Array.fromAsync(stream(side, "cached", boundaryInput));
   side.events.push(
     { type: "assistant/message", data: { turn: 2, message: { source: { provider: name } } } },
     { type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } },
@@ -165,21 +192,23 @@ test("侧聊父快照按 UTF-8 限长，失败后重试仍携带，成功后不�
   assert.equal(sent[0], sent[1]);
   assert.ok(Buffer.byteLength(sent[0]) <= 65536);
   assert.doesNotMatch(sent[0], /\ufffd/u);
-  assert.ok(sent[0].endsWith("\n\n" + original));
-  assert.equal(sent[2], original);
+  assert.ok(sent[0].endsWith(`${turns[1]}\n\n${question}`));
+  assert.doesNotMatch(sent[0], /最旧轮次/u);
+  assert.equal(sent[2], boundary);
+  assert.equal(sent[3], original);
 });
 
 test("桥返回的细分开会话错误保留各自机器码", async (t) => {
   let code;
   const { route } = harness(t, () => Response.json({ error: code }, { status: 409 }));
   const messages = new Set();
-  for (code of ["binding_missing", "session_limit", "project_changed", "session_in_use", "unrecognized"]) {
+  for (code of ["binding_missing", "session_limit", "project_changed", "session_in_use", "session_promoted", "unrecognized"]) {
     const current = agent(code);
     const data = await (await route(current, { action: "discover" })).json();
     assert.equal(data.code, code === "unrecognized" ? "cannot_open" : code);
     messages.add(data.error);
   }
-  assert.equal(messages.size, 5);
+  assert.equal(messages.size, 6);
 });
 
 test("拒绝审批后无正文时保留已有输出，并正常结束本轮", async (t) => {

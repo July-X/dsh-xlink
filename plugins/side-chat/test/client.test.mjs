@@ -260,8 +260,14 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
 test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧聊可恢复提供方默认', async () => {
   const { mod, mockReact } = loadClientModule();
   const state = [];
+  const refs = [];
   const mountEffects = [];
   let nextHook = 0;
+  let nextRef = 0;
+  mockReact.useRef = (initial) => {
+    const index = nextRef++;
+    return refs[index] ??= { current: initial };
+  };
   mockReact.useState = (initial) => {
     const index = nextHook++;
     if (!(index in state)) state[index] = typeof initial === 'function' ? initial() : initial;
@@ -282,6 +288,7 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
   let renderTab;
   let modelsUpdated;
   let setup;
+  let catalogReply = () => catalog;
   mod.apply({
     effect(fn) { return fn(); },
     slots: {
@@ -298,7 +305,7 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
     } },
   }, { rpc: {
     async remote(method) {
-      if (method === 'session/modelCatalog') return catalog;
+      if (method === 'session/modelCatalog') return catalogReply();
       if (method === 'session/state') return { cursor: 0, running: false };
       if (method === 'session/events') return { records: [] };
       assert.fail(method);
@@ -311,12 +318,18 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
     },
   } });
 
-  const render = () => {
+  const render = (legacy = false) => {
     nextHook = 0;
-    return renderTab({ sessionId: 'parent', renderSlot(name, props) {
-      if (name === 'xlink.side-chat.gemini-setup') setup = props;
-      return null;
-    } });
+    nextRef = 0;
+    return renderTab({
+      sessionId: 'parent',
+      useTabInfo: () => ({ tab: { contentId: legacy
+        ? 'dsh-resource://xlink-side-chat/legacy' : 'sidebar://xlink-side-chat/00000000-0000-4000-8000-000000000001' } }),
+      renderSlot(name, props) {
+        if (name === 'xlink.side-chat.gemini-setup') setup = props;
+        return null;
+      },
+    });
   };
   const find = (node, predicate) => {
     if (Array.isArray(node)) return node.map((child) => find(child, predicate)).find(Boolean);
@@ -332,12 +345,35 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
   await waitForRpc();
 
   assert.match(trigger().title, /高/u);
-  assert.equal(setup.needed, true);
-  catalog.groups.push({ id: 'xlink-antigravity-native', name: 'Gemini', models: [{ id: 'gemini', name: 'Gemini Test' }] });
+  catalogReply = () => ({ groups: [] });
   modelsUpdated();
+  await waitForRpc();
+  assert.equal(trigger().disabled, false);
+  assert.equal(setup.needed, true);
+  assert.equal(setup.locked, false);
+  setup = undefined;
+  assert.ok(find(render(true), (node) => node.children?.includes('可在工作台加载 Gemini 模型，或在新建侧聊中加载。')));
+  assert.equal(setup, undefined);
+  const older = Promise.withResolvers();
+  let menuRefreshes = 0;
+  catalogReply = () => { menuRefreshes++; return older.promise; };
+  trigger().onClick();
+  assert.equal(menuRefreshes, 1);
+  catalog.groups.push({ id: 'xlink-antigravity-native', name: 'Gemini', models: [{ id: 'gemini', name: 'Gemini Test' }] });
+  catalogReply = () => catalog;
+  modelsUpdated();
+  await waitForRpc();
+  older.resolve({ groups: [] });
   await waitForRpc();
   render();
   assert.equal(setup.needed, false);
+  catalogReply = () => Promise.reject(new Error('background catalog failure'));
+  modelsUpdated();
+  await waitForRpc();
+  assert.equal(find(render(), (node) => node.children?.includes('读取模型目录失败：background catalog failure')), undefined);
+  assert.equal(setup.needed, false);
+  catalogReply = () => catalog;
+  trigger().onClick();
   trigger().onClick();
   menu().onSelect('effort');
   assert.equal(menu().selectedId, 'default');

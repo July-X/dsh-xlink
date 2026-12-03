@@ -15,6 +15,7 @@ export const name = 'xlink-side-chat';
 export const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
 export const FETCH_ROUTE_PATH = '/api/xlink-side-chat';
 const GEMINI_PROVIDER = 'xlink-antigravity-native';
+const GEMINI_PROMPT_BYTES = 64 * 1024;
 export const inject = ['connection'];
 
 function readPluginVersion() {
@@ -201,30 +202,52 @@ function isSessionRunning(ctx, sessionId) {
   return ctx.get('agents')?.get?.(sessionId)?.status === 'running';
 }
 
-async function hasPromptRequest(ctx, sessionId, requestId) {
-  const agent = ctx.get('agents')?.get?.(sessionId);
-  const inbox = agent?.inbox;
-  if (inbox) {
-    const pending = [...(inbox.nextTurn ?? []), ...(inbox.nextStep ?? [])];
-    if (pending.some((msg) => msg?.source?.rpcId === requestId)) return true;
+function promptState(events, requestId) {
+  const queues = { 'next-turn': [], 'next-step': [] };
+  let open = false;
+  let matched = false;
+  let provider;
+  let state;
+  for (const { type, data } of events) {
+    if (type === 'turn/start') {
+      open = true;
+      matched = false;
+      provider = undefined;
+    } else if (type === 'agent/inbox/spliced' && Object.hasOwn(queues, data.target)) {
+      const removed = queues[data.target].splice(data.start, data.removedCount ?? 0,
+        ...(data.inserted ?? []).map((message) => message.source?.rpcId));
+      if (open && data.outcome !== 'canceled' && removed.includes(requestId)) matched = true;
+    } else if (type === 'user/message' && data.source?.rpcId === requestId) {
+      matched = true;
+      state = { kind: 'admitted' };
+    } else if (type === 'assistant/message' && matched && !data.interrupted) {
+      provider = data.message?.source?.provider ?? provider;
+    } else if (type === 'turn/end') {
+      if (matched) {
+        const completed = provider || ['completed', 'max-tokens'].includes(data.reason?.kind);
+        state = completed ? { kind: 'completed', provider } : { kind: 'failed' };
+      }
+      open = false;
+      matched = false;
+    }
   }
+  return state ?? (matched || Object.values(queues).some((queue) => queue.includes(requestId))
+    ? { kind: 'admitted' } : null);
+}
+
+async function readPromptState(ctx, sessionId, requestId) {
   const sessionQuery = ctx.get('sessionQuery');
   if (sessionQuery && typeof sessionQuery.observeSession === 'function') {
     try {
-      const events = await readObservedEvents(sessionQuery, sessionId);
-      const found = events.some(
-        (ev) =>
-          (ev?.type === 'user/message' && ev?.data?.source?.rpcId === requestId) ||
-          (ev?.type === 'agent/inbox/spliced' &&
-            Array.isArray(ev?.data?.inserted) &&
-            ev.data.inserted.some((msg) => msg?.source?.rpcId === requestId)),
-      );
-      if (found) return true;
+      const state = promptState(await readObservedEvents(sessionQuery, sessionId), requestId);
+      if (state) return state;
     } catch (error) {
       if (error?.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error;
     }
   }
-  return false;
+  const inbox = ctx.get('agents')?.get?.(sessionId)?.inbox;
+  return [...(inbox?.nextTurn ?? []), ...(inbox?.nextStep ?? [])].some((msg) => msg?.source?.rpcId === requestId)
+    ? { kind: 'admitted' } : null;
 }
 
 const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
@@ -416,28 +439,39 @@ export function apply(ctx) {
     return pinnedContexts.get(session);
   });
 
+  const settlePrompt = (registry, entry, requestId, result) => {
+    const { parentSessionId, threadId, sideSessionId } = entry;
+    const draft = registry.getParentState(parentSessionId, threadId);
+    if (draft?.pendingRequest?.requestId !== requestId) return;
+    if (result?.kind === 'failed' || (result?.kind === 'completed' && !result.provider)) {
+      const inbox = ctx.get('agents')?.get?.(sideSessionId)?.inbox;
+      // The kernel may return a claim to the queue when the turn fails before step/start.
+      for (const message of [...(inbox?.nextTurn ?? []), ...(inbox?.nextStep ?? [])]) {
+        if (message.source?.rpcId === requestId) inbox.remove(message.id);
+      }
+      registry.setParentState(parentSessionId, { pendingRequest: null }, threadId);
+    } else if (result?.kind === 'completed') {
+      const quoted = draft.quotes.map(({ text }, index) => `[引用材料 ${index + 1}]\n${text}\n[/引用材料]`);
+      const unchanged = [...quoted, draft.draft.trim()].filter(Boolean).join('\n\n') === draft.pendingRequest.text;
+      registry.upsert(sideSessionId, { parentContextCommitted: true }, {
+        parentState: {
+          ...(unchanged ? { draft: '', quotes: [], selectedModel: null } : {}),
+          pendingRequest: null, promotedFormalId: null, promotedTitle: '', parentContext: null,
+        },
+      });
+    }
+  };
+
   ctx.on?.('session/event', (session, event) => {
-    if (session.header.origin !== 'side' || event.type !== 'turn/end'
-      || !['completed', 'max-tokens'].includes(event.data.reason.kind)) return;
+    if (session.header.origin !== 'side' || event.type !== 'turn/end') return;
     const registry = registryInstance();
     const entry = registry?.get(session.id);
-    if (!entry || entry.status !== 'active' || entry.parentContextCommitted) return;
-    const { parentSessionId, threadId } = entry;
-    const pending = registry.getParentState(parentSessionId, threadId)?.pendingRequest;
-    if (!pending) return;
-    const events = session.snapshotEvents();
-    const turn = events.slice(events.findLastIndex(({ type }) => type === 'turn/start') + 1);
-    if (!turn.some(({ type, data }) => type === 'user/message' && data.source?.rpcId === pending.requestId)
-      || !turn.some(({ type, data }) => type === 'assistant/message' && data.message?.source?.provider === GEMINI_PROVIDER)) return;
-    registry.upsert(session.id, { parentContextCommitted: true }, {
-      parentState: {
-        draft: '', quotes: [], pendingRequest: null, selectedModel: null,
-        promotedFormalId: null, promotedTitle: '', parentContext: null,
-      },
-    });
+    if (entry?.status !== 'active') return;
+    const requestId = registry.getParentState(entry.parentSessionId, entry.threadId)?.pendingRequest?.requestId;
+    if (requestId) settlePrompt(registry, entry, requestId, promptState(session.snapshotEvents(), requestId));
   });
 
-  const verifyAndSelectOnAgent = async (sessionId, selected, registry, beforeSelect) => {
+  const verifyAndSelectOnAgent = async (sessionId, selected, registry, afterSelect) => {
     const sessionController = ctx.get('sessionController');
     const llm = ctx.get('llm');
     if (!sessionController || !llm) {
@@ -476,7 +510,7 @@ export function apply(ctx) {
     }
     // 只写本会话的 model/selection 事件，绝不调用 agentDefaultModel.saveSelection。
     agent.model.select(selected);
-    await beforeSelect?.(agent);
+    await afterSelect?.(agent);
     try {
       registry?.setLastModel(selected);
     } catch (err) {
@@ -566,6 +600,12 @@ export function apply(ctx) {
           }
         }
         let parentState = registry.getParentState(parentSessionId, threadId);
+        const pendingId = parentState?.pendingRequest?.requestId;
+        if (entry?.status === 'active' && pendingId && !isSessionRunning(ctx, entry.sideSessionId)) {
+          settlePrompt(registry, entry, pendingId, await readPromptState(ctx, entry.sideSessionId, pendingId));
+          parentState = registry.getParentState(parentSessionId, threadId);
+          entry = registry.get(entry.sideSessionId);
+        }
         let contextError;
         const unsent = !entry || (entry.permissionsPrepared && !entry.parentContextCommitted);
         if (payload.includeParentContext === true && !closed && unsent && parentState?.parentContext === undefined) {
@@ -996,16 +1036,24 @@ export function apply(ctx) {
           };
         }
 
-        const alreadyAdmitted = await hasPromptRequest(ctx, resolvedSideId, requestId);
-        const keepDraft = selected.provider === GEMINI_PROVIDER && !regEntry?.parentContextCommitted
-          && registry.getParentState(parentSessionId, threadId)?.pendingRequest?.requestId === requestId;
-        if (alreadyAdmitted) {
-          if (!keepDraft) registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextCommitted: true }, {
-            parentState: {
-              draft: '', quotes: [], pendingRequest: null, selectedModel: null,
-              promotedFormalId: null, promotedTitle: '', parentContext: null,
+        const requestState = await readPromptState(ctx, resolvedSideId, requestId);
+        if (requestState?.kind === 'failed') {
+          if (regEntry) settlePrompt(registry, regEntry, requestId, requestState);
+          return {
+            ok: false,
+            error: {
+              code: 'side-chat/request-failed',
+              message: '上一轮未完成，已保留草稿，请重新发送。',
+              details: { sideSessionId: resolvedSideId },
             },
-          });
+          };
+        }
+        const draft = registry.getParentState(parentSessionId, threadId);
+        const keepDraft = selected.provider === GEMINI_PROVIDER && draft?.pendingRequest?.requestId === requestId;
+        if (requestState) {
+          const settlement = selected.provider === GEMINI_PROVIDER ? requestState
+            : { kind: 'completed', provider: selected.provider };
+          if (regEntry) settlePrompt(registry, regEntry, requestId, settlement);
           return {
             ok: true,
             value: {
@@ -1013,32 +1061,35 @@ export function apply(ctx) {
               selected: { ...selected },
               accepted: true,
               alreadyAdmitted: true,
-              ...(keepDraft ? { keepDraft } : {}),
+              ...(selected.provider === GEMINI_PROVIDER ? { keepDraft: true } : {}),
               parentContextUsed: regEntry?.parentContextUsed ?? null,
             },
           };
         }
 
         let context;
-        const draft = registry.getParentState(parentSessionId, threadId);
         const draftContext = !regEntry?.parentContextCommitted && !draft?.quotes.length && draft?.parentContext;
         if (draftContext) {
           const modelInfo = await llm.resolveModelInfo?.(selected.provider, selected.model);
-          context = contextForModel(draftContext, modelInfo?.context?.contextWindow, contentBytes, callConfig?.maxTokens);
-          if (!context) return badRequest('当前模型的上下文空间不足，请移除引用或缩短问题后重试。');
+          const maxContextBytes = selected.provider === GEMINI_PROVIDER ? GEMINI_PROMPT_BYTES - contentBytes - 2 : undefined;
+          context = contextForModel(draftContext, modelInfo?.context?.contextWindow, contentBytes, callConfig?.maxTokens, maxContextBytes);
+          if (!context && maxContextBytes === undefined) return badRequest('当前模型的上下文空间不足，请移除引用或缩短问题后重试。');
         }
-        const contextUsed = context ? { turns: context.turns, summary: context.summary, truncated: context.truncated } : null;
+        const contextUsed = context ? { turns: context.turns, summary: context.summary, truncated: context.truncated }
+          : draftContext ? { turns: 0, summary: false, truncated: true } : null;
         const selRes = await verifyAndSelectOnAgent(resolvedSideId, selected, registry, async (agent) => {
-          if (selected.provider === GEMINI_PROVIDER && !regEntry?.parentContextCommitted) {
+          if (selected.provider === GEMINI_PROVIDER) {
             try {
-              await ctx.get('xlinkAntigravitySideChatReady')?.(agent);
+              const ready = ctx.get('xlinkAntigravitySideChatReady');
+              if (!ready) throw new Error('Gemini 连接检查不可用，请重新加载模型。');
+              await ready(agent);
             } catch (error) {
               throw Object.assign(new Error(error.message), {
                 code: error.bridgeCode ?? 'gateway/internal', details: { sideSessionId: resolvedSideId },
               });
             }
           }
-          if (regEntry?.parentContextCommitted || (!context && !regEntry?.parentContextText)) return;
+          if (regEntry?.parentContextCommitted || (!draftContext && !regEntry?.parentContextText)) return;
           if (context && typeof agent.ctx?.systemPrompt?.context !== 'function') {
             throw new Error('当前内核无法承载独立的主会话上下文，请移除上下文后重试。');
           }

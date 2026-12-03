@@ -387,17 +387,18 @@ window.__ModuleLoader__.load({
       };
       const resolveSetup = async (decision) => {
         setSaving(true);
+        const action = failure.action;
         try {
           const reply = await confirmation(sessionId, failure.confirmation.id, decision);
           if (reply.warning) setError(reply.warning);
           if (decision === "cancel") {
             setFailure({ message: "已取消确认", code: reply.projectRequired ? "project_required" : undefined,
-              action: failure.action === "recover" ? "recover" : undefined });
-          } else if (failure.action === "recover" || failure.action === "new_binding") {
-            await checkAccess(failure.action);
+              action });
+          } else if (action === "recover" || action === "new_binding") {
+            await checkAccess(action);
           } else retry();
         } catch (reason) {
-          setFailure({ message: String(reason?.message ?? reason), action: failure.action === "recover" ? "recover" : undefined });
+          setFailure({ message: String(reason?.message ?? reason), action });
         } finally {
           setSaving(false);
         }
@@ -457,12 +458,14 @@ window.__ModuleLoader__.load({
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
         failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
         failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
-        failure && !failure.confirmation && !["needs_login", "session_promoted"].includes(failure.code) && e(Button, {
+        failure && !failure.confirmation && !["needs_login", "project_changed", "session_promoted"].includes(failure.code) && e(Button, {
           type: "button", size: "sm", disabled: saving || running,
           onClick: failure.code === "binding_missing" ? () => checkAccess("new_binding")
-            : needsProject ? () => checkAccess("project") : failure.action === "recover" ? () => checkAccess("recover") : retry,
+            : needsProject ? () => checkAccess("project")
+              : ["recover", "new_binding"].includes(failure.action) ? () => checkAccess(failure.action) : retry,
         }, failure.code === "binding_missing" ? "以新 Gemini 会话继续（仅发送本轮）" : needsProject ? "选择项目目录" : "重试连接"),
-        failure?.code === "needs_login" && e(LoginRecovery, { busy: saving || running, onRetry: () => checkAccess("recover") }),
+        failure?.code === "needs_login" && e(LoginRecovery, { busy: saving || running,
+          onRetry: () => checkAccess(failure.action === "new_binding" ? "new_binding" : "recover") }),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
     }
 

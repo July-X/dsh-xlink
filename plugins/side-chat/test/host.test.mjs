@@ -115,30 +115,52 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
   return { registeredRoutes, callRoute, cleanup, services, listeners };
 }
 
-test('Gemini 首发确认与登录失败保留侧聊草稿，匹配的成功回合才清理', async () => {
+for (const priorTurns of [0, 1, 3]) test(`Gemini 在 ${priorTurns} 轮 DSH 后仍预检，失败可重发并保留快照`, async () => {
   const root = mkdtempSync(join(tmpdir(), 'xlink-side-gemini-draft-'));
   const threadId = '00000000-0000-4000-8000-000000000101';
   const sideSessionId = 'session-xlink-side-' + threadId;
   const parent = { id: 'parent', cwd: root };
   const sessions = new Map([[parent.id, { header: parent, events: [] }]]);
   const model = { provider: 'xlink-antigravity-native', model: 'gemini' };
-  let blockedBy = 'confirmation_required';
+  const dsh = { provider: 'fake', model: 'model' };
+  let blockedBy;
   let agent;
+  let provider;
+  let renderParent;
+  let mountPreset;
+  const contexts = [];
   let admissions = 0;
   const h = createHarness({ dshHome: root, extraServices: {
     sessionQuery: {
       listSessions: async () => [...sessions.values()],
       observeSession: async (id) => ({ ...sessions.get(id), [Symbol.dispose]() {} }),
+      readSurface: async () => ({ events: [
+        { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '父会话标记' }] } },
+      ] }),
     },
     workspaceRegistry: { archivedSessionIds: [] },
     agentPresets: { mount() {} },
     llm: { isModelInCatalog: async () => true, resolveCallConfig: async () => ({}) },
     agents: {
+      get: () => agent,
       async create({ sessionId, meta }) {
         const header = { id: sessionId, ...meta };
         const events = [];
         sessions.set(sessionId, { header, events });
-        agent = { session: { id: sessionId, header, snapshotEvents: () => events }, model: { select() {} } };
+        agent = {
+          session: { id: sessionId, header, snapshotEvents: () => events },
+          ctx: { systemPrompt: { section() {}, suppressRuntimeContext() {}, context({ text }) { renderParent = text; } } },
+          model: { select(value) { provider = value.provider; } },
+          inbox: {
+            nextTurn: [],
+            remove(id) {
+              assert.equal(this.nextTurn[0].id, id);
+              this.nextTurn = [];
+              events.push({ type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' } });
+            },
+          },
+        };
+        mountPreset({ agent });
       },
     },
     sessionController: {
@@ -146,10 +168,18 @@ test('Gemini 首发确认与登录失败保留侧聊草稿，匹配的成功回�
       rename: async () => {},
       async prompt({ requestId }) {
         admissions++;
-        agent.session.snapshotEvents().push(
-          { type: 'turn/start', data: { turn: admissions } },
-          { type: 'user/message', data: { source: { rpcId: requestId } } },
-        );
+        contexts.push(renderParent());
+        const events = agent.session.snapshotEvents();
+        const message = { id: requestId, source: { rpcId: requestId } };
+        if (priorTurns === 3 && requestId === 'one') {
+          events.push(
+            { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: [message] } },
+            { type: 'turn/start', data: { turn: admissions } },
+            { type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+          );
+        } else {
+          events.push({ type: 'turn/start', data: { turn: admissions } }, { type: 'user/message', data: message });
+        }
       },
     },
     xlinkAntigravitySideChatReady: async () => {
@@ -157,40 +187,73 @@ test('Gemini 首发确认与登录失败保留侧聊草稿，匹配的成功回�
     },
   } });
   try {
+    applyPreset({
+      agentPresets: { register() {} }, get: (key) => h.services[key],
+      effect(fn) { fn(); }, on(_event, fn) { mountPreset = fn; },
+    });
     const scope = { parentSessionId: parent.id, threadId };
-    const draft = { draft: '保留这段文字', quotes: [], pendingRequest: { requestId: 'one', text: '保留这段文字' } };
+    const quotes = priorTurns === 1 ? [{ id: 'quote', text: '保留引用' }] : [];
+    const prompt = quotes.length ? '[引用材料 1]\n保留引用\n[/引用材料]\n\n保留这段文字' : '保留这段文字';
+    const draft = { draft: '保留这段文字', quotes, pendingRequest: { requestId: 'one', text: prompt } };
     const prepared = await h.services.xlinkSideChatSetupSession(parent.id, sideSessionId);
     assert.deepEqual(prepared, { id: sideSessionId, header: { origin: 'side', cwd: root } });
     assert.equal(sessions.size, 1);
+    const initial = (await h.callRoute('getForParent', { ...scope, includeParentContext: true })).value.parentState.parentContext;
+    const finish = (kind, reply = false, interrupted = false) => {
+      if (reply) agent.session.snapshotEvents().push({
+        type: 'assistant/message', data: { message: { source: { provider } }, interrupted },
+      });
+      const event = { type: 'turn/end', data: { reason: { kind } } };
+      agent.session.snapshotEvents().push(event);
+      h.listeners['session/event'](agent.session, event);
+    };
+    for (let index = 0; index < priorTurns; index++) {
+      assert.equal((await h.callRoute('send', {
+        ...scope, requestId: `dsh-${index}`, content: [{ type: 'text', text: 'DSH 问题' }], model: dsh,
+      })).ok, true);
+      finish('completed', true);
+      assert.match(contexts.at(-1), /父会话标记/u);
+    }
     assert.equal((await h.callRoute('saveDraft', { ...scope, ...draft })).ok, true);
-    const send = { ...scope, requestId: 'one', content: [{ type: 'text', text: draft.draft }], model };
+    const send = { ...scope, requestId: 'one', content: [{ type: 'text', text: prompt }], model };
     for (blockedBy of ['confirmation_required', 'needs_login']) {
       const rejected = await h.callRoute('send', send);
       assert.equal(rejected.error.code, blockedBy, JSON.stringify(rejected));
       const state = (await h.callRoute('getForParent', scope)).value;
       assert.equal(state.parentState.draft, draft.draft);
       assert.equal(state.parentState.pendingRequest.requestId, 'one');
-      assert.equal(admissions, 0);
-      assert.equal(agent.session.snapshotEvents().length, 0);
+      assert.equal(admissions, priorTurns);
+      assert.equal(state.active.parentContextCommitted === true, priorTurns > 0);
+      assert.equal(state.parentState.parentContext?.turns[0], priorTurns > 0 ? undefined : initial.turns[0]);
     }
     blockedBy = '';
     const admitted = await h.callRoute('send', send);
     assert.equal(admitted.value.keepDraft, true, JSON.stringify(admitted));
-    const finish = (kind) => {
-      const event = { type: 'turn/end', data: { reason: { kind } } };
-      agent.session.snapshotEvents().push(event);
-      h.listeners['session/event'](agent.session, event);
-    };
-    finish('error');
-    assert.equal((await h.callRoute('getForParent', scope)).value.parentState.draft, draft.draft);
     assert.equal((await h.callRoute('send', send)).value.alreadyAdmitted, true);
-    assert.equal(admissions, 1);
-    agent.session.snapshotEvents().push({ type: 'assistant/message', data: { message: { source: model } } });
-    finish('completed');
+    assert.equal(admissions, priorTurns + 1);
+    if (priorTurns === 3) {
+      agent.inbox.nextTurn = [{ id: 'one', source: { rpcId: 'one' } }];
+      agent.session.snapshotEvents().push({
+        type: 'agent/inbox/spliced', data: { target: 'next-turn', start: 0, inserted: agent.inbox.nextTurn },
+      });
+    }
+    finish(priorTurns === 1 ? 'aborted' : 'error', priorTurns === 1, true);
+    const failedDraft = (await h.callRoute('getForParent', scope)).value.parentState;
+    assert.equal(failedDraft.draft, draft.draft);
+    assert.deepEqual(failedDraft.quotes.map(({ id, text }) => ({ id, text })), quotes);
+    assert.equal(failedDraft.pendingRequest, null);
+    assert.deepEqual(agent.inbox.nextTurn, []);
+    assert.equal((await h.callRoute('send', send)).error.code, 'side-chat/request-failed');
+    await h.callRoute('saveDraft', { ...scope, pendingRequest: { ...draft.pendingRequest, requestId: 'two' } });
+    assert.equal((await h.callRoute('send', { ...send, requestId: 'two' })).value.keepDraft, true);
+    assert.equal(admissions, priorTurns + 2);
+    finish('completed', true);
     const final = (await h.callRoute('getForParent', scope)).value;
     assert.equal(final.parentState.draft, '');
     assert.equal(final.parentState.pendingRequest, null);
     assert.equal(final.active.parentContextCommitted, true);
+    assert.equal((await h.callRoute('send', { ...send, requestId: 'back-to-dsh', model: dsh })).ok, true);
+    assert.match(contexts.at(-1), /父会话标记/u);
   } finally {
     h.cleanup();
     rmSync(root, { force: true, recursive: true });

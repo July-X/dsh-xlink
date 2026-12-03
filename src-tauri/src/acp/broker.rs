@@ -3138,6 +3138,79 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_native_fork_opens_a_fresh_binding_without_changing_parent() {
+        let state = AcpState::default();
+        let project = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.config.cli_path = Some(
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            inner.records.push(SessionRecord {
+                id: "native-parent".into(),
+                project: project.clone(),
+                acp_session_id: Some("parent-acp".into()),
+                ..SessionRecord::default()
+            });
+        });
+        assert!(matches!(
+            native_resume_binding(&state, "native-fork", &project, true),
+            Err(OpenError::BindingMissing)
+        ));
+        let bound = native_resume_binding(&state, "native-fork", &project, false).unwrap();
+        assert!(!bound);
+        assert!(matches!(
+            prepare_open(&state, Some(project), None, Some("native-fork")),
+            Ok(OpenOutcome::Started(_))
+        ));
+        with_inner(&state, |inner| {
+            assert_eq!(
+                inner
+                    .records
+                    .iter()
+                    .find(|record| record.id == "native-parent")
+                    .unwrap()
+                    .acp_session_id
+                    .as_deref(),
+                Some("parent-acp")
+            );
+            assert!(inner
+                .records
+                .iter()
+                .find(|record| record.id == "native-fork")
+                .unwrap()
+                .acp_session_id
+                .is_none());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_project_comparison_accepts_verbatim_prefix_and_case() {
+        let dir = std::env::temp_dir().join(format!("ACP-MixedCase-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let canonical = dir.canonicalize().unwrap();
+        let plain = super::super::native::display_path(&canonical);
+        assert!(same_project(&canonical.to_string_lossy(), &plain));
+        assert!(same_project(
+            &canonical.to_string_lossy(),
+            &plain.to_ascii_lowercase()
+        ));
+        assert!(!same_project(
+            &canonical.to_string_lossy(),
+            &dir.join("other").to_string_lossy()
+        ));
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
     fn native_catalog_uses_the_acp_model_category() {
         let options = parse_config_options(Some(&json!([
             {"id": "mode", "category": "mode", "type": "select", "name": "Mode",

@@ -299,6 +299,18 @@ fn cancel_picked_project(binding: &str, path: &Path) -> bool {
     false
 }
 
+fn move_once_consent(
+    projects: &mut HashMap<String, PathBuf>,
+    source: &str,
+    target: &str,
+    path: &Path,
+) {
+    if projects.get(source).is_some_and(|granted| granted == path) {
+        projects.remove(source);
+        projects.insert(target.to_owned(), path.to_owned());
+    }
+}
+
 fn prepare(app: &AppHandle, binding: &str, project: &Path) -> Result<(), Value> {
     let _activation = CONFIRMING.try_lock().map_err(|_| json!({"error":"busy"}))?;
     let Some(program) = broker::configured_program(app) else {
@@ -443,11 +455,12 @@ pub(crate) fn serve(
         if let Some(source) = &source {
             broker::promote_native(&state, source, &binding, &project_path)
                 .map_err(open_failure)?;
-            let mut projects = crate::lock(PROJECTS.get_or_init(Mutex::default));
-            if projects.get(source) == Some(&project) {
-                projects.remove(source);
-                projects.insert(binding.clone(), project.clone());
-            }
+            move_once_consent(
+                &mut crate::lock(PROJECTS.get_or_init(Mutex::default)),
+                source,
+                &binding,
+                &project,
+            );
         }
         let bound = broker::native_resume_binding(&state, &binding, &project_path, turn.resume)
             .map_err(open_failure)?;
@@ -646,6 +659,24 @@ fn run_turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promotion_moves_once_consent_only_for_the_same_project() {
+        let path = PathBuf::from("project");
+        let mut projects = HashMap::from([
+            ("side".to_owned(), path.clone()),
+            ("parent".to_owned(), path.clone()),
+        ]);
+        move_once_consent(&mut projects, "side", "formal", Path::new("other"));
+        assert_eq!(projects.get("side"), Some(&path));
+        assert!(!projects.contains_key("formal"));
+        for _ in 0..2 {
+            move_once_consent(&mut projects, "side", "formal", &path);
+        }
+        assert_eq!(projects.get("formal"), Some(&path));
+        assert_eq!(projects.get("parent"), Some(&path));
+        assert!(!projects.contains_key("side"));
+    }
 
     #[test]
     fn consent_ids_are_stable_for_a_retry_and_rotate_with_context() {

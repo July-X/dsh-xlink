@@ -1114,8 +1114,9 @@ window.__ModuleLoader__.load({
             if (seq === catalogSeq.current) {
               catalogCache.value = nextCatalog;
               setCatalog(nextCatalog);
+              return nextCatalog;
             }
-            return nextCatalog;
+            return catalogCache.value;
           } catch (error) {
             if (seq !== catalogSeq.current || catalogCache.value) return null;
             store.update(stateKey, (prev) => ({
@@ -1135,8 +1136,8 @@ window.__ModuleLoader__.load({
           if (syncSeqRef.current !== seq) return;
           sideHistoryRef.current = parsed;
           const current = store.get(stateKey);
-          const pending = current.selectedModel?.provider === GEMINI_PROVIDER && current.pendingRequest;
-          const settled = !parsed.running && pending && parsed.messages.some(({ requestId }) => requestId === pending.requestId)
+          const pending = current.pendingRequest;
+          const settled = !parsed.running && pending
             && await rpc.sideChat('getForParent', { parentSessionId: parentId, threadId }).catch(() => null);
           if (syncSeqRef.current !== seq) return;
           const row = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
@@ -1149,17 +1150,20 @@ window.__ModuleLoader__.load({
             const messages = mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running);
             const selectedModel = prev.selectedModel ?? rowSelection;
             const hasRenamed = prev.hasRenamed || Boolean(row?.projections?.values?.title);
-            const clearDraft = settled?.active?.parentContextCommitted && !settled.parentState?.pendingRequest
-              && prev.pendingRequest === pending && composePromptText(prev.quotes, prev.draft) === pending.text;
+            const clearPending = settled?.active?.sideSessionId === sideSessionId && !settled.parentState?.pendingRequest
+              && prev.pendingRequest === pending;
+            const clearDraft = clearPending && settled.parentState?.draft === '' && settled.parentState.quotes.length === 0
+              && composePromptText(prev.quotes, prev.draft) === pending.text;
             if (prev.messages === messages && prev.running === parsed.running
-              && prev.selectedModel === selectedModel && prev.hasRenamed === hasRenamed && !clearDraft) return prev;
+              && prev.selectedModel === selectedModel && prev.hasRenamed === hasRenamed && !clearPending) return prev;
             return {
               ...prev,
               messages,
               running: parsed.running,
               selectedModel,
               hasRenamed,
-              ...(clearDraft ? { draft: '', quotes: [], pendingRequest: null, parentContext: null } : {}),
+              ...(clearPending ? { pendingRequest: null } : {}),
+              ...(clearDraft ? { draft: '', quotes: [], parentContext: null } : {}),
             };
           });
           return parsed.running;
@@ -1547,7 +1551,8 @@ window.__ModuleLoader__.load({
             }
             store.update(stateKey, (prev) => ({
               ...prev,
-              error: `发送失败：${String(error?.message ?? error)}（点击发送将按原请求 ID 先查后发，不会重复提交）`,
+              ...(error.code === 'side-chat/request-failed' && prev.pendingRequest?.requestId === reqId ? { pendingRequest: null } : {}),
+              error: `发送失败：${String(error?.message ?? error)}`,
             }));
           } finally {
             setBusyAction(false);
@@ -1743,10 +1748,16 @@ window.__ModuleLoader__.load({
           onSelect: (id) => modelItems.find((item) => item.id === id)?.pick?.(),
           anchor: e('button', {
             type: 'button', className: 'xsc-model-trigger', 'aria-haspopup': 'menu', 'aria-expanded': modelMenuOpen,
-            disabled: modelLocked || totalModelsCount === 0,
+            disabled: modelLocked,
             'aria-label': s.selectedModel ? `选择模型，当前 ${[modelName, providerName, currentEffort].filter(Boolean).join('，')}` : '选择模型',
             title: [modelName, providerName, currentEffort].filter(Boolean).join(' · '),
-            onClick: () => modelMenuOpen ? closeModelMenu() : setModelPane(selectedEntry ? 'root' : 'model'),
+            onClick: () => {
+              if (modelMenuOpen) closeModelMenu();
+              else {
+                setModelPane(selectedEntry ? 'root' : 'model');
+                void refreshCatalog();
+              }
+            },
           }, e('span', { className: 'xsc-model-label' }, modelName),
           currentEffort ? e('span', { className: 'xsc-model-effort' }, currentEffort) : null,
           e(IconChevronDownOutlineRegular, { size: 12 })),
@@ -1874,13 +1885,16 @@ window.__ModuleLoader__.load({
                     e(PermissionIconWorkspaceWriteMedium), gemini ? 'Gemini 权限' : '审核权限')
                 : null),
               modelPicker,
-              !finished && props.renderSlot?.(GEMINI_SETUP_SLOT, {
-                sessionId: s.sideSessionId ?? (threadId ? `session-xlink-side-${threadId}` : parentId),
+              !finished && (s.sideSessionId || threadId) && props.renderSlot?.(GEMINI_SETUP_SLOT, {
+                sessionId: s.sideSessionId ?? `session-xlink-side-${threadId}`,
                 parentSessionId: !s.sideSessionId && threadId ? parentId : undefined,
                 onSelect: (selection) => handlePickModel(selection, true),
                 locked: modelLocked,
                 needed: catalog && !catalog.groups?.some(({ id, models }) => id === GEMINI_PROVIDER && models.length),
               }),
+              !finished && !s.sideSessionId && !threadId && catalog
+                && !catalog.groups?.some(({ id, models }) => id === GEMINI_PROVIDER && models.length)
+                && e('span', null, '可在工作台加载 Gemini 模型，或在新建侧聊中加载。'),
               e(Tooltip, {
                 label: sendLabel, side: 'top', delayMs: 500, portal: true, disabled: primaryDisabled,
               }, e('button', {

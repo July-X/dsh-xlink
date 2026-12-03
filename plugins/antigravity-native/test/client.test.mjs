@@ -359,3 +359,65 @@ test("登录重检的项目确认过期后仍可重检，授权后解除锁定�
   assert.ok(!component(mode.render(), "ToolbarMenu").props.disabled);
   mode.close();
 });
+
+test("新建绑定在取消和确认超时后仍重试原操作", async () => {
+  const { react, mount } = hooks();
+  const actions = [];
+  let offers = 0;
+  let ready = false;
+  const slots = client({
+    react, conversation: { blocks: sendBlocks() },
+    async fetch(_url, { body }) {
+      const { action } = JSON.parse(body);
+      actions.push(action);
+      if (action === "new_binding" && !ready) {
+        return failure("confirmation_required", { id: String(++offers), kind: "project" });
+      }
+      return ready ? catalog() : failure("binding_missing");
+    },
+    async invoke(_command, { requestId, decision }) {
+      if (requestId === "1") {
+        assert.equal(decision, "cancel");
+        return { projectRequired: false };
+      }
+      if (requestId === "2") throw "确认已过期";
+      ready = true;
+      return {};
+    },
+  });
+  const entry = slots.get("conversation.input.right:" + preset)(props);
+  const picker = entry.type(entry.props);
+  const mode = mount(() => picker.type(picker.props));
+  mode.render();
+  await setImmediate();
+  await button(mode.render(), "以新 Gemini 会话继续（仅发送本轮）").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("cancel");
+  await button(mode.render(), "重试连接").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("once");
+  await button(mode.render(), "重试连接").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("once");
+  mode.render();
+  await setImmediate();
+  assert.deepEqual(actions, ["modes", "new_binding", "new_binding", "new_binding", "new_binding", "modes"]);
+  mode.close();
+});
+
+test("模式栏按开会话失败原因提供对应动作", async () => {
+  for (const [code, action] of [
+    ["binding_missing", "以新 Gemini 会话继续（仅发送本轮）"],
+    ["session_limit", "重试连接"], ["session_in_use", "重试连接"],
+    ["project_changed", null], ["session_promoted", null],
+  ]) {
+    const { react, mount } = hooks();
+    const slots = client({ react, conversation: { blocks: sendBlocks() }, fetch: async () => failure(code) });
+    const entry = slots.get("conversation.input.right:" + preset)(props);
+    const picker = entry.type(entry.props);
+    const mode = mount(() => picker.type(picker.props));
+    mode.render();
+    await setImmediate();
+    const view = mode.render();
+    assert.ok(view.children.some((node) => node?.props?.role === "alert"));
+    assert.deepEqual(children(view, "button").map((item) => item.children[0]), action ? [action] : []);
+    mode.close();
+  }
+});

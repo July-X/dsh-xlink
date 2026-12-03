@@ -26,10 +26,11 @@ function hasGeminiHistory(session, messages) {
 }
 
 function completedGeminiTurn(session) {
-  const events = session.snapshotEvents();
+  const events = session?.snapshotEvents?.() ?? [];
   const completed = new Set(events.filter(({ type, data }) =>
-    type === "turn/end" && ["completed", "max-tokens"].includes(data.reason.kind)).map(({ data }) => data.turn));
-  return events.some(({ type, data }) => type === "assistant/message" && completed.has(data.turn) && fromGemini(data.message));
+    type === "turn/end" && ["completed", "max-tokens"].includes(data?.reason?.kind)).map(({ data }) => data.turn));
+  return events.some(({ type, data }) => type === "assistant/message" && !data?.interrupted
+    && completed.has(data?.turn) && fromGemini(data?.message));
 }
 
 export function apply(ctx) {
@@ -65,12 +66,15 @@ export function apply(ctx) {
       binding.mode = catalog.modeOverride;
       binding.error = undefined;
       binding.loginRequired = false;
+      binding.canRebind = false;
       adapter.catalog = catalog;
       ctx.emit?.("llm/models-updated", name);
       return true;
     }, (error) => {
       binding.error = error;
       if (error?.bridgeCode === "needs_login") binding.loginRequired = true;
+      if (error?.bridgeCode === "binding_missing") binding.canRebind = true;
+      if (["project_changed", "session_promoted"].includes(error?.bridgeCode)) binding.canRebind = false;
       ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`);
       return false;
     }).finally(() => {
@@ -209,7 +213,7 @@ const errors = {
   cannot_save_cli: "无法保存已确认的 CLI 路径，请查看工作台日志。",
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
-  binding_missing: "原 Antigravity 会话绑定已丢失，请新建对话并按需引用前文。",
+  binding_missing: "原 Antigravity 会话绑定不可用。可在此对话开启新 Gemini 会话，仅发送本轮内容。",
   session_limit: "Gemini 会话连接已满，请等待其他会话结束后重试。",
   project_changed: "原 Antigravity 会话的项目目录已变更，请新建会话。",
   session_in_use: "该 Antigravity 会话还在运行或回收，请稍候重试。",
@@ -292,16 +296,23 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
         return Response.json({ error: "请先切回 Gemini 模型" }, { status: 409 });
       }
       if (readOnly(agent.session)) throw bridgeFailure("read_only");
-      if (binding.loginRequired && body.action !== "recover") throw bridgeFailure("needs_login");
-      if (body.action === "new_binding" && !binding.newBinding && binding.error?.bridgeCode !== "binding_missing") {
-        return Response.json({ error: "该会话无需重新绑定 Gemini" }, { status: 409 });
+      if (body.action === "new_binding") {
+        if (binding.newBinding) throw bridgeFailure("session_in_use");
+        if (!binding.canRebind) return Response.json({ error: "当前会话无需重新绑定 Gemini" }, { status: 409 });
+        binding.newBinding = true;
+        try {
+          if (binding.refresh) await binding.refresh;
+          if (binding.canRebind && !await refresh(binding, agent.session, true)) throw binding.error;
+          if (!binding.catalog) throw binding.error ?? bridgeFailure("cannot_open");
+        } finally {
+          binding.newBinding = false;
+        }
+      } else {
+        if (binding.loginRequired && body.action !== "recover") throw bridgeFailure("needs_login");
+        const catalogReady = body.action === "recover" ? refresh(binding)
+          : binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
+        if (catalogReady && !await catalogReady) throw binding.error;
       }
-      if (body.action === "new_binding") binding.newBinding = true;
-      const catalogReady = body.action === "new_binding" ? refresh(binding, agent.session, true)
-        : body.action === "recover" ? refresh(binding)
-        : binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
-      if (catalogReady && !await catalogReady) throw binding.error;
-      if (body.action === "new_binding") binding.newBinding = false;
       const catalog = binding.catalog;
       if (body.action === "run") {
         const command = catalog.commands.find((item) => item.name === body.command);
@@ -445,13 +456,8 @@ class AntigravityAdapter extends LlmAdapter {
       ? this.parentContext?.(agent.session) : null;
     const textBytes = Buffer.byteLength(text);
     if (textBytes > maxPromptBytes) throw bridgeFailure("text_too_large");
-    let prompt = text;
-    if (sideContext && textBytes < maxPromptBytes - 2) {
-      const encoded = Buffer.from(sideContext);
-      let end = Math.min(encoded.length, maxPromptBytes - textBytes - 2);
-      while ((encoded[end] & 0xc0) === 0x80) end--;
-      if (end > 0) prompt = `${encoded.toString("utf8", 0, end)}\n\n${text}`;
-    }
+    const prompt = sideContext && Buffer.byteLength(sideContext) <= maxPromptBytes - textBytes - 2
+      ? `${sideContext}\n\n${text}` : text;
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
