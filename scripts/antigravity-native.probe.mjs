@@ -23,6 +23,7 @@ const modes = [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }]
 const commands = [{ name: "compact", description: "Compact context" }];
 const firstCatalog = Promise.withResolvers();
 let kernel, cancelled = false;
+let otherSession, needsLoginSession;
 const overrides = new Map();
 const bridge = createServer(async (req, res) => {
   if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
@@ -41,11 +42,20 @@ const bridge = createServer(async (req, res) => {
   if (turn.action.action !== "prompt") {
     assert.equal(turn.action.action, "models");
     await firstCatalog.promise;
+    const offered = turn.sessionId === otherSession ? [{ id: "gemini-other", name: "Gemini Other" }] : models;
+    if (turn.sessionId === needsLoginSession) {
+      return res.writeHead(409, { "content-type": "application/json" }).end('{"error":"needs_login"}');
+    }
     return res.writeHead(200, { "content-type": "application/json" })
-      .end(JSON.stringify({ models, thoughts, modes, commands, modeOverride: overrides.get(turn.sessionId) }));
+      .end(JSON.stringify({ models: offered, thoughts, modes, commands, modeOverride: overrides.get(turn.sessionId) }));
   }
   res.writeHead(200, { "content-type": "application/x-ndjson" });
   const write = event => res.write(JSON.stringify(event) + String.fromCharCode(10));
+  if (turn.sessionId === needsLoginSession) {
+    write({ stop: "needs_login" });
+    res.end();
+    return;
+  }
   if (turn.action.text === "empty turn") {
     write({ stop: "end_turn" });
     res.end();
@@ -226,7 +236,45 @@ try {
   assert.deepEqual(await options({ action: "run", command: "compact" }), { ok: true });
   await until(() => requests.some(({ action }) => action.text === "/compact" && action.mode === "plan"),
     "命令未按已保存的计划模式到达 Gemini");
-  console.log("通过：首开命令目录、模式和命令路由、原生选模、重启续聊、取消、普通会话选 Gemini、纯图片到桥和无正文报错。");
+  // B 刷新不同工作区的目录，不影响 A 已确认的模型与选中的思考等级。
+  const otherWorkspace = join(home, "other-workspace");
+  await mkdir(otherWorkspace);
+  const { workspace: { workspaceId: otherId } } = await api.call("workspace/create", { request: { path: otherWorkspace } });
+  ({ sessionId: otherSession } = await api.call("session/create", { request: { workspaceId: otherId } }));
+  const plainOptions = (action, sessionId = plain) =>
+    api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId, action }));
+  const otherCatalog = await plainOptions("discover", otherSession);
+  assert.equal(otherCatalog.status, 200, otherCatalog.text);
+  assert.deepEqual(JSON.parse(otherCatalog.text).models.map(({ id }) => id), ["gemini-other"]);
+  const sendPlain = (text) => api.call("session/prompt", { request: {
+    sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text }],
+  } });
+  await sendPlain("A after B discovery");
+  await completed(3, plain);
+  const afterB = requests.find(({ action }) => action.text === "A after B discovery");
+  assert.equal(afterB?.action.model, "gemini-pro");
+  assert.equal(afterB?.action.thought, "xhigh");
+  assert.equal(afterB?.sessionId, plain);
+
+  needsLoginSession = plain;
+  await sendPlain("expires after send");
+  await until(async () => {
+    const status = await plainOptions("modes");
+    return JSON.parse(status.text).code === "needs_login";
+  }, "原会话没有收到登录失效状态");
+  const failedRecovery = await plainOptions("recover");
+  assert.equal(JSON.parse(failedRecovery.text).code, "needs_login");
+  const promptCount = requests.filter(({ action }) => action.action === "prompt").length;
+  needsLoginSession = undefined;
+  const recovered = await plainOptions("recover");
+  assert.equal(recovered.status, 200, recovered.text);
+  assert.equal(requests.filter(({ action }) => action.action === "prompt").length, promptCount,
+    "仅重检登录，不应自动重放消息");
+  await sendPlain("user sends after recovery");
+  await completed(4, plain);
+  assert.equal(requests.filter(({ action }) => action.text === "expires after send").length, 1);
+  assert.equal(requests.filter(({ action }) => action.text === "user sends after recovery").length, 1);
+  console.log("通过：首开命令目录、模式和命令路由、原生选模、重启续聊、取消、普通会话选 Gemini、纯图片到桥、无正文报错、跨会话选模及登录恢复不重发。");
 } finally {
   firstCatalog.resolve();
   await kernel?.stop();

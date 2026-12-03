@@ -143,3 +143,65 @@ test("工具审批在发起会话通过专用工作台命令作答", async () =>
     cleanup();
   }
 });
+
+test("失效会话提供官方登录入口和原位重检，不触发发送", async () => {
+  const slots = new Map();
+  const states = [];
+  let hook = 0, effect, block;
+  const calls = [];
+  const copied = [];
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useEffect: (callback) => { effect = callback; },
+    useState(initial) {
+      const i = hook++;
+      if (i >= states.length) states[i] = initial;
+      return [states[i], (value) => { states[i] = typeof value === "function" ? value(states[i]) : value; }];
+    },
+  };
+  runInNewContext(source, {
+    window: { __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
+      conversation: { blocks: { storeFor: () => ({ getSnapshot: () => block }), set: (_id, value) => { block = value; } } },
+      effect: (callback) => callback(),
+      slots: { inject: (_name, cb) => cb(), register: ({ name }, render) => slots.set(name, render) },
+    }) } },
+    AbortController,
+    navigator: { clipboard: { writeText: async (value) => copied.push(value) } },
+    fetch: async (_url, { body }) => {
+      const payload = JSON.parse(body);
+      calls.push(payload);
+      if (payload.action === "modes") {
+        return Response.json({ code: "needs_login", error: "请先登录" }, { status: 502 });
+      }
+      return Response.json({ modes: [], mode: "", commands: [] });
+    },
+  });
+  const picker = slots.get("conversation.input.right");
+  const props = {
+    sessionId: "original",
+    useProjection: (_key, select) => select({ next: { provider: preset } }),
+    useSession: (select) => select({ running: false, pendingSubmissions: [] }),
+  };
+  const mode = () => {
+    hook = 0;
+    const entry = picker(props);
+    const node = entry.type(entry.props);
+    return node.type(node.props);
+  };
+  mode();
+  const cleanup = effect();
+  await setImmediate();
+  assert.ok(block, "未登录时不能直接继续发送");
+  const item = mode().children.find((node) => node?.type?.name === "LoginRecovery");
+  const actions = item.type(item.props).children;
+  const find = (label) => actions.find((node) => node?.children?.[0] === label);
+  assert.equal(new URL(find("官方登录说明").props.href).hostname, "antigravity.google");
+  await find("复制登录命令").props.onClick();
+  assert.deepEqual(copied, ["agy acp --login"]);
+  await find("登录后重检").props.onClick();
+  assert.deepEqual(calls, [
+    { sessionId: "original", action: "modes" },
+    { sessionId: "original", action: "recover" },
+  ]);
+  cleanup();
+});
