@@ -1,6 +1,6 @@
 # Gemini 会话全流程 · Windows 实机检查矩阵
 
-状态：**已按 Codex 的 Windows 实机报告（2026-12-03）回填 §6**：30 行全部有结论——工作台场景通过，侧聊与历史会话场景失败，源码风险点 R1–R4、R6–R8 失败。编写日期 2026-12-03，基线提交 `c8058d0b`（分支 `July-X/feat-x-batch`，编写时与 `origin/main` 一致）。
+状态：**已按 Codex 的 Windows 实机报告与 Antigravity 独立复核（均为 2026-12-03）回填 §6**：30 行全部有结论——pass 13、fail 10、not_run 7。工作台结论为**证据不足**（发稿绕过 UI），侧聊与历史会话失败，源码风险点 R1–R4、R6–R8 失败，R5 改判 `not_run`。修正明细见 §6.5。编写日期 2026-12-03，基线提交 `c8058d0b`（分支 `July-X/feat-x-batch`，编写时与 `origin/main` 一致）。
 
 本矩阵只覆盖「用户看得见的行为」，不替代[设计与验收合同](design.md)的 A1–A7，也不替代[易用性优化方案](usability-optimization.md)的三阶段验收表。契约写「应该是什么」，本矩阵写「在 Windows 桌面上怎么点、看到什么、留下什么证据」。
 
@@ -149,6 +149,7 @@
 ### 6.1 本轮回填口径
 
 - 实跑来源：Codex 的 Windows 实机报告 `2026-12-03-windows-gemini-report.txt`，证据目录 `C:/Users/zxx/orca/workspaces/dsh-xlink/validation-evidence/2026-12-03-gemini-item2-124526/`。下表「证据路径」列只写该目录下的文件名。
+- 复核来源：Antigravity 的独立复核 `2026-12-03-antigravity-review.md`（同目录）。**「结果」列取复核后的最终判定**；与 Codex 原始判定不同时，备注同时写明两者，修正依据见 §6.5。
 - 环境：Windows 11 x64 build 26300、WebView2 158.0.4370.45、DSH `0.2.3-alpha.3`、agy `1.5.21`、ACP v1。候选提交 `c8058d0b`，工作区 `feat-x-codex`，隔离 `DSH_XLINK_HOME`、编译期 `appDirectoriesOverride`、独立通道后缀，内核端口 57032 只绑回环。
 - **取证方式限制**：工作台主输入框在后台不接受 Orca 的 `SetValue`，主工作台与历史用例的**测试消息经该隔离 DSH 内核的正常 `session/prompt` 路由送入**，不是完整 UI 输入实测。选模、审批、停止、侧聊首发与转正有实际桌面交互或 UI 复核。凡涉及发消息的行，备注都写明了这一区分。
 - 历史场景的两轮旧消息由隔离本地 fixture 生成，Gemini 侧用实际 agy。
@@ -160,15 +161,15 @@
 | --- | --- | --- | --- | --- |
 | W1 | pass | 实际界面完成 CLI 来源确认与模型目录加载，选中 Gemini 4 Hydrogen | 2026-12-03-workbench-gemini-setup.png、2026-12-03-workbench-gemini-after-cli.png、2026-12-03-workbench-model-menu.png | Codex 原始判定「场景 1 工作台 · pass」 |
 | W2 | pass | CLI 来源确认与项目确认都在工作台界面完成 | 2026-12-03-workbench-gemini-confirm-cli.png、2026-12-03-workbench-gemini-after-cli.png、2026-12-03-workbench-gemini-project-confirm.json | 同上；桌面交互实测 |
-| W3 | pass | 第一轮回复 ITEM2_WORKBENCH_ONE；第二轮未重述校验串，得到 VIOLET-4825 | 2026-12-03-workbench-reply-one.png、2026-12-03-workbench-reply-one.json | 测试消息经隔离内核 session/prompt 送入，非 UI 输入实测 |
-| W4 | pass | 命令审批卡只在发起会话出现，显示项目路径和命令，按钮为「拒绝」「允许一次」；另一条命令点允许一次后收到真实 stdout | 2026-12-03-workbench-approval-and-side.png、2026-12-03-workbench-allow-card.png、2026-12-03-workbench-allow-card-evidence.png、2026-12-03-workbench-allow-result.png | 审批为实际桌面交互实测 |
-| W5 | pass | 拒绝后保留 ITEM2_APPROVAL_PREFIX 与拒绝结果 | 2026-12-03-workbench-deny.json | 拒绝为实际桌面交互实测 |
-| W6 | pass | 两个长任务均记录 aborted/user；第一次停止后立即提交下一条并收到 ITEM2_AFTER_STOP | 2026-12-03-workbench-stop-turn.json、2026-12-03-workbench-after-stop.png、2026-12-03-queue-and-stop-proof.json | turn 4 与 turn 10 为 aborted 且 detail=user，其余 completed |
+| W3 | not_run | 两轮回复内容已取得（第一轮 ITEM2_WORKBENCH_ONE，第二轮得到 VIOLET-4825），但发稿完全绕过 UI | 2026-12-03-workbench-reply-one.png、2026-12-03-workbench-reply-one.json | 复核改判：主输入框键入／IME／回车／发送按钮、草稿保留与清空、DraftLimits 均未实测，仅协议注入不算 UI 输入实测；Codex 原始判定为 pass，跨轮记忆另记 P2 |
+| W4 | pass | 命令审批卡只在发起会话出现，显示项目路径和命令，按钮为「拒绝」「允许一次」；另一条命令点允许一次后收到真实 stdout | 2026-12-03-workbench-approval-and-side.png、2026-12-03-workbench-allow-card.png、2026-12-03-workbench-allow-card-evidence.png、2026-12-03-workbench-allow-result.png | 审批卡呈现与按钮为实际桌面交互实测；触发的提问由协议注入，见 W3 |
+| W5 | pass | 拒绝后保留 ITEM2_APPROVAL_PREFIX 与拒绝结果 | 2026-12-03-workbench-deny.json | 拒绝为实际桌面交互实测；复核补充：拒绝前已有正文时不会追加「已拒绝工具操作，Antigravity 未返回后续回复。」兜底提示（符合源码分支），该分支未单独实测 |
+| W6 | pass | 两个长任务均记录 aborted/user；第一次停止后立即提交下一条并收到 ITEM2_AFTER_STOP | 2026-12-03-workbench-stop-turn.json、2026-12-03-workbench-after-stop.png、2026-12-03-queue-and-stop-proof.json | turn 4 与 turn 10 为 aborted 且 detail=user，其余 completed；复核补充：停止按钮点击与停后下一轮有实机证据，但「审批挂起中停止」未实测，且 R5 竞态本身已改判 not_run，见 R5 与 §6.5 |
 | W7 | not_run | — | — | 本轮未做「切回 DSH 模型再切回」场景 |
 | S1 | fail | 干净工作台先开侧聊时菜单只有本地测试模型；主工作台加载 Gemini 后原侧聊仍不刷新；新建侧聊后才可选 Gemini 4 Carbon | 2026-12-03-side-cold-model-menu.png、2026-12-03-side-menu-after-main-loaded.png、2026-12-03-side-warm-model-menu.png | Codex 原始判定「场景 2 侧聊 · 失败，正常已加载路径有通过结果」；同 R2 |
 | S2 | pass | 主会话保持 Gemini 4 Hydrogen，侧聊用 Gemini 4 Carbon，两者有各自的运行状态与权限显示；侧聊输入区直接提交并收到 ITEM2_SIDE_CARBON | 2026-12-03-side-warm-model-carbon.json、2026-12-03-progress-both.png | 侧聊首发为实际桌面交互；草稿保留未单独验证，见 R3 fail |
 | S3 | pass | 主会话与侧聊各自显示权限；权限菜单用 DSH 原生菜单显示 CLI 实际「请求批准」，可点「沿用 CLI 当前模式」 | 2026-12-03-workbench-mode-options.png、2026-12-03-mode-race-menu.json、2026-12-03-mode-race-inherit.png | Codex 原始判定「菜单保持显示 CLI 的实际『请求批准』」；未单验切到另一显式模式后的持久化 |
-| S4 | not_run | — | — | 本轮未在侧聊内做工具审批拒绝；侧聊首发后的 WebView2 空白见 §6.3 |
+| S4 | not_run | — | — | 本轮未在侧聊内做工具审批拒绝；侧聊首发失败后的可访问性树折叠见 §6.3 与 §6.5 |
 | S5 | fail | 转正后正式会话保留原回复与 Carbon，但续发显示「无法打开 Antigravity 会话」 | 2026-12-03-side-promoted-formal-error.png、2026-12-03-side-promoted-formal-error.json、2026-12-03-runtime-logs/dev-acp-native-2026-12-03.log | 壳日志 13:10:19 与 13:10:33 记「原 Antigravity 会话绑定不可用；不会另开会话或重放历史」；同 R1 |
 | H1 | fail | 侧栏搜索重新打开保留两轮及顺序；切到 Gemini 4 Hydrogen 后仍保有旧消息，但首条续聊失败在 DSH 切模型的上下文压缩阶段，错误码 MODEL_SWITCH_COMPACTION_FAILED，报错 "no context capacity for xlink-antigravity-native/gemini-4-hydrogen; configure contextWindow on that adapter model"，新消息回到待处理区 | 2026-12-03-history-open-via-search.png、2026-12-03-history-project-allow.png、2026-12-03-history-unquoted-status.png、2026-12-03-live-protocol.jsonl | 历史两轮由隔离本地 fixture 生成；续聊消息经 session/prompt 送入；展开 project 工作区树时两次 STATUS_ACCESS_VIOLATION，DSH 内核仍在监听，见 §6.3 |
 | H2 | not_run | — | — | Codex 原始判定「同一会话的 Gemini 成功回复、引用、工具审批、成功续聊后的去重均未验证」 |
@@ -179,7 +180,7 @@
 | R2 | fail | 冷侧聊无 Gemini，已开侧聊未随主工作台刷新；新开侧聊可选 | 2026-12-03-side-cold-model-menu.png、2026-12-03-side-menu-after-main-loaded.png、2026-12-03-side-warm-model-menu.png | Codex 原始判定「R2 fail（实机）」；源码见 plugins/side-chat/client/client.js:1107–1120、1163、1340–1355、1468 与 plugins/antigravity-native/client/client.js:495–503 |
 | R3 | fail | 未授权临时项目首发后该轮要求确认（INVALID_REQUEST／「请在当前会话完成 Antigravity 确认。」），持久化草稿已空，pendingRequest 为 null、draft 为空串 | 2026-12-03-side-first-send-draft-proof.json、2026-12-03-side-unapproved-draft.json | Codex 原始判定「R3 fail（实机）」；源码阶段判为 not_run（待实机验证失败发生在 admission 前还是后），实机确认在准入后清草稿；主动取消与登录失效分支未单独验证 |
 | R4 | fail | 每轮桥接仍拼入保存的父快照；边界实算 65683 字节超过 65536 上限 | 2026-12-03-side-context-boundary.log、2026-12-03-source-risk-evidence.txt | Codex 原始判定「R4 fail（源码与边界计算）」；draftBytes=32768、snapshotBytes=32913、payloadBytes=65683、bridgeMaxBytes=65536；未发超长云端请求 |
-| R5 | pass | 停止结果时间戳到下一条协议提交相隔约 1 秒，新一轮完成；第二次停止后可立即打开权限菜单并点「沿用 CLI 当前模式」，没有等待确认错误 | 2026-12-03-workbench-stop-turn.json、2026-12-03-workbench-after-stop.png、2026-12-03-mode-race-menu.json、2026-12-03-mode-race-inherit.png、2026-12-03-live-protocol.jsonl | Codex 原始判定「R5 pass（本次立即续发）」；源码阶段判为 not_run（秒数和 UI 未测）；约 21 秒延迟本轮未复现 |
+| R5 | not_run | 停止结果时间戳到下一条协议提交相隔约 1 秒，新一轮完成；第二次停止后可立即打开权限菜单并点「沿用 CLI 当前模式」，没有等待确认错误 | 2026-12-03-workbench-stop-turn.json、2026-12-03-workbench-after-stop.png、2026-12-03-mode-race-menu.json、2026-12-03-mode-race-inherit.png、2026-12-03-live-protocol.jsonl | 复核改判 not_run：停止发生在 opening 阶段，绕过 16s STOP_GRACE；改模式点击是「沿用 CLI」空操作，未发 set，未真正撞上竞态。Codex 原始判定为「R5 pass（本次立即续发）」，源码阶段原判 not_run |
 | R6 | fail | 标题与详情串超过 4096 字节直接取消，已有待审请求时第二个请求直接取消 | 2026-12-03-source-risk-evidence.txt | Codex 原始判定「R6 fail（源码）」；源码 src-tauri/src/acp/broker.rs:1758–1759、1788–1817；真实 UI 只验证常规单请求的按钮与行为，超长与并发输入未单独复现 |
 | R7 | fail | 回收中、连接上限、项目变更和绑定丢失进入同一 cannot_open 映射 | 2026-12-03-side-promoted-formal-error.png、2026-12-03-source-risk-evidence.txt、2026-12-03-runtime-logs/dev-acp-native-2026-12-03.log | Codex 原始判定「R7 fail（源码，绑定丢失实机）」；源码 src-tauri/src/acp/broker.rs:791–806、935–950 与 native.rs:411–420，具体原因只进壳日志；其他原因未在实机逐项制造 |
 | R8 | fail | 历史会话切 Gemini 后无「本轮发送当前消息，可引用前文」提示 | 2026-12-03-history-project-allow.png、2026-12-03-history-unquoted-status.png、2026-12-03-source-risk-evidence.txt | Codex 原始判定「R8 fail（实机页面与源码）」；首条续聊另受 contextWindow 阻塞；源码见 plugins/antigravity-native/client/client.js:461–505 与 host/index.js:381–416 |
@@ -201,14 +202,45 @@
 | R4 父快照撞 64 KiB | 每轮拼入父快照，边界实算 65683 > 65536 | 2026-12-03-side-context-boundary.log、2026-12-03-source-risk-evidence.txt |
 | R8 历史首轮无发送范围提示 | 切 Gemini 后界面无「本轮发送当前消息，可引用前文」提示 | 2026-12-03-history-project-allow.png、2026-12-03-history-unquoted-status.png |
 | 历史 `contextWindow` | 首条续聊报 MODEL_SWITCH_COMPACTION_FAILED：「no context capacity for xlink-antigravity-native/gemini-4-hydrogen; configure contextWindow on that adapter model」，新消息回到待处理区 | 2026-12-03-history-project-allow.png、2026-12-03-history-unquoted-status.json、2026-12-03-live-protocol.jsonl |
-| WebView2 崩溃 | 展开 project 工作区树时两次 STATUS_ACCESS_VIOLATION，DSH 内核仍在监听，Windows 事件无匹配 Application Error；侧聊首发尝试后工作台客户端空白，换同一构建的临时 WebView2 档案后恢复，根因未定位 | 2026-12-03-history-repro-status.png、2026-12-03-history-crash-kernel-listener.json、2026-12-03-history-crash-windows-events.json、2026-12-03-history-blank-restart.png、2026-12-03-profile-recovery.json |
+| WebView2 `STATUS_ACCESS_VIOLATION` | 展开 project 工作区树时两次可见，DSH 内核仍在监听，Windows 事件无匹配 Application Error；两次都紧跟 UIA `perform-secondary-action Expand` 展开工作区树，复核未过度归因 | 2026-12-03-history-repro-status.png、2026-12-03-history-crash-kernel-listener.json、2026-12-03-history-crash-windows-events.json |
+| 侧聊 UIA 可访问性树折叠 | 侧聊触发 `<dialog>.showModal()` 后 Windows UIA 树整体折叠，连 dialog 自身也未暴露；原始 PNG 正常渲染工作台、`允许 Antigravity 访问此项目?` 模态框与右侧侧聊失败状态，`history-blank-restart` 的 pid 未变，只是内核重连，不是客户端白屏 | 2026-12-03-side-unapproved-status.png、2026-12-03-history-blank-restart.png、2026-12-03-profile-recovery.json、2026-12-03-antigravity-review.md |
 
 ### 6.4 本轮未覆盖
 
 - Intel macOS、正式安装包、重新登录、不同 Windows 用户配置或信任项目设置（Codex 原始判定 `not_run`）。
+- **工作台主输入框整条路径**（复核据此判定工作台结论为证据不足）：输入框键入／IME／回车／发送按钮、草稿保留与清空、DraftLimits、设置页 Gemini 状态行、显式权限模式切换与持久化、命令菜单、取消确认弹窗后的草稿、LoginRecovery、审批挂起中停止、双窗审批去重。
+- **侧聊专项**：窄栏审批、建线程前点 Gemini 权限、多轮侧聊（用于验证 R4 桥接载荷）、失败后停止按钮滞留、模型名暗底对比度、底栏权限位空白。
 - 独立普通会话 fork（R1 的旁支）、切到另一显式模式后的权限持久化（R5）、超长与并发审批输入（R6）、满槽与项目变更下的 `cannot_open` 文案区分（R7）。
 - 历史续聊中的引用、工具审批、去重与顺序（H2–H4）。
 - 侧聊内的工具审批拒绝（S4）与「切回 DSH 模型再切回」（W7）。
+- WebView2 崩溃对照：需纯手工鼠标展开工作区树，确认 `STATUS_ACCESS_VIOLATION` 是否复现，并收集 minidump 与渲染器日志。
+
+### 6.5 Antigravity 复核修正
+
+Antigravity 对 Codex 的报告做了独立复核，核验了引用文件、插件哈希（源码到构建 12/12、物化 8/8）、协议日志、运行时日志、原始 UIA JSON 与 35 张关键 PNG。复核与 Codex 有三处分歧；§6.2 的「结果」列已按复核后的判定写入，与 Codex 原始判定不同时备注同时保留两者。
+
+| 编号 | 修正项 | Codex 原始判定 | 复核判定 | 依据 |
+| --- | --- | --- | --- | --- |
+| M1 | 工作台整体结论 | 场景 1 · pass | **证据不足（insufficient）** | 主输入框发稿完全绕过 UI，工作台与历史测试消息由 `session/prompt` 注入；输入框键入／IME／回车／发送按钮、草稿保留与清空、DraftLimits、设置页 Gemini 状态行、显式权限模式切换与持久化、命令菜单、取消确认后的草稿、LoginRecovery、审批挂起中停止、双窗审批去重均未实测 |
+| M2 | W3 发消息 | pass | **not_run** | 同 M1 的取证限制；两轮回复由协议注入取得，跨轮记忆另记 P2 |
+| M3 | R5 停止竞态 | pass（本次立即续发） | **not_run** | 停止发生在 opening 阶段，绕过 16s STOP_GRACE；改模式点击是「沿用 CLI」空操作，未发 set，未真正撞上竞态 |
+| M4 | 侧聊「客户端空白」 | 工作台客户端出现空白，需更换 WebView2 档案恢复 | **误判**；实为 UIA 可访问性树折叠 | 原始 PNG 正常渲染工作台、`允许 Antigravity 访问此项目?` 模态框与右侧侧聊失败状态；真实问题是侧聊触发 `<dialog>.showModal()` 后 Windows UIA 树整体折叠，连 dialog 自身也未暴露；`history-blank-restart` 的 pid 未变，只是内核重连，不是客户端白屏 |
+
+**复核认可的实机结论**：CLI 与项目确认弹窗、模型加载与选中 Gemini 4 Hydrogen、两轮跨轮记忆、审批拒绝与允许一次、内置写文件审批、停止按钮点击、停后下一轮、队列顺序、只读模式一致性；侧聊冷启动无 Gemini、已开侧聊不随主工作台刷新、新开侧聊可选 Carbon 并真实回复、主侧聊状态隔离、转正后续发 `cannot_open`、未授权首发失败且持久化草稿为空；历史两轮保留与顺序、首条续聊被 `MODEL_SWITCH_COMPACTION_FAILED` 拒绝（源码 `plugins/antigravity-native/host/index.js:345-348` 实锤）。
+
+**复核记录的额外问题**
+
+- 工作台：运行中长期显示「正在读取 Gemini 权限…」；允许执行后的 Windows 沙盒 stdout 中文乱码；CLI 路径出现 `agy/bin\agy.exe` 斜杠混用；拒绝前已有正文时不会追加兜底提示（符合源码分支）。
+- 侧聊：失败后停止按钮滞留至少 6 秒；侧聊模型名在暗底对比度极低；后两张图底栏权限位空白。
+- 历史：两次 `STATUS_ACCESS_VIOLATION` 都紧跟 UIA `perform-secondary-action Expand` 展开工作区树，复核未过度归因。
+
+**优先补测（复核给出）**
+
+1. 修复 `contextWindow` 后重跑历史切 Gemini 全流程：回复、引用／不引用、DSH↔Gemini↔DSH、审批、重启恢复、去重。
+2. 工作台纯前台 UI：输入／Enter／发送、草稿、DraftLimits、设置页状态、显式权限模式持久化、命令菜单、取消确认、LoginRecovery、审批挂起中停止、双窗审批去重。
+3. R5 真实竞态：流式中或审批卡挂起时停止，200ms 内续发；停后立即切到不同显式模式。
+4. 侧聊专项：窄栏审批、多轮侧聊验证 R4 桥接载荷、UIA 树折叠、失败后停止按钮滞留。
+5. 崩溃对照：纯手工鼠标展开工作区树，确认 `STATUS_ACCESS_VIOLATION` 是否复现并收 minidump／渲染器日志。
 
 ## 7. 执行时的现实约束
 
