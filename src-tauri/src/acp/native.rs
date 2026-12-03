@@ -169,6 +169,9 @@ fn resolve_project(app: &AppHandle, binding: &str, cwd: &str) -> Result<PathBuf,
 }
 
 fn pick_project(app: &AppHandle, binding: &str) -> Value {
+    let Ok(_activation) = CONFIRMING.try_lock() else {
+        return json!({"error":"busy"});
+    };
     if broker::native_project(app, binding).is_some() {
         return json!({"error":"project_already_bound"});
     }
@@ -214,13 +217,7 @@ fn request_consent(binding: &str, target: ConsentTarget) -> Value {
     }})
 }
 
-pub(super) fn answer_consent(
-    app: &AppHandle,
-    binding: &str,
-    id: &str,
-    decision: &str,
-) -> Result<Value, String> {
-    let _activation = crate::lock(&CONFIRMING);
+fn take_consent(binding: &str, id: &str) -> Result<ConsentTarget, String> {
     let mut pending = crate::lock(CONSENTS.get_or_init(Mutex::default));
     let valid = pending.get(binding).is_some_and(|request| {
         request.id == id && request.issued.elapsed() < Duration::from_secs(180)
@@ -228,9 +225,25 @@ pub(super) fn answer_consent(
     if !valid {
         return Err("确认请求已过期，请重新加载 Gemini 模型".into());
     }
-    let request = pending.remove(binding).expect("checked while holding lock");
-    drop(pending);
-    match (request.target, decision) {
+    Ok(pending
+        .remove(binding)
+        .expect("checked while holding lock")
+        .target)
+}
+
+pub(super) fn answer_consent(
+    app: &AppHandle,
+    binding: &str,
+    id: &str,
+    decision: &str,
+) -> Result<Value, String> {
+    let _activation = crate::lock(&CONFIRMING);
+    match (take_consent(binding, id)?, decision) {
+        (ConsentTarget::Project { path, .. }, "cancel") => {
+            let cleared = broker::native_project(app, binding).is_none()
+                && cancel_picked_project(binding, &path);
+            Ok(json!({"ok":true,"projectRequired":cleared}))
+        }
         (_, "cancel") => Ok(json!({"ok":true})),
         (ConsentTarget::Cli(path), "continue") => {
             if broker::configured_program(app).is_some() {
@@ -268,6 +281,15 @@ pub(super) fn answer_consent(
     }
 }
 
+fn cancel_picked_project(binding: &str, path: &Path) -> bool {
+    let mut picked = crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default));
+    if picked.get(binding).is_some_and(|current| current == path) {
+        picked.remove(binding);
+        return true;
+    }
+    false
+}
+
 fn prepare(app: &AppHandle, binding: &str, project: &Path) -> Result<(), Value> {
     let _activation = CONFIRMING.try_lock().map_err(|_| json!({"error":"busy"}))?;
     let Some(program) = broker::configured_program(app) else {
@@ -292,7 +314,7 @@ fn prepare(app: &AppHandle, binding: &str, project: &Path) -> Result<(), Value> 
 }
 
 /** Windows canonicalize 会带 `\\?\` 前缀；弹窗给人看，去掉它。 */
-fn display_path(path: &Path) -> String {
+pub(super) fn display_path(path: &Path) -> String {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
@@ -343,7 +365,7 @@ pub(crate) fn serve(
         if value.len() > 64 || value.chars().any(char::is_control) {
             return reply(stream, 400, json!({"error":"invalid_request"}));
         }
-        return match broker::save_native_mode(app, &binding, value) {
+        return match broker::save_native_mode(&broker::state_of(app), &binding, value) {
             Ok(()) => reply(stream, 200, json!({"ok":true})),
             Err(error) => {
                 crate::shell::shell_events::record("acp-native", &error);
@@ -593,6 +615,35 @@ mod tests {
         assert_eq!(issued["confirmation"]["id"], same["confirmation"]["id"]);
         assert_ne!(issued["confirmation"]["id"], other["confirmation"]["id"]);
         assert_ne!(issued["confirmation"]["id"], replaced["confirmation"]["id"]);
+    }
+
+    #[test]
+    fn cancelling_current_project_consent_forgets_only_the_matching_pick() {
+        let binding = format!("test-{}", rand::random::<u64>());
+        let path = PathBuf::from("first");
+        let target = ConsentTarget::Project {
+            path: path.clone(),
+            program: PathBuf::from("agy"),
+        };
+        crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default))
+            .insert(binding.clone(), path.clone());
+        let request = request_consent(&binding, target.clone());
+        let id = request["confirmation"]["id"].as_str().unwrap();
+        assert!(take_consent(&binding, "wrong").is_err());
+        crate::lock(CONSENTS.get_or_init(Mutex::default))
+            .get_mut(&binding)
+            .unwrap()
+            .issued -= Duration::from_secs(180);
+        assert!(take_consent(&binding, id).is_err());
+        assert!(!cancel_picked_project(&binding, Path::new("old")));
+        let request = request_consent(&binding, target);
+        let id = request["confirmation"]["id"].as_str().unwrap();
+        let ConsentTarget::Project { path, .. } = take_consent(&binding, id).unwrap() else {
+            panic!("expected a project consent");
+        };
+        assert!(cancel_picked_project(&binding, &path));
+        assert!(take_consent(&binding, id).is_err());
+        assert!(!cancel_picked_project(&binding, &path));
     }
 
     #[test]

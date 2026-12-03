@@ -287,3 +287,39 @@ test("登录过期只阻塞原会话，重检不会重发旧消息", async (t) =
   for await (const _ of stream(A)) {}
   assert.equal(requests.filter(({ action }) => action.action === "prompt").length, 2);
 });
+
+test("转正会话读到空模式列表，侧聊和转正会话登录后可手动继续", async (t) => {
+  const requests = [];
+  const signedIn = new Set();
+  const { route, step, stream, events } = harness(t, (request) => {
+    requests.push(request);
+    if (request.action.action === "models") return Response.json(cachedCatalog);
+    return signedIn.has(request.sessionId)
+      ? reply({ text: "好" }, { stop: "end_turn" })
+      : reply({ stop: "needs_login" });
+  });
+  for (const header of [{ origin: "side" }, { isSeeded: true }]) {
+    let current = agent(Object.keys(header)[0]);
+    Object.assign(current.session.header, header);
+    current.model.select({ provider: name, model: "cached" });
+    const before = requests.length;
+    const modes = await route(current, { action: "modes" });
+    assert.equal(modes.status, 200);
+    assert.deepEqual(await modes.json(), { modes: [], mode: "", currentMode: "", commands: [] });
+    for (const action of ["set", "run", "recover"]) assert.equal((await route(current, { action })).status, 403);
+    assert.equal(requests.length, before, "读取回退及受限操作均不触发桥");
+
+    await step(current);
+    await assert.rejects(stream(current).next(), /请先在官方 agy 登录/);
+    events["agent/disposed"]({ agent: current });
+    const id = current.session.id;
+    current = agent(id);
+    Object.assign(current.session.header, header);
+    current.model.select({ provider: name, model: "cached" });
+    signedIn.add(id);
+    await step(current);
+    assert.deepEqual(requests.slice(before).map(({ action }) => action.action), ["models", "prompt", "models"]);
+    for await (const _ of stream(current)) {}
+    assert.equal(requests.at(-1).action.action, "prompt");
+  }
+});

@@ -6,202 +6,310 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../client/client.js", import.meta.url), "utf8");
 const preset = "xlink-antigravity-native";
+const permission = "conversation.input.permission";
 
-test("模式保存期间锁定当前输入栏，失败保留旧值，成功才更新", async () => {
-  const states = [];
-  let effect, hook = 0, picker, block;
-  let provider = preset;
-  let result = Promise.withResolvers();
-  let loadedMode = "auto", reads = 0;
-  const mode = (id) => Response.json({ modes: [{ id: "auto" }, { id: "accept-edits" }], mode: id });
+function sendBlocks() {
+  let current;
+  const listeners = new Set();
+  return {
+    storeFor: () => ({
+      getSnapshot: () => current,
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    }),
+    set(_id, value) { current = value; for (const listener of listeners) listener(); },
+  };
+}
+
+function hooks() {
+  let current;
   const react = {
     createElement: (type, props, ...children) => ({ type, props, children }),
-    useEffect: (callback) => { effect = callback; },
+    useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    useEffect: (callback, deps) => {
+      const index = current.effectIndex++;
+      const previous = current.effects[index];
+      if (previous?.deps.every((dep, i) => Object.is(dep, deps[i]))) return;
+      current.effects[index] = { deps, callback, cleanup: previous?.cleanup };
+    },
     useState(initial) {
-      const i = hook++;
-      if (i >= states.length) states[i] = initial;
-      return [states[i], (value) => { states[i] = value; }];
+      const view = current;
+      const i = view.hook++;
+      if (i >= view.states.length) view.states[i] = initial;
+      return [view.states[i], (value) => {
+        view.states[i] = typeof value === "function" ? value(view.states[i]) : value;
+      }];
     },
   };
-  const blocks = {
-    storeFor(id) { assert.equal(id, "session"); return { getSnapshot: () => block }; },
-    set(id, value) { assert.equal(id, "session"); block = value; },
-  };
-  const ctx = {
-    conversation: { blocks },
-    effect: (fn) => fn(),
-    slots: { inject: (_name, fn) => fn(), register: (_info, fn) => { picker = fn; } },
-  };
-  runInNewContext(source, {
-    window: { __ModuleLoader__: { load: (module) => module.factory(() => react).apply(ctx) } },
-    AbortController,
-    fetch: (_url, { body }) => {
-      if (JSON.parse(body).action !== "modes") return result.promise;
-      reads += 1;
-      return Promise.resolve(mode(loadedMode));
+  return {
+    react,
+    mount(entry) {
+      const view = { states: [], effects: [] };
+      return {
+        render() {
+          current = view;
+          view.hook = 0;
+          view.effectIndex = 0;
+          const result = entry();
+          for (const effect of view.effects) {
+            if (!effect.callback) continue;
+            effect.cleanup?.();
+            effect.cleanup = effect.callback();
+            effect.callback = undefined;
+          }
+          return result;
+        },
+        close() { for (const effect of view.effects) effect.cleanup?.(); },
+      };
     },
-  });
-  const props = {
-    sessionId: "session",
-    useProjection: (key, select) => key === "agentPreset" ? preset : select({ next: { provider } }),
-    useSession: (select) => select({ running: false, pendingSubmissions: [] }),
   };
-  const render = () => {
-    hook = 0;
-    const entry = picker(props);
-    const child = entry.type(entry.props);
-    return child && child.type(child.props);
-  };
-  const select = () => render().children[0].children[1].props;
-  render();
-  const cleanup = effect();
-  await setImmediate();
-  const change = () => select().onChange({ target: { value: "accept-edits" } });
-  const failed = change();
-  assert.ok(block, "等待保存期间必须锁定宿主 composer");
-  assert.equal(select().value, "auto");
-  assert.equal(select().disabled, true);
-  result.resolve(Response.json({ error: "未保存" }, { status: 409 }));
-  await failed;
-  assert.equal(block, undefined);
-  assert.equal(select().value, "auto");
-  assert.ok(render().children.some((node) => node?.props?.role === "alert"));
-  result = Promise.withResolvers();
-  const saved = change();
-  provider = "deepseek";
-  assert.equal(render(), null);
-  cleanup();
-  states.length = 0;
-  provider = preset;
-  render();
-  const cleanupRemount = effect();
-  await setImmediate();
-  assert.equal(reads, 1, "切回时先等待尚未完成的保存");
-  loadedMode = "accept-edits";
-  result.resolve(mode("accept-edits"));
-  await saved;
-  await setImmediate();
-  assert.equal(block, undefined);
-  assert.equal(select().value, "accept-edits");
-  assert.equal(reads, 2);
-  cleanupRemount();
-});
+}
 
-test("工具审批在发起会话通过专用工作台命令作答", async () => {
+function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, timers = {} }) {
   const slots = new Map();
-  const states = [];
-  let hook = 0, effect;
-  const requests = [];
-  const react = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    useEffect: (callback) => { effect = callback; },
-    useState(initial) {
-      const i = hook++;
-      if (i >= states.length) states[i] = initial;
-      return [states[i], (value) => { states[i] = value; }];
-    },
-  };
-  const invoke = async (command, data) => {
-    requests.push([command, data]);
-    if (data.decision === "inspect") return { id: "one", title: "运行工具", directory: "/demo", target: "tool" };
-    return { ok: true };
-  };
   runInNewContext(source, {
     window: {
-      __TAURI_INTERNALS__: { invoke },
+      __TAURI_INTERNALS__: invoke && { invoke },
       __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
-        conversation: { blocks: {} },
+        conversation, modelDirectories,
         effect: (callback) => callback(),
-        slots: { inject: (_name, cb) => cb(), register: ({ name }, render) => slots.set(name, render) },
+        slots: { inject: (_name, cb) => cb(), register: ({ name, id }, render) => slots.set(id ? name + ":" + id : name, render),
+          entriesOfSlot: (name) => name === permission && nativePermission ? [nativePermission] : [] },
       }) },
     },
-    setTimeout,
-    clearTimeout,
+    AbortController, EventTarget, Event, TextEncoder, fetch, navigator, setTimeout, clearTimeout, ...timers,
   });
-  const dock = slots.get("conversation.input.dock")({
-    sessionId: "current",
-    useProjection: (_key, select) => select({ lastUsed: { provider: preset } }),
-    useSession: (select) => select({ running: true }),
+  return slots;
+}
+
+const props = {
+  sessionId: "session",
+  locked: false,
+  useProjection: (_key, select) => select({ next: { provider: preset } }),
+  useSession: (select) => select({ running: false, pendingSubmissions: [] }),
+};
+const nativePermission = { component: "native-permission", inject() {}, priority: 10 };
+const children = (view, type) => view.children.flat().filter((node) => node?.type === type);
+const button = (view, title) => children(view, "button").find((node) => node.children[0] === title);
+const component = (view, name) => view.children.find((node) => node?.type?.name === name);
+const catalog = (mode = "auto") => Response.json({
+  modes: [{ id: "auto" }, { id: "accept-edits" }], mode, commands: [{ name: "compact" }],
+});
+const failure = (code, confirmation) => Response.json({ error: code, code, confirmation }, { status: 409 });
+
+test("生产权限槽保留原控件回退，草稿超限也能保存模式且各自解除发送锁", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const snapshot = blocks.storeFor(props.sessionId).getSnapshot;
+  let result, reads = 0, loaded = "auto";
+  const attachmentIds = [1, 2, 3, 4, 5];
+  const slots = client({
+    react, nativePermission,
+    conversation: {
+      blocks, resolveDraftAttachments: () => [], serializeDraftAttachments: async () => ({ attachments: [] }),
+    },
+    fetch: async (_url, { body }) => {
+      if (JSON.parse(body).action === "modes") { reads++; return catalog(loaded); }
+      result = Promise.withResolvers();
+      return result.promise;
+    },
   });
-  const render = () => { hook = 0; return dock.type(dock.props); };
-  assert.equal(render(), null);
-  const cleanup = effect();
-  try {
-    await setImmediate();
-    const card = render();
-    assert.equal(card.props["aria-label"], "Antigravity 审批");
-    const allow = card.children.at(-1).children.at(-1);
-    assert.equal(allow.children[0], "允许一次");
-    allow.props.onClick();
-    await setImmediate();
-    assert.deepEqual(JSON.parse(JSON.stringify(requests)), [
-      ["acp_workbench_confirmation", { sessionId: "current", requestId: "", decision: "inspect" }],
-      ["acp_workbench_confirmation", { sessionId: "current", requestId: "one", decision: "allow" }],
-    ]);
-    assert.equal(render(), null);
-  } finally {
-    cleanup();
-  }
+  const permissionSlot = slots.get(permission);
+  assert.equal(permissionSlot({ ...props, sessionId: undefined }).type, "native-permission");
+  assert.equal(permissionSlot({ ...props, useProjection: (_key, pick) => pick({ next: { provider: "deepseek" } }) }).type, "native-permission");
+  const draft = slots.get("conversation.input.dock:" + preset + "-draft-limits")({
+    ...props, useInput: (pick) => pick({ draft: "", attachmentIds }),
+  });
+  const draftView = mount(() => draft.type(draft.props));
+  assert.match(draftView.render().children[0], /4 张图片/);
+  const draftBlock = snapshot();
+  const renderMode = () => {
+    const entry = permissionSlot({ ...props, locked: Boolean(snapshot()) });
+    return entry.type(entry.props);
+  };
+  const mode = mount(renderMode);
+  let active = mode;
+  mode.render();
+  await setImmediate();
+  const select = () => children(active.render(), "label")[0].children[1].props;
+  const change = () => {
+    const control = select();
+    assert.equal(control.disabled, false);
+    return control.onChange({ target: { value: "accept-edits" } });
+  };
+  const failed = change();
+  assert.equal(snapshot(), draftBlock, "草稿的锁仍归草稿");
+  draftView.close();
+  assert.ok(snapshot(), "保存尚未结束，仍须阻塞发送");
+  assert.equal(select().disabled, true);
+  result.resolve(failure("未保存"));
+  await failed;
+  assert.equal(snapshot(), undefined);
+  assert.equal(select().value, "auto");
+  assert.ok(mode.render().children.some((node) => node?.props?.role === "alert"));
+
+  const saved = change();
+  mode.close();
+  active = mount(renderMode);
+  active.render();
+  await setImmediate();
+  assert.equal(reads, 1, "切回 Gemini 时先等待未完成的保存");
+  loaded = "accept-edits";
+  result.resolve(catalog(loaded));
+  await saved;
+  await setImmediate();
+  assert.equal(select().value, "accept-edits");
+  assert.equal(snapshot(), undefined);
+  assert.equal(reads, 2);
+  active.close();
 });
 
-test("失效会话提供官方登录入口和原位重检，不触发发送", async () => {
-  const slots = new Map();
-  const states = [];
-  let hook = 0, effect, block;
-  const calls = [];
-  const copied = [];
-  const react = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    useEffect: (callback) => { effect = callback; },
-    useState(initial) {
-      const i = hook++;
-      if (i >= states.length) states[i] = initial;
-      return [states[i], (value) => { states[i] = typeof value === "function" ? value(states[i]) : value; }];
+test("工具审批只回复发起会话，超时错误保留到关闭或下一张审批", async () => {
+  const { react, mount } = hooks();
+  const requests = [];
+  let pending = { id: "one", title: "运行工具", directory: "/demo", target: "tool" };
+  let poll;
+  const slots = client({
+    react, conversation: { blocks: {} },
+    async invoke(command, data) {
+      requests.push([command, { ...data }]);
+      if (data.decision === "inspect") return pending;
+      if (data.requestId === "one") throw new Error("审批已超时");
+      return { ok: true };
     },
-  };
-  runInNewContext(source, {
-    window: { __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
-      conversation: { blocks: { storeFor: () => ({ getSnapshot: () => block }), set: (_id, value) => { block = value; } } },
-      effect: (callback) => callback(),
-      slots: { inject: (_name, cb) => cb(), register: ({ name }, render) => slots.set(name, render) },
-    }) } },
-    AbortController,
-    navigator: { clipboard: { writeText: async (value) => copied.push(value) } },
+    timers: { setTimeout: (callback) => { poll = callback; }, clearTimeout() {} },
+  });
+  const dock = slots.get("conversation.input.dock:" + preset)({ ...props,
+    useSession: (select) => select({ running: true }),
+  });
+  const view = mount(() => dock.type(dock.props));
+  assert.equal(view.render(), null);
+  await setImmediate();
+  const card = view.render();
+  assert.equal(card.props["aria-label"], "Antigravity 审批");
+  button(card.children.at(-1), "允许一次").props.onClick();
+  await setImmediate();
+  pending = null;
+  await poll();
+  assert.match(view.render().children[4].children[0].children[0], /审批已超时/);
+  pending = { id: "two", title: "下一次审批" };
+  await poll();
+  assert.equal(view.render().children[4], "", "新审批不继承旧报错");
+  button(view.render().children.at(-1), "拒绝").props.onClick();
+  await setImmediate();
+  assert.equal(view.render(), null);
+  assert.deepEqual(requests.filter(([, data]) => data.decision !== "inspect"), [
+    ["acp_workbench_confirmation", { sessionId: "session", requestId: "one", decision: "allow" }],
+    ["acp_workbench_confirmation", { sessionId: "session", requestId: "two", decision: "reject" }],
+  ]);
+  view.close();
+});
+
+test("已有缓存的无工作区会话可选目录、取消重选，选模面板成功后同步输入栏", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const calls = [];
+  const selected = [];
+  let running = false, ready = false, dismissed = false;
+  const slots = client({
+    react, nativePermission, conversation: { blocks },
+    modelDirectories: { directoryFor: () => ({ select: async (model) => { selected.push(model); return { ok: true }; } }) },
     fetch: async (_url, { body }) => {
-      const payload = JSON.parse(body);
-      calls.push(payload);
-      if (payload.action === "modes") {
-        return Response.json({ code: "needs_login", error: "请先登录" }, { status: 502 });
+      const { action } = JSON.parse(body);
+      calls.push(action);
+      if (action === "project") return failure("confirmation_required", { id: "project", kind: "project" });
+      if (action === "discover") {
+        ready = true;
+        return Response.json({ models: [{ id: "fast", name: "Gemini Fast" }] });
       }
-      return Response.json({ modes: [], mode: "", commands: [] });
+      return ready ? catalog() : failure("project_required");
+    },
+    invoke: async (_command, { decision }) => {
+      if (decision === "cancel") return { ok: true, projectRequired: true };
+      ready = true;
+      return { ok: true };
     },
   });
-  const picker = slots.get("conversation.input.right");
-  const props = {
-    sessionId: "original",
-    useProjection: (_key, select) => select({ next: { provider: preset } }),
-    useSession: (select) => select({ running: false, pendingSubmissions: [] }),
-  };
-  const mode = () => {
-    hook = 0;
-    const entry = picker(props);
-    const node = entry.type(entry.props);
-    return node.type(node.props);
-  };
-  mode();
-  const cleanup = effect();
+  const entry = slots.get(permission)({ ...props, useSession: (select) => select({ running, pendingSubmissions: [] }) });
+  const mode = mount(() => entry.type(entry.props));
+  mode.render();
   await setImmediate();
-  assert.ok(block, "未登录时不能直接继续发送");
-  const item = mode().children.find((node) => node?.type?.name === "LoginRecovery");
-  const actions = item.type(item.props).children;
-  const find = (label) => actions.find((node) => node?.children?.[0] === label);
-  assert.equal(new URL(find("官方登录说明").props.href).hostname, "antigravity.google");
-  await find("复制登录命令").props.onClick();
+  await button(mode.render(), "选择项目目录").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("cancel");
+  await button(mode.render(), "选择项目目录").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("once");
+  mode.render();
+  await setImmediate();
+  assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
+  assert.deepEqual(calls, ["modes", "project", "project", "modes"]);
+
+  ready = false;
+  running = true;
+  mode.render();
+  running = false;
+  mode.render();
+  await setImmediate();
+  assert.ok(blocks.storeFor(props.sessionId).getSnapshot());
+  const pane = slots.get("conversation.input.model.pane")({ ...props, dismiss: () => { dismissed = true; } });
+  const setup = mount(() => pane.type(pane.props));
+  setup.render();
+  await setImmediate();
+  button(setup.render(), "Gemini Fast").props.onClick();
+  await setImmediate();
+  assert.deepEqual(selected.map(({ provider, model }) => [provider, model]), [[preset, "fast"]]);
+  assert.equal(dismissed, true);
+  mode.render();
+  await setImmediate();
+  assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
+  setup.close();
+  mode.close();
+});
+
+test("失效会话禁用旧选项，授权后继续登录重检且不重发", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const calls = [];
+  const copied = [];
+  let expired = false, confirmed = false, running = false;
+  const slots = client({
+    react, conversation: { blocks }, navigator: { clipboard: { writeText: async (value) => copied.push(value) } },
+    async fetch(_url, { body }) {
+      const { action } = JSON.parse(body);
+      calls.push(action);
+      if (action === "recover") {
+        if (!confirmed) return failure("confirmation_required", { id: "project", kind: "project" });
+        expired = false;
+      }
+      return expired ? failure("needs_login") : catalog();
+    },
+    invoke: async () => { confirmed = true; return { ok: true }; },
+  });
+  const entry = slots.get("conversation.input.right:" + preset)({ ...props,
+    useSession: (select) => select({ running, pendingSubmissions: [] }),
+  });
+  const picker = entry.type(entry.props);
+  const mode = mount(() => picker.type(picker.props));
+  mode.render();
+  await setImmediate();
+  expired = true;
+  running = true;
+  mode.render();
+  running = false;
+  mode.render();
+  await setImmediate();
+  const invalid = mode.render();
+  assert.ok(blocks.storeFor(props.sessionId).getSnapshot());
+  for (const label of children(invalid, "label")) assert.equal(label.children[1].props.disabled, true);
+  const item = component(invalid, "LoginRecovery");
+  const login = mount(() => item.type(item.props)).render();
+  assert.equal(new URL(children(login, "a")[0].props.href).hostname, "antigravity.google");
+  await button(login, "复制登录命令").props.onClick();
   assert.deepEqual(copied, ["agy acp --login"]);
-  await find("登录后重检").props.onClick();
-  assert.deepEqual(calls, [
-    { sessionId: "original", action: "modes" },
-    { sessionId: "original", action: "recover" },
-  ]);
-  cleanup();
+  await button(login, "登录后重检").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("once");
+  assert.deepEqual(calls, ["modes", "modes", "recover", "recover"]);
+  mode.render();
+  await setImmediate();
+  assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
+  assert.ok(!children(mode.render(), "label")[0].children[1].props.disabled);
+  mode.close();
 });

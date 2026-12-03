@@ -13,6 +13,7 @@ const commandRequestPrefix = "xlink-antigravity-command:";
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
 const readOnly = (session) => session.snapshotEvents?.().findLast(({ type }) => type === "sandbox/mode")?.data.mode === "read-only";
+const supportsModeControls = ({ header }) => !header.origin && !header.isSeeded;
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -65,7 +66,7 @@ export function apply(ctx) {
   // 菜单一个 Gemini 模型都没有，首轮还会因为选不到模型被拒。选预设 / 恢复会话时先拉。
   const warm = (session) => {
     if (!session || ctx.agentPresets.presetForSession(session) !== name
-        || session.header.origin || session.header.isSeeded
+        || !supportsModeControls(session)
         || adapter.catalog.models.length > 0) return;
     const binding = forSession(session);
     if (!binding.loginRequired) void refresh(binding, session);
@@ -138,8 +139,8 @@ export function apply(ctx) {
     if (readOnly(agent.session)) {
       throw bridgeFailure("read_only");
     }
-    if (binding.loginRequired) throw bridgeFailure("needs_login");
-    const catalog = binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
+    if (binding.loginRequired && supportsModeControls(agent.session)) throw bridgeFailure("needs_login");
+    const catalog = binding.refresh ?? (!binding.catalog || binding.loginRequired ? refresh(binding) : undefined);
     if (catalog) {
       // 同一会话的 models 请求占着桥接连接，发 prompt 前等它结束，但不耽误停止。
       signal?.throwIfAborted();
@@ -240,7 +241,10 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       return Response.json({ models: binding.catalog.models });
     }
     const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
-    if (!agent || agent.session.header.origin || agent.session.header.isSeeded) {
+    if (agent && !supportsModeControls(agent.session) && body.action === "modes") {
+      return Response.json({ modes: [], mode: "", currentMode: "", commands: [] });
+    }
+    if (!agent || !supportsModeControls(agent.session)) {
       return Response.json({ error: "此会话不支持 Gemini 模式或命令" }, { status: 403 });
     }
     const binding = bind(agent);

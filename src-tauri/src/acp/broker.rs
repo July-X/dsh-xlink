@@ -110,11 +110,12 @@ struct NativeApproval {
     request_id: Value,
     cancelled: Result<Value, RpcError>,
     view: Value,
-    respondent: Option<NativeRespondent>,
+    respondent: NativeRespondent,
     started: Instant,
 }
 
-type NativeRespondent = Box<dyn FnOnce(&Live, bool) -> Result<Value, RpcError> + Send>;
+type NativeRespondent = Box<dyn FnOnce(&Path, bool) -> Result<Value, RpcError> + Send>;
+const NATIVE_APPROVAL_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Clone)]
 struct ConfigOption {
@@ -211,7 +212,7 @@ pub(crate) struct StatusView {
     max_live: usize,
 }
 
-fn state_of(app: &AppHandle) -> AcpState {
+pub(super) fn state_of(app: &AppHandle) -> AcpState {
     app.state::<AcpState>().inner().clone()
 }
 
@@ -725,20 +726,27 @@ fn check_cli(
         if !inner.accepts_check(confirmed_path) || inner.config.cli_path != saved {
             return Ok(());
         }
-        if let Some((path, version)) = checked {
-            if inner.config.cli_path.as_ref() != Some(&path) || inner.config.cli_version != version
-            {
-                let mut config = inner.config.clone();
-                config.cli_path = Some(path);
-                config.cli_version = version;
-                store::save_config(&config)?;
-                inner.config = config;
-                inner.signed_in = None;
-            }
-        }
-        inner.probe = Some(probe);
-        Ok(())
+        record_cli_probe(inner, checked, probe)
     })
+}
+
+fn record_cli_probe(
+    inner: &mut Inner,
+    checked: Option<(String, Option<String>)>,
+    probe: Probe,
+) -> Result<(), String> {
+    if let Some((path, version)) = checked {
+        if inner.config.cli_path.as_ref() != Some(&path) || inner.config.cli_version != version {
+            let mut config = inner.config.clone();
+            config.cli_path = Some(path);
+            config.cli_version = version;
+            store::save_config(&config)?;
+            inner.config = config;
+            inner.signed_in = None;
+        }
+    }
+    inner.probe = Some(probe);
+    Ok(())
 }
 
 struct Opened {
@@ -1759,13 +1767,18 @@ fn native_permission(
     )
 }
 
-fn take_native_approval(live: &mut Live, generation: u64, nonce: u128) -> Option<NativeApproval> {
+fn take_native_approval(
+    live: &mut Live,
+    generation: u64,
+    matches: impl FnOnce(&NativeApproval) -> bool,
+) -> Option<NativeApproval> {
     if live.generation != generation || live.status != "awaiting_permission" || live.turn.is_none()
     {
         return None;
     }
-    live.native_approval
-        .take_if(|pending| pending.nonce == nonce)
+    let pending = live.native_approval.take_if(|pending| matches(pending))?;
+    live.status = "prompting".into();
+    Some(pending)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1776,7 +1789,7 @@ fn ask_native(
     request_id: Value,
     cancelled: Result<Value, RpcError>,
     mut view: Value,
-    respond: impl FnOnce(&Live, bool) -> Result<Value, RpcError> + Send + 'static,
+    respond: impl FnOnce(&Path, bool) -> Result<Value, RpcError> + Send + 'static,
 ) -> Reply {
     let nonce = rand::random::<u128>();
     with_inner(state, |inner| {
@@ -1788,13 +1801,13 @@ fn ask_native(
             return Reply::Now(cancelled);
         };
         view["id"] = json!(format!("{nonce:032x}"));
-        view["directory"] = json!(live.project);
+        view["directory"] = json!(super::native::display_path(&live.project));
         live.native_approval = Some(NativeApproval {
             nonce,
             request_id,
             cancelled,
             view,
-            respondent: Some(Box::new(respond)),
+            respondent: Box::new(respond),
             started: Instant::now(),
         });
         live.status = "awaiting_permission".into();
@@ -1820,38 +1833,32 @@ pub(super) fn answer_native_approval(
     allow: bool,
 ) -> Result<Value, String> {
     let nonce = u128::from_str_radix(request, 16).map_err(|_| "无效的审批编号")?;
-    with_inner(&state_of(app), |inner| {
+    let (agent, project, pending) = with_inner(&state_of(app), |inner| -> Result<_, String> {
         let live = inner.live.get_mut(id).ok_or("审批所属的会话已关闭")?;
-        let mut pending =
-            take_native_approval(live, live.generation, nonce).ok_or("审批已过期或已处理")?;
-        let agent = live.agent.as_ref().ok_or("Antigravity 连接已断开")?;
-        let answer = pending.respondent.take().ok_or("审批缺少待答操作")?;
-        live.status = "prompting".into();
-        if pending.started.elapsed() >= Duration::from_secs(180) {
-            agent.respond(&pending.request_id, pending.cancelled)?;
-            return Err("审批已超时，请重新发起操作".into());
-        }
-        agent.respond(&pending.request_id, answer(live, allow))?;
-        Ok(json!({"ok":true}))
-    })
+        let agent = live.agent.clone().ok_or("Antigravity 连接已断开")?;
+        let pending = take_native_approval(live, live.generation, |pending| pending.nonce == nonce)
+            .ok_or("审批已过期或已处理")?;
+        Ok((agent, live.project.clone(), pending))
+    })?;
+    if pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT {
+        agent.respond(&pending.request_id, pending.cancelled)?;
+        return Err("审批已超时，请重新发起操作".into());
+    }
+    agent.respond(&pending.request_id, (pending.respondent)(&project, allow))?;
+    Ok(json!({"ok":true}))
 }
 
 pub(super) fn expire_native_approval(app: &AppHandle, id: &str) {
-    with_inner(&state_of(app), |inner| {
-        let Some(live) = inner.live.get_mut(id) else {
-            return;
-        };
-        let Some(pending) = live
-            .native_approval
-            .take_if(|pending| pending.started.elapsed() >= Duration::from_secs(180))
-        else {
-            return;
-        };
-        if let Some(agent) = &live.agent {
-            let _ = agent.respond(&pending.request_id, pending.cancelled);
-        }
-        live.status = "prompting".into();
+    let expired = with_inner(&state_of(app), |inner| {
+        let live = inner.live.get_mut(id)?;
+        let pending = take_native_approval(live, live.generation, |pending| {
+            pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT
+        })?;
+        live.agent.clone().map(|agent| (agent, pending))
     });
+    if let Some((agent, pending)) = expired {
+        let _ = agent.respond(&pending.request_id, pending.cancelled);
+    }
 }
 
 /// 写入工具同样只能落在项目内；新文件按父目录做边界，已有文件按 canonical 路径校验。
@@ -1927,7 +1934,7 @@ fn write_text_file(
         Ok(file) => file,
         Err(message) => return refuse(&message),
     };
-    let view = json!({"title":"允许 Antigravity 写入此文件？","target":file,
+    let view = json!({"title":"允许 Antigravity 写入此文件？","target":super::native::display_path(&file),
         "detail":format!("本次将新建文件或替换全部内容（{} 字节）。", content.len())});
     let raw = raw.to_owned();
     let content = content.to_owned();
@@ -1938,11 +1945,11 @@ fn write_text_file(
         request_id.clone(),
         Err(RpcError::transport("写入已取消")),
         view,
-        move |live, approved| {
+        move |project, approved| {
             if !approved {
                 return Err(RpcError::transport("用户拒绝写入"));
             }
-            let current = project_write_file(&live.project, &raw).map_err(RpcError::transport)?;
+            let current = project_write_file(project, &raw).map_err(RpcError::transport)?;
             if current != file {
                 return Err(RpcError::transport("确认后目标路径已变化，已拒绝写入"));
             }
@@ -2216,16 +2223,18 @@ fn describe_tool_input(raw: Option<&Value>) -> Option<String> {
     Some(trimmed)
 }
 
-fn cancelled_pending(live: &mut Live, agent: &Arc<AgentChild>) {
+fn take_cancelled_pending(live: &mut Live) -> Vec<(Value, Result<Value, RpcError>)> {
+    let mut replies = Vec::new();
     if let Some(approval) = live.native_approval.take() {
-        let _ = agent.respond(&approval.request_id, approval.cancelled);
+        replies.push((approval.request_id, approval.cancelled));
     }
-    let pending: Vec<PendingPermission> =
-        live.pending.drain().map(|(_, pending)| pending).collect();
+    replies.extend(
+        live.pending
+            .drain()
+            .map(|(_, pending)| (pending.request_id, Ok(cancelled_outcome()))),
+    );
     live.pending_order.clear();
-    for pending in pending {
-        let _ = agent.respond(&pending.request_id, Ok(cancelled_outcome()));
-    }
+    replies
 }
 pub(crate) fn answer(
     app: &AppHandle,
@@ -2348,6 +2357,7 @@ pub(crate) fn prompt_with_images(
                 None,
             );
             let mut view = None;
+            let mut cancelled = Vec::new();
             with_inner(&state_for_thread, |inner| {
                 let Some(live) = inner.live.get_mut(&id_for_thread) else {
                     return;
@@ -2356,8 +2366,8 @@ pub(crate) fn prompt_with_images(
                     return;
                 }
                 live.turn = None;
-                if let Some(agent) = live.agent.clone() {
-                    cancelled_pending(live, &agent);
+                if live.agent.is_some() {
+                    cancelled = take_cancelled_pending(live);
                 }
                 match &outcome {
                     Ok(response) => {
@@ -2393,6 +2403,9 @@ pub(crate) fn prompt_with_images(
                 sync_record(inner, &id_for_thread);
                 view = view_of(inner, &id_for_thread);
             });
+            for (request_id, reply) in cancelled {
+                let _ = agent.respond(&request_id, reply);
+            }
             persist(&state_for_thread);
             if let Some(view) = view {
                 emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
@@ -2435,7 +2448,7 @@ fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
 
 pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
     let state = state_of(app);
-    let (agent, acp_session_id, generation, turn, view) =
+    let (agent, acp_session_id, generation, turn, view, cancelled) =
         with_inner(&state, |inner| -> Result<_, String> {
             let Some(live) = inner.live.get_mut(id) else {
                 return Err("该会话没有打开的连接".to_string());
@@ -2450,15 +2463,18 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
                 return Err("会话尚未建立".to_string());
             };
             let turn = live.turn.ok_or_else(|| "当前没有在途请求".to_string())?;
-            cancelled_pending(live, &agent);
+            let cancelled = take_cancelled_pending(live);
             live.status = "stopping".to_string();
             live.stop_reason = None;
             live.updated_at = now();
             let generation = live.generation;
             sync_record(inner, id);
             let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
-            Ok((agent, acp_session_id, generation, turn, view))
+            Ok((agent, acp_session_id, generation, turn, view, cancelled))
         })?;
+    for (request_id, reply) in cancelled {
+        let _ = agent.respond(&request_id, reply);
+    }
     emit_session_view(app, id, generation, &view);
     if let Err(error) = agent.notify("session/cancel", json!({ "sessionId": acp_session_id })) {
         // 通知都发不出去 ⇒ 这条连接已经废了：直接按「中断」收尾，别把会话挂在
@@ -2617,8 +2633,8 @@ fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
 
 const MODE_OVERRIDE: &str = "xlink:mode-override";
 
-pub(super) fn save_native_mode(app: &AppHandle, id: &str, mode: &str) -> Result<(), String> {
-    with_inner(&state_of(app), |inner| {
+pub(super) fn save_native_mode(state: &AcpState, id: &str, mode: &str) -> Result<(), String> {
+    with_inner(state, |inner| {
         ensure_loaded(inner);
         if inner.live.contains_key(id) {
             return Err("请等当前 Gemini 操作结束后切换模式".into());
@@ -3095,21 +3111,77 @@ mod tests {
                 request_id: json!(1),
                 cancelled: Ok(super::cancelled_outcome()),
                 view: Value::Null,
-                respondent: None,
+                respondent: Box::new(|_, _| Ok(Value::Null)),
                 started: Instant::now(),
             };
             live.status = "awaiting_permission".into();
             live.native_approval = Some(approval(1));
-            assert!(super::take_native_approval(live, generation + 1, 1).is_none());
-            assert!(super::take_native_approval(live, generation, 2).is_none());
-            assert!(super::take_native_approval(live, generation, 1).is_some());
-            assert!(super::take_native_approval(live, generation, 1).is_none());
+            assert!(take_native_approval(live, generation + 1, |_| true).is_none());
+            assert!(take_native_approval(live, generation, |pending| pending.nonce == 2).is_none());
+            assert!(take_native_approval(live, generation, |pending| pending.nonce == 1).is_some());
+            assert_eq!(live.status, "prompting");
+            assert!(take_native_approval(live, generation, |_| true).is_none());
+            live.status = "awaiting_permission".into();
+            let mut expired = approval(2);
+            expired.started -= NATIVE_APPROVAL_TIMEOUT;
+            expired.respondent = Box::new(|_, _| panic!("过期审批不能执行已请求的工具操作"));
+            live.native_approval = Some(expired);
+            let expired = take_native_approval(live, generation, |pending| {
+                pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT
+            })
+            .unwrap();
+            assert_eq!(expired.cancelled.unwrap(), cancelled_outcome());
+            assert_eq!(live.status, "prompting");
             live.native_approval = Some(approval(2));
             live.status = "stopping".into();
-            assert!(super::take_native_approval(live, generation, 2).is_none());
+            assert!(take_native_approval(live, generation, |_| true).is_none());
             assert!(super::expire_stop(live, generation, turn));
             assert!(live.native_approval.is_none());
         });
+    }
+
+    #[test]
+    fn native_mode_saves_and_clears_only_for_an_idle_bound_session() {
+        let home = std::env::temp_dir().join(format!("acp-mode-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let state = restored_connection(Vec::new());
+        assert!(save_native_mode(&state, "s1", "auto").is_err());
+        with_inner(&state, |inner| {
+            inner.live.remove("s1");
+        });
+        assert!(save_native_mode(&state, "unknown", "auto").is_err());
+        save_native_mode(&state, "s1", "auto").unwrap();
+        assert_eq!(
+            store::load_sessions()[0].config_values[MODE_OVERRIDE],
+            "auto"
+        );
+        save_native_mode(&state, "s1", "").unwrap();
+        assert!(!store::load_sessions()[0]
+            .config_values
+            .contains_key(MODE_OVERRIDE));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn ready_probe_preserves_the_known_login_state_for_the_same_cli() {
+        let home = std::env::temp_dir().join(format!("acp-login-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            let path = "test-agy".to_owned();
+            inner.config.cli_path = Some(path.clone());
+            inner.config.cli_version = Some("1".into());
+            inner.signed_in = Some(false);
+            let ready = || Probe {
+                state: "ready".into(),
+                ..Probe::default()
+            };
+            record_cli_probe(inner, Some((path.clone(), Some("1".into()))), ready()).unwrap();
+            assert_eq!(inner.signed_in, Some(false));
+            record_cli_probe(inner, Some((path, Some("2".into()))), ready()).unwrap();
+            assert_eq!(inner.signed_in, None);
+        });
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
