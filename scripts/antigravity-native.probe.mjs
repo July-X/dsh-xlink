@@ -289,6 +289,11 @@ try {
   const preparedSide = await api.callSideChat("getForParent", { ...side, preparePermissions: true });
   assert.ok(preparedSide.ok, JSON.stringify(preparedSide));
   const sideSessionId = preparedSide.value.active.sideSessionId;
+  const sideEvents = await api.call("session/events", { request: { address: { kind: "session", sessionId: sideSessionId } } });
+  assert.ok((sideEvents.records ?? sideEvents.events ?? sideEvents.items).some(entry => {
+    const event = entry.event ?? entry;
+    return event.type === "model/selection" && event.data.provider === preset;
+  }), "侧聊首问前必须发布模型选择，输入栏才能找到 Gemini 权限入口");
   const sideOptions = async (payload) => {
     const response = await api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId: sideSessionId, ...payload }));
     assert.equal(response.status, 200, response.text);

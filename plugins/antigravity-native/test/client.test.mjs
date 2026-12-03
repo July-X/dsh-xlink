@@ -146,11 +146,11 @@ test("生产权限槽保留原控件回退，草稿超限也能保存模式且�
   let active = mode;
   mode.render();
   await setImmediate();
-  const select = () => children(active.render(), "label")[0].children[1].props;
+  const select = () => component(active.render(), "ToolbarMenu").props;
   const change = () => {
     const control = select();
     assert.equal(control.disabled, false);
-    return control.onChange({ target: { value: "accept-edits" } });
+    return control.onSelect("accept-edits");
   };
   const failed = change();
   assert.equal(snapshot(), draftBlock, "草稿的锁仍归草稿");
@@ -160,7 +160,7 @@ test("生产权限槽保留原控件回退，草稿超限也能保存模式且�
   result.resolve(failure("未保存"));
   await failed;
   assert.equal(snapshot(), undefined);
-  assert.equal(select().value, "auto");
+  assert.equal(select().selectedId, "auto");
   assert.ok(mode.render().children.some((node) => node?.props?.role === "alert"));
 
   const saved = change();
@@ -173,7 +173,7 @@ test("生产权限槽保留原控件回退，草稿超限也能保存模式且�
   result.resolve(catalog(loaded));
   await saved;
   await setImmediate();
-  assert.equal(select().value, "accept-edits");
+  assert.equal(select().selectedId, "accept-edits");
   assert.equal(snapshot(), undefined);
   assert.equal(reads, 2);
   active.close();
@@ -196,22 +196,24 @@ test("工具审批只回复发起会话，超时错误保留到关闭或下一�
   });
   const dock = slots.get("conversation.input.dock:" + preset)({ ...props,
     useSession: (select) => select({ running: true }),
+    renderFactorySlot: (type, props) => ({ type, props }),
   });
   const view = mount(() => dock.type(dock.props));
   assert.equal(view.render(), null);
   await setImmediate();
   const card = view.render();
   assert.equal(card.props["aria-label"], "Antigravity 审批");
-  button(card.children.at(-1), "允许一次").props.onClick();
-  await setImmediate();
+  const nativeCard = card.children[0];
+  assert.equal(nativeCard.type, "conversation.approval.card");
+  assert.equal(nativeCard.props.description, "/demo\ntool");
+  await assert.rejects(nativeCard.props.onAllow(), /审批已超时/);
   pending = null;
   await poll();
-  assert.match(view.render().children[4].children[0].children[0], /审批已超时/);
+  assert.match(view.render().children[1].children[0].children[0], /审批已超时/);
   pending = { id: "two", title: "下一次审批" };
   await poll();
-  assert.equal(view.render().children[4], "", "新审批不继承旧报错");
-  button(view.render().children.at(-1), "拒绝").props.onClick();
-  await setImmediate();
+  assert.equal(view.render().children[1], "", "新审批不继承旧报错");
+  await view.render().children[0].props.onReject();
   assert.equal(view.render(), null);
   assert.deepEqual(requests.filter(([, data]) => data.decision !== "inspect"), [
     ["acp_workbench_confirmation", { sessionId: "session", requestId: "one", decision: "allow" }],
@@ -337,6 +339,6 @@ test("登录重检的项目确认过期后仍可重检，授权后解除锁定�
   mode.render();
   await setImmediate();
   assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
-  assert.ok(!children(mode.render(), "label")[0].children[1].props.disabled);
+  assert.ok(!component(mode.render(), "ToolbarMenu").props.disabled);
   mode.close();
 });

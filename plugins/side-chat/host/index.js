@@ -571,6 +571,13 @@ export function apply(ctx) {
             parentSessionId, threadId, workspaceId, status: 'active', permissionsPrepared: true,
           });
         }
+        if (entry?.status === 'active' && entry.permissionsPrepared && !entry.parentContextCommitted && parentState?.selectedModel) {
+          const { agent } = await ctx.get('sessionController').resolveAgent(entry.sideSessionId);
+          // Agent options set the route but do not publish the modelSelection projection for a blank side chat.
+          if (agent && !agent.session.snapshotEvents().some(({ type }) => type === 'model/selection')) {
+            agent.model.select(parentState.selectedModel);
+          }
+        }
         return { ok: true, value: {
           active: entry && { ...entry, parentContextText: undefined }, closed, lastModel: registry.getLastModel(),
           parentState: previewParentState(parentState), ...(contextError ? { contextError } : {}),

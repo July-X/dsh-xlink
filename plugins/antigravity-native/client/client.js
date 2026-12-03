@@ -2,7 +2,12 @@ window.__ModuleLoader__.load({
   id: "xlink-antigravity-native",
   factory(require) {
     const { createElement: e, useEffect, useState, useSyncExternalStore } = require("react");
-    const { Button } = require("@deepseek-ai/dsh-client-ui-primitives/client");
+    const {
+      Button, Menu, IconChevronDownOutlineRegular,
+      PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular,
+      PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular,
+      PermissionIconAutoReviewMedium, PermissionIconAutoReviewRegular,
+    } = require("@deepseek-ai/dsh-client-ui-primitives/client");
     const preset = "xlink-antigravity-native";
     const path = "/api/xlink-antigravity-mode";
     const pendingSaves = new Map();
@@ -132,12 +137,11 @@ window.__ModuleLoader__.load({
       return reason && e("div", { role: error ? "alert" : "status", style: { padding: "4px 8px" } }, reason);
     }
 
-    function ApprovalDock({ sessionId, useSession, useProjection }) {
+    function ApprovalDock({ sessionId, useSession, useProjection, renderFactorySlot }) {
       const running = useSession((state) => state.running);
       const gemini = useProjection("modelSelection", (state) =>
         state?.next?.provider === preset || state?.lastUsed?.provider === preset);
       const [{ pending, error }, setApproval] = useState({ pending: null, id: null, error: "" });
-      const [busy, setBusy] = useState(false);
       useEffect(() => {
         const update = (next) => setApproval((current) => ({
           pending: next,
@@ -165,7 +169,6 @@ window.__ModuleLoader__.load({
       if (!pending && !error) return null;
       const clearError = () => setApproval((current) => ({ ...current, error: "" }));
       const answer = async (decision) => {
-        setBusy(true);
         clearError();
         try {
           await confirmation(sessionId, pending.id, decision);
@@ -174,25 +177,23 @@ window.__ModuleLoader__.load({
         } catch (reason) {
           setApproval((current) => current.id === pending.id
             ? { ...current, error: String(reason?.message ?? reason) } : current);
-        } finally {
-          setBusy(false);
+          throw reason;
         }
       };
       return e("section", {
         role: "region", "aria-label": "Antigravity 审批",
-        style: { padding: 12, marginBottom: 8, border: "1px solid var(--dsw-alias-border-secondary)",
-          borderRadius: 12, color: "var(--dsw-alias-label-primary)", overflowWrap: "anywhere" },
+        style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
       },
-      pending && e("strong", null, pending.title),
-      pending && e("div", { style: { userSelect: "text" } }, pending.directory),
-      pending && e("code", { style: { whiteSpace: "pre-wrap", userSelect: "text" } }, pending.target),
-      pending?.detail && e("pre", { style: { maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", userSelect: "text" } }, pending.detail),
+      pending && renderFactorySlot("conversation.approval.card", {
+        requestKey: pending.id,
+        title: pending.title,
+        description: [pending.directory, pending.target, pending.detail].filter(Boolean).join("\n"),
+        canAnswer: () => true,
+        onAllow: () => answer("allow"),
+        onReject: () => answer("reject"),
+      }),
       error && e("div", null, e("span", { role: "alert" }, error),
-        e(Button, { type: "button", size: "sm", onClick: clearError }, "关闭错误提示")),
-      pending && e("div", { style: { display: "flex", justifyContent: "end", gap: 8 } },
-        e(Button, { type: "button", size: "sm", disabled: busy, onClick: () => void answer("reject") }, "拒绝"),
-        e(Button, { type: "button", size: "sm", variant: "primary", disabled: busy,
-          onClick: () => void answer("allow") }, "允许一次")));
+        e(Button, { type: "button", size: "sm", onClick: clearError }, "关闭错误提示")));
     }
 
     function SetupPane({ sessionId, directory, dismiss, locked, blocks }) {
@@ -287,6 +288,30 @@ window.__ModuleLoader__.load({
     }
     const labels = { "default": "请求批准", "accept-edits": "接受编辑", "auto": "自动审查", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
+    const modeIcons = {
+      "default": [PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular],
+      "accept-edits": [PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular],
+      "auto": [PermissionIconAutoReviewMedium, PermissionIconAutoReviewRegular],
+    };
+
+    function ToolbarMenu({ label, accessibleLabel, icon, items, selectedId, disabled, onSelect }) {
+      const [open, setOpen] = useState(false);
+      useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+      return e(Menu, {
+        open: open && !disabled, side: "top", portal: true, items, selectedId,
+        onClose: () => setOpen(false),
+        onSelect: (id) => {
+          setOpen(false);
+          if (id !== selectedId) return onSelect(id);
+        },
+        anchor: e(Button, {
+          size: "sm", disabled, icon, "aria-label": accessibleLabel,
+          "aria-haspopup": "menu", "aria-expanded": open && !disabled,
+          style: { color: "var(--dsw-alias-label-secondary)", fontSize: 13, fontWeight: 500 },
+          onClick: () => setOpen((value) => !value),
+        }, label, e(IconChevronDownOutlineRegular, { "aria-hidden": true })),
+      });
+    }
 
     function ModePicker({ sessionId, useProjection, useSession, blocks }) {
       const provider = useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
@@ -368,8 +393,7 @@ window.__ModuleLoader__.load({
           setSaving(false);
         }
       };
-      const change = async (event) => {
-        const next = event.target.value;
+      const change = async (next) => {
         const release = holdSendBlock(blocks, sessionId, { reason: "正在切换 Gemini 模式…" });
         setSaving(true);
         setError("");
@@ -385,10 +409,7 @@ window.__ModuleLoader__.load({
           setSaving(false);
         }
       };
-      const runCommand = async (event) => {
-        const command = event.target.value;
-        if (!command) return;
-        event.target.value = "";
+      const runCommand = async (command) => {
         setError("");
         try {
           await send({ action: "run", command });
@@ -396,31 +417,32 @@ window.__ModuleLoader__.load({
           setError(reason?.message ?? "无法运行命令");
         }
       };
-      const selectStyle = {
-        fontSize: 12, padding: "2px 4px", borderRadius: 6,
-        border: "1px solid var(--dsw-alias-border-secondary, #3a3f45)",
-        background: "transparent", color: "inherit",
-      };
-      const labelStyle = { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 };
       const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
       const { modes = [], mode = "", currentMode = "", commands = [] } = catalog ?? {};
       const availableModes = modes.filter(({ id }) => id !== "plan");
+      const effectiveMode = mode || currentMode;
+      const activeMode = availableModes.find(({ id }) => id === effectiveMode);
+      const currentLabel = activeMode ? modeName(activeMode) : labels[effectiveMode] ?? effectiveMode;
+      const TriggerIcon = modeIcons[effectiveMode]?.[0] ?? PermissionIconReadOnlyMedium;
       const controlsDisabled = removed || running || saving || checking || Boolean(failure);
       const needsProject = failure?.code === "project_required" || failure?.action === "project";
       return e("span", {
         style: { display: "inline-flex", alignItems: "center", gap: 10 },
         title: "Antigravity CLI 模式与命令",
       },
-        availableModes.length > 0 && e("label", { style: labelStyle, title: "Antigravity 按 CLI 权限规则执行" },
-          e("span", { style: caption }, "权限"),
-          e("select", { "aria-label": "Gemini 权限", value: mode, disabled: controlsDisabled || (locked && !blocked?.[draftLimitBlock]), onChange: change, style: selectStyle },
-            e("option", { value: "" }, currentMode ? `沿用 CLI（${labels[currentMode] ?? currentMode}）` : "沿用 CLI 当前模式"),
-            availableModes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item))))),
-        commands.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 命令" },
-          e("span", { style: caption }, "命令"),
-          e("select", { value: "", disabled: controlsDisabled || locked, onChange: runCommand, style: selectStyle },
-            e("option", { value: "" }, "运行命令…"),
-            commands.map((item) => e("option", { key: item.name, value: item.name, title: item.description }, `/${item.name}`)))),
+        availableModes.length > 0 && e(ToolbarMenu, {
+          label: currentLabel || "权限", accessibleLabel: currentLabel ? `Gemini 权限：${currentLabel}` : "Gemini 权限",
+          icon: e(TriggerIcon), selectedId: mode, onSelect: change,
+          disabled: controlsDisabled || (locked && !blocked?.[draftLimitBlock]),
+          items: [{ id: "", label: "沿用 CLI 当前模式" }, ...availableModes.map((item) => {
+            const Icon = modeIcons[item.id]?.[1];
+            return { id: item.id, label: modeName(item), icon: Icon && e(Icon) };
+          })],
+        }),
+        commands.length > 0 && e(ToolbarMenu, {
+          label: "命令", accessibleLabel: "Gemini 命令", disabled: controlsDisabled || locked, onSelect: runCommand,
+          items: commands.map(({ name, description }) => ({ id: name, label: e("span", { title: description }, `/${name}`) })),
+        }),
         !catalog && !error && !failure && e("span", { role: "status", style: caption }, "正在读取 Gemini 权限…"),
         catalog && !availableModes.length && !failure && e("span", { style: caption }, "Gemini 权限由 CLI 管理"),
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
@@ -462,7 +484,8 @@ window.__ModuleLoader__.load({
           register("conversation.input.right", { id: preset }, (props) => e(ModePicker, { ...props, blocks }));
         }
         if (window.__TAURI_INTERNALS__?.invoke) {
-          register("conversation.input.dock", { id: preset }, (props) => e(ApprovalDock, { ...props, key: props.sessionId }));
+          // The side-chat composer occupies the same dock as the approval card.
+          register("conversation.input.dock", { id: preset, order: -1 }, (props) => e(ApprovalDock, { ...props, key: props.sessionId }));
         }
         if (ctx.conversation.serializeDraftAttachments) {
           const conversation = ctx.conversation;
