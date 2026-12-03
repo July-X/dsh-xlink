@@ -264,24 +264,30 @@ test("已有缓存的无工作区会话可选目录、取消重选，选模面�
   mode.close();
 });
 
-test("失效会话禁用旧选项，授权后继续登录重检且不重发", async () => {
+test("登录重检的项目确认过期后仍可重检，授权后解除锁定且不重发", async () => {
   const { react, mount } = hooks();
   const blocks = sendBlocks();
   const calls = [];
   const copied = [];
   let expired = false, confirmed = false, running = false;
+  let offered = 0;
   const slots = client({
     react, conversation: { blocks }, navigator: { clipboard: { writeText: async (value) => copied.push(value) } },
     async fetch(_url, { body }) {
       const { action } = JSON.parse(body);
       calls.push(action);
       if (action === "recover") {
-        if (!confirmed) return failure("confirmation_required", { id: "project", kind: "project" });
+        if (!confirmed) return failure("confirmation_required", { id: "project-" + ++offered, kind: "project" });
         expired = false;
       }
       return expired ? failure("needs_login") : catalog();
     },
-    invoke: async () => { confirmed = true; return { ok: true }; },
+    invoke: async (_command, { requestId }) => {
+      if (requestId === "project-1") throw "确认请求已过期，请重新加载 Gemini 模型";
+      assert.equal(requestId, "project-2");
+      confirmed = true;
+      return { ok: true };
+    },
   });
   const entry = slots.get("conversation.input.right:" + preset)({ ...props,
     useSession: (select) => select({ running, pendingSubmissions: [] }),
@@ -306,7 +312,12 @@ test("失效会话禁用旧选项，授权后继续登录重检且不重发", as
   assert.deepEqual(copied, ["agy acp --login"]);
   await button(login, "登录后重检").props.onClick();
   await component(mode.render(), "SetupConfirmation").props.onDecision("once");
-  assert.deepEqual(calls, ["modes", "modes", "recover", "recover"]);
+  const timedOut = mode.render();
+  assert.ok(timedOut.children.some((node) => node?.props?.role === "alert" && node.children[0].includes("确认请求已过期")));
+  assert.ok(blocks.storeFor(props.sessionId).getSnapshot());
+  await button(timedOut, "重试连接").props.onClick();
+  await component(mode.render(), "SetupConfirmation").props.onDecision("once");
+  assert.deepEqual(calls, ["modes", "modes", "recover", "recover", "recover"]);
   mode.render();
   await setImmediate();
   assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);

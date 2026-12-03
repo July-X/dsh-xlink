@@ -172,9 +172,12 @@ pub async fn acp_workbench_confirmation(
     let id = super::native::workbench_binding(&session_id)?;
     blocking(move || match decision.as_str() {
         "inspect" => Ok(broker::native_pending_approval(&app, &id)),
-        "allow" | "reject" => {
-            broker::answer_native_approval(&app, &id, &request_id, decision == "allow")
-        }
+        "allow" | "reject" => broker::answer_native_approval(
+            &broker::state_of(&app),
+            &id,
+            &request_id,
+            decision == "allow",
+        ),
         _ => super::native::answer_consent(&app, &id, &request_id, &decision),
     })
     .await

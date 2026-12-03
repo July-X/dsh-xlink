@@ -1827,13 +1827,13 @@ pub(super) fn native_pending_approval(app: &AppHandle, id: &str) -> Value {
 }
 
 pub(super) fn answer_native_approval(
-    app: &AppHandle,
+    state: &AcpState,
     id: &str,
     request: &str,
     allow: bool,
 ) -> Result<Value, String> {
     let nonce = u128::from_str_radix(request, 16).map_err(|_| "无效的审批编号")?;
-    let (agent, project, pending) = with_inner(&state_of(app), |inner| -> Result<_, String> {
+    let (agent, project, pending) = with_inner(state, |inner| -> Result<_, String> {
         let live = inner.live.get_mut(id).ok_or("审批所属的会话已关闭")?;
         let agent = live.agent.clone().ok_or("Antigravity 连接已断开")?;
         let pending = take_native_approval(live, live.generation, |pending| pending.nonce == nonce)
@@ -1848,8 +1848,8 @@ pub(super) fn answer_native_approval(
     Ok(json!({"ok":true}))
 }
 
-pub(super) fn expire_native_approval(app: &AppHandle, id: &str) {
-    let expired = with_inner(&state_of(app), |inner| {
+pub(super) fn expire_native_approval(state: &AcpState, id: &str) {
+    let expired = with_inner(state, |inner| {
         let live = inner.live.get_mut(id)?;
         let pending = take_native_approval(live, live.generation, |pending| {
             pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT
@@ -3138,6 +3138,119 @@ mod tests {
             assert!(super::expire_stop(live, generation, turn));
             assert!(live.native_approval.is_none());
         });
+    }
+
+    #[test]
+    fn native_write_approval_releases_the_broker_lock_before_writing_or_replying() {
+        use crate::acp::stub_tests::{node_available, stub_script};
+
+        if !node_available() {
+            eprintln!("找不到 node，跳过 ACP 子进程测试");
+            return;
+        }
+        let home =
+            std::env::temp_dir().join(format!("acp-approval-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir(&home).unwrap();
+        let state = restored_connection(Vec::new());
+        let script = stub_script();
+        let agent = AgentChild::spawn(
+            Path::new("node"),
+            &[script.to_str().unwrap(), "acp"],
+            &home,
+            Arc::new(|_| Reply::Later),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&replies);
+        let inner = Arc::downgrade(&state.inner);
+        agent.observe_replies(move |id, result| {
+            assert!(
+                inner.upgrade().unwrap().try_lock().is_ok(),
+                "写回管道时仍持有 ACP 全局锁"
+            );
+            crate::lock(&recorded)
+                .push((id.clone(), result.as_ref().err().map(|e| e.message.clone())));
+        });
+        let generation = with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            live.project = home.clone();
+            live.agent = Some(Arc::clone(&agent));
+            live.status = "prompting".into();
+            append_user_prompt(live, "s1", "test".into());
+            live.generation
+        });
+
+        for (index, (path, decision, expired, reply_error)) in [
+            ("allowed.txt", Some(true), false, None),
+            ("rejected.txt", Some(false), false, Some("用户拒绝写入")),
+            ("late-click.txt", Some(true), true, Some("写入已取消")),
+            ("expired.txt", None, true, Some("写入已取消")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = json!(index + 1);
+            let request = json!({"sessionId":"acp-1","path":path,"content":"approved"});
+            assert!(matches!(
+                write_text_file(&state, ("s1", generation), &id, &request),
+                Reply::Later
+            ));
+            expire_native_approval(&state, "s1");
+            assert!(crate::lock(&replies).is_empty(), "未到期的审批不能自动清除");
+            let request_id = with_inner(&state, |inner| {
+                let pending = inner
+                    .live
+                    .get_mut("s1")
+                    .unwrap()
+                    .native_approval
+                    .as_mut()
+                    .unwrap();
+                let respondent =
+                    std::mem::replace(&mut pending.respondent, Box::new(|_, _| unreachable!()));
+                let inner = Arc::downgrade(&state.inner);
+                pending.respondent = Box::new(move |project, allow| {
+                    assert!(!expired, "过期审批不能执行写入回调");
+                    assert!(
+                        inner.upgrade().unwrap().try_lock().is_ok(),
+                        "执行写入时仍持有 ACP 全局锁"
+                    );
+                    respondent(project, allow)
+                });
+                if expired {
+                    pending.started -= NATIVE_APPROVAL_TIMEOUT;
+                }
+                format!("{:032x}", pending.nonce)
+            });
+            if let Some(allow) = decision {
+                let result = answer_native_approval(&state, "s1", &request_id, allow);
+                if expired {
+                    assert!(result.unwrap_err().contains("审批已超时"));
+                } else {
+                    assert_eq!(result.unwrap(), json!({"ok":true}));
+                }
+            } else {
+                expire_native_approval(&state, "s1");
+            }
+            assert!(answer_native_approval(&state, "s1", &request_id, true).is_err());
+            let actual = std::mem::take(&mut *crate::lock(&replies));
+            assert_eq!(actual, [(id, reply_error.map(str::to_owned))]);
+            if reply_error.is_none() {
+                assert_eq!(
+                    std::fs::read_to_string(home.join(path)).unwrap(),
+                    "approved"
+                );
+            } else {
+                assert!(!home.join(path).exists());
+            }
+        }
+        let init = agent
+            .request("initialize", json!({}), Some(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(init["protocolVersion"], 1);
+        agent.close();
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

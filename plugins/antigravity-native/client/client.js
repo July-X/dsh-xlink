@@ -363,7 +363,7 @@ window.__ModuleLoader__.load({
             await checkAccess("recover");
           } else retry();
         } catch (reason) {
-          setFailure(new Error(String(reason?.message ?? reason)));
+          setFailure({ message: String(reason?.message ?? reason), action: failure.action === "recover" ? "recover" : undefined });
         } finally {
           setSaving(false);
         }

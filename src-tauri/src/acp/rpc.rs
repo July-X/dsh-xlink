@@ -184,6 +184,9 @@ struct Shared {
     stderr: Mutex<Vec<String>>,
 }
 
+#[cfg(test)]
+type ReplyObserver = Box<dyn Fn(&Value, &Result<Value, RpcError>) + Send>;
+
 /// 一条受管子进程连接。命令面只经它发请求 / 通知 / 权限答复。
 pub(crate) struct AgentChild {
     shared: Arc<Shared>,
@@ -191,6 +194,8 @@ pub(crate) struct AgentChild {
     child: Mutex<Child>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     shutdown: Mutex<bool>,
+    #[cfg(test)]
+    reply_observer: Mutex<Option<ReplyObserver>>,
 }
 
 impl AgentChild {
@@ -318,6 +323,8 @@ impl AgentChild {
             child: Mutex::new(child),
             threads: Mutex::new(threads),
             shutdown: Mutex::new(false),
+            #[cfg(test)]
+            reply_observer: Mutex::new(None),
         }))
     }
 
@@ -374,6 +381,14 @@ impl AgentChild {
         )
     }
 
+    #[cfg(test)]
+    pub(super) fn observe_replies(
+        &self,
+        observe: impl Fn(&Value, &Result<Value, RpcError>) + Send + 'static,
+    ) {
+        *crate::lock(&self.reply_observer) = Some(Box::new(observe));
+    }
+
     /// 答复 agent 发起的请求（权限请求）。按连接代次与请求 id 只应答一次，
     /// 由会话层保证；这里只写帧。
     pub(crate) fn respond(
@@ -381,6 +396,10 @@ impl AgentChild {
         id: &Value,
         result: Result<Value, RpcError>,
     ) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(observe) = crate::lock(&self.reply_observer).as_ref() {
+            observe(id, &result);
+        }
         write_value(&self.writer, &reply_value(id, result))
     }
 

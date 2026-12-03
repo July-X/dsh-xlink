@@ -10,11 +10,11 @@ use serde_json::{json, Value};
 use super::rpc::{AgentChild, Frame, Handler, Reply, RpcError};
 use super::verify;
 
-fn stub_script() -> PathBuf {
+pub(super) fn stub_script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp_stub_agent.mjs")
 }
 
-fn node_available() -> bool {
+pub(super) fn node_available() -> bool {
     std::process::Command::new("node")
         .arg("--version")
         .output()

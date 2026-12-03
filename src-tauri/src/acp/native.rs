@@ -23,6 +23,7 @@ static PICKED_PROJECTS: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::ne
 static ACTIVE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static CONSENTS: OnceLock<Mutex<HashMap<String, Consent>>> = OnceLock::new();
 static CONFIRMING: Mutex<()> = Mutex::new(());
+const CONSENT_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct Consent {
     id: String,
@@ -197,7 +198,14 @@ fn request_consent(binding: &str, target: ConsentTarget) -> Value {
     };
     let path = display_path(path);
     let mut pending = crate::lock(CONSENTS.get_or_init(Mutex::default));
-    pending.retain(|_, entry| entry.issued.elapsed() < Duration::from_secs(180));
+    {
+        let picked = crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default));
+        // Keep the matching ticket so a late cancel can still discard a tentative folder.
+        pending.retain(|binding, entry| {
+            entry.issued.elapsed() < CONSENT_TIMEOUT
+                || matches!(&entry.target, ConsentTarget::Project { path, .. } if picked.get(binding) == Some(path))
+        });
+    }
     let entry = pending
         .entry(binding.to_owned())
         .or_insert_with(|| Consent {
@@ -205,7 +213,7 @@ fn request_consent(binding: &str, target: ConsentTarget) -> Value {
             issued: Instant::now(),
             target: target.clone(),
         });
-    if entry.target != target {
+    if entry.target != target || entry.issued.elapsed() >= CONSENT_TIMEOUT {
         *entry = Consent {
             id: format!("{:032x}", rand::random::<u128>()),
             issued: Instant::now(),
@@ -217,10 +225,10 @@ fn request_consent(binding: &str, target: ConsentTarget) -> Value {
     }})
 }
 
-fn take_consent(binding: &str, id: &str) -> Result<ConsentTarget, String> {
+fn take_consent(binding: &str, id: &str, cancel: bool) -> Result<ConsentTarget, String> {
     let mut pending = crate::lock(CONSENTS.get_or_init(Mutex::default));
     let valid = pending.get(binding).is_some_and(|request| {
-        request.id == id && request.issued.elapsed() < Duration::from_secs(180)
+        request.id == id && (cancel || request.issued.elapsed() < CONSENT_TIMEOUT)
     });
     if !valid {
         return Err("确认请求已过期，请重新加载 Gemini 模型".into());
@@ -238,7 +246,7 @@ pub(super) fn answer_consent(
     decision: &str,
 ) -> Result<Value, String> {
     let _activation = crate::lock(&CONFIRMING);
-    match (take_consent(binding, id)?, decision) {
+    match (take_consent(binding, id, decision == "cancel")?, decision) {
         (ConsentTarget::Project { path, .. }, "cancel") => {
             let cleared = broker::native_project(app, binding).is_none()
                 && cancel_picked_project(binding, &path);
@@ -554,7 +562,7 @@ fn run_turn(
         }
         match status.as_str() {
             "opening" | "prompting" => {}
-            "awaiting_permission" => broker::expire_native_approval(app, id),
+            "awaiting_permission" => broker::expire_native_approval(&broker::state_of(app), id),
             "idle" if !started => {
                 let updates = match broker::native_updates(
                     app,
@@ -618,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_current_project_consent_forgets_only_the_matching_pick() {
+    fn expired_project_consent_can_only_cancel_the_matching_pick() {
         let binding = format!("test-{}", rand::random::<u64>());
         let path = PathBuf::from("first");
         let target = ConsentTarget::Project {
@@ -627,23 +635,47 @@ mod tests {
         };
         crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default))
             .insert(binding.clone(), path.clone());
-        let request = request_consent(&binding, target.clone());
+        let request = request_consent(&binding, target);
         let id = request["confirmation"]["id"].as_str().unwrap();
-        assert!(take_consent(&binding, "wrong").is_err());
         crate::lock(CONSENTS.get_or_init(Mutex::default))
             .get_mut(&binding)
             .unwrap()
-            .issued -= Duration::from_secs(180);
-        assert!(take_consent(&binding, id).is_err());
+            .issued -= CONSENT_TIMEOUT;
+        let other = format!("{binding}-other");
+        request_consent(&other, ConsentTarget::Cli(PathBuf::from("another-agy")));
+        assert!(take_consent(&binding, id, false).is_err());
+        assert!(take_consent(&binding, "wrong", true).is_err());
         assert!(!cancel_picked_project(&binding, Path::new("old")));
-        let request = request_consent(&binding, target);
-        let id = request["confirmation"]["id"].as_str().unwrap();
-        let ConsentTarget::Project { path, .. } = take_consent(&binding, id).unwrap() else {
+        let ConsentTarget::Project { path, .. } = take_consent(&binding, id, true).unwrap() else {
             panic!("expected a project consent");
         };
         assert!(cancel_picked_project(&binding, &path));
-        assert!(take_consent(&binding, id).is_err());
+        assert!(take_consent(&binding, id, true).is_err());
         assert!(!cancel_picked_project(&binding, &path));
+    }
+
+    #[test]
+    fn refreshing_expired_project_consent_replaces_its_cancel_ticket() {
+        let binding = format!("test-{}", rand::random::<u64>());
+        let path = PathBuf::from("project");
+        let target = ConsentTarget::Project {
+            path: path.clone(),
+            program: PathBuf::from("agy"),
+        };
+        crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default))
+            .insert(binding.clone(), path.clone());
+        let previous = request_consent(&binding, target.clone());
+        crate::lock(CONSENTS.get_or_init(Mutex::default))
+            .get_mut(&binding)
+            .unwrap()
+            .issued -= CONSENT_TIMEOUT;
+        let fresh = request_consent(&binding, target);
+        let old = previous["confirmation"]["id"].as_str().unwrap();
+        let new = fresh["confirmation"]["id"].as_str().unwrap();
+        assert_ne!(old, new);
+        assert!(take_consent(&binding, old, true).is_err());
+        assert!(take_consent(&binding, new, true).is_ok());
+        assert!(cancel_picked_project(&binding, &path));
     }
 
     #[test]
