@@ -547,6 +547,11 @@ html.dark .plan-provider-logo--opencode_go .plan-provider-mark {
 .plan-provider-logo--api2store {
   --logo-rgb: 6, 182, 212;
 }
+/* Antigravity 的标志是多色渐变，圆底取标志主蓝 #3186FF；图形在明暗两套
+   主题下都清晰，不另做暗色变体。 */
+.plan-provider-logo--antigravity {
+  --logo-rgb: 49, 134, 255;
+}
 .plan-provider-logo--deepseek {
   --logo-rgb: 77, 107, 254;
 }

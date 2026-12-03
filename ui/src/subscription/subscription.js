@@ -422,6 +422,7 @@ export const CODEX_USAGE_CONSENT_TIP =
  * MiniMax 国内站与国际站共用一个标志，靠卡片标题区分。
  */
 export const PROVIDER_LOGOS = {
+  antigravity: '/antigravity-logo.svg',
   api2store: '/2api-logo.svg',
   deepseek: '/deepseek-logo.svg',
   minimax_cn: '/minimax-logo.svg',
