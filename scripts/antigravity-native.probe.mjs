@@ -19,7 +19,7 @@ const token = randomUUID();
 const requests = [];
 const models = [{ id: "gemini-fast", name: "Gemini Fast" }, { id: "gemini-pro", name: "Gemini Pro" }];
 const thoughts = [{ id: "low", name: "Low" }, { id: "high", name: "High" }, { id: "xhigh", name: "Extra" }];
-const modes = [{ id: "default", name: "Default" }, { id: "plan", name: "Plan" }];
+const modes = [{ id: "default", name: "Default" }, { id: "accept-edits", name: "Accept edits" }, { id: "plan", name: "Plan" }];
 const commands = [{ name: "compact", description: "Compact context" }];
 const firstCatalog = Promise.withResolvers();
 let kernel, cancelled = false;
@@ -118,13 +118,19 @@ try {
   await mkdir(workspace);
   await mkdir(profile, { recursive: true });
   await cp(new URL("../plugins/antigravity-native/", import.meta.url), plugin, { recursive: true });
+  for (const id of ["side-chat-preset", "side-chat"]) {
+    await cp(new URL(`../plugins/${id}/`, import.meta.url), join(home, id), { recursive: true });
+  }
   await mkdir(join(plugin, "node_modules/@deepseek-ai"), { recursive: true });
   await symlink(join(kernelDir, "node_modules/@deepseek-ai/dsh-llm"), join(plugin, "node_modules/@deepseek-ai/dsh-llm"), "junction");
   await writeFile(join(profile, "package.json"), JSON.stringify({
     private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
   }));
   await writeFile(join(profile, "cordis.patch.yml"), [
-    "- insert:", `    - id: ${preset}`, `      name: ${JSON.stringify(join(plugin, "host/index.js"))}`, "",
+    "- insert:", `    - id: ${preset}`, `      name: ${JSON.stringify(join(plugin, "host/index.js"))}`,
+    ...["side-chat-preset", "side-chat"].flatMap(id => [
+      `    - id: xlink-${id}`, `      name: ${JSON.stringify(join(home, id, "host/index.js"))}`,
+    ]), "",
   ].join(String.fromCharCode(10)));
   bridge.listen(0, "127.0.0.1");
   await once(bridge, "listening");
@@ -274,7 +280,28 @@ try {
   await completed(4, plain);
   assert.equal(requests.filter(({ action }) => action.text === "expires after send").length, 1);
   assert.equal(requests.filter(({ action }) => action.text === "user sends after recovery").length, 1);
-  console.log("通过：首开命令目录、模式和命令路由、原生选模、重启续聊、取消、普通会话选 Gemini、纯图片到桥、无正文报错、跨会话选模及登录恢复不重发。");
+
+  const side = { parentSessionId: plain, workspaceId, threadId: randomUUID() };
+  const savedSide = await api.callSideChat("saveDraft", { ...side, draft: "side mode probe", quotes: [],
+    selectedModel: { provider: preset, model: "gemini-pro" } });
+  assert.ok(savedSide.ok, JSON.stringify(savedSide));
+  const beforeSide = requests.filter(({ action }) => action.action === "prompt").length;
+  const preparedSide = await api.callSideChat("getForParent", { ...side, preparePermissions: true });
+  assert.ok(preparedSide.ok, JSON.stringify(preparedSide));
+  const sideSessionId = preparedSide.value.active.sideSessionId;
+  const sideOptions = async (payload) => {
+    const response = await api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId: sideSessionId, ...payload }));
+    assert.equal(response.status, 200, response.text);
+    return JSON.parse(response.text);
+  };
+  assert.deepEqual((await sideOptions({ action: "modes" })).modes, modes);
+  const sideMode = await sideOptions({ action: "set", mode: "accept-edits" });
+  assert.equal(sideMode.mode, "accept-edits");
+  assert.deepEqual(sideMode.commands, []);
+  assert.equal(overrides.get(sideSessionId), "accept-edits");
+  assert.equal(overrides.get(plain), undefined);
+  assert.equal(requests.filter(({ action }) => action.action === "prompt").length, beforeSide);
+  console.log("通过：普通会话模式和命令、原生选模、重启续聊、取消、纯图片、无正文报错、跨会话选模、登录恢复不重发、侧聊首问前设置独立 Gemini 权限。");
 } finally {
   firstCatalog.resolve();
   await kernel?.stop();

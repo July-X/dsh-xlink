@@ -47,6 +47,9 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
     get(key) {
       return services[key];
     },
+    provide(key, service) {
+      services[key] = service;
+    },
     inject(deps, cb) {
       if (deps.every((d) => services[d] !== undefined)) {
         const scoped = {
@@ -108,7 +111,7 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
     else process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR = prevAllowClear;
   };
 
-  return { registeredRoutes, callRoute, cleanup };
+  return { registeredRoutes, callRoute, cleanup, services };
 }
 
 test('主会话上下文冻结有效文本、保留摘要，按模型窗口优先保留最近轮次', async () => {
@@ -347,6 +350,10 @@ test('getForParent / bindParent / discard / selectModel / promote 身份校验�
       });
       assert.equal(bound.ok, true);
       assert.equal(bound.value.entry.parentSessionId, 'parent-1');
+      const withModeAccess = h.services.xlinkSideChatModeAccess;
+      assert.equal(await withModeAccess('side-1', () => 'allowed'), 'allowed');
+      assert.equal(await withModeAccess('parent-1', () => assert.fail('父会话不能走侧聊权限入口')), null);
+      assert.equal(await withModeAccess('preset-only', () => assert.fail('预设相同不代表是侧聊')), null);
 
       // 同一父会话已有活跃侧聊时，不得静默再绑第二条
       const denySecondBind = await h.callRoute('bindParent', {
@@ -377,6 +384,7 @@ test('getForParent / bindParent / discard / selectModel / promote 身份校验�
       const discarded = await h.callRoute('discard', { sideSessionId: 'side-1' });
       assert.equal(discarded.ok, true);
       assert.equal(archived.includes('side-1'), true);
+      assert.equal(await withModeAccess('side-1', () => assert.fail('归档会话不能改模式')), null);
 
       const afterDiscard = await h.callRoute('getForParent', { parentSessionId: 'parent-1' });
       assert.equal(afterDiscard.value.active, null);

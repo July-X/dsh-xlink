@@ -285,7 +285,7 @@ window.__ModuleLoader__.load({
         e(Button, { type: "button", size: "sm", onClick: () => setOpen(false) }, "返回会话"))
         : e(Button, { type: "button", size: "sm", variant: "toolbar", onClick: () => setOpen(true) }, "加载 Gemini 模型");
     }
-    const labels = { "default": "默认", "accept-edits": "接受编辑", "auto": "自动", "plan": "计划" };
+    const labels = { "default": "请求批准", "accept-edits": "接受编辑", "auto": "自动审查", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
 
     function ModePicker({ sessionId, useProjection, useSession, blocks }) {
@@ -413,7 +413,7 @@ window.__ModuleLoader__.load({
       },
         availableModes.length > 0 && e("label", { style: labelStyle, title: "Antigravity 按 CLI 权限规则执行" },
           e("span", { style: caption }, "权限"),
-          e("select", { value: mode, disabled: controlsDisabled || (locked && !blocked?.[draftLimitBlock]), onChange: change, style: selectStyle },
+          e("select", { "aria-label": "Gemini 权限", value: mode, disabled: controlsDisabled || (locked && !blocked?.[draftLimitBlock]), onChange: change, style: selectStyle },
             e("option", { value: "" }, currentMode ? `沿用 CLI（${labels[currentMode] ?? currentMode}）` : "沿用 CLI 当前模式"),
             availableModes.map((item) => e("option", { key: item.id, value: item.id }, modeName(item))))),
         commands.length > 0 && e("label", { style: labelStyle, title: "Antigravity CLI 命令" },
@@ -421,7 +421,8 @@ window.__ModuleLoader__.load({
           e("select", { value: "", disabled: controlsDisabled || locked, onChange: runCommand, style: selectStyle },
             e("option", { value: "" }, "运行命令…"),
             commands.map((item) => e("option", { key: item.name, value: item.name, title: item.description }, `/${item.name}`)))),
-        !catalog && !error && !failure && e("span", { role: "status", style: caption }, "正在读取 CLI 选项…"),
+        !catalog && !error && !failure && e("span", { role: "status", style: caption }, "正在读取 Gemini 权限…"),
+        catalog && !availableModes.length && !failure && e("span", { style: caption }, "Gemini 权限由 CLI 管理"),
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
         failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
         failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
@@ -434,24 +435,29 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ["slots", "conversation", "modelDirectories"],
+      inject: ["slots", "conversation", "modelDirectories", "locale"],
       apply(ctx) {
         const blocks = ctx.conversation.blocks;
         const register = (name, entry, component) => {
           ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, ...entry }, component)));
         };
         const permission = "conversation.input.permission";
-        const nativePermission = ctx.slots.entriesOfSlot?.(permission)?.[0];
-        if (nativePermission?.inject && nativePermission.component) {
-          register(permission, {
-            priority: nativePermission.priority - 1,
-            locale: nativePermission.locale,
-            inject: (...args) => nativePermission.inject(...args),
-          }, (props) => {
+        if (ctx.slots.entries) {
+          const nativeEntry = () => ctx.slots.entries(permission).find((entry) => entry.component !== PermissionControl);
+          function PermissionControl(props) {
             const provider = props.useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
-            if (provider !== preset || !props.sessionId) return e(nativePermission.component, props);
-            return e(ModeSelect, { ...props, key: props.sessionId, blocks });
-          });
+            const readOnly = props.useProjection("permissions", (state) => state?.currentValue === "read-only");
+            const native = useSyncExternalStore((listener) => ctx.slots.subscribe(permission, listener), nativeEntry);
+            if (provider === preset && props.sessionId && !readOnly) {
+              return e(ModeSelect, { ...props, key: props.sessionId, blocks });
+            }
+            const face = native?.inject?.(props.sessionId);
+            const catalog = face?.hooks?.permissionCatalog;
+            if (!catalog || !face.select) return null;
+            return e(native.component, { ...props, select: face.select, t: ctx.locale.bind(native.locale),
+              usePermissionCatalog: (select) => useSyncExternalStore(catalog.subscribe, () => select(catalog.getSnapshot())) });
+          }
+          register(permission, { id: preset, priority: -1 }, PermissionControl);
         } else {
           register("conversation.input.right", { id: preset }, (props) => e(ModePicker, { ...props, blocks }));
         }

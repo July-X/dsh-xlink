@@ -27,6 +27,8 @@ window.__ModuleLoader__.load({
     const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
     const SENT_QUOTES_NODE = 'xlink-side-chat-quotes';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
+    const GEMINI_PROVIDER = 'xlink-antigravity-native';
+    const NO_COMPOSER_BLOCK = { subscribe: () => () => {}, getSnapshot: () => undefined };
     const ROUTE_PATH = '/api/xlink-side-chat';
     const STYLE_ID = 'xlink-side-chat-style';
     const MAX_QUOTE_BYTES = 8 * 1024;
@@ -1035,12 +1037,15 @@ window.__ModuleLoader__.load({
       }
 
       const permissionSlot = 'conversation.input.permission';
-      function NativePermissionControl({ locked, sessionId, useProjection }) {
+      function NativePermissionControl({ locked, sessionId, useProjection, useSession }) {
         // The native InputBar owns this slot, so the side composer reuses its registered control and catalog.
         const entry = React.useSyncExternalStore(
           (listener) => ctx.slots.subscribe(permissionSlot, listener),
           () => ctx.slots.entriesOfSlot(permissionSlot)[0],
         );
+        if (entry?.options?.id === GEMINI_PROVIDER) {
+          return e(entry.component, { locked, sessionId, useProjection, useSession });
+        }
         const native = entry?.inject?.(sessionId);
         if (!native?.hooks?.permissionCatalog || !native.select) return null;
         const catalog = native.hooks.permissionCatalog;
@@ -1053,9 +1058,9 @@ window.__ModuleLoader__.load({
         });
       }
 
-      function NativeComposerDock({ sessionId, useProjection }) {
+      function NativeComposerDock({ sessionId, useProjection, useSession }) {
         const composer = React.useContext(SideComposer);
-        return composer?.((locked) => e(NativePermissionControl, { locked, sessionId, useProjection })) ?? null;
+        return composer?.((locked) => e(NativePermissionControl, { locked, sessionId, useProjection, useSession })) ?? null;
       }
 
       function SideChatTabBody(props) {
@@ -1069,6 +1074,10 @@ window.__ModuleLoader__.load({
         const threadId = threadIdForTab(tabInfo?.tab);
         const stateKey = stateKeyFor(parentId, threadId);
         const s = useThreadState(stateKey);
+        const gemini = s.selectedModel?.provider === GEMINI_PROVIDER;
+        const blockStore = (gemini && s.sideSessionId
+          ? ctx.get?.('conversation')?.blocks?.storeFor(s.sideSessionId) : null) ?? NO_COMPOSER_BLOCK;
+        const blocked = React.useSyncExternalStore(blockStore.subscribe, blockStore.getSnapshot);
         const persistState = (patch, options) => persistThreadState(parentId, threadId, patch, options);
         const [catalog, setCatalog] = React.useState(catalogCache.value);
         const [modelPane, setModelPane] = React.useState(null);
@@ -1357,7 +1366,7 @@ window.__ModuleLoader__.load({
         const finished = s.status === 'closed' || Boolean(threadId && s.status === 'formal');
         const modelLocked = s.running || busyAction || selectingModel || !s.hydrated || s.status === 'promoting' || finished;
         const hasQuestion = s.draft.trim() !== '' || s.quotes.length > 0;
-        const sendDisabled = modelLocked || Boolean(s.contextStatus) || !hasQuestion;
+        const sendDisabled = modelLocked || Boolean(s.contextStatus) || Boolean(blocked) || !hasQuestion;
 
         const openMoreMenu = () => {
           setMoreMenuOpen(!moreMenuOpen);
@@ -1412,13 +1421,14 @@ window.__ModuleLoader__.load({
           if (!parentId || modelLocked || s.sideSessionId) return;
           setBusyAction(true);
           try {
+            if (gemini) await persistState({ selectedModel: s.selectedModel }, { throwOnError: true });
             const { active } = await rpc.sideChat('getForParent', {
               parentSessionId: parentId, threadId, ...resolveParentLocation(), preparePermissions: true,
             });
             if (!active?.sideSessionId) throw new Error('此侧聊已关闭，请重新打开。');
             store.update(stateKey, { sideSessionId: active.sideSessionId, status: active.status, error: '' });
           } catch (error) {
-            store.update(stateKey, { error: `打开审核权限失败：${String(error?.message ?? error)}` });
+            store.update(stateKey, { error: `打开权限失败：${String(error?.message ?? error)}` });
           } finally {
             setBusyAction(false);
           }
@@ -1843,7 +1853,7 @@ window.__ModuleLoader__.load({
             e('div', { className: 'xsc-composer-actions' },
               renderPermission?.(modelLocked) ?? (hasNativeTranscript && !finished && !s.sideSessionId
                 ? e(Button, { type: 'button', size: 'sm', disabled: modelLocked, onClick: () => void preparePermissions() },
-                    e(PermissionIconWorkspaceWriteMedium), '审核权限')
+                    e(PermissionIconWorkspaceWriteMedium), gemini ? 'Gemini 权限' : '审核权限')
                 : null),
               modelPicker,
               e(Tooltip, {

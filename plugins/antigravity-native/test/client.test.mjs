@@ -66,18 +66,29 @@ function hooks() {
 
 function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, timers = {} }) {
   const slots = new Map();
+  const permissionEntries = [];
   runInNewContext(source, {
     window: {
       __TAURI_INTERNALS__: invoke && { invoke },
       __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
-        conversation, modelDirectories,
+        conversation, modelDirectories, locale: { bind: () => (key) => key },
         effect: (callback) => callback(),
-        slots: { inject: (_name, cb) => cb(), register: ({ name, id }, render) => slots.set(id ? name + ":" + id : name, render),
-          entriesOfSlot: (name) => name === permission && nativePermission ? [nativePermission] : [] },
+        slots: {
+          inject: (_name, cb) => cb(),
+          register: ({ name, id, priority }, render) => {
+            if (name === permission) {
+              permissionEntries.push({ options: { id, priority }, component: render });
+              slots.set(name, render);
+            } else slots.set(id ? name + ":" + id : name, render);
+          },
+          entries: nativePermission ? () => permissionEntries : undefined,
+          subscribe: () => () => {},
+        },
       }) },
     },
     AbortController, EventTarget, Event, TextEncoder, fetch, navigator, setTimeout, clearTimeout, ...timers,
   });
+  if (nativePermission) permissionEntries.push(nativePermission);
   return slots;
 }
 
@@ -87,7 +98,8 @@ const props = {
   useProjection: (_key, select) => select({ next: { provider: preset } }),
   useSession: (select) => select({ running: false, pendingSubmissions: [] }),
 };
-const nativePermission = { component: "native-permission", inject() {}, priority: 10 };
+const nativePermission = { component: "native-permission", options: { priority: 0 },
+  inject: (sessionId) => ({ select: () => sessionId, hooks: { permissionCatalog: {} } }) };
 const children = (view, type) => view.children.flat().filter((node) => node?.type === type);
 const button = (view, title) => children(view, "button").find((node) => node.children[0] === title);
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
@@ -116,6 +128,10 @@ test("生产权限槽保留原控件回退，草稿超限也能保存模式且�
   const permissionSlot = slots.get(permission);
   assert.equal(permissionSlot({ ...props, sessionId: undefined }).type, "native-permission");
   assert.equal(permissionSlot({ ...props, useProjection: (_key, pick) => pick({ next: { provider: "deepseek" } }) }).type, "native-permission");
+  const readOnly = permissionSlot({ ...props, useProjection: (key, pick) => pick(key === "permissions"
+    ? { currentValue: "read-only" } : { next: { provider: preset } }) });
+  assert.equal(readOnly.type, "native-permission");
+  assert.equal(readOnly.props.select(), props.sessionId);
   const draft = slots.get("conversation.input.dock:" + preset + "-draft-limits")({
     ...props, useInput: (pick) => pick({ draft: "", attachmentIds }),
   });

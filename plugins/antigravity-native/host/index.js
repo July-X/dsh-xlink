@@ -13,7 +13,7 @@ const commandRequestPrefix = "xlink-antigravity-command:";
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
 const readOnly = (session) => session.snapshotEvents?.().findLast(({ type }) => type === "sandbox/mode")?.data.mode === "read-only";
-const supportsModeControls = ({ header }) => !header.origin && !header.isSeeded;
+const supportsCommands = ({ header }) => !header.origin && !header.isSeeded;
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -66,7 +66,7 @@ export function apply(ctx) {
   // 菜单一个 Gemini 模型都没有，首轮还会因为选不到模型被拒。选预设 / 恢复会话时先拉。
   const warm = (session) => {
     if (!session || ctx.agentPresets.presetForSession(session) !== name
-        || !supportsModeControls(session)
+        || !supportsCommands(session)
         || adapter.catalog.models.length > 0) return;
     const binding = forSession(session);
     if (!binding.loginRequired) void refresh(binding, session);
@@ -139,7 +139,7 @@ export function apply(ctx) {
     if (readOnly(agent.session)) {
       throw bridgeFailure("read_only");
     }
-    if (binding.loginRequired && supportsModeControls(agent.session)) throw bridgeFailure("needs_login");
+    if (binding.loginRequired && supportsCommands(agent.session)) throw bridgeFailure("needs_login");
     const catalog = binding.refresh ?? (!binding.catalog || binding.loginRequired ? refresh(binding) : undefined);
     if (catalog) {
       // 同一会话的 models 请求占着桥接连接，发 prompt 前等它结束，但不耽误停止。
@@ -241,49 +241,59 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       return Response.json({ models: binding.catalog.models });
     }
     const { agent } = await ctx.sessionController.resolveAgent(body.sessionId);
-    if (agent && !supportsModeControls(agent.session) && body.action === "modes") {
-      return Response.json({ modes: [], mode: "", currentMode: "", commands: [] });
+    if (agent && !agent.session.header.origin) return await applyMode();
+    const inSideSession = ctx.get?.("xlinkSideChatModeAccess");
+    if (agent?.session.header.origin === "side" && body.action !== "run" && inSideSession) {
+      const response = await inSideSession(agent.session.id, applyMode);
+      if (response) return response;
     }
-    if (!agent || !supportsModeControls(agent.session)) {
-      return Response.json({ error: "此会话不支持 Gemini 模式或命令" }, { status: 403 });
-    }
-    const binding = bind(agent);
-    const geminiSelected = agent.model.current()?.provider === name;
-    if (!geminiSelected && (body.action !== "modes" || ctx.agentPresets.presetForSession(agent.session) !== name)) {
-      return Response.json({ error: "请先切回 Gemini 模型" }, { status: 409 });
-    }
-    if (readOnly(agent.session)) throw bridgeFailure("read_only");
-    if (binding.loginRequired && body.action !== "recover") throw bridgeFailure("needs_login");
-    const catalogReady = body.action === "recover"
-      ? refresh(binding)
-      : binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
-    if (catalogReady && !await catalogReady) throw binding.error;
-    const catalog = binding.catalog;
-    if (body.action === "run") {
-      const command = catalog.commands.find((item) => item.name === body.command);
-      if (!command) return Response.json({ error: "命令不可用，请刷新 Gemini 选项" }, { status: 400 });
-      try {
-        await ctx.sessionController.prompt({
-          requestId: commandRequestPrefix + crypto.randomUUID(),
-          sessionId: agent.session.id,
-          mode: "queue",
-          content: [{ type: "text", text: `/${command.name}` }],
-        }, new AbortController().signal);
-      } catch {
-        return Response.json({ error: "命令启动失败" }, { status: 502 });
+    if (agent && body.action === "modes") return Response.json({ modes: [], mode: "", currentMode: "", commands: [] });
+    return Response.json({ error: "此会话不支持 Gemini 模式或命令" }, { status: 403 });
+
+    async function applyMode() {
+      const canRun = supportsCommands(agent.session);
+      if (body.action === "run" && !canRun) {
+        return Response.json({ error: "此会话不支持 Gemini 命令" }, { status: 403 });
       }
-      return Response.json({ ok: true });
-    }
-    if (body.action === "set") {
-      if (body.mode !== "" && !catalog.modes.some(({ id }) => id === body.mode)) {
-        return Response.json({ error: "模式无效" }, { status: 400 });
+      const binding = bind(agent);
+      const geminiSelected = agent.model.current()?.provider === name;
+      if (!geminiSelected && (body.action !== "modes" || ctx.agentPresets.presetForSession(agent.session) !== name)) {
+        return Response.json({ error: "请先切回 Gemini 模型" }, { status: 409 });
       }
-      const response = await adapter.request(agent.session, "save_mode", { value: body.mode });
-      const saved = await response.json();
-      if (!saved.ok) throw bridgeFailure(saved.error);
-      binding.mode = body.mode || undefined;
+      if (readOnly(agent.session)) throw bridgeFailure("read_only");
+      if (binding.loginRequired && body.action !== "recover") throw bridgeFailure("needs_login");
+      const catalogReady = body.action === "recover"
+        ? refresh(binding)
+        : binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
+      if (catalogReady && !await catalogReady) throw binding.error;
+      const catalog = binding.catalog;
+      if (body.action === "run") {
+        const command = catalog.commands.find((item) => item.name === body.command);
+        if (!command) return Response.json({ error: "命令不可用，请刷新 Gemini 选项" }, { status: 400 });
+        try {
+          await ctx.sessionController.prompt({
+            requestId: commandRequestPrefix + crypto.randomUUID(),
+            sessionId: agent.session.id,
+            mode: "queue",
+            content: [{ type: "text", text: `/${command.name}` }],
+          }, new AbortController().signal);
+        } catch {
+          return Response.json({ error: "命令启动失败" }, { status: 502 });
+        }
+        return Response.json({ ok: true });
+      }
+      if (body.action === "set") {
+        if (body.mode !== "" && !catalog.modes.some(({ id }) => id === body.mode)) {
+          return Response.json({ error: "模式无效" }, { status: 400 });
+        }
+        const response = await adapter.request(agent.session, "save_mode", { value: body.mode });
+        const saved = await response.json();
+        if (!saved.ok) throw bridgeFailure(saved.error);
+        binding.mode = body.mode || undefined;
+      }
+      return Response.json({ modes: catalog.modes, mode: binding.mode ?? "", currentMode: catalog.mode,
+        commands: canRun ? catalog.commands : [] });
     }
-    return Response.json({ modes: catalog.modes, mode: binding.mode ?? "", currentMode: catalog.mode, commands: catalog.commands });
   } catch (error) {
     return Response.json({
       error: error?.bridgeCode ? errors[error.bridgeCode] : "无法读取 Gemini 选项，请在当前会话重试",

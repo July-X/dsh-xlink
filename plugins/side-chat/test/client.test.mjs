@@ -101,6 +101,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     },
   };
 
+  let permissionEntry = nativePermission;
   const ctx = {
     slots: {
       inject(name, factory) {
@@ -110,7 +111,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
         slotRegistrations.push({ meta, component });
         return () => {};
       },
-      entriesOfSlot: (slot) => slot === 'conversation.input.permission' ? [nativePermission] : [],
+      entriesOfSlot: (slot) => slot === 'conversation.input.permission' ? [permissionEntry] : [],
     },
     sidebarRight: {
       mounted: { getSnapshot: () => 'parent' },
@@ -176,6 +177,13 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
   assert.equal(rendered.type, nativePermission.component);
   assert.equal(rendered.props.locked, true);
   assert.equal(rendered.props.useProjection, nativeProjection);
+  permissionEntry = { options: { id: 'xlink-antigravity-native' }, component: 'gemini-permission' };
+  const sideUseSession = () => {};
+  const geminiControl = composerDock.component({ sessionId: 'side-session', useProjection: nativeProjection, useSession: sideUseSession });
+  const gemini = geminiControl.type(geminiControl.props);
+  assert.equal(gemini.type, 'gemini-permission');
+  assert.equal(gemini.props.sessionId, 'side-session');
+  assert.equal(gemini.props.useSession, sideUseSession);
   mockReact.useContext = () => null;
   const rawQuotes = '[引用材料 1]\r\n第一段\r\n[/引用材料]\r\n接着引用\r\n[/引用材料]\r\n\r\n' +
     '[引用材料 2]\r\n第二段\r\n[/引用材料]\r\n\r\n我的问题';

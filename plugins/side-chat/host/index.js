@@ -385,6 +385,14 @@ export function apply(ctx) {
     return filePath === null ? null : createSideChatRegistry({ filePath });
   };
 
+  ctx.provide?.('xlinkSideChatModeAccess', (sessionId, task) =>
+    serialize(sessionChains, sessionId, async () => {
+      const registry = registryInstance();
+      if (registry?.get(sessionId)?.status !== 'active') return null;
+      const identity = await assertSideChatSession(ctx, sessionId, registry);
+      return identity.ok ? task() : null;
+    }));
+
   const pinnedContexts = new WeakMap();
   ctx.provide?.(PARENT_CONTEXT_SERVICE, (session) => {
     if (!pinnedContexts.has(session)) {
