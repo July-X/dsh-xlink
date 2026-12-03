@@ -763,6 +763,54 @@ enum OpenOutcome {
     Running(SessionView),
 }
 
+#[derive(Debug)]
+pub(super) enum OpenError {
+    Other(String),
+    InUse,
+    SessionLimit,
+    ProjectChanged,
+    BindingMissing,
+    Promoted,
+}
+
+impl OpenError {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::Other(_) => "cannot_open",
+            Self::InUse => "session_in_use",
+            Self::SessionLimit => "session_limit",
+            Self::ProjectChanged => "project_changed",
+            Self::BindingMissing => "binding_missing",
+            Self::Promoted => "session_promoted",
+        }
+    }
+
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::Other(message) => message,
+            Self::InUse => "该 Antigravity 会话正在运行或回收，请稍后".into(),
+            Self::SessionLimit => {
+                format!("已同时打开 {MAX_LIVE} 个 Gemini 会话；请先关闭一个再新建")
+            }
+            Self::ProjectChanged => "原会话绑定的项目目录已变更，请新建会话".into(),
+            Self::BindingMissing => "原 Antigravity 会话绑定不可用".into(),
+            Self::Promoted => "侧聊已转为正式会话，请打开正式会话继续".into(),
+        }
+    }
+}
+
+impl From<String> for OpenError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for OpenError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 /// 一条会话是否真的占着连接（或正在建连接）。失败 / 中断的会话没有进程：既不该
 /// 算进并发上限，重新连接时也应该重建一条连接，而不是把旧视图原样递回去。
 fn holds_connection(live: &Live) -> bool {
@@ -776,11 +824,11 @@ fn prepare_open(
     project: Option<String>,
     session_id: Option<String>,
     native_id: Option<&str>,
-) -> Result<OpenOutcome, String> {
-    with_inner(state, |inner| -> Result<OpenOutcome, String> {
+) -> Result<OpenOutcome, OpenError> {
+    with_inner(state, |inner| -> Result<OpenOutcome, OpenError> {
         ensure_loaded(inner);
         if native_id.is_none() && !inner.config.enabled {
-            return Err("Gemini · Antigravity 尚未启用，请先在「设置」中开启".to_string());
+            return Err("Gemini · Antigravity 尚未启用，请先在「设置」中开启".into());
         }
         let raw = inner
             .config
@@ -790,7 +838,7 @@ fn prepare_open(
         let program = verify::check_program(&raw)?;
         if let Some(id) = native_id {
             if inner.live.contains_key(id) {
-                return Err("该 Antigravity 会话仍在运行或回收，请稍候".into());
+                return Err(OpenError::InUse);
             }
         }
         // 只数「真的占着连接或正在建连接」的会话：失败的会话没有进程，
@@ -801,9 +849,7 @@ fn prepare_open(
             .filter(|live| holds_connection(live))
             .count();
         if active >= MAX_LIVE {
-            return Err(format!(
-                "已同时打开 {MAX_LIVE} 个 Gemini 会话；请先关闭一个再新建"
-            ));
+            return Err(OpenError::SessionLimit);
         }
         if let Some(id) = session_id.as_deref() {
             if let Some(existing) = inner.live.get(id) {
@@ -834,18 +880,18 @@ fn prepare_open(
                     .ok_or_else(|| "请选择项目目录".to_string())?;
                 let path = PathBuf::from(raw_project);
                 if !path.is_absolute() {
-                    return Err("项目目录必须是绝对路径".to_string());
+                    return Err("项目目录必须是绝对路径".into());
                 }
                 let canonical = std::fs::canonicalize(&path)
                     .map_err(|error| format!("项目目录不可用（{}）：{error}", path.display()))?;
                 if !canonical.is_dir() {
-                    return Err(format!("不是目录：{}", canonical.display()));
+                    return Err(format!("不是目录：{}", canonical.display()).into());
                 }
                 (canonical, None)
             }
         };
         if !project_path.is_dir() {
-            return Err(format!("项目目录不存在：{}", project_path.display()));
+            return Err(format!("项目目录不存在：{}", project_path.display()).into());
         }
         let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
         let id = record
@@ -923,31 +969,94 @@ pub(crate) fn open(
     if session_id.as_deref().is_some_and(is_native) {
         return Err("此会话只由 DSH 工作台管理".into());
     }
-    start_open(app, project, session_id, None)
+    start_open(app, project, session_id, None).map_err(OpenError::into_message)
 }
 
 pub(super) fn open_native(
     app: &AppHandle,
     id: &str,
     project: String,
+    bound: bool,
+) -> Result<(), OpenError> {
+    start_open(app, Some(project), bound.then(|| id.to_string()), Some(id)).map(|_| ())
+}
+
+const NATIVE_PROMOTED_TO: &str = "xlink:promoted-to";
+
+fn same_project(first: &str, second: &str) -> bool {
+    std::path::Path::new(first) == std::path::Path::new(second)
+        || std::fs::canonicalize(first)
+            .is_ok_and(|path| std::fs::canonicalize(second).is_ok_and(|other| path == other))
+}
+
+pub(super) fn promote_native(
+    state: &AcpState,
+    source: &str,
+    target: &str,
+    project: &str,
+) -> Result<(), OpenError> {
+    with_inner(state, |inner| {
+        ensure_loaded(inner);
+        if inner.live.contains_key(source) || inner.live.contains_key(target) {
+            return Err(OpenError::InUse);
+        }
+        if let Some(record) = inner.records.iter().find(|record| record.id == target) {
+            if !same_project(&record.project, project) {
+                return Err(OpenError::ProjectChanged);
+            }
+            if record.acp_session_id.is_some() {
+                return Ok(());
+            }
+        }
+        let mut records = inner.records.clone();
+        let previous = records
+            .iter_mut()
+            .find(|record| record.id == source)
+            .ok_or(OpenError::BindingMissing)?;
+        if !same_project(&previous.project, project) {
+            return Err(OpenError::ProjectChanged);
+        }
+        if previous.acp_session_id.is_none() {
+            return Err(OpenError::BindingMissing);
+        }
+        let mut promoted = previous.clone();
+        promoted.id = target.to_owned();
+        previous.acp_session_id = None;
+        previous
+            .config_values
+            .insert(NATIVE_PROMOTED_TO.into(), target.into());
+        records.retain(|record| record.id != target);
+        records.push(promoted);
+        store::save_sessions(&records)?;
+        inner.records = records;
+        Ok(())
+    })
+}
+
+pub(super) fn native_resume_binding(
+    state: &AcpState,
+    id: &str,
+    project: &str,
     resume: bool,
-) -> Result<(), String> {
-    let state = state_of(app);
-    let bound = with_inner(&state, |inner| {
+) -> Result<bool, OpenError> {
+    with_inner(state, |inner| {
         ensure_loaded(inner);
         match inner.records.iter().find(|record| record.id == id) {
-            Some(record)
-                if std::path::Path::new(&record.project) != std::path::Path::new(&project) =>
-            {
-                Err("原会话关联的项目目录已发生变化，请新建会话".to_string())
+            Some(record) if record.config_values.contains_key(NATIVE_PROMOTED_TO) => {
+                Err(OpenError::Promoted)
             }
-            record => Ok(record.is_some_and(|record| record.acp_session_id.is_some())),
+            Some(record) if !same_project(&record.project, project) => {
+                Err(OpenError::ProjectChanged)
+            }
+            record => {
+                let bound = record.is_some_and(|record| record.acp_session_id.is_some());
+                if resume && !bound {
+                    return Err(OpenError::BindingMissing);
+                }
+                Ok(bound)
+            }
         }
-    })?;
-    if resume && !bound {
-        return Err("原 Antigravity 会话绑定不可用；不会另开会话或重放历史".into());
-    }
-    start_open(app, Some(project), bound.then(|| id.to_string()), Some(id)).map(|_| ())
+    })
 }
 
 fn start_open(
@@ -955,7 +1064,7 @@ fn start_open(
     project: Option<String>,
     session_id: Option<String>,
     native_id: Option<&str>,
-) -> Result<SessionView, String> {
+) -> Result<SessionView, OpenError> {
     let state = state_of(app);
     let outcome = prepare_open(&state, project, session_id, native_id)?;
     let opened = match outcome {
@@ -995,7 +1104,7 @@ fn start_open(
         if is_native(&id) {
             let _ = close_session(app, &id);
         }
-        return Err(detail);
+        return Err(detail.into());
     }
     Ok(view)
 }
@@ -2955,6 +3064,78 @@ fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_promotion_moves_the_binding_and_permissions_once() {
+        let home = std::env::temp_dir().join(format!("acp-promote-{}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let state = AcpState::default();
+        let project = home.to_string_lossy();
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.records.push(SessionRecord {
+                id: "side".into(),
+                project: project.to_string(),
+                acp_session_id: Some("remote".into()),
+                config_values: BTreeMap::from([(MODE_OVERRIDE.into(), "auto".into())]),
+                ..SessionRecord::default()
+            });
+        });
+        let other = home.join("other");
+        let error = promote_native(&state, "side", "formal", &other.to_string_lossy()).unwrap_err();
+        assert_eq!(error.code(), "project_changed");
+        for _ in 0..2 {
+            promote_native(&state, "side", "formal", &project).unwrap();
+        }
+        let records = store::load_sessions();
+        let formal = records.iter().find(|record| record.id == "formal").unwrap();
+        assert_eq!(formal.acp_session_id.as_deref(), Some("remote"));
+        assert_eq!(formal.config_values[MODE_OVERRIDE], "auto");
+        assert!(native_resume_binding(&state, "formal", &project, true).unwrap());
+        assert_eq!(
+            native_resume_binding(&state, "side", &project, false)
+                .unwrap_err()
+                .code(),
+            "session_promoted"
+        );
+        assert_eq!(
+            native_resume_binding(&state, "ordinary-fork", &project, true)
+                .unwrap_err()
+                .code(),
+            "binding_missing"
+        );
+        assert!(!native_resume_binding(&state, "ordinary-fork", &project, false).unwrap());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn native_open_distinguishes_reclaiming_from_full_capacity() {
+        let state = AcpState::default();
+        let project = std::env::temp_dir().to_string_lossy().into_owned();
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.config.cli_path = Some(
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        });
+        for index in 0..MAX_LIVE {
+            let id = format!("native-{index}");
+            assert!(matches!(
+                prepare_open(&state, Some(project.clone()), None, Some(&id)),
+                Ok(OpenOutcome::Started(_))
+            ));
+        }
+        let check = |id, code| {
+            assert!(
+                matches!(prepare_open(&state, Some(project.clone()), None, Some(id)), Err(error) if error.code() == code)
+            );
+        };
+        check("native-0", "session_in_use");
+        check("native-extra", "session_limit");
+    }
 
     #[test]
     fn native_catalog_uses_the_acp_model_category() {

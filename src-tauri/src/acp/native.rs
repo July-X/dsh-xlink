@@ -68,6 +68,7 @@ struct Turn {
     session_id: String,
     #[serde(default)]
     cwd: String,
+    promotion_source: Option<String>,
     resume: bool,
     action: Action,
 }
@@ -358,13 +359,20 @@ pub(crate) fn serve(
     if matches!(turn.action, Action::Catalog {}) {
         return reply(stream, 200, cached_catalog(app, scope));
     }
-    if turn.session_id.is_empty()
-        || turn.session_id.len() > 128
-        || turn.session_id.chars().any(char::is_control)
+    let invalid_id = |id: &str| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control);
+    if invalid_id(&turn.session_id)
+        || turn
+            .promotion_source
+            .as_deref()
+            .is_some_and(|id| invalid_id(id) || id == turn.session_id)
     {
         return reply(stream, 400, json!({"error":"invalid_request"}));
     }
     let binding = binding_id(scope, &turn.session_id);
+    let source = turn
+        .promotion_source
+        .as_deref()
+        .map(|id| binding_id(scope, id));
     if matches!(turn.action, Action::PickProject {}) {
         let result = pick_project(app, &binding);
         return reply(stream, 200, result);
@@ -384,14 +392,33 @@ pub(crate) fn serve(
     if let Err(error) = validate_prompt(&turn.action) {
         return reply(stream, 400, json!({"error":error}));
     }
-    let project = match resolve_project(app, &binding, &turn.cwd) {
+    let project = match resolve_project(app, &binding, &turn.cwd).or_else(|error| {
+        if error != "project_required" {
+            return Err(error);
+        }
+        resolve_project(app, source.as_deref().ok_or(error)?, &turn.cwd)
+    }) {
         Ok(project) => project,
         Err(error) => return reply(stream, 400, json!({"error":error})),
     };
     let active = ACTIVE.get_or_init(Mutex::default);
-    if !crate::lock(active).insert(binding.clone()) {
-        return reply(stream, 409, json!({"error": "busy"}));
+    {
+        let mut active = crate::lock(active);
+        if source.as_ref().is_some_and(|id| active.contains(id)) {
+            return reply(stream, 409, json!({"error": "session_in_use"}));
+        }
+        if !active.insert(binding.clone()) {
+            return reply(stream, 409, json!({"error": "busy"}));
+        }
+        active.extend(source.iter().cloned());
     }
+    let release = || {
+        let mut active = crate::lock(active);
+        active.remove(&binding);
+        if let Some(source) = &source {
+            active.remove(source);
+        }
+    };
     if stream
         .set_read_timeout(Some(Duration::from_millis(40)))
         .is_err()
@@ -399,25 +426,35 @@ pub(crate) fn serve(
             .set_write_timeout(Some(Duration::from_secs(2)))
             .is_err()
     {
-        crate::lock(active).remove(&binding);
+        release();
         return;
     }
     let result = (|| {
         if disconnected(stream, shutdown) {
             return Err(json!({"error":"disabled"}));
         }
+        let open_failure = |error: broker::OpenError| {
+            let code = error.code();
+            crate::shell::shell_events::record("acp-native", &error.into_message());
+            json!({"error":code})
+        };
+        let state = broker::state_of(app);
+        let project_path = project.to_string_lossy();
+        if let Some(source) = &source {
+            broker::promote_native(&state, source, &binding, &project_path)
+                .map_err(open_failure)?;
+            let mut projects = crate::lock(PROJECTS.get_or_init(Mutex::default));
+            if projects.get(source) == Some(&project) {
+                projects.remove(source);
+                projects.insert(binding.clone(), project.clone());
+            }
+        }
+        let bound = broker::native_resume_binding(&state, &binding, &project_path, turn.resume)
+            .map_err(open_failure)?;
         prepare(app, &binding, &project)?;
         let identity = broker::cli_identity(app);
-        broker::open_native(
-            app,
-            &binding,
-            project.to_string_lossy().into_owned(),
-            turn.resume,
-        )
-        .map_err(|error| {
-            crate::shell::shell_events::record("acp-native", &error);
-            json!({"error":"cannot_open"})
-        })?;
+        broker::open_native(app, &binding, project_path.into_owned(), bound)
+            .map_err(open_failure)?;
         let outcome = match &turn.action {
             Action::Prompt {
                 text,
@@ -463,7 +500,7 @@ pub(crate) fn serve(
             }
         }))
     })();
-    crate::lock(active).remove(&binding);
+    release();
     match result {
         Ok(Some(value)) if matches!(turn.action, Action::Prompt { .. }) => {
             let _ = writeln!(stream, "{value}");

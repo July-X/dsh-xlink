@@ -7,6 +7,9 @@ import { userText } from "./user-text.js";
 export const name = "xlink-antigravity-native";
 export const inject = ["llm", "agentPresets", "connection", "sessionController", "sessions", "attachments"];
 const label = "Gemini · Antigravity";
+const maxPromptBytes = 64 * 1024;
+// shortcut: use a conservative window above DSH's 65,536-token headroom until ACP exposes model capacity.
+const contextWindow = 128 * 1024;
 const modePath = "/api/xlink-antigravity-mode";
 const emptyCatalog = { models: [], thoughts: [], modes: [], mode: "", commands: [] };
 const commandRequestPrefix = "xlink-antigravity-command:";
@@ -14,6 +17,20 @@ const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) 
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
 const readOnly = (session) => session.snapshotEvents?.().findLast(({ type }) => type === "sandbox/mode")?.data.mode === "read-only";
 const supportsCommands = ({ header }) => !header.origin && !header.isSeeded;
+const fromGemini = (message) => message?.source?.provider === name;
+
+function hasGeminiHistory(session, messages) {
+  const events = session?.snapshotEvents?.() ?? [];
+  return events.some(({ type, data }) => type === "assistant/message" && fromGemini(data.message))
+    || (messages ?? session?.deriveMessages?.() ?? []).some((message) => message.role === "assistant" && fromGemini(message));
+}
+
+function completedGeminiTurn(session) {
+  const events = session.snapshotEvents();
+  const completed = new Set(events.filter(({ type, data }) =>
+    type === "turn/end" && ["completed", "max-tokens"].includes(data.reason.kind)).map(({ data }) => data.turn));
+  return events.some(({ type, data }) => type === "assistant/message" && completed.has(data.turn) && fromGemini(data.message));
+}
 
 export function apply(ctx) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
@@ -22,7 +39,8 @@ export function apply(ctx) {
   const agents = new Map();
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
-    (session) => ctx.get?.("xlinkSideChatParentContext")?.(session), ctx.attachments);
+    (session) => ctx.get?.("xlinkSideChatParentContext")?.(session),
+    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments);
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -39,9 +57,9 @@ export function apply(ctx) {
     }
     return binding;
   };
-  const refresh = (binding, session = binding.agent?.session) => {
+  const refresh = (binding, session = binding.agent?.session, newBinding = false) => {
     if (!session) return Promise.resolve(false);
-    return binding.refresh ??= adapter.refreshCatalog(session).then((catalog) => {
+    return binding.refresh ??= adapter.refreshCatalog(session, newBinding).then((catalog) => {
       if (agents.get(session.id) !== binding) return false;
       binding.catalog = catalog;
       binding.mode = catalog.modeOverride;
@@ -75,6 +93,13 @@ export function apply(ctx) {
     if (preset === name) warm(ctx.sessions.get(sessionId));
   });
   ctx.on("session/created", (session) => warm(session));
+  ctx.provide?.("xlinkAntigravitySideChatReady", async (agent) => {
+    const binding = bind(agent);
+    if (readOnly(agent.session)) throw bridgeFailure("read_only");
+    if (binding.loginRequired || !binding.catalog || binding.refresh) {
+      if (!await (binding.refresh ?? refresh(binding))) throw binding.error ?? bridgeFailure("cannot_open");
+    }
+  });
   ctx.llm.registerAdapter([name], adapter);
   if (ctx.sessions) {
     void adapter.restoreCatalog().then((loaded) => {
@@ -165,6 +190,7 @@ export function apply(ctx) {
 }
 
 const errors = {
+  session_promoted: "侧聊已转为正式会话，请在正式会话中继续。",
   confirmation_required: "请在当前会话完成 Antigravity 确认。",
   read_only: "当前对话要求仅可查看，Antigravity 暂无法验证这一权限。请切回原模型。",
   invalid_project: "请在工作台选一个存在的项目目录",
@@ -183,6 +209,10 @@ const errors = {
   cannot_save_cli: "无法保存已确认的 CLI 路径，请查看工作台日志。",
   consent_denied: "已取消确认，没有启动此项目的 Antigravity 会话。",
   busy: "另一个 Antigravity 请求正在等待确认，请稍候重试。",
+  binding_missing: "原 Antigravity 会话绑定已丢失，请新建对话并按需引用前文。",
+  session_limit: "Gemini 会话连接已满，请等待其他会话结束后重试。",
+  project_changed: "原 Antigravity 会话的项目目录已变更，请新建会话。",
+  session_in_use: "该 Antigravity 会话还在运行或回收，请稍候重试。",
   needs_login: "请先在官方 agy 登录，再重试。",
   model_unavailable: "请先选择 Gemini 模型、思考等级或模式；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
@@ -224,11 +254,12 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
-        || !["discover", "project", "modes", "set", "run", "recover"].includes(body.action)) {
+        || !["discover", "project", "modes", "set", "run", "recover", "new_binding"].includes(body.action)) {
       return Response.json({ error: "请求无效" }, { status: 400 });
     }
     if (body.action === "discover" || body.action === "project") {
-      const session = ctx.sessions?.get(body.sessionId);
+      const session = ctx.sessions?.get(body.sessionId) ?? (typeof body.parentSessionId === "string"
+        ? await ctx.get?.("xlinkSideChatSetupSession")?.(body.parentSessionId, body.sessionId) : null);
       if (!session) return Response.json({ error: "找不到当前会话" }, { status: 404 });
       if (body.action === "project") {
         if (session.header.cwd) return Response.json({ error: "当前会话已有工作区" }, { status: 409 });
@@ -262,10 +293,15 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       }
       if (readOnly(agent.session)) throw bridgeFailure("read_only");
       if (binding.loginRequired && body.action !== "recover") throw bridgeFailure("needs_login");
-      const catalogReady = body.action === "recover"
-        ? refresh(binding)
+      if (body.action === "new_binding" && !binding.newBinding && binding.error?.bridgeCode !== "binding_missing") {
+        return Response.json({ error: "该会话无需重新绑定 Gemini" }, { status: 409 });
+      }
+      if (body.action === "new_binding") binding.newBinding = true;
+      const catalogReady = body.action === "new_binding" ? refresh(binding, agent.session, true)
+        : body.action === "recover" ? refresh(binding)
         : binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
       if (catalogReady && !await catalogReady) throw binding.error;
+      if (body.action === "new_binding") binding.newBinding = false;
       const catalog = binding.catalog;
       if (body.action === "run") {
         const command = catalog.commands.find((item) => item.name === body.command);
@@ -304,12 +340,13 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, attachments) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
     this.agents = agents;
     this.parentContext = parentContext;
+    this.promotionSource = promotionSource;
     this.attachments = attachments;
     this.catalog = emptyCatalog;
   }
@@ -338,12 +375,10 @@ class AntigravityAdapter extends LlmAdapter {
     // DSH 的元数据接口没有 sessionId。其他会话刷新菜单不能让当前轮在
     // pre-step 前失效；允许解析 ID，发出前再由会话目录及 ACP 的实时选项校验。
     // 旧会话存的 "agy" 占位符同样需要先能打开，预设会尝试为它选择具体模型。
-    if (entry === undefined) {
-      return { provider, id: model, name: model === "agy" ? "请选择具体模型" : model,
-        inputModalities: ["text", "image"] };
-    }
     return {
-      provider, id: model, name: entry.name, inputModalities: ["text", "image"],
+      provider, id: model, name: entry?.name ?? (model === "agy" ? "请选择具体模型" : model),
+      context: { contextWindow },
+      inputModalities: ["text", "image"],
       ...(efforts.size > 0 ? { reasoning: { efforts: [...efforts.values()] } } : {}),
     };
   }
@@ -356,8 +391,8 @@ class AntigravityAdapter extends LlmAdapter {
     return true;
   }
 
-  async refreshCatalog(session, signal) {
-    const response = await this.request(session, "models", {}, signal);
+  async refreshCatalog(session, newBinding) {
+    const response = await this.request(session, "models", {}, undefined, newBinding ? false : undefined);
     const result = await checkedJson(response);
     if (!result.models.length) throw bridgeFailure("model_unavailable");
     return result;
@@ -367,12 +402,12 @@ class AntigravityAdapter extends LlmAdapter {
     return { mode: "normal", maxRetries: 0, retryableCodes: [], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0 };
   }
 
-  request(session, action, payload, signal, messages) {
-    const history = messages ?? session?.deriveMessages() ?? [];
+  request(session, action, payload, signal, resume = hasGeminiHistory(session)) {
+    const promotionSource = resume && session?.header.isSeeded ? this.promotionSource?.(session) : undefined;
     return fetch(this.url, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
       body: JSON.stringify({ sessionId: session?.id ?? "catalog", cwd: session?.header.cwd ?? "",
-        resume: history.some(message => message.role === "assistant" && message.source?.provider === name),
+        resume, promotionSource,
         action: { action, ...payload } }),
       signal, redirect: "error",
     });
@@ -405,15 +440,23 @@ class AntigravityAdapter extends LlmAdapter {
       images.push({ mimeType: image.mediaType, data });
     }
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
-    const sideContext = agent.session.header.origin === "side"
+    const resume = hasGeminiHistory(agent.session, options.messages);
+    const sideContext = agent.session.header.origin === "side" && !completedGeminiTurn(agent.session)
       ? this.parentContext?.(agent.session) : null;
-    const prompt = typeof sideContext === "string" && sideContext.trim() ? `${sideContext}\n\n${text}` : text;
-    if (Buffer.byteLength(prompt) > 64 * 1024) throw bridgeFailure("text_too_large");
+    const textBytes = Buffer.byteLength(text);
+    if (textBytes > maxPromptBytes) throw bridgeFailure("text_too_large");
+    let prompt = text;
+    if (sideContext && textBytes < maxPromptBytes - 2) {
+      const encoded = Buffer.from(sideContext);
+      let end = Math.min(encoded.length, maxPromptBytes - textBytes - 2);
+      while ((encoded[end] & 0xc0) === 0x80) end--;
+      if (end > 0) prompt = `${encoded.toString("utf8", 0, end)}\n\n${text}`;
+    }
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
     const response = await this.request(agent.session, "prompt",
-      { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, options.messages);
+      { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, resume);
     if (!response.ok || !response.body) {
       try { await checkedJson(response); } catch (error) {
         if (error?.bridgeCode === "needs_login" && binding.agent === agent) binding.loginRequired = true;

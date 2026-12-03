@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
     const TAB_RESOURCE_PREFIX = `dsh-resource://${TAB_KIND}/`;
     const THREAD_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
     const TRANSCRIPT_SLOT = 'xlink.side-chat.transcript';
+    const GEMINI_SETUP_SLOT = 'xlink.side-chat.gemini-setup';
     const SENT_QUOTES_NODE = 'xlink-side-chat-quotes';
     const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
     const GEMINI_PROVIDER = 'xlink-antigravity-native';
@@ -692,6 +693,7 @@ window.__ModuleLoader__.load({
         if (env.result?.ok !== true) {
           const err = new Error(String(env.result?.error?.message ?? env.result?.error?.code ?? '请求失败'));
           err.code = env.result?.error?.code;
+          err.details = env.result?.error?.details;
           throw err;
         }
         return env.result.value;
@@ -1103,14 +1105,19 @@ window.__ModuleLoader__.load({
         const scrollRef = React.useRef(null);
         const followBottom = React.useRef(true);
         const composerRef = React.useRef(null);
+        const catalogSeq = React.useRef(0);
 
         const refreshCatalog = React.useCallback(async () => {
+          const seq = ++catalogSeq.current;
           try {
             const nextCatalog = await rpc.remote('session/modelCatalog', {});
-            catalogCache.value = nextCatalog;
-            setCatalog(nextCatalog);
+            if (seq === catalogSeq.current) {
+              catalogCache.value = nextCatalog;
+              setCatalog(nextCatalog);
+            }
             return nextCatalog;
           } catch (error) {
+            if (seq !== catalogSeq.current || catalogCache.value) return null;
             store.update(stateKey, (prev) => ({
               ...prev,
               error: prev.error || `读取模型目录失败：${String(error?.message ?? error)}`,
@@ -1119,12 +1126,19 @@ window.__ModuleLoader__.load({
           }
         }, [stateKey]);
 
+        React.useEffect(() => ctx.remote?.$on('llm/models-updated', () => { void refreshCatalog(); }), [refreshCatalog]);
+
         const syncSideEvents = React.useCallback(async (sideSessionId, deferHistoryWhileRunning = false) => {
           if (!sideSessionId) return;
           const seq = ++syncSeqRef.current;
           const parsed = await readSideExecution(rpc, sideSessionId, sideHistoryRef.current, deferHistoryWhileRunning);
           if (syncSeqRef.current !== seq) return;
           sideHistoryRef.current = parsed;
+          const current = store.get(stateKey);
+          const pending = current.selectedModel?.provider === GEMINI_PROVIDER && current.pendingRequest;
+          const settled = !parsed.running && pending && parsed.messages.some(({ requestId }) => requestId === pending.requestId)
+            && await rpc.sideChat('getForParent', { parentSessionId: parentId, threadId }).catch(() => null);
+          if (syncSeqRef.current !== seq) return;
           const row = ctx.sessions?.list?.getSnapshot?.()?.byId?.[sideSessionId];
           const rowSelection = parsed.selectedModel
             ?? row?.projections?.values?.modelSelection?.next
@@ -1135,18 +1149,21 @@ window.__ModuleLoader__.load({
             const messages = mergePendingLocalMessages(prev.messages, parsed.messages, parsed.running);
             const selectedModel = prev.selectedModel ?? rowSelection;
             const hasRenamed = prev.hasRenamed || Boolean(row?.projections?.values?.title);
+            const clearDraft = settled?.active?.parentContextCommitted && !settled.parentState?.pendingRequest
+              && prev.pendingRequest === pending && composePromptText(prev.quotes, prev.draft) === pending.text;
             if (prev.messages === messages && prev.running === parsed.running
-              && prev.selectedModel === selectedModel && prev.hasRenamed === hasRenamed) return prev;
+              && prev.selectedModel === selectedModel && prev.hasRenamed === hasRenamed && !clearDraft) return prev;
             return {
               ...prev,
               messages,
               running: parsed.running,
               selectedModel,
               hasRenamed,
+              ...(clearDraft ? { draft: '', quotes: [], pendingRequest: null, parentContext: null } : {}),
             };
           });
           return parsed.running;
-        }, [stateKey]);
+        }, [stateKey, parentId, threadId]);
 
         const hydrateForParent = React.useCallback(async (force = false) => {
           if (!parentId) return;
@@ -1387,7 +1404,7 @@ window.__ModuleLoader__.load({
           setModelSearch('');
         };
 
-        const handlePickModel = async (selection) => {
+        const handlePickModel = async (selection, setup = false) => {
           if (modelLocked) return;
           closeModelMenu();
           if (sameRoute(s.selectedModel, selection) && selectedEffort === selection.reasoningEffort) return;
@@ -1396,10 +1413,11 @@ window.__ModuleLoader__.load({
             if (s.sideSessionId) {
               await rpc.sideChat('selectModel', { sessionId: s.sideSessionId, ...selection });
             } else {
-              await persistState({ selectedModel: selection });
+              await persistState({ selectedModel: selection }, { throwOnError: true });
             }
             store.update(stateKey, (prev) => ({ ...prev, selectedModel: selection, modelInvalid: false, error: '' }));
           } catch (error) {
+            if (setup) throw error;
             store.update(stateKey, (prev) => ({
               ...prev,
               error: `保存侧聊模型设置失败：${String(error?.message ?? error)}`,
@@ -1511,11 +1529,8 @@ window.__ModuleLoader__.load({
                 sideSessionId: res.sideSessionId,
                 title: prev.title || titleText,
                 status: 'active',
-                draft: '',
-                quotes: [],
-                parentContext: null,
+                ...(!res.keepDraft ? { draft: '', quotes: [], parentContext: null, pendingRequest: null } : {}),
                 parentContextUsed: res.parentContextUsed ?? prev.parentContextUsed,
-                pendingRequest: null,
                 running: true,
                 hasRenamed: true,
                 promotedFormalId: null,
@@ -1527,6 +1542,9 @@ window.__ModuleLoader__.load({
             });
             await syncSideEvents(res.sideSessionId).catch(() => {});
           } catch (error) {
+            if (error.details?.sideSessionId) {
+              store.update(stateKey, { sideSessionId: error.details.sideSessionId, status: 'active' });
+            }
             store.update(stateKey, (prev) => ({
               ...prev,
               error: `发送失败：${String(error?.message ?? error)}（点击发送将按原请求 ID 先查后发，不会重复提交）`,
@@ -1819,7 +1837,7 @@ window.__ModuleLoader__.load({
               ref: composerRef,
               'aria-label': '侧聊问题',
               value: s.draft,
-              disabled: busyAction || finished || s.status === 'promoting' || !s.hydrated,
+              disabled: busyAction || (gemini && s.running && Boolean(s.pendingRequest)) || finished || s.status === 'promoting' || !s.hydrated,
               placeholder: '输入侧聊问题…',
               onCompositionStart: () => { composingRef.current = true; },
               onCompositionEnd: () => { composingRef.current = false; },
@@ -1856,6 +1874,13 @@ window.__ModuleLoader__.load({
                     e(PermissionIconWorkspaceWriteMedium), gemini ? 'Gemini 权限' : '审核权限')
                 : null),
               modelPicker,
+              !finished && props.renderSlot?.(GEMINI_SETUP_SLOT, {
+                sessionId: s.sideSessionId ?? (threadId ? `session-xlink-side-${threadId}` : parentId),
+                parentSessionId: !s.sideSessionId && threadId ? parentId : undefined,
+                onSelect: (selection) => handlePickModel(selection, true),
+                locked: modelLocked,
+                needed: catalog && !catalog.groups?.some(({ id, models }) => id === GEMINI_PROVIDER && models.length),
+              }),
               e(Tooltip, {
                 label: sendLabel, side: 'top', delayMs: 500, portal: true, disabled: primaryDisabled,
               }, e('button', {
@@ -2232,7 +2257,10 @@ window.__ModuleLoader__.load({
         ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: TAB_ID,
-          children: { [TRANSCRIPT_SLOT]: { kind: 'single', scope: 'session' } },
+          children: {
+            [TRANSCRIPT_SLOT]: { kind: 'single', scope: 'session' },
+            [GEMINI_SETUP_SLOT]: { kind: 'single', scope: 'session' },
+          },
         }, SideChatTabBody),
       ), 'xlink-side-chat: right tab body');
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () =>
@@ -2263,7 +2291,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts', 'uiConversation', 'locale'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'workspaces', 'inputTriggers', 'shortcuts', 'uiConversation', 'locale', 'remote'],
       apply,
       _test: {
         AssistantReply,

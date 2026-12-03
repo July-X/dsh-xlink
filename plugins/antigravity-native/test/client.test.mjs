@@ -64,14 +64,14 @@ function hooks() {
   };
 }
 
-function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, timers = {} }) {
+function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, sessions, timers = {} }) {
   const slots = new Map();
   const permissionEntries = [];
   runInNewContext(source, {
     window: {
       __TAURI_INTERNALS__: invoke && { invoke },
       __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
-        conversation, modelDirectories, locale: { bind: () => (key) => key },
+        conversation, modelDirectories, sessions, locale: { bind: () => (key) => key },
         effect: (callback) => callback(),
         slots: {
           inject: (_name, cb) => cb(),
@@ -103,6 +103,23 @@ const nativePermission = { component: "native-permission", options: { priority: 
 const children = (view, type) => view.children.flat().filter((node) => node?.type === type);
 const button = (view, title) => children(view, "button").find((node) => node.children[0] === title);
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
+
+test("切到 Gemini 的普通历史会话显示发送范围，空会话和侧聊不显示", () => {
+  const react = hooks();
+  const slots = client({
+    react: react.react, conversation: {},
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => ({ byId: { side: { origin: "side" } } }) } },
+  });
+  const render = slots.get("conversation.input.dock:" + preset + "-history-switch");
+  const gemini = { provider: preset };
+  const dsh = { provider: "deepseek" };
+  const hint = (sessionId, next, lastUsed) => render({ sessionId, useProjection: (_, select) => select({ next, lastUsed }) });
+  assert.deepEqual(hint("history", gemini, dsh).children, ["本轮发送当前消息，可引用前文"]);
+  assert.equal(hint("history", gemini, null), false);
+  assert.equal(hint("history", gemini, gemini), false);
+  assert.equal(hint("history", dsh, gemini), false);
+  assert.equal(hint("side", gemini, dsh), false);
+});
 const catalog = (mode = "auto") => Response.json({
   modes: [{ id: "auto" }, { id: "accept-edits" }], mode, commands: [{ name: "compact" }],
 });

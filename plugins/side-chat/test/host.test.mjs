@@ -28,6 +28,7 @@ async function withTempRoot(fn) {
 function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) {
   const registeredRoutes = new Map();
   const effectCleanups = [];
+  const listeners = {};
 
   const services = {
     connection: {
@@ -69,7 +70,7 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
       if (typeof res === 'function') effectCleanups.push(res);
       return () => {};
     },
-    on() { return () => {}; },
+    on(name, listener) { listeners[name] = listener; return () => {}; },
   });
 
   const prevHome = process.env.DSH_HOME;
@@ -111,8 +112,90 @@ function createHarness({ dshHome, extraServices = {}, allowClear = true } = {}) 
     else process.env.DSH_XLINK_SIDE_CHAT_ALLOW_CLEAR = prevAllowClear;
   };
 
-  return { registeredRoutes, callRoute, cleanup, services };
+  return { registeredRoutes, callRoute, cleanup, services, listeners };
 }
+
+test('Gemini 首发确认与登录失败保留侧聊草稿，匹配的成功回合才清理', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'xlink-side-gemini-draft-'));
+  const threadId = '00000000-0000-4000-8000-000000000101';
+  const sideSessionId = 'session-xlink-side-' + threadId;
+  const parent = { id: 'parent', cwd: root };
+  const sessions = new Map([[parent.id, { header: parent, events: [] }]]);
+  const model = { provider: 'xlink-antigravity-native', model: 'gemini' };
+  let blockedBy = 'confirmation_required';
+  let agent;
+  let admissions = 0;
+  const h = createHarness({ dshHome: root, extraServices: {
+    sessionQuery: {
+      listSessions: async () => [...sessions.values()],
+      observeSession: async (id) => ({ ...sessions.get(id), [Symbol.dispose]() {} }),
+    },
+    workspaceRegistry: { archivedSessionIds: [] },
+    agentPresets: { mount() {} },
+    llm: { isModelInCatalog: async () => true, resolveCallConfig: async () => ({}) },
+    agents: {
+      async create({ sessionId, meta }) {
+        const header = { id: sessionId, ...meta };
+        const events = [];
+        sessions.set(sessionId, { header, events });
+        agent = { session: { id: sessionId, header, snapshotEvents: () => events }, model: { select() {} } };
+      },
+    },
+    sessionController: {
+      resolveAgent: async () => ({ agent }),
+      rename: async () => {},
+      async prompt({ requestId }) {
+        admissions++;
+        agent.session.snapshotEvents().push(
+          { type: 'turn/start', data: { turn: admissions } },
+          { type: 'user/message', data: { source: { rpcId: requestId } } },
+        );
+      },
+    },
+    xlinkAntigravitySideChatReady: async () => {
+      if (blockedBy) throw Object.assign(new Error(blockedBy), { bridgeCode: blockedBy });
+    },
+  } });
+  try {
+    const scope = { parentSessionId: parent.id, threadId };
+    const draft = { draft: '保留这段文字', quotes: [], pendingRequest: { requestId: 'one', text: '保留这段文字' } };
+    const prepared = await h.services.xlinkSideChatSetupSession(parent.id, sideSessionId);
+    assert.deepEqual(prepared, { id: sideSessionId, header: { origin: 'side', cwd: root } });
+    assert.equal(sessions.size, 1);
+    assert.equal((await h.callRoute('saveDraft', { ...scope, ...draft })).ok, true);
+    const send = { ...scope, requestId: 'one', content: [{ type: 'text', text: draft.draft }], model };
+    for (blockedBy of ['confirmation_required', 'needs_login']) {
+      const rejected = await h.callRoute('send', send);
+      assert.equal(rejected.error.code, blockedBy, JSON.stringify(rejected));
+      const state = (await h.callRoute('getForParent', scope)).value;
+      assert.equal(state.parentState.draft, draft.draft);
+      assert.equal(state.parentState.pendingRequest.requestId, 'one');
+      assert.equal(admissions, 0);
+      assert.equal(agent.session.snapshotEvents().length, 0);
+    }
+    blockedBy = '';
+    const admitted = await h.callRoute('send', send);
+    assert.equal(admitted.value.keepDraft, true, JSON.stringify(admitted));
+    const finish = (kind) => {
+      const event = { type: 'turn/end', data: { reason: { kind } } };
+      agent.session.snapshotEvents().push(event);
+      h.listeners['session/event'](agent.session, event);
+    };
+    finish('error');
+    assert.equal((await h.callRoute('getForParent', scope)).value.parentState.draft, draft.draft);
+    assert.equal((await h.callRoute('send', send)).value.alreadyAdmitted, true);
+    assert.equal(admissions, 1);
+    agent.session.snapshotEvents().push({ type: 'assistant/message', data: { message: { source: model } } });
+    finish('completed');
+    const final = (await h.callRoute('getForParent', scope)).value;
+    assert.equal(final.parentState.draft, '');
+    assert.equal(final.parentState.pendingRequest, null);
+    assert.equal(final.active.parentContextCommitted, true);
+  } finally {
+    h.cleanup();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
 
 test('主会话上下文冻结有效文本、保留摘要，按模型窗口优先保留最近轮次', async () => {
   const user = (text, kind = 'user') => ({

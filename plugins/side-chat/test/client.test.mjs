@@ -82,6 +82,7 @@ test('apply(ctx) 注册原生消息、选区、侧聊命令和快捷键', async 
     'shortcuts',
     'uiConversation',
     'locale',
+    'remote',
   ]);
 
   const slotRegistrations = [];
@@ -279,6 +280,8 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
   ] };
   const calls = [];
   let renderTab;
+  let modelsUpdated;
+  let setup;
   mod.apply({
     effect(fn) { return fn(); },
     slots: {
@@ -288,6 +291,11 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
     sidebarRightTabs: { register() {} },
     inputTriggers: { registerSource() {} },
     shortcuts: { register() {} },
+    remote: { $on(event, listener) {
+      assert.equal(event, 'llm/models-updated');
+      modelsUpdated = listener;
+      return () => {};
+    } },
   }, { rpc: {
     async remote(method) {
       if (method === 'session/modelCatalog') return catalog;
@@ -305,7 +313,10 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
 
   const render = () => {
     nextHook = 0;
-    return renderTab({ sessionId: 'parent' });
+    return renderTab({ sessionId: 'parent', renderSlot(name, props) {
+      if (name === 'xlink.side-chat.gemini-setup') setup = props;
+      return null;
+    } });
   };
   const find = (node, predicate) => {
     if (Array.isArray(node)) return node.map((child) => find(child, predicate)).find(Boolean);
@@ -321,6 +332,12 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
   await waitForRpc();
 
   assert.match(trigger().title, /高/u);
+  assert.equal(setup.needed, true);
+  catalog.groups.push({ id: 'xlink-antigravity-native', name: 'Gemini', models: [{ id: 'gemini', name: 'Gemini Test' }] });
+  modelsUpdated();
+  await waitForRpc();
+  render();
+  assert.equal(setup.needed, false);
   trigger().onClick();
   menu().onSelect('effort');
   assert.equal(menu().selectedId, 'default');
@@ -346,6 +363,7 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
   menu().onSelect('model');
   assert.equal(menu().selectedId, '["thinking","same-model"]');
   assert.equal(menu().items.filter((item) => item.label === '同名模型').length, 2);
+  assert.ok(menu().items.some((item) => item.label === 'Gemini Test'));
   menu().search.onChange('普通');
   assert.equal(menu().items.filter((item) => item.label === '同名模型').length, 1);
   menu().onSelect('["plain","same-model"]');

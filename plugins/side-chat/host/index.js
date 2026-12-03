@@ -14,6 +14,7 @@ import { createFetchRouteHandler } from './rpc.js';
 export const name = 'xlink-side-chat';
 export const SIDE_CHAT_PRESET_ID = 'xlink-side-chat';
 export const FETCH_ROUTE_PATH = '/api/xlink-side-chat';
+const GEMINI_PROVIDER = 'xlink-antigravity-native';
 export const inject = ['connection'];
 
 function readPluginVersion() {
@@ -394,11 +395,46 @@ export function apply(ctx) {
     }));
 
   const pinnedContexts = new WeakMap();
+  ctx.provide?.('xlinkSideChatSetupSession', async (parentSessionId, sessionId) => {
+    if (!THREAD_ID.test(threadIdForSession(sessionId))) return null;
+    const parentHeader = await inspectSessionHeader(ctx, parentSessionId);
+    if (!parentHeader || parentHeader.origin === 'side' || registryInstance()?.get(sessionId)) return null;
+    const cwd = await resolveSideChatCwd(ctx, { parentHeader });
+    return { id: sessionId, header: { origin: 'side', cwd } };
+  });
+  ctx.provide?.('xlinkSideChatPromotionSource', (session) => {
+    if (session.header.origin || !session.header.isSeeded) return undefined;
+    const entry = registryInstance()?.findByFormalId(session.id);
+    if (entry?.status === 'formal' && ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(entry.sideSessionId)) {
+      return entry.sideSessionId;
+    }
+  });
   ctx.provide?.(PARENT_CONTEXT_SERVICE, (session) => {
     if (!pinnedContexts.has(session)) {
       pinnedContexts.set(session, registryInstance()?.get(session.header.id)?.parentContextText ?? null);
     }
     return pinnedContexts.get(session);
+  });
+
+  ctx.on?.('session/event', (session, event) => {
+    if (session.header.origin !== 'side' || event.type !== 'turn/end'
+      || !['completed', 'max-tokens'].includes(event.data.reason.kind)) return;
+    const registry = registryInstance();
+    const entry = registry?.get(session.id);
+    if (!entry || entry.status !== 'active' || entry.parentContextCommitted) return;
+    const { parentSessionId, threadId } = entry;
+    const pending = registry.getParentState(parentSessionId, threadId)?.pendingRequest;
+    if (!pending) return;
+    const events = session.snapshotEvents();
+    const turn = events.slice(events.findLastIndex(({ type }) => type === 'turn/start') + 1);
+    if (!turn.some(({ type, data }) => type === 'user/message' && data.source?.rpcId === pending.requestId)
+      || !turn.some(({ type, data }) => type === 'assistant/message' && data.message?.source?.provider === GEMINI_PROVIDER)) return;
+    registry.upsert(session.id, { parentContextCommitted: true }, {
+      parentState: {
+        draft: '', quotes: [], pendingRequest: null, selectedModel: null,
+        promotedFormalId: null, promotedTitle: '', parentContext: null,
+      },
+    });
   });
 
   const verifyAndSelectOnAgent = async (sessionId, selected, registry, beforeSelect) => {
@@ -438,9 +474,9 @@ export function apply(ctx) {
         error: { code: 'session/not-found', message: `session "${sessionId}" not found`, details: { sessionId } },
       };
     }
-    beforeSelect?.(agent);
     // 只写本会话的 model/selection 事件，绝不调用 agentDefaultModel.saveSelection。
     agent.model.select(selected);
+    await beforeSelect?.(agent);
     try {
       registry?.setLastModel(selected);
     } catch (err) {
@@ -961,8 +997,10 @@ export function apply(ctx) {
         }
 
         const alreadyAdmitted = await hasPromptRequest(ctx, resolvedSideId, requestId);
+        const keepDraft = selected.provider === GEMINI_PROVIDER && !regEntry?.parentContextCommitted
+          && registry.getParentState(parentSessionId, threadId)?.pendingRequest?.requestId === requestId;
         if (alreadyAdmitted) {
-          registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextCommitted: true }, {
+          if (!keepDraft) registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextCommitted: true }, {
             parentState: {
               draft: '', quotes: [], pendingRequest: null, selectedModel: null,
               promotedFormalId: null, promotedTitle: '', parentContext: null,
@@ -975,6 +1013,7 @@ export function apply(ctx) {
               selected: { ...selected },
               accepted: true,
               alreadyAdmitted: true,
+              ...(keepDraft ? { keepDraft } : {}),
               parentContextUsed: regEntry?.parentContextUsed ?? null,
             },
           };
@@ -989,7 +1028,16 @@ export function apply(ctx) {
           if (!context) return badRequest('当前模型的上下文空间不足，请移除引用或缩短问题后重试。');
         }
         const contextUsed = context ? { turns: context.turns, summary: context.summary, truncated: context.truncated } : null;
-        const selRes = await verifyAndSelectOnAgent(resolvedSideId, selected, registry, (agent) => {
+        const selRes = await verifyAndSelectOnAgent(resolvedSideId, selected, registry, async (agent) => {
+          if (selected.provider === GEMINI_PROVIDER && !regEntry?.parentContextCommitted) {
+            try {
+              await ctx.get('xlinkAntigravitySideChatReady')?.(agent);
+            } catch (error) {
+              throw Object.assign(new Error(error.message), {
+                code: error.bridgeCode ?? 'gateway/internal', details: { sideSessionId: resolvedSideId },
+              });
+            }
+          }
           if (regEntry?.parentContextCommitted || (!context && !regEntry?.parentContextText)) return;
           if (context && typeof agent.ctx?.systemPrompt?.context !== 'function') {
             throw new Error('当前内核无法承载独立的主会话上下文，请移除上下文后重试。');
@@ -1024,10 +1072,10 @@ export function apply(ctx) {
           ...(threadId ? { threadId } : {}),
           status: 'active',
           hasRenamed: true,
-          parentContextCommitted: true,
+          ...(!keepDraft ? { parentContextCommitted: true } : {}),
           ...(workspaceId ? { workspaceId } : {}),
           ...(!regEntry?.title ? { title: sideTitle } : {}),
-        }, {
+        }, keepDraft ? undefined : {
           parentState: {
             draft: '',
             quotes: [],
@@ -1046,6 +1094,7 @@ export function apply(ctx) {
             selected: selRes.value.selected,
             accepted: true,
             alreadyAdmitted: false,
+            ...(keepDraft ? { keepDraft } : {}),
             parentContextUsed: contextUsed ?? regEntry?.parentContextUsed ?? null,
           },
         };

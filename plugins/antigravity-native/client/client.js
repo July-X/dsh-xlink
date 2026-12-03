@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const preset = "xlink-antigravity-native";
     const path = "/api/xlink-antigravity-mode";
     const pendingSaves = new Map();
+    const emptySessionList = { subscribe: () => () => {}, getSnapshot: () => null };
     const setupChanges = new EventTarget();
     const draftLimitBlock = Symbol("Gemini draft limit");
     const setupPane = { key: preset, title: "Gemini · Antigravity" };
@@ -196,7 +197,7 @@ window.__ModuleLoader__.load({
         e(Button, { type: "button", size: "sm", onClick: clearError }, "关闭错误提示")));
     }
 
-    function SetupPane({ sessionId, directory, dismiss, locked, blocks }) {
+    function SetupPane({ sessionId, parentSessionId, directory, dismiss, locked, blocks, onSelect }) {
       const [result, setResult] = useState(null);
       const [action, setAction] = useState({ name: "discover", revision: 0 });
       const [choosing, setChoosing] = useState(false);
@@ -204,17 +205,17 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
-        const release = holdSendBlock(blocks, sessionId, { reason: "正在准备 Antigravity…" });
-        request(sessionId, { action: action.name }, signal).then((data) => {
+        const release = blocks && holdSendBlock(blocks, sessionId, { reason: "正在准备 Antigravity…" });
+        request(sessionId, { action: action.name, parentSessionId }, signal).then((data) => {
           if (!signal.aborted) setResult(data);
         }).catch((error) => {
           if (!signal.aborted) setResult({ error: error.message, code: error.code, confirmation: error.confirmation });
         }).finally(release);
         return () => {
           controller.abort();
-          release();
+          release?.();
         };
-      }, [sessionId, action]);
+      }, [sessionId, parentSessionId, action]);
       const retry = (next) => {
         setResult(null);
         setAction((previous) => ({ name: next, revision: previous.revision + 1 }));
@@ -236,8 +237,12 @@ window.__ModuleLoader__.load({
       const select = async (id) => {
         setChoosing(true);
         try {
-          const outcome = await directory.select({ provider: preset, model: id });
-          if (!outcome?.ok) throw new Error(outcome?.error?.message || "无法选择 Gemini 模型");
+          const selection = { provider: preset, model: id };
+          if (onSelect) await onSelect(selection);
+          else {
+            const outcome = await directory.select(selection);
+            if (!outcome?.ok) throw new Error(outcome?.error?.message || "无法选择 Gemini 模型");
+          }
           setupChanges.dispatchEvent(new Event(sessionId));
           dismiss();
         } catch (error) {
@@ -268,12 +273,9 @@ window.__ModuleLoader__.load({
         }, name || id)));
     }
 
-    function SetupFallback({ sessionId, directory, blocks }) {
-      const { groups, status } = useSyncExternalStore(directory.store.subscribe, directory.store.getSnapshot);
+    function SetupFallback({ needed, locked, ...props }) {
       const [open, setOpen] = useState(false);
-      useEffect(() => { void directory.load(); }, [directory]);
-      if (groups.some(({ models }) => models.length) && !open) return null;
-      if ((status === "idle" || status === "loading") && !open) return null;
+      if (!open && !needed) return null;
       return open
         ? e("dialog", {
           ref: (node) => { if (node && !node.open) node.showModal(); },
@@ -282,9 +284,16 @@ window.__ModuleLoader__.load({
           style: { padding: 12, color: "var(--dsw-alias-label-primary)", background: "var(--dsw-alias-menu-background, Canvas)",
             border: "1px solid var(--dsw-alias-border-secondary)", borderRadius: 12 },
         },
-        e(SetupPane, { sessionId, directory, blocks, dismiss: () => setOpen(false) }),
+        e(SetupPane, { ...props, locked, dismiss: () => setOpen(false) }),
         e(Button, { type: "button", size: "sm", onClick: () => setOpen(false) }, "返回会话"))
-        : e(Button, { type: "button", size: "sm", variant: "toolbar", onClick: () => setOpen(true) }, "加载 Gemini 模型");
+        : e(Button, { type: "button", size: "sm", variant: "toolbar", disabled: locked, onClick: () => setOpen(true) }, "加载 Gemini 模型");
+    }
+
+    function EmptyModelFallback({ directory, ...props }) {
+      const { groups, status } = useSyncExternalStore(directory.store.subscribe, directory.store.getSnapshot);
+      useEffect(() => { void directory.load(); }, [directory]);
+      const needed = status !== "idle" && status !== "loading" && !groups.some(({ models }) => models.length);
+      return e(SetupFallback, { ...props, directory, needed });
     }
     const labels = { "default": "请求批准", "accept-edits": "接受编辑", "auto": "自动审查", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
@@ -384,8 +393,8 @@ window.__ModuleLoader__.load({
           if (decision === "cancel") {
             setFailure({ message: "已取消确认", code: reply.projectRequired ? "project_required" : undefined,
               action: failure.action === "recover" ? "recover" : undefined });
-          } else if (failure.action === "recover") {
-            await checkAccess("recover");
+          } else if (failure.action === "recover" || failure.action === "new_binding") {
+            await checkAccess(failure.action);
           } else retry();
         } catch (reason) {
           setFailure({ message: String(reason?.message ?? reason), action: failure.action === "recover" ? "recover" : undefined });
@@ -448,16 +457,17 @@ window.__ModuleLoader__.load({
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
         failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
         failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
-        failure && !failure.confirmation && failure.code !== "needs_login" && e(Button, {
+        failure && !failure.confirmation && !["needs_login", "session_promoted"].includes(failure.code) && e(Button, {
           type: "button", size: "sm", disabled: saving || running,
-          onClick: needsProject ? () => checkAccess("project") : failure.action === "recover" ? () => checkAccess("recover") : retry,
-        }, needsProject ? "选择项目目录" : "重试连接"),
+          onClick: failure.code === "binding_missing" ? () => checkAccess("new_binding")
+            : needsProject ? () => checkAccess("project") : failure.action === "recover" ? () => checkAccess("recover") : retry,
+        }, failure.code === "binding_missing" ? "以新 Gemini 会话继续（仅发送本轮）" : needsProject ? "选择项目目录" : "重试连接"),
         failure?.code === "needs_login" && e(LoginRecovery, { busy: saving || running, onRetry: () => checkAccess("recover") }),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
     }
 
     return {
-      inject: ["slots", "conversation", "modelDirectories", "locale"],
+      inject: ["slots", "conversation", "modelDirectories", "locale", "sessions"],
       apply(ctx) {
         const blocks = ctx.conversation.blocks;
         const register = (name, entry, component) => {
@@ -492,6 +502,14 @@ window.__ModuleLoader__.load({
           register("conversation.input.dock", { id: `${preset}-draft-limits` }, (props) =>
             e(DraftLimits, { ...props, key: props.sessionId, conversation }));
         }
+        const sessionList = ctx.sessions?.list ?? emptySessionList;
+        register("conversation.input.dock", { id: `${preset}-history-switch` }, ({ sessionId, useProjection }) => {
+          const switching = useProjection("modelSelection", (state) => state?.next?.provider === preset
+            && Boolean(state.lastUsed?.provider) && state.lastUsed.provider !== preset);
+          const side = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot()?.byId?.[sessionId]?.origin === "side");
+          return switching && !side && e("div", { role: "status", style: { padding: "4px 8px" } }, "本轮发送当前消息，可引用前文");
+        });
+        register("xlink.side-chat.gemini-setup", {}, SetupFallback);
         if (ctx.modelDirectories) {
           const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);
           register("conversation.input.model.options", { id: preset }, ({ locked, openPane }) =>
@@ -500,7 +518,7 @@ window.__ModuleLoader__.load({
           register("conversation.input.model.pane", { key: preset }, (props) =>
             e(SetupPane, { ...props, key: props.sessionId, directory: directoryFor(props.sessionId), blocks }));
           register("conversation.input.left", { id: preset }, ({ sessionId }) =>
-            e(SetupFallback, { key: sessionId, sessionId, directory: directoryFor(sessionId), blocks }));
+            e(EmptyModelFallback, { key: sessionId, sessionId, directory: directoryFor(sessionId), blocks }));
         }
       },
     };

@@ -28,12 +28,13 @@ function agent(id, preset, cwd = id) {
     ctx: { tools: { restrict: () => { result.toolsAvailable = false; } } },
     model: { select: (data) => events.push({ type: "model/selection", data }), current: () => result.selection() },
     selection: () => events.at(-1)?.data,
+    events,
     toolsAvailable: true,
   };
   return result;
 }
 
-function harness(t, fetch, cached = cachedCatalog, sideModeAccess) {
+function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}) {
   t.mock.method(globalThis, "fetch", async (_url, request) => {
     const body = JSON.parse(request.body);
     if (body.action.action === "catalog") return Promise.resolve(Response.json(cached));
@@ -53,7 +54,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess) {
       connection: { fetch: { register: (entry) => { route = entry.fetch; } } },
       sessionController: { resolveAgent: async () => ({ agent: current }), prompt: async (request) => prompts.push(request) },
       agentPresets: { register() {}, presetForSession: (session) => session.preset },
-      get: (service) => service === "xlinkSideChatModeAccess" ? sideModeAccess : undefined,
+      get: (service) => service === "xlinkSideChatModeAccess" ? sideModeAccess : services[service],
       effect: (register) => register(),
       on: (event, fn) => { events[event] = fn; },
     });
@@ -63,9 +64,9 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess) {
   }
   return {
     events, adapter, prompts, live,
-    route(agent, action) {
+    route(agent, action, remember = true) {
       current = agent;
-      live.set(agent.session.id, agent.session);
+      if (remember) live.set(agent.session.id, agent.session);
       return route({ json: async () => ({ sessionId: agent.session.id, ...action }) });
     },
     step: (agent, provider = name, signal, messages = [input]) => events["agent/pre-step"]({
@@ -77,6 +78,108 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess) {
 
 const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(frame)).join("\n"), {
   headers: { "content-type": "application/x-ndjson" },
+});
+
+test("历史切换与冷目录回退都提供内核可用的 contextWindow", async (t) => {
+  const { adapter } = harness(t, () => { throw new Error("metadata must not start CLI"); });
+  await settle();
+  for (const model of ["cached", "not-yet-loaded", "agy"]) {
+    const { context } = await adapter.resolveModel(name, model);
+    assert.ok(Number.isSafeInteger(context.contextWindow) && context.contextWindow > 65536);
+  }
+});
+
+test("未创建的侧聊可用预留侧聊 ID 加载目录", async (t) => {
+  const { route } = harness(t, (request) => {
+    assert.equal(request.sessionId, "reserved-side");
+    assert.equal(request.resume, false);
+    return Response.json(cachedCatalog);
+  }, cachedCatalog, undefined, {
+    xlinkSideChatSetupSession: (parent, id) => {
+      assert.equal(parent, "parent");
+      return { id, header: { origin: "side", cwd: "project" } };
+    },
+  });
+  const side = agent("reserved-side");
+  assert.equal((await route(side, { action: "discover", parentSessionId: "parent" }, false)).status, 200);
+});
+
+test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只传本轮", async (t) => {
+  const seen = [];
+  const { route, step, stream, prompts } = harness(t, (request) => {
+    seen.push(request);
+    if (request.sessionId === "forked" && request.resume && request.action.action === "models"
+      && !seen.some((item) => item.sessionId === "forked" && !item.resume)) {
+      return Response.json({ error: "binding_missing" }, { status: 409 });
+    }
+    return request.action.action === "models" ? Response.json(cachedCatalog)
+      : reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    xlinkSideChatPromotionSource: (session) => session.id === "formal" ? "archived-side" : undefined,
+  });
+  for (const id of ["formal", "forked"]) {
+    const child = agent(id);
+    child.session.header.isSeeded = true;
+    child.events.push({ type: "assistant/message", data: { message: { source: { provider: name } } } },
+      { type: "session/end-seed", data: { inherited: true } });
+    child.model.select({ provider: name, model: "cached" });
+    const response = await route(child, { action: "modes" });
+    if (id === "forked") {
+      assert.equal((await response.json()).code, "binding_missing");
+      assert.equal((await route(child, { action: "new_binding" })).status, 200);
+    } else {
+      assert.equal(response.status, 200);
+    }
+    assert.equal((await step(child)).kind, "enter");
+    await Array.fromAsync(stream(child));
+    const sent = seen.at(-1);
+    assert.equal(sent.resume, true);
+    assert.equal(sent.promotionSource, id === "formal" ? "archived-side" : undefined);
+    assert.equal(sent.action.text, input.content[0].text);
+  }
+  assert.deepEqual(prompts, []);
+});
+
+test("侧聊父快照按 UTF-8 限长，失败后重试仍携带，成功后不重复", async (t) => {
+  const sent = [];
+  const original = input.content[0].text;
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    sent.push(action.text);
+    return sent.length === 1 ? reply({ stop: "needs_login" }) : reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, { xlinkSideChatParentContext: () => "亲😀".repeat(24000) });
+  const side = agent("side");
+  side.session.header.origin = "side";
+  side.model.select({ provider: name, model: "cached" });
+  await step(side);
+  await assert.rejects(Array.fromAsync(stream(side)), { bridgeCode: "needs_login" });
+  side.events.push({ type: "turn/end", data: { turn: 1, reason: { kind: "error" } } });
+  await step(side);
+  await Array.fromAsync(stream(side));
+  side.events.push(
+    { type: "assistant/message", data: { turn: 2, message: { source: { provider: name } } } },
+    { type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } },
+  );
+  await step(side);
+  await Array.fromAsync(stream(side));
+  assert.equal(sent[0], sent[1]);
+  assert.ok(Buffer.byteLength(sent[0]) <= 65536);
+  assert.doesNotMatch(sent[0], /\ufffd/u);
+  assert.ok(sent[0].endsWith("\n\n" + original));
+  assert.equal(sent[2], original);
+});
+
+test("桥返回的细分开会话错误保留各自机器码", async (t) => {
+  let code;
+  const { route } = harness(t, () => Response.json({ error: code }, { status: 409 }));
+  const messages = new Set();
+  for (code of ["binding_missing", "session_limit", "project_changed", "session_in_use", "unrecognized"]) {
+    const current = agent(code);
+    const data = await (await route(current, { action: "discover" })).json();
+    assert.equal(data.code, code === "unrecognized" ? "cannot_open" : code);
+    messages.add(data.error);
+  }
+  assert.equal(messages.size, 5);
 });
 
 test("拒绝审批后无正文时保留已有输出，并正常结束本轮", async (t) => {
