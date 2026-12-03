@@ -27,6 +27,28 @@ window.__ModuleLoader__.load({
       return invoke("acp_workbench_confirmation", { sessionId, requestId, decision });
     }
 
+    function LoginRecovery({ onRetry, busy }) {
+      const [notice, setNotice] = useState("");
+      const command = "agy acp --login";
+      const copy = async () => {
+        try {
+          await navigator.clipboard.writeText(command);
+          setNotice("已复制登录命令");
+        } catch {
+          setNotice("无法自动复制，请选中下方命令复制。");
+        }
+      };
+      return e("div", { role: "group", "aria-label": "Antigravity 登录恢复",
+        style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 } },
+      e("span", null, "在本机终端运行 ", e("code", { style: { userSelect: "text" } }, command),
+        "，使用官方 Google 登录。返回后重检不会发送草稿。"),
+      e(Button, { type: "button", size: "sm", onClick: copy }, "复制登录命令"),
+      e("a", { href: "https://antigravity.google/docs/ide/extensions/acp#authentication",
+        target: "_blank", rel: "noopener noreferrer" }, "官方登录说明"),
+      e(Button, { type: "button", size: "sm", disabled: busy, onClick: onRetry }, "登录后重检"),
+      notice && e("span", { role: "status" }, notice));
+    }
+
     function SetupConfirmation({ pending, onDecision, busy }) {
       const cli = pending.kind === "cli";
       const choices = cli ? [["continue", "确认并继续"]]
@@ -220,12 +242,12 @@ window.__ModuleLoader__.load({
         warning && e("span", { role: "status" }, warning),
         result?.confirmation && e(SetupConfirmation, { pending: result.confirmation, onDecision: answer, busy: choosing }),
         result?.error && !result.confirmation && e("span", { role: "alert" }, result.error),
-        result?.code === "needs_login" && e("span", null, "在终端运行 ", e("code", null, "agy acp --login"), "，完成后重试。"),
+        result?.code === "needs_login" && e(LoginRecovery, { busy: choosing, onRetry: () => retry("discover") }),
         result?.code === "cli_missing" && e("span", null, "已安装在自定义位置时，请到 XLink 设置 → 实验 → 选择 CLI。"),
         result?.code === "cli_missing" && e("a", {
           href: "https://antigravity.google/docs/getting-started?tab=cli", target: "_blank", rel: "noreferrer",
         }, "查看官方安装说明"),
-        result?.error && !result.confirmation && e(Button, {
+        result?.error && !result.confirmation && result.code !== "needs_login" && e(Button, {
           type: "button", size: "sm", variant: "outline",
           onClick: () => retry(result.code === "project_required" ? "project" : "discover"),
         }, result.code === "project_required" ? "选择项目目录" : "重试加载模型"),
@@ -276,6 +298,7 @@ window.__ModuleLoader__.load({
         setRevision((value) => value + 1);
       };
       useEffect(() => {
+        if (running) return;
         const controller = new AbortController();
         const { signal } = controller;
         const store = blocks.storeFor(sessionId);
@@ -298,7 +321,7 @@ window.__ModuleLoader__.load({
           controller.abort();
           release();
         };
-      }, [sessionId, revision]);
+      }, [sessionId, revision, running]);
       const resolveSetup = async (decision) => {
         setSaving(true);
         try {
@@ -308,6 +331,17 @@ window.__ModuleLoader__.load({
           else retry();
         } catch (reason) {
           setFailure(new Error(String(reason?.message ?? reason)));
+        } finally {
+          setSaving(false);
+        }
+      };
+      const recoverLogin = async () => {
+        setSaving(true);
+        try {
+          setCatalog(await send({ action: "recover" }));
+          retry();
+        } catch (reason) {
+          setFailure(reason);
         } finally {
           setSaving(false);
         }
@@ -370,8 +404,8 @@ window.__ModuleLoader__.load({
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
         failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
         failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
-        failure && !failure.confirmation && e(Button, { type: "button", size: "sm", onClick: retry }, "重试连接"),
-        failure?.code === "needs_login" && e("span", { role: "alert" }, "请在终端运行 agy acp --login"),
+        failure && !failure.confirmation && failure.code !== "needs_login" && e(Button, { type: "button", size: "sm", onClick: retry }, "重试连接"),
+        failure?.code === "needs_login" && e(LoginRecovery, { busy: saving || running, onRetry: recoverLogin }),
         error && e("span", { role: "alert", style: { color: "#e5484d", fontSize: 11 } }, error));
     }
 

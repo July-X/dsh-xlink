@@ -232,3 +232,58 @@ test("普通会话首次加载失败可原地重试，两个会话各自运行�
   assert.equal((await route(a, { action: "run", command: "a" })).status, 200);
   assert.deepEqual(prompts.map(({ sessionId, content }) => [sessionId, content[0].text]), [["a", "/a"]]);
 });
+
+test("B 刷新目录后 A 仍按会话选模，确实不在 A 目录的模型拒绝", async (t) => {
+  const requests = [];
+  const { route, adapter, events, stream } = harness(t, (request) => {
+    requests.push(request);
+    const id = request.sessionId === "A" ? "a-model" : "b-model";
+    return request.action.action === "models"
+      ? Response.json({ models: [{ id }] })
+      : reply({ text: "好" }, { stop: "end_turn" });
+  }, { models: [] });
+  const A = agent("A"), B = agent("B");
+  for (const current of [A, B]) {
+    assert.equal((await route(current, { action: "discover" })).status, 200);
+  }
+  assert.equal((await adapter.resolveModel(name, "a-model")).id, "a-model");
+  const step = (model) => events["agent/pre-step"]({
+    agent: A, messages: [input], step: 1, modelSelection: { provider: name, model },
+  }, () => ({ kind: "enter" }));
+  assert.equal((await step("a-model")).kind, "enter");
+  for await (const _ of stream(A, "a-model")) {}
+  await assert.rejects(step("b-model"), /所选 Gemini 模型已失效/);
+  assert.deepEqual(requests.filter(({ action }) => action.action === "prompt")
+    .map(({ sessionId, action }) => [sessionId, action.model]), [["A", "a-model"]]);
+});
+
+test("登录过期只阻塞原会话，重检不会重发旧消息", async (t) => {
+  const requests = [];
+  let signedIn = false;
+  const { route, step, stream } = harness(t, (request) => {
+    requests.push(request);
+    if (request.action.action === "models") {
+      return request.sessionId === "A" && requests.some(({ action }) => action.action === "prompt") && !signedIn
+        ? Response.json({ error: "needs_login" }, { status: 409 })
+        : Response.json(cachedCatalog);
+    }
+    if (request.sessionId === "A" && !signedIn) return reply({ stop: "needs_login" });
+    return reply({ text: "好" }, { stop: "end_turn" });
+  });
+  const A = agent("A"), B = agent("B");
+  for (const current of [A, B]) current.model.select({ provider: name, model: "cached" });
+  await step(A);
+  await assert.rejects(stream(A).next(), /请先在官方 agy 登录/);
+  const before = requests.length;
+  assert.equal((await (await route(A, { action: "modes" })).json()).code, "needs_login");
+  await assert.rejects(step(A), /请先在官方 agy 登录/);
+  assert.equal(requests.length, before, "状态检查和被拦发送均不访问桥");
+  assert.equal((await route(B, { action: "modes" })).status, 200);
+  assert.equal((await (await route(A, { action: "recover" })).json()).code, "needs_login");
+  signedIn = true;
+  assert.equal((await route(A, { action: "recover" })).status, 200);
+  assert.equal(requests.filter(({ action }) => action.action === "prompt").length, 1);
+  await step(A);
+  for await (const _ of stream(A)) {}
+  assert.equal(requests.filter(({ action }) => action.action === "prompt").length, 2);
+});

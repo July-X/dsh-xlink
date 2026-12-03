@@ -45,16 +45,18 @@ export function apply(ctx) {
       binding.catalog = catalog;
       binding.mode = catalog.modeOverride;
       binding.error = undefined;
+      binding.loginRequired = false;
       adapter.catalog = catalog;
       ctx.emit?.("llm/models-updated", name);
       return true;
     }, (error) => {
       binding.error = error;
+      if (error?.bridgeCode === "needs_login") binding.loginRequired = true;
       ctx.logger?.warn?.(`${name}: 拉取 Gemini 模型失败：${error?.message ?? error}`);
       return false;
     }).finally(() => {
       binding.refresh = undefined;
-      if (agents.get(session.id) === binding && !binding.agent && binding.mode === undefined && !binding.catalog) {
+      if (agents.get(session.id) === binding && !binding.agent && binding.mode === undefined && !binding.catalog && !binding.loginRequired) {
         agents.delete(session.id);
       }
     });
@@ -65,7 +67,8 @@ export function apply(ctx) {
     if (!session || ctx.agentPresets.presetForSession(session) !== name
         || session.header.origin || session.header.isSeeded
         || adapter.catalog.models.length > 0) return;
-    void refresh(forSession(session), session);
+    const binding = forSession(session);
+    if (!binding.loginRequired) void refresh(binding, session);
   };
   ctx.on("agent-preset/selected", (sessionId, preset) => {
     if (preset === name) warm(ctx.sessions.get(sessionId));
@@ -90,24 +93,24 @@ export function apply(ctx) {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
     const binding = bind(agent);
     const initial = selectionEvent(agent.session);
-    const chooseModel = () => {
-      if (adapter.catalog.models.length === 0) return;
+    const chooseModel = (catalog) => {
+      if (catalog.models.length === 0) return;
       const preferred = ctx.get?.("agentDefaultModel")?.currentSelection?.();
       const id = preferred?.provider === name
-        && adapter.catalog.models.some((model) => model.id === preferred.model)
-        ? preferred.model : adapter.catalog.models[0].id;
+        && catalog.models.some((model) => model.id === preferred.model)
+        ? preferred.model : catalog.models[0].id;
       agent.model.select({ provider: name, model: id });
     };
     // 目录已有缓存时先同步选一个具体模型，别让首轮落到别的 provider。
-    if (needsModel(initial)) chooseModel();
+    if (needsModel(initial)) chooseModel(binding.catalog ?? adapter.catalog);
     const cached = selectionEvent(agent.session);
-    if (source === "startup" || !initial || adapter.catalog.models.length === 0) {
+    if (!binding.loginRequired && (source === "startup" || !initial || adapter.catalog.models.length === 0)) {
       void refresh(binding).then((loaded) => {
         if (!loaded || binding.agent !== agent) return;
         const current = selectionEvent(agent.session);
         // 只替换插件选出的过期默认项，不覆盖用户的选模记录。
         if (needsModel(current) || (current !== initial && current === cached
-            && !adapter.catalog.models.some(({ id }) => id === current.data.model))) chooseModel();
+            && !binding.catalog.models.some(({ id }) => id === current.data.model))) chooseModel(binding.catalog);
       });
     }
   });
@@ -116,7 +119,7 @@ export function apply(ctx) {
     if (binding?.agent !== agent) return;
     binding.agent = undefined;
     binding.input = undefined;
-    if (!binding.refresh && binding.mode === undefined) agents.delete(agent.session.id);
+    if (!binding.refresh && binding.mode === undefined && !binding.loginRequired) agents.delete(agent.session.id);
   });
   ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection, signal }, next) => {
     // ToolStep 在 pre-step 前已捕获；这里只限 Gemini 的桥接输入，不限制 Agent 的工具。
@@ -135,6 +138,7 @@ export function apply(ctx) {
     if (readOnly(agent.session)) {
       throw bridgeFailure("read_only");
     }
+    if (binding.loginRequired) throw bridgeFailure("needs_login");
     const catalog = binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
     if (catalog) {
       // 同一会话的 models 请求占着桥接连接，发 prompt 前等它结束，但不耽误停止。
@@ -219,7 +223,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
   try {
     const body = await request.json();
     if (typeof body?.sessionId !== "string" || !body.sessionId || body.sessionId.length > 128
-        || !["discover", "project", "modes", "set", "run"].includes(body.action)) {
+        || !["discover", "project", "modes", "set", "run", "recover"].includes(body.action)) {
       return Response.json({ error: "请求无效" }, { status: 400 });
     }
     if (body.action === "discover" || body.action === "project") {
@@ -245,7 +249,10 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       return Response.json({ error: "请先切回 Gemini 模型" }, { status: 409 });
     }
     if (readOnly(agent.session)) throw bridgeFailure("read_only");
-    const catalogReady = binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
+    if (binding.loginRequired && body.action !== "recover") throw bridgeFailure("needs_login");
+    const catalogReady = body.action === "recover"
+      ? refresh(binding)
+      : binding.refresh ?? (binding.catalog ? undefined : refresh(binding));
     if (catalogReady && !await catalogReady) throw binding.error;
     const catalog = binding.catalog;
     if (body.action === "run") {
@@ -303,20 +310,27 @@ class AntigravityAdapter extends LlmAdapter {
   }
 
   async resolveModel(provider, model) {
-    const entry = this.catalog.models.find((item) => item.id === model);
-    if (entry === undefined && model !== "agy") {
-      throw new LlmError("请先在模型菜单选择一个具体的 Gemini 模型", "INVALID_MODEL_INFO");
+    const catalogs = new Set([this.catalog]);
+    for (const { catalog } of this.agents.values()) if (catalog) catalogs.add(catalog);
+    let entry;
+    const efforts = new Map();
+    for (const catalog of catalogs) {
+      const match = catalog.models.find(({ id }) => id === model);
+      if (!match) continue;
+      entry ??= match;
+      // 同一模型在不同会话可提供不同思考档位；这里仅供内核解析元数据。
+      for (const effort of catalog.thoughts) if (!efforts.has(effort.id)) efforts.set(effort.id, effort);
     }
-    // 旧会话存的是已删除的 "agy"；先让它能打开，agent/created 会换成目录里的具体模型。
+    // DSH 的元数据接口没有 sessionId。其他会话刷新菜单不能让当前轮在
+    // pre-step 前失效；允许解析 ID，发出前再由会话目录及 ACP 的实时选项校验。
+    // 旧会话存的 "agy" 占位符同样需要先能打开，预设会尝试为它选择具体模型。
     if (entry === undefined) {
-      return { provider, id: model, name: "请选择具体模型", inputModalities: ["text", "image"] };
+      return { provider, id: model, name: model === "agy" ? "请选择具体模型" : model,
+        inputModalities: ["text", "image"] };
     }
-    const efforts = this.catalog.thoughts;
     return {
       provider, id: model, name: entry.name, inputModalities: ["text", "image"],
-      ...(efforts.length > 0
-        ? { reasoning: { efforts: efforts.map((effort) => ({ id: effort.id, name: effort.name })) } }
-        : {}),
+      ...(efforts.size > 0 ? { reasoning: { efforts: [...efforts.values()] } } : {}),
     };
   }
 
@@ -386,7 +400,12 @@ class AntigravityAdapter extends LlmAdapter {
     }
     const response = await this.request(agent.session, "prompt",
       { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, options.messages);
-    if (!response.ok || !response.body) await checkedJson(response);
+    if (!response.ok || !response.body) {
+      try { await checkedJson(response); } catch (error) {
+        if (error?.bridgeCode === "needs_login" && binding.agent === agent) binding.loginRequired = true;
+        throw error;
+      }
+    }
     if (response.headers.get("content-type") !== "application/x-ndjson") {
       await response.body.cancel();
       throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
@@ -413,7 +432,8 @@ class AntigravityAdapter extends LlmAdapter {
             yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
             return;
           }
-          if (Object.hasOwn(errors, event.stop)) throw new LlmError(errors[event.stop], event.stop === "needs_login" ? "AUTH" : "INVALID_REQUEST");
+          if (event.stop === "needs_login" && binding.agent === agent) binding.loginRequired = true;
+          if (Object.hasOwn(errors, event.stop)) throw bridgeFailure(event.stop);
           throw new LlmError("Antigravity 未完成本轮；没有自动重发，请检查 CLI 登录、权限或额度", "INVALID_REQUEST");
         }
       }
