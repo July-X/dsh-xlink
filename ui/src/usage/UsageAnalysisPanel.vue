@@ -10,17 +10,12 @@
 // 自己的云端额度（凭据由壳维护），与内核无关；下方模型用量卡读的是壳记的账，
 // 也与内核无关。内核维度已从页面级降到控件级，这一页不再读内核状态。
 // MiniMax 工作台自身的用量还没接入——那句话降成卡里的一行说明。
-import { onMounted } from 'vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { InfoFilled } from '@element-plus/icons-vue';
 import { mcodeExperience } from '../kernel/experience.js';
 import SubscriptionUsageCard from '../subscription/SubscriptionUsageCard.vue';
 import UsageWindow from './UsageWindow.vue';
-import { acpUsage, formatTokens, loadAcpUsage } from './usage.js';
 
-onMounted(() => {
-  loadAcpUsage();
-});
 
 // 这一页的数据与内核无关：套餐额度五张卡两个内核下完全一样，模型用量那份读数
 // 也一直都在（它读的是壳自己记的账）。所以整页不再按内核状态分叉，也不读内核
@@ -42,20 +37,6 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
 
     <!-- 上方：套餐用量（原概览页那张卡，2026-10-28 整体迁入）。 -->
     <SubscriptionUsageCard />
-
-    <!-- Antigravity CLI 只上报上下文窗口 used/size，口径与模型 token 账目分开。 -->
-    <div v-if="acpUsage.sessions.length" class="card acp-usage-card">
-      <div class="acp-usage-head">
-        <h2 class="acp-usage-title">Antigravity CLI 上下文</h2>
-        <span class="acp-usage-note">ACP 会话的上下文窗口占用，不是账单 token</span>
-      </div>
-      <ul class="acp-usage-list">
-        <li v-for="session in acpUsage.sessions" :key="session.id">
-          <span class="acp-usage-name" :title="session.project">{{ session.title || session.project }}</span>
-          <span class="acp-usage-value">{{ formatTokens(session.used) }} / {{ formatTokens(session.size) }}</span>
-        </li>
-      </ul>
-    </div>
 
     <!-- 下方：模型用量详情（原独立窗口的详细页）。窗口壳退场后由这张卡
          提供表面与描边，内边距归零让窗口自己的 head / main / footer 贴边。
@@ -85,59 +66,6 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
 /* 卡只负责表面与描边：内嵌内容自带 head 的内边距与分隔线，这里再给 16px
    会得到「卡里再套一层卡头」的双层内边距。`overflow: hidden` 让圆角裁切
    内嵌内容自己的头部底边。 */
-.acp-usage-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.acp-usage-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.acp-usage-title {
-  margin: 0;
-  font-size: var(--fs-block-heading);
-  font-family: var(--font-serif);
-  font-weight: 600;
-}
-
-.acp-usage-note {
-  color: var(--text-muted);
-  font-size: var(--fs-3);
-}
-
-.acp-usage-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.acp-usage-list li {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--fs-4);
-}
-
-.acp-usage-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.acp-usage-value {
-  flex: none;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
 .usage-model-card {
   padding: 0;
   gap: 0;

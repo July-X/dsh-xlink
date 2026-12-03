@@ -31,7 +31,10 @@ async function renderUsageCardTiers(tiers) {
     mode: 'function', comments: false, prefixIdentifiers: true, isCustomElement: () => true,
   });
   const render = new Function('Vue', code)(Vue);
-  return renderToString(Vue.createSSRApp({ data: () => ({ row: { tiers } }), render }));
+  // 行模板会读 `row.provider.id`（Antigravity 的分组行加宽），fixture 要给全。
+  return renderToString(
+    Vue.createSSRApp({ data: () => ({ row: { tiers, provider: { id: 'fixture' } } }), render }),
+  );
 }
 
 const core = {

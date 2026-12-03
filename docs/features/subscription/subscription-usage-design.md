@@ -7,10 +7,11 @@
 > 本文档描述桌面外壳的「云端套餐用量」功能：查询并展示 MiniMax Token Plan 的双窗口额度
 > 进度、DeepSeek 按量余额、智谱 GLM 编程套餐的双窗口额度、OpenAI（ChatGPT 套餐）
 > 的 5 小时 / 7 天窗口、opencode（厂商）Go 套餐的滚动 5 小时 / 周 / 月三窗口，以及
-> 2api.store（TokenShop 中转）自定义 provider 的密钥剩余额度。当前代码
-> 实际接入 **7 个 provider**
+> 2api.store（TokenShop 中转）自定义 provider 的密钥剩余额度，以及 Antigravity
+> （Google）经本机官方 CLI 读取的 Gemini / Claude-GPT 两组套餐额度。当前代码
+> 实际接入 **8 个 provider**
 > （`subscription.rs` 的 `PROVIDER_ORDER`：`deepseek` / `minimax_cn` / `minimax_en` /
-> `zai_coding_cn` / `openai_codex` / `opencode_go` / `api2store`），下面各章按「套餐类（plan）/ 余额类
+> `zai_coding_cn` / `openai_codex` / `opencode_go` / `api2store` / `antigravity`），下面各章按「套餐类（plan）/ 余额类
 > （balance）」两种形态统一描述。OpenAI 一节（接口规格）单列了它与另外六家的三处差别：凭据来自壳
 > 自己的 OAuth vault 而非内核凭据链、必须带账号上下文请求头、必须走代理路由。
 > opencode 一节单列它与其余六家的一处差别：`resetsAt` 是 ISO 8601 字符串而不是
@@ -18,6 +19,9 @@
 > 2api.store 一节单列它与其余六家的两处差别：它是**用户在内核模型设置里自定义的
 > provider**（没有官方 route 名，靠 route 名 / baseURL 主机识别），且**查询端点不是常量**
 > ——由那一行的 `baseURL` 推导；它按余额类展示一个剩余额度读数。
+> Antigravity 一节单列它与其余七家的两处差别：额度由**本机官方 CLI**（`agy usage
+> --json`）读取而不是 HTTPS 端点，且没有 Key——能查询的前提是「设置 → Gemini ·
+> Antigravity」已启用并确认过该 CLI（2026-12-03 起替换原先只展示 ACP 上下文占用的卡片）。
 > 参考实现是
 > [cc-switch](https://github.com/farion1231/cc-switch)（Rust + Tauri，MIT）的
 > `services/coding_plan.rs` 与 `services/balance.rs`，接口字段以其源码为核对基准。
@@ -74,6 +78,7 @@ HTTP 栈适配（ureq + spawn_blocking，非 reqwest）、原始凭据不跨壳�
 | OpenAI ChatGPT | 5 小时 / 7 天窗口的**剩余百分比**与重置时间 | 绝对剩余 token 数；套餐档位名（响应里带 `plan_type`，本版本不展示，见下）；`additional_rate_limits`（`gpt-reserve` 等额外额度桶，本版本不展示） |
 | opencode（Go 套餐） | 滚动 5 小时 / 周 / 月三窗口的**剩余百分比**与重置时间（与 opencode 自己的用量界面同源） | 绝对剩余 token 数；套餐档位名；窗口的 `status` 字段（真机只见 `ok`，语义未经核实，本版本不透出，见下） |
 | 2api.store（TokenShop 中转） | 密钥的**剩余额度**（USD；钱包模式给钱包余额，额度模式给总配额剩余）与凭据是否可用（`is_active` / `isValid`） | 绝对剩余 token 数；`rate_limits[]` 的 5h / 1d / 7d 周期窗口与消费明细（`usage` / `daily_usage` / `model_stats`）本版本不展示；套餐档位名（`planName` 本版本不透出） |
+| Antigravity（Google） | Gemini 与 Claude/GPT 两组的 5 小时 / 周窗口**剩余百分比**与重置时间（官方 CLI 用它自己的登录态查询） | 绝对剩余 token 数；套餐档位名；CLI 的登录凭据（壳只运行 CLI，不读它的凭据文件） |
 
 注意 OpenAI 的窗口**可能缺席**：接口按账号返回，一次响应里可能只有 7 天窗口而没有
 5 小时窗口（也可能反过来）。缺席的窗口不画进度条——分区里少那一行（两个窗口都缺席
@@ -441,6 +446,37 @@ HTTP 200 并包含两个额度窗口。因此此前把问题归为「账号 id �
 - **不执行自定义脚本**：cc-switch 的 `extractor: function(response) {...}` 是它自己的脚本
   引擎能力；本壳只实现上面这份内置语义（原因见「不在 v1 范围」）。
 
+### Antigravity（Google）：本机 `agy usage --json`
+
+| 项 | 值 |
+| --- | --- |
+| 调用 | `agy usage --json`（2026-12-03 真机 agy 1.5.23；1.5.22 起才有这个子命令，不建会话、`num_turns = 0`，不消耗额度） |
+| 认证 | 不归壳：CLI 用它自己的 Google 登录（Windows 凭据管理器 / macOS 钥匙串 / 文件存储）。壳不读、不解析、不保存该凭据 |
+| 前置条件 | 「设置 → Gemini · Antigravity」已启用且能定位 CLI（保存的路径 `check_program` 通过，否则按 PATH / 官方安装目录探测）。未启用时分区不出现 |
+| 出处 | 官方 CLI 的第一方命令；响应形状 2026-12-03 真机核实（`command.data.groups`）。Orca（`stablyai/orca`）用同一条 CLI 路径（它用 `-p /usage` 兼容更旧的版本） |
+
+响应（真机，节选）：
+
+```json
+{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+  {"name":"Gemini Models","buckets":[
+    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.5158,"reset_time":"2026-12-08T09:26:33Z"},
+    {"id":"gemini-5h","window":"5h","remaining_fraction":0.4090,"reset_time":"2026-12-03T11:30:22Z"}]},
+  {"name":"Claude and GPT models","buckets":[
+    {"id":"3p-weekly","window":"weekly","remaining_fraction":0.7469,"reset_time":"1970-01-01T00:00:00Z"},
+    {"id":"3p-5h","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}
+```
+
+- 行名 = 分组短名 + 窗口：`Gemini 7d` / `Gemini 5h` / `Claude/GPT 7d` / `Claude/GPT 5h`
+  （分组名去掉 agy 的 `Models` 后缀，`Claude and GPT` 压成 `Claude/GPT`）。一组一行的
+  短名放不下分组前缀，卡片给这四行加宽名称列，其余 provider 仍是 22px。
+- `remaining_fraction` 是**剩余**比例；`disabled: true` 的桶跳过；未知 `window` 跳过
+  （没有可靠时长语义，不猜名字）。
+- `reset_time` 为 `1970-01-01T00:00:00Z` 表示「已经刷新过」，按没有重置时间展示，
+  不画一个每次刷新都「即将重置」的倒计时。
+- 未登录 / CLI 过旧（没有 `usage` 子命令）给可操作提示；超时按瞬时失败保留上次结果。
+  不把 CLI 原文回显到面板（可能带账号信息），未知失败只指向「终端运行 `agy usage`」。
+
 ## 凭据设计
 
 ### 复用当前内核模型凭据
@@ -473,6 +509,11 @@ DSH 的 `credentials.describe` 只返回 `configured`、来源和可写性，不
 **不在自己这里解密**——读取入口是 `openai::refresh::ensure_fresh_access`（顺带保证
 令牌新鲜，过期时先走既有刷新链），由 `usage/subscription_openai.rs` 调它。其余六家
 的「复用当前内核模型凭据」前提一字未改。
+
+**Antigravity 是第二个例外，且与 OpenAI 的例外不同**：它既不用内核模型 Key，也不用壳
+自己的 OAuth vault，而是调用**用户已启用并确认过的本机 ACP 集成 CLI**。壳只以
+`usage --json` 读一次 JSON：不读 CLI 的凭据文件、不接收令牌、不保存任何账号信息；
+ACP 开关就是这条查询的显式许可（未启用时整个分区不出现）。
 
 这条兼容性是本功能的硬前提：如果 MiniMax Token Plan 接口拒绝当前 dsh provider 的模型凭据，
 就不能通过 Shell 另加一个“订阅 Key”输入框绕过；应暂停 MiniMax 展示，并在 dsh 内核增加
@@ -509,7 +550,7 @@ opencode 的密钥取内核模型设置里这家那两行取源各自写的 `api
 
 | 关注点 | usage.rs（本地统计） | subscription.rs（本功能） |
 | --- | --- | --- |
-| 数据源 | 实例 sessions 目录（zstd 增量扫描） | 七家云端 HTTPS 接口（六家第一方未文档化 / 轻文档化 + 用户自定义中转 2api.store） |
+| 数据源 | 实例 sessions 目录（zstd 增量扫描） | 七家云端 HTTPS 接口（六家第一方未文档化 / 轻文档化 + 用户自定义中转 2api.store）+ 一家本机官方 CLI（Antigravity） |
 | 持久化 | `<instance>/usage/state.json` | `<instance>/subscription-cache.json`（Key 跟随当前 DSH 实例 / profile，缓存必须按实例隔离） |
 | 状态文件 | `state.rs` 容错读 + 原子写，`STATE_SCHEMA = 1` | 同一套路，`CACHE_SCHEMA = 2`；缓存绑定实例、profile 与 credential fingerprint；「条目不存在」（未配置）与「条目存在但 `credential_status: expired`」（凭据失效）是两个互斥状态 |
 | 并发控制 | `SCAN_LOCK` | `FETCH_LOCK`：同 provider 在途请求去重（singleFlight 的 Rust 侧形态） |

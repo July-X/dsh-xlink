@@ -7,7 +7,6 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use super::broker;
-use super::store;
 
 fn panel_session(id: &str) -> Result<(), String> {
     if broker::is_native(id) {
@@ -181,10 +180,4 @@ pub async fn acp_workbench_confirmation(
         _ => super::native::answer_consent(&app, &id, &request_id, &decision),
     })
     .await
-}
-
-/// 「用量分析」页读取原生会话最近的上下文占用（used/size），不是账单 token。
-#[tauri::command]
-pub async fn acp_native_usage() -> Result<Value, String> {
-    blocking(|| to_value(store::load_native_usage())).await
 }

@@ -1620,15 +1620,6 @@ fn apply_native_output(live: &mut Live, id: &str, params: &Value, kind: &str, up
 }
 
 fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, params: &Value) {
-    if is_native(id) && params["update"]["sessionUpdate"] == "usage_update" {
-        if let Err(error) = persist_native_usage(state, id, generation, params) {
-            crate::shell::shell_events::record(
-                "acp-native",
-                &format!("记录上下文用量失败：{error}"),
-            );
-        }
-        return;
-    }
     if is_native(id) && params["update"]["sessionUpdate"] == "available_commands_update" {
         let commands = params["update"]["availableCommands"]
             .as_array()
@@ -1773,38 +1764,6 @@ fn plan_text(update: &Value) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("\n> "))
 }
 
-fn persist_native_usage(
-    state: &AcpState,
-    id: &str,
-    generation: u64,
-    params: &Value,
-) -> Result<(), String> {
-    let update = &params["update"];
-    let (Some(used), Some(size), Some(session)) = (
-        update["used"].as_u64(),
-        update["size"].as_u64(),
-        params["sessionId"].as_str(),
-    ) else {
-        return Ok(());
-    };
-    let entry = with_inner(state, |inner| {
-        let live = inner.live.get(id)?;
-        (live.generation == generation && live.acp_session_id.as_deref() == Some(session)).then(
-            || store::NativeUsage {
-                id: id.to_string(),
-                title: live.title.clone(),
-                project: live.project.to_string_lossy().into_owned(),
-                used,
-                size,
-                updated_at: now(),
-            },
-        )
-    });
-    if let Some(entry) = entry {
-        store::upsert_native_usage(entry)?;
-    }
-    Ok(())
-}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NativeToolPermission {
     ReadOnly,
@@ -3724,23 +3683,6 @@ mod tests {
             assert_eq!(inner.signed_in, None);
         });
         std::fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
-    fn native_usage_event_keeps_broker_usable() {
-        let home =
-            std::env::temp_dir().join(format!("acp-native-usage-{:016x}", rand::random::<u64>()));
-        let _guard = crate::tests::scoped_xlink_home(&home);
-        let state = restored_connection(Vec::new());
-        let generation = with_inner(&state, |inner| inner.live["s1"].generation);
-        let frame = json!({"sessionId":"acp-1", "update":{"sessionUpdate":"usage_update", "used":10, "size":20}});
-        super::persist_native_usage(&state, "s1", generation + 1, &frame).unwrap();
-        assert!(super::store::load_native_usage().is_empty());
-        super::persist_native_usage(&state, "s1", generation, &frame).unwrap();
-        let saved = super::store::load_native_usage();
-        assert_eq!((saved[0].used, saved[0].size), (10, 20));
-        assert!(super::is_current(&state, "s1", generation));
-        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

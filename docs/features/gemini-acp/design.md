@@ -151,4 +151,4 @@ Antigravity / Gemini
 
 CLI 请求写、删或执行时，在发起会话显示审批卡。壳代写仍按目标路径单独确认。审批答复只接收 DSH 工作台 WebView 的命令，由 Rust 校验待答会话、连接代次与编号。停止或断线使待答审批失效。agy 自身策略放行的操作可能没有向工作台发出审批请求。Windows x64 和 Intel macOS 尚需分别实测实际落盘与权限行为。
 
-`usage_update` 的 used/size 在「用量分析」页单列最近 50 个原生会话的上下文占用。复验工作台到桥的行为运行 `node scripts/antigravity-native.probe.mjs <隔离的内核目录>`，用真实 DSH 内核和模拟 CLI 桥验证选模、重启、取消和发送。完整实机验收清单及未验证项见[易用性优化方案](usability-optimization.md)。
+`usage_update` 的 used/size 只是会话内的上下文窗口占用，**不是账单 token**：2026-12-03 起壳不再落盘、也不在「用量分析」页展示它（该页改由套餐额度承担，Antigravity 分区经 `agy usage --json` 读取）。复验工作台到桥的行为运行 `node scripts/antigravity-native.probe.mjs <隔离的内核目录>`，用真实 DSH 内核和模拟 CLI 桥验证选模、重启、取消和发送。完整实机验收清单及未验证项见[易用性优化方案](usability-optimization.md)。

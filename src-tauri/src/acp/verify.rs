@@ -41,7 +41,7 @@ pub(crate) fn check_program(raw: &str) -> Result<PathBuf, String> {
 }
 
 /// 先查官方安装目录，再查 GUI 壳的 PATH 与常见目录。确认前不执行。
-pub(super) fn discover_program() -> Option<PathBuf> {
+pub(crate) fn discover_program() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);

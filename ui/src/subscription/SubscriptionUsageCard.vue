@@ -275,7 +275,10 @@ watch(
             <!-- 每个时间窗口独立一行：名称 / 进度条 / 剩余百分比。条高 6px，
                  百分比在条外；「已用」收进 title / aria-label，不再占第二行。 -->
             <div v-for="tier in row.tiers" :key="tier.name" class="plan-tier-col">
-              <div class="plan-tier-row">
+              <div
+                class="plan-tier-row"
+                :class="{ 'plan-tier-row--grouped': row.provider.id === 'antigravity' }"
+              >
                 <span class="plan-tier-name">{{ tier.name }}</span>
                 <div
                   v-if="!tier.unlimited && !tier.missing"
@@ -477,6 +480,11 @@ watch(
   color: var(--text-muted);
   font-size: var(--fs-4);
   font-weight: 600;
+}
+/* Antigravity 一张卡里有两组额度（Gemini / Claude/GPT），行名要带分组前缀，
+   22px 的窗口名起点放不下；四行共用固定宽度，进度条起点仍对齐。 */
+.plan-tier-row--grouped {
+  grid-template-columns: 108px minmax(0, 1fr) auto;
 }
 .plan-tier-unlimited {
   grid-column: 2 / -1;

@@ -29,20 +29,6 @@ export const usage = reactive({
 // 概览只请求内核用量，不改写详情或外部来源。
 export const usageSummary = reactive({ data: null });
 
-// Antigravity CLI 的上下文占用（ACP usage_update 的 used/size 快照）。
-// 与模型 token 账目口径不同：这里不是账单累计，只是 CLI 会话的上下文窗口。
-export const acpUsage = reactive({ sessions: [] });
-let acpLoadedAt = 0;
-export async function loadAcpUsage(force = false) {
-  if (!force && Date.now() - acpLoadedAt < SUMMARY_TTL_MS) return;
-  try {
-    const data = await invoke('acp_native_usage');
-    acpUsage.sessions = Array.isArray(data) ? data : [];
-    acpLoadedAt = Date.now();
-  } catch {
-    acpUsage.sessions = [];
-  }
-}
 // 卡片摘要的最小请求间隔：概览页反复挂载也不该反复触发扫描。
 const SUMMARY_TTL_MS = 60_000;
 let summaryLoadedAt = 0;

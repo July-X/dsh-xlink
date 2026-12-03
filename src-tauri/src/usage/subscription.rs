@@ -51,7 +51,9 @@ use crate::shell::process;
 use crate::shell::state::{self, StateCtx};
 use crate::shell::window;
 use crate::usage::credentials::{self as credentials, ResolvedCredential};
-use crate::usage::{subscription_api2store, subscription_openai, subscription_opencode};
+use crate::usage::{
+    subscription_antigravity, subscription_api2store, subscription_openai, subscription_opencode,
+};
 
 /// 缓存文档的 schema 版本。v2 起绑定实例 / profile / 凭据指纹。
 pub const CACHE_SCHEMA: u32 = 2;
@@ -87,11 +89,14 @@ pub const PROVIDER_OPENCODE: &str = "opencode_go";
 /// （route 名由用户自己起，本机实测 `z-2api`），凭据取那一行的 `apiKeyEnv`，
 /// 用量端点从那一行的 `baseURL` 推导。实现见 [`subscription_api2store`]。
 pub const PROVIDER_API2STORE: &str = "api2store";
+/// Antigravity（Google）：没有 API Key，额度由用户已启用的 ACP 集成调用官方
+/// CLI 读取（agy usage --json），实现与授权边界见 subscription_antigravity 模块头。
+pub const PROVIDER_ANTIGRAVITY: &str = "antigravity";
 
 /// 视图里的固定输出顺序：概览卡与独立窗口都按它排列。DeepSeek 是余额类
 /// 数据、更新最直观，放在最前（用户指定的展示顺序）；新接入的 provider
 /// **追加在末尾**，不重排既有分区——卡片位置在两次刷新之间跳行比排在后面更糟。
-const PROVIDER_ORDER: [&str; 7] = [
+const PROVIDER_ORDER: [&str; 8] = [
     PROVIDER_DEEPSEEK,
     PROVIDER_MINIMAX_CN,
     PROVIDER_MINIMAX_EN,
@@ -99,6 +104,7 @@ const PROVIDER_ORDER: [&str; 7] = [
     PROVIDER_OPENAI,
     PROVIDER_OPENCODE,
     PROVIDER_API2STORE,
+    PROVIDER_ANTIGRAVITY,
 ];
 
 /// 缓存条目的凭据状态：凭据可用（含「还没验证过」）。
@@ -133,6 +139,7 @@ fn provider_label(id: &str) -> &'static str {
         PROVIDER_OPENAI => "OpenAI",
         PROVIDER_OPENCODE => "opencode",
         PROVIDER_API2STORE => "2api",
+        PROVIDER_ANTIGRAVITY => "Antigravity",
         _ => "未知供应商",
     }
 }
@@ -402,12 +409,19 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
         // 同一份解析快照既绑定缓存，也发请求，避免第二次读取造成换账号竞态。
         let openai =
             (id == PROVIDER_OPENAI).then(|| subscription_openai::resolve_usage(&codex_consent));
+        // Antigravity 没有模型 Key：能查询的前提是 ACP 已启用并确认过这个 CLI。
+        let antigravity = (id == PROVIDER_ANTIGRAVITY)
+            .then(subscription_antigravity::resolved)
+            .flatten();
         // 2api.store 的用量端点跟着自定义 provider 那一行的 baseURL 走；其余
         // provider 的查询端点是模块常量，这个值恒为 None 且被忽略。
         let base_url = credentials::binding_base_url(id, &bindings);
-        let credential = match openai.as_ref() {
-            Some(usage) => subscription_openai::resolved_credential(usage, codex_usage_enabled),
-            None => credentials::resolve_provider(id, &bindings, &dsh_home),
+        let credential = match (openai.as_ref(), antigravity.as_ref()) {
+            (Some(usage), _) => {
+                subscription_openai::resolved_credential(usage, codex_usage_enabled)
+            }
+            (None, Some(resolved)) => Some(resolved.clone()),
+            (None, None) => credentials::resolve_provider(id, &bindings, &dsh_home),
         };
         let configured = credential.as_ref().is_some_and(|c| c.value.is_some());
         let (entry, fetch_error, dirty) = refresh_provider_entry(
@@ -674,6 +688,7 @@ fn fetch_provider(
         PROVIDER_DEEPSEEK => fetch_deepseek(id, key),
         PROVIDER_ZAI_CODING_CN => fetch_zhipu(id, key, dsh_home),
         PROVIDER_OPENCODE => subscription_opencode::fetch(key),
+        PROVIDER_ANTIGRAVITY => subscription_antigravity::fetch(key),
         // 端点由用户填的 baseURL 推导（见 subscription_api2store 模块头）。
         PROVIDER_API2STORE => subscription_api2store::fetch(key, base_url),
         _ => fetch_minimax(id, key),
@@ -1643,6 +1658,7 @@ mod tests {
             PROVIDER_OPENAI,
             PROVIDER_OPENCODE,
             PROVIDER_API2STORE,
+            PROVIDER_ANTIGRAVITY,
         ];
         for id in all {
             assert!(PROVIDER_ORDER.contains(&id), "{id} 不在 PROVIDER_ORDER 里");

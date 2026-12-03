@@ -136,7 +136,12 @@ const lastFetched = computed(() => {
           <!-- MiniMax：5h / 周窗口进度。无周限额套餐的周层带 unlimited 标记，
                以 ♾️ 文案呈现、不渲染进度条（避免「剩余 null%」与恒满格假数据）。 -->
           <template v-if="row.provider.kind === 'plan'">
-            <div v-for="tier in row.tiers" :key="tier.name" class="sub-tier">
+            <div
+              v-for="tier in row.tiers"
+              :key="tier.name"
+              class="sub-tier"
+              :class="'sub-tier--' + row.provider.id"
+            >
               <span class="sub-tier-name">{{ tierFullName(tier.name) }}</span>
               <!-- 缺席窗口：只显示「-」，不补进度条也不补 100%；原因留在 title。 -->
               <span v-if="tier.missing" class="muted sub-tier-reset" :title="tier.tip">-</span>
@@ -295,6 +300,10 @@ const lastFetched = computed(() => {
   flex: none;
   width: 90px;
   color: var(--text-secondary);
+}
+/* Antigravity 的行名带分组前缀（Gemini 7d / Claude/GPT 5h），90px 放不下。 */
+.sub-tier--antigravity .sub-tier-name {
+  width: 118px;
 }
 .sub-bar {
   flex: 1;

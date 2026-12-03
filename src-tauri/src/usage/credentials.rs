@@ -79,9 +79,11 @@ impl ResolvedCredential {
         let reference = format!(" credential_ref={}", self.reference);
         if matches!(
             self.source,
-            CredentialSource::OpenAiVault | CredentialSource::CodexLocal
+            CredentialSource::OpenAiVault
+                | CredentialSource::CodexLocal
+                | CredentialSource::AntigravityCli
         ) {
-            return reference; // OAuth 不记录任何令牌片段或账号上下文。
+            return reference; // OAuth / 本机 CLI 不记录任何令牌片段或账号上下文。
         }
         let redacted = self
             .value
@@ -106,6 +108,9 @@ pub enum CredentialSource {
     OpenAiVault,
     /// 用户显式启用的本机 Codex 登录文件，只用于额度查询。
     CodexLocal,
+    /// 用户已启用的 ACP 集成所确认的 Antigravity CLI；值是该可执行文件路径，
+    /// 额度由 CLI 自己的登录态查询（壳不读它的凭据文件）。
+    AntigravityCli,
 }
 
 impl CredentialSource {
@@ -117,6 +122,7 @@ impl CredentialSource {
             CredentialSource::EnvFile => ".env",
             CredentialSource::OpenAiVault => "openai-oauth",
             CredentialSource::CodexLocal => "codex-local",
+            CredentialSource::AntigravityCli => "antigravity-cli",
         }
     }
 }
