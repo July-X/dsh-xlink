@@ -40,8 +40,9 @@ function agent(id, preset, cwd = id) {
 }
 
 function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}) {
-  t.mock.method(globalThis, "fetch", async (_url, request) => {
+  t.mock.method(globalThis, "fetch", async (url, request) => {
     const body = JSON.parse(request.body);
+    if (String(url).endsWith("/v1/acp-preset-applied")) return services.presetApplied(body);
     if (body.action.action === "catalog") return Promise.resolve(Response.json(cached));
     return fetch(body);
   });
@@ -92,6 +93,39 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
 });
 
 const withoutContextPrefix = (text) => text.replace(/^(?:\[Gemini 上下文 · [^\n]+\]\n[\s\S]*?\n\[Gemini 上下文结束\]\n\n)+/u, "");
+
+test("retains the same applied preset digest when acknowledgement is temporarily unavailable", async (t) => {
+  const reports = [];
+  let ready;
+  let completed;
+  const accepted = new Promise(resolve => { completed = resolve; });
+  const old = process.env.DSH_PROFILE;
+  process.env.DSH_PROFILE = "fixture";
+  let effects;
+  try {
+    ({ effects } = harness(t, () => assert.fail("unexpected request"), cachedCatalog, undefined, {
+      config: { role: "ready", workspaceRead: true },
+      appReady: { onReady(callback) { ready = callback; return () => { ready = undefined; }; } },
+      presetApplied(payload) {
+        reports.push(payload);
+        if (reports.length === 1) return new Response(null, { status: 503 });
+        completed();
+        return new Response(null, { status: 200 });
+      },
+    }));
+  } finally {
+    if (old === undefined) delete process.env.DSH_PROFILE;
+    else process.env.DSH_PROFILE = old;
+  }
+  ready();
+  await accepted;
+  assert.equal(reports.length, 2);
+  assert.deepEqual(reports[0], reports[1]);
+  assert.equal(reports[1].profile, "fixture");
+  assert.match(reports[1].digest, /^[a-f0-9]{64}$/u);
+  effects.at(-1)();
+  assert.equal(ready, undefined);
+});
 
 async function fixtureGoalPackage(t) {
   const root = await mkdtemp(join(tmpdir(), "gemini-goal-guard-"));
@@ -164,9 +198,11 @@ test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度�
     assert.equal(await admitted(current, tool), true);
   }
   config.goalTool = false;
+  assert.equal(await admitted(current, "get_goal"), false);
+  assert.equal(await admitted(current, "update_goal"), false);
+  config.workspaceRead = config.workspaceSearch = false;
   assert.equal(await admitted(current, "update_goal"), true);
   config.goalTool = true;
-  config.workspaceRead = config.workspaceSearch = false;
   executions.length = 0;
   current.ctx.tools = ordinary.ctx.tools = tools;
   async function send(session) {

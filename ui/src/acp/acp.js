@@ -69,10 +69,10 @@ export function loadPreset() {
   });
 }
 
-export function savePreset(preferences) {
+export function savePreset(preferences, recover = false) {
   return withLoading('geminiPreset', async () => {
     try {
-      acpStore.preset = await invoke('acp_save_preset', { preferences });
+      acpStore.preset = await invoke('acp_save_preset', { preferences, ...(recover ? { recover } : {}) });
       toastSuccess('Gemini 预设已保存');
     } catch (error) {
       toastActionError('保存 Gemini 预设失败', error, '请检查配置目录后重试');

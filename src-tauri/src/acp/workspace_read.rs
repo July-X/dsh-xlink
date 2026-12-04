@@ -148,11 +148,29 @@ mod windows {
         }
 
         fn pin_directory(project: &Path, cwd: &str, listing: bool) -> Option<Self> {
-            let original = super::super::native::display_path(Path::new(cwd)).replace('/', "\\");
+            let cwd = Path::new(cwd);
+            let original = super::super::native::display_path(cwd).replace('/', "\\");
             let canonical = super::super::native::display_path(project);
-            if original.trim_end_matches('\\') != canonical.trim_end_matches('\\') {
+            let original = original.trim_end_matches('\\');
+            let canonical = canonical.trim_end_matches('\\');
+            if original != canonical && original.to_uppercase() != canonical.to_uppercase() {
                 return None;
             }
+            let workspace = Self::pin_path(project, listing)?;
+            if original != canonical {
+                let current = Self::pin_path(cwd, false)?;
+                // Confirm both safe handles identify the same directory, including on case-sensitive NTFS.
+                if identity(current.directories.last()?)?
+                    != identity(workspace.directories.last()?)?
+                    || cwd.canonicalize().ok()?.as_path() != project
+                {
+                    return None;
+                }
+            }
+            Some(workspace)
+        }
+
+        fn pin_path(project: &Path, listing: bool) -> Option<Self> {
             let mut parts = project.components().peekable();
             let Some(Component::Prefix(prefix)) = parts.next() else {
                 return None;
@@ -279,6 +297,15 @@ mod windows {
             return None;
         }
         Some(info)
+    }
+
+    fn identity(directory: &File) -> Option<(u32, u32, u32)> {
+        let info = file_info(directory, true)?;
+        Some((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
     }
 
     pub(super) fn open_child(parent: &File, name: &OsStr, directory: bool) -> Option<File> {
@@ -631,6 +658,16 @@ mod tests {
         crate::shell::link::make_junction(&outside, &root.join("junction")).unwrap();
         let project = root.canonicalize().unwrap();
         let workspace = Workspace::pin(&project, root.to_str().unwrap()).unwrap();
+        let same_working_directory = temp.join("WORKSPACE");
+        let case_variant =
+            Workspace::pin(&project, same_working_directory.to_str().unwrap()).unwrap();
+        assert_eq!(
+            case_variant
+                .read(&RelativeFile::parse("nested/inside.txt").unwrap())
+                .as_deref(),
+            Some("inside fixture")
+        );
+        drop(case_variant);
         let read = |path| workspace.read(&RelativeFile::parse(path).unwrap());
         assert_eq!(
             read(r"nested\inside.txt").as_deref(),

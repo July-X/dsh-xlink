@@ -90,7 +90,9 @@ describe('Gemini 预设设置', function () {
     expect(await readSwitch(search)).toBe('true');
     await editAndSave(' ', [goal, workspace, search]);
     await waitRole('');
-    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '', recallMemory: false });
+    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
+      role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
+    });
   });
 
   const isolatedKernel = process.env.DSH_E2E_GEMINI_KERNEL;
@@ -158,6 +160,18 @@ describe('Gemini 预设设置', function () {
       assert.equal(fallback.goalTool, true);
       assert.match(fallback.warning, /xlink-gemini-preset\.json/);
       assert.equal(readFileSync(preferences, 'utf8'), '{broken');
+      assert.equal(fallback.recoverable, true);
+      await navigate('概览');
+      await browser.waitUntil(async () => !(await browser.execute((selector) => !!document.querySelector(selector), input)));
+      await navigate('设置');
+      await waitRole('保留角色');
+      await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
+        .find(button => button.textContent.trim() === '保留损坏原件并保存').click());
+      await browser.waitUntil(async () => (await ipc('acp_get_preset')).recoverable !== true);
+      const backups = readdirSync(profile).filter(file => file.startsWith('xlink-gemini-preset.json.corrupt-'));
+      assert.equal(backups.length, 1);
+      assert.equal(readFileSync(join(profile, backups[0]), 'utf8'), '{broken');
+      assert.equal(JSON.parse(readFileSync(preferences, 'utf8')).goalTool, true);
       await ipc('stop_kernel');
       writeFileSync(preferences, '{"role":"启动角色"}');
       await start();
@@ -165,6 +179,7 @@ describe('Gemini 预设设置', function () {
       const before = await ipc('acp_get_preset');
       assert.equal(before.role, '启动角色');
       assert.equal(before.recallMemory, false);
+      assert.equal(before.goalTool, true);
       const saved = await ipc('acp_save_preset', {
         preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
       });

@@ -14,22 +14,29 @@ const workspaceTools = [
 const maxResult = 48 * 1024;
 const denied = { isError: true, content: [{ type: "text", text: "The DSH tool is unavailable in this turn." }] };
 
-export function goalPresetPlugin(ctx, ownsSession, settings) {
-  if (settings?.goalTool !== true) return;
+export function presetToolGuard(ctx, ownsSession, settings) {
+  const workspaceEnabled = () => workspaceTools.some(({ flag }) => settings?.[flag] === true);
+  if (settings?.goalTool !== true && !workspaceEnabled()) return;
   const tools = ctx.get?.("tools");
-  if (typeof tools?.guard !== "function" || typeof ctx.effect !== "function" || !ctx.get?.("goals")) return;
+  if (typeof tools?.guard !== "function" || typeof ctx.effect !== "function") return;
   const name = "@deepseek-ai/dsh-tool-goal";
-  try {
-    createRequire(process.argv[1]).resolve(name);
-  } catch {
-    return;
+  let plugin;
+  if (settings?.goalTool === true && ctx.get?.("goals")) {
+    try {
+      createRequire(process.argv[1]).resolve(name);
+      plugin = { id: "tool-goal", name };
+    } catch {
+      // Workspace operations can still use the host guard without the goal package.
+    }
   }
+  if (!plugin && !workspaceEnabled()) return;
+  const goalEnabled = () => Boolean(plugin) && settings.goalTool === true;
   let active = false;
   ctx.effect(() => {
     try {
       const remove = tools.guard((call) => {
-        if (active && settings.goalTool === true && call.agent && ownsSession(call.agent.session)
-            && call.name !== tool
+        if (active && (goalEnabled() || workspaceEnabled()) && call.agent && ownsSession(call.agent.session)
+            && !(call.name === tool && goalEnabled())
             && !workspaceTools.some(({ name, flag }) => name === call.name && settings[flag] === true)) {
           return "This Gemini preset permits only its enabled read-only tools.";
         }
@@ -41,16 +48,17 @@ export function goalPresetPlugin(ctx, ownsSession, settings) {
         remove();
       };
     } catch {
-      // Unsupported registries leave the goal package and MCP tool unavailable.
+      // An unproven guard cannot expose preset operations.
     }
   });
-  return { plugin: { id: "tool-goal", name }, active: () => active };
+  return { plugin, active: () => active, goalReady: () => active && goalEnabled() };
 }
 
 export async function openGoalBridge(agent, isActive, turnSignal, settings = {}, runWorkspace) {
   const tools = agent.ctx?.tools;
   const cwd = agent.session.header.cwd;
-  if (!cwd || typeof tools?.get !== "function" || typeof tools.execute !== "function") return;
+  const guardReady = () => settings.guardIsReady?.() === true;
+  if (!guardReady() || !cwd || typeof tools?.get !== "function" || typeof tools.execute !== "function") return;
   const goalReady = () => settings.goalTool === true && settings.goalIsReady?.() === true;
   const goal = goalReady() ? tools.get(tool, agent) : undefined;
 
@@ -58,7 +66,7 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = {},
   const token = Buffer.from(`Bearer ${secret}`);
   const controller = new AbortController();
   const signal = turnSignal ? AbortSignal.any([turnSignal, controller.signal]) : controller.signal;
-  const active = () => !signal.aborted && isActive() && agent.session.header.cwd === cwd;
+  const active = () => guardReady() && !signal.aborted && isActive() && agent.session.header.cwd === cwd;
   const directoryChange = (events) => events?.findLastIndex(({ type }) => type === "workspace-root/change");
   const requested = workspaceTools.filter(({ flag }) => settings[flag] === true);
   const initialEvents = requested.length ? agent.session.snapshotEvents?.() : undefined;

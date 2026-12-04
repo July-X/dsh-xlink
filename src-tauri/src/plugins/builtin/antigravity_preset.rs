@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map as JsonMap, Value as Json};
 use serde_yaml::{Mapping, Value};
 use sha2::{Digest, Sha256};
 
@@ -15,11 +16,8 @@ use crate::shell::{instance, paths, settings};
 pub struct PresetPreferences {
     role: String,
     recall_memory: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     goal_tool: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     workspace_read: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     workspace_search: bool,
 }
 
@@ -31,6 +29,29 @@ pub struct PresetView {
     apply_state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    recoverable: bool,
+}
+
+type PreferenceFields = JsonMap<String, Json>;
+const PREFERENCE_KEYS: [&str; 5] = [
+    "role",
+    "recallMemory",
+    "goalTool",
+    "workspaceRead",
+    "workspaceSearch",
+];
+
+#[derive(Debug)]
+struct SavedPreferences {
+    fields: PreferenceFields,
+    effective: PresetPreferences,
+}
+
+#[derive(Debug)]
+struct ReadFailure {
+    message: String,
+    invalid_bytes: Option<Vec<u8>>,
 }
 
 impl PresetPreferences {
@@ -67,36 +88,74 @@ pub(crate) fn get_default() -> Result<PresetView, String> {
     let _guard = crate::lock(&PATCH_MUTATION);
     let (scope, home, profile) = default_target()?;
     let legacy = read_patch(&home, &profile)
-        .and_then(|patch| legacy_row(&patch, &patch_path(&home, &profile)))
+        .and_then(|patch| preference_row(&patch, &home, &profile))
         .map(|row| from_legacy(&row));
-    let saved = load(&home, &profile);
-    let warning = [saved.as_ref().err(), legacy.as_ref().err()]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n");
+    let saved = load(
+        &home,
+        &profile,
+        legacy.as_ref().unwrap_or(&PresetPreferences::default()),
+    );
+    let recoverable = legacy.is_ok()
+        && saved
+            .as_ref()
+            .is_err_and(|failure| failure.invalid_bytes.is_some());
+    let warning = [
+        saved.as_ref().err().map(|failure| &failure.message),
+        legacy.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect::<Vec<_>>()
+    .join("\n");
     let preferences = saved
         .ok()
         .flatten()
+        .map(|saved| saved.effective)
         .unwrap_or_else(|| legacy.unwrap_or_default());
     Ok(view(
         &scope,
         &profile,
         preferences,
         (!warning.is_empty()).then_some(warning),
+        recoverable,
     ))
 }
 
-pub(crate) fn save_default(mut preferences: PresetPreferences) -> Result<PresetView, String> {
+pub(crate) fn save_default(
+    mut preferences: PresetPreferences,
+    recover: bool,
+) -> Result<PresetView, String> {
     let _guard = crate::lock(&PATCH_MUTATION);
     let (scope, home, profile) = default_target()?;
     let patch = read_patch(&home, &profile)?;
-    legacy_row(&patch, &patch_path(&home, &profile))?;
-    load(&home, &profile)?;
+    let legacy = from_legacy(&preference_row(&patch, &home, &profile)?);
+    let (fields, warning) = match load(&home, &profile, &legacy) {
+        Ok(_) if recover => return Err("预设文件已变化，请重新读取后保存".into()),
+        Ok(saved) => (saved.map(|saved| saved.fields).unwrap_or_default(), None),
+        Err(ReadFailure {
+            invalid_bytes: Some(bytes),
+            ..
+        }) if recover => {
+            let path = preferences_path(&home, &profile);
+            let backup =
+                path.with_extension(format!("json.corrupt-{:032x}", rand::random::<u128>()));
+            crate::shell::atomic_write::atomic_write_private(&backup, &bytes).map_err(|error| {
+                format!(
+                    "保留损坏的 Gemini 预设失败（{}）：{error}；原文件未替换",
+                    backup.display()
+                )
+            })?;
+            (
+                PreferenceFields::new(),
+                Some(format!("损坏的原预设已保留在 {}", backup.display())),
+            )
+        }
+        Err(failure) => return Err(failure.message),
+    };
     preferences.role = preferences.role.trim().to_owned();
-    save(&home, &profile, &preferences)?;
-    Ok(view(&scope, &profile, preferences, None))
+    save(&home, &profile, fields, &preferences)?;
+    Ok(view(&scope, &profile, preferences, warning, false))
 }
 
 fn view(
@@ -104,6 +163,7 @@ fn view(
     profile: &str,
     preferences: PresetPreferences,
     warning: Option<String>,
+    recoverable: bool,
 ) -> PresetView {
     let apply_state = match super::bridge::applied_preset(scope, profile) {
         Some(applied) if applied == preferences.fingerprint() => "applied",
@@ -114,6 +174,7 @@ fn view(
         preferences,
         apply_state,
         warning,
+        recoverable,
     }
 }
 
@@ -121,7 +182,11 @@ fn preferences_path(home: &Path, profile: &str) -> PathBuf {
     patch_path(home, profile).with_file_name("xlink-gemini-preset.json")
 }
 
-fn load(home: &Path, profile: &str) -> Result<Option<PresetPreferences>, String> {
+fn load(
+    home: &Path,
+    profile: &str,
+    legacy: &PresetPreferences,
+) -> Result<Option<SavedPreferences>, ReadFailure> {
     let path = preferences_path(home, profile);
     let error = |reason: &dyn std::fmt::Display| {
         format!(
@@ -129,22 +194,50 @@ fn load(home: &Path, profile: &str) -> Result<Option<PresetPreferences>, String>
             path.display()
         )
     };
-    match fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|err| error(&err)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(error(&err)),
-    }
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(ReadFailure {
+                message: error(&err),
+                invalid_bytes: None,
+            })
+        }
+    };
+    let decoded = serde_json::from_slice::<PreferenceFields>(&bytes).and_then(|fields| {
+        let mut effective = PreferenceFields::new();
+        effective.extend(serde_json::to_value(legacy)?.as_object().unwrap().clone());
+        effective.extend(fields.clone());
+        let effective = serde_json::from_value(Json::Object(effective))?;
+        Ok(SavedPreferences { fields, effective })
+    });
+    decoded.map(Some).map_err(|err| ReadFailure {
+        message: error(&err),
+        invalid_bytes: Some(bytes),
+    })
 }
 
-fn save(home: &Path, profile: &str, preferences: &PresetPreferences) -> Result<(), String> {
+fn save(
+    home: &Path,
+    profile: &str,
+    mut fields: PreferenceFields,
+    preferences: &PresetPreferences,
+) -> Result<(), String> {
     let path = preferences_path(home, profile);
-    let bytes = format!(
-        "{preferences_json}\n",
-        preferences_json = json(preferences)?
+    fields.extend(
+        serde_json::from_str::<PreferenceFields>(&json(preferences)?)
+            .map_err(|error| error.to_string())?,
     );
-    crate::shell::atomic_write::atomic_write_private(&path, bytes.as_bytes()).map_err(|error| {
+    let bytes = format!("{}\n", Json::Object(fields));
+    use crate::shell::atomic_write::{atomic_write_preserving_permissions, atomic_write_private};
+    let written = match fs::symlink_metadata(&path) {
+        Ok(_) => atomic_write_preserving_permissions(&path, bytes.as_bytes()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            atomic_write_private(&path, bytes.as_bytes())
+        }
+        Err(error) => Err(error),
+    };
+    written.map_err(|error| {
         format!(
             "保存 Gemini 预设失败（{}）：{error}；请检查目录权限后重试",
             path.display()
@@ -154,6 +247,34 @@ fn save(home: &Path, profile: &str, preferences: &PresetPreferences) -> Result<(
 
 fn json(preferences: &PresetPreferences) -> Result<String, String> {
     serde_json::to_string(preferences).map_err(|error| format!("序列化 Gemini 预设失败：{error}"))
+}
+
+fn detached_path(home: &Path, profile: &str) -> PathBuf {
+    patch_path(home, profile).with_file_name("xlink-gemini-preset-detached.yml")
+}
+
+fn preference_row(text: &str, home: &Path, profile: &str) -> Result<Value, String> {
+    let active = legacy_row(text, &patch_path(home, profile))?;
+    if !active.is_null() {
+        return Ok(active);
+    }
+    let path = detached_path(home, profile);
+    let invalid = |reason: &dyn std::fmt::Display| {
+        format!("读取摘除的 Gemini 接线失败（{}）：{reason}", path.display())
+    };
+    match fs::read_to_string(&path) {
+        Ok(saved) => {
+            let row: Value = serde_yaml::from_str(&saved).map_err(|error| invalid(&error))?;
+            if row["id"].as_str() != Some(ANTIGRAVITY_NATIVE.row_id)
+                || (!row["config"].is_null() && !row["config"].is_mapping())
+            {
+                return Err(invalid(&"无法识别 Gemini 插件行"));
+            }
+            Ok(row)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(error) => Err(invalid(&error)),
+    }
 }
 
 fn legacy_row(text: &str, path: &Path) -> Result<Value, String> {
@@ -200,20 +321,6 @@ fn from_legacy(row: &Value) -> PresetPreferences {
     }
 }
 
-fn saved_or_migrate(
-    home: &Path,
-    profile: &str,
-    legacy: &PresetPreferences,
-) -> Result<Option<PresetPreferences>, String> {
-    if let Some(saved) = load(home, profile)? {
-        return Ok(Some(saved));
-    }
-    if *legacy != PresetPreferences::default() {
-        save(home, profile, legacy)?;
-    }
-    Ok(None)
-}
-
 /// Runs under PATCH_MUTATION with the caller's atomic patch write.
 pub(super) fn wire(
     text: &str,
@@ -221,17 +328,47 @@ pub(super) fn wire(
     profile: &str,
     entry: &str,
 ) -> Result<Option<String>, String> {
-    let row = legacy_row(text, &patch_path(home, profile))?;
+    let active = legacy_row(text, &patch_path(home, profile))?;
+    let row = if active.is_null() {
+        preference_row(text, home, profile)?
+    } else {
+        active.clone()
+    };
     let legacy = from_legacy(&row);
-    let saved = match saved_or_migrate(home, profile, &legacy) {
+    let saved = match load(home, profile, &legacy) {
         Ok(saved) => saved,
-        Err(error) => {
-            crate::shell::shell_events::record("gemini-preset", &error);
-            None
+        Err(failure) => {
+            crate::shell::shell_events::record("gemini-preset", &failure.message);
+            // Fall back in memory and keep the preference file byte for byte.
+            return write_row(text, entry, &active, row, &legacy);
         }
     };
-    let desired = saved.as_ref().unwrap_or(&legacy);
-    if row["name"].as_str() == Some(entry) && &legacy == desired {
+    let desired = saved.as_ref().map_or(&legacy, |saved| &saved.effective);
+    if *desired != PresetPreferences::default() || saved.is_some() {
+        let fields = saved
+            .as_ref()
+            .map(|saved| saved.fields.clone())
+            .unwrap_or_default();
+        if PREFERENCE_KEYS
+            .into_iter()
+            .any(|key| !fields.contains_key(key))
+        {
+            if let Err(error) = save(home, profile, fields, desired) {
+                crate::shell::shell_events::record("gemini-preset", &error);
+            }
+        }
+    }
+    write_row(text, entry, &active, row, desired)
+}
+
+fn write_row(
+    text: &str,
+    entry: &str,
+    active: &Value,
+    row: Value,
+    desired: &PresetPreferences,
+) -> Result<Option<String>, String> {
+    if active["name"].as_str() == Some(entry) && &from_legacy(active) == desired {
         return Ok(None);
     }
     let id = ANTIGRAVITY_NATIVE.row_id;
@@ -247,13 +384,7 @@ pub(super) fn wire(
         .remove("config")
         .and_then(|value| value.as_mapping().cloned())
         .unwrap_or_default();
-    for key in [
-        "role",
-        "recallMemory",
-        "goalTool",
-        "workspaceRead",
-        "workspaceSearch",
-    ] {
+    for key in PREFERENCE_KEYS {
         config.remove(key);
     }
     if *desired != PresetPreferences::default() {
@@ -280,9 +411,22 @@ pub(super) fn wire(
 /// Capture old values before the compatibility path removes the only copy.
 pub(super) fn preserve_before_unwire(text: &str, home: &Path, profile: &str) -> Result<(), String> {
     let row = legacy_row(text, &patch_path(home, profile))?;
-    let legacy = from_legacy(&row);
-    if legacy != PresetPreferences::default() {
-        saved_or_migrate(home, profile, &legacy)?;
+    let path = detached_path(home, profile);
+    if row.as_mapping().is_some_and(|fields| {
+        path.exists()
+            || fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), Some("id" | "name")))
+    }) {
+        let saved = serde_yaml::to_string(&row).map_err(|error| error.to_string())?;
+        crate::shell::atomic_write::atomic_write_private(&path, saved.as_bytes()).map_err(
+            |error| {
+                format!(
+                    "无法保留待摘除的 Gemini 配置（{}）：{error}；请修复权限后重试",
+                    path.display()
+                )
+            },
+        )?;
     }
     Ok(())
 }
@@ -291,6 +435,12 @@ pub(super) fn preserve_before_unwire(text: &str, home: &Path, profile: &str) -> 
 mod tests {
     use super::*;
     use crate::shell::paths::ShellMode;
+
+    fn saved(home: &Path, profile: &str) -> Option<PresetPreferences> {
+        load(home, profile, &PresetPreferences::default())
+            .unwrap()
+            .map(|data| data.effective)
+    }
 
     #[test]
     fn legacy_survives_unwire_then_empty_role_restores_defaults_without_leaking() {
@@ -327,13 +477,16 @@ mod tests {
         assert_eq!(row["name"].as_str(), Some("new.js"));
         assert_eq!(from_legacy(&row), old);
 
-        let reset = save_default(PresetPreferences {
-            role: " \n\t ".into(),
-            recall_memory: false,
-            goal_tool: false,
-            workspace_read: false,
-            workspace_search: false,
-        })
+        let reset = save_default(
+            PresetPreferences {
+                role: " \n\t ".into(),
+                recall_memory: false,
+                goal_tool: false,
+                workspace_read: false,
+                workspace_search: false,
+            },
+            false,
+        )
         .unwrap()
         .preferences;
         assert_eq!(reset, PresetPreferences::default());
@@ -345,36 +498,33 @@ mod tests {
             from_legacy(&legacy_row(&reconnected, &path).unwrap()),
             reset
         );
-        assert_eq!(load(&home, "other-profile").unwrap(), None);
+        assert_eq!(saved(&home, "other-profile"), None);
         let other_instance = paths::instance_dsh_home(family, "another-instance");
-        assert_eq!(load(&other_instance, &profile).unwrap(), None);
+        assert_eq!(saved(&other_instance, &profile), None);
         let other_mode = match settings::current_mode() {
             ShellMode::Dev => ShellMode::Release,
             ShellMode::Release => ShellMode::Dev,
         };
         let other_home =
             paths::instance_dsh_home(family, instance::default_instance_id_for(other_mode));
-        assert_eq!(load(&other_home, &profile).unwrap(), None);
+        assert_eq!(saved(&other_home, &profile), None);
         let isolated = PresetPreferences {
             role: "仅另一个实例".into(),
             workspace_read: true,
             ..PresetPreferences::default()
         };
-        save(&other_instance, &profile, &isolated).unwrap();
-        save(&other_home, &profile, &isolated).unwrap();
-        save(&home, "other-profile", &isolated).unwrap();
-        assert_eq!(
-            load(&other_instance, &profile).unwrap().as_ref(),
-            Some(&isolated)
-        );
-        assert_eq!(
-            load(&other_home, &profile).unwrap().as_ref(),
-            Some(&isolated)
-        );
-        assert_eq!(
-            load(&home, "other-profile").unwrap().as_ref(),
-            Some(&isolated)
-        );
+        save(
+            &other_instance,
+            &profile,
+            PreferenceFields::new(),
+            &isolated,
+        )
+        .unwrap();
+        save(&other_home, &profile, PreferenceFields::new(), &isolated).unwrap();
+        save(&home, "other-profile", PreferenceFields::new(), &isolated).unwrap();
+        assert_eq!(saved(&other_instance, &profile).as_ref(), Some(&isolated));
+        assert_eq!(saved(&other_home, &profile).as_ref(), Some(&isolated));
+        assert_eq!(saved(&home, "other-profile").as_ref(), Some(&isolated));
         assert_eq!(get_default().unwrap().preferences, reset);
         fs::remove_dir_all(root).unwrap();
     }
@@ -393,17 +543,38 @@ mod tests {
         let row = "- insert:\n    - id: xlink-antigravity-native\n      name: previous.js\n      filter: true\n      config: {role: existing, goalTool: true, workspaceRead: true, future: [a, b]}\n";
         fs::write(&patch_path, row).unwrap();
 
-        fs::write(&preferences, r#"{"role":"partial"}"#).unwrap();
+        fs::write(
+            &preferences,
+            r#"{"role":"partial","goalTool":false,"future":{"keep":true}}"#,
+        )
+        .unwrap();
         let partial = get_default().unwrap();
         assert_eq!(partial.preferences.role, "partial");
         assert!(!partial.preferences.recall_memory);
+        assert!(!partial.preferences.goal_tool);
+        assert!(partial.preferences.workspace_read);
         assert!(partial.warning.is_none());
         let wired = wire(row, &home, &profile, "fresh.js").unwrap().unwrap();
         let actual = legacy_row(&wired, &patch_path).unwrap();
         assert_eq!(actual["filter"], Value::Bool(true));
         assert_eq!(actual["config"]["future"][0].as_str(), Some("a"));
+        assert!(from_legacy(&actual).workspace_read);
+        assert!(!from_legacy(&actual).goal_tool);
+        let updated = load(&home, &profile, &PresetPreferences::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.fields["future"]["keep"], true);
+        assert_eq!(updated.fields["workspaceRead"], true);
+        assert_eq!(updated.fields["workspaceSearch"], false);
+        save_default(PresetPreferences::default(), false).unwrap();
+        let updated = load(&home, &profile, &PresetPreferences::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.fields["future"]["keep"], true);
+        assert_eq!(updated.fields["workspaceRead"], false);
 
-        fs::write(&preferences, "{broken").unwrap();
+        let corrupt = b"{broken\x00\xff";
+        fs::write(&preferences, corrupt).unwrap();
         let fallback = get_default().unwrap();
         assert!(fallback.preferences.goal_tool);
         assert!(fallback.preferences.workspace_read);
@@ -413,8 +584,34 @@ mod tests {
             .contains("xlink-gemini-preset.json"));
         let refreshed = wire(row, &home, &profile, "fresh.js").unwrap().unwrap();
         assert!(from_legacy(&legacy_row(&refreshed, &patch_path).unwrap()).workspace_read);
-        assert!(save_default(PresetPreferences::default()).is_err());
-        assert_eq!(fs::read_to_string(&preferences).unwrap(), "{broken");
+        assert!(fallback.recoverable);
+        assert!(save_default(PresetPreferences::default(), false).is_err());
+        assert_eq!(fs::read(&preferences).unwrap(), corrupt);
+        assert!(super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap());
+        assert!(!fs::read_to_string(&patch_path)
+            .unwrap()
+            .contains(ANTIGRAVITY_NATIVE.row_id));
+        let restored = wire("", &home, &profile, "restored.js").unwrap().unwrap();
+        let active = legacy_row(&restored, &patch_path).unwrap();
+        assert_eq!(active["config"]["future"][0].as_str(), Some("a"));
+        assert_eq!(active["filter"], Value::Bool(true));
+        assert_eq!(fs::read(&preferences).unwrap(), corrupt);
+        let recovered = save_default(get_default().unwrap().preferences, true).unwrap();
+        assert!(!recovered.recoverable);
+        assert!(recovered.preferences.goal_tool);
+        let backups: Vec<_> = fs::read_dir(preferences.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("xlink-gemini-preset.json.corrupt-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(backups[0].path()).unwrap(), corrupt);
+        assert!(save_default(PresetPreferences::default(), true).is_err());
 
         for malformed in [
             format!("{row}{row}"),
@@ -427,7 +624,7 @@ mod tests {
                 .warning
                 .unwrap()
                 .contains("cordis.patch.yml"));
-            assert!(save_default(PresetPreferences::default())
+            assert!(save_default(PresetPreferences::default(), false)
                 .unwrap_err()
                 .contains("cordis.patch.yml"));
             assert_eq!(fs::read_to_string(&patch_path).unwrap(), malformed);
@@ -458,10 +655,11 @@ mod tests {
                 .unwrap()
         };
         assert!(acl(&["/deny", "*S-1-1-0:(WD)"]).status.success());
-        assert!(load(&home, &profile).unwrap().is_none());
-        assert!(saved_or_migrate(
+        assert!(saved(&home, &profile).is_none());
+        assert!(save(
             &home,
             &profile,
+            PreferenceFields::new(),
             &from_legacy(&legacy_row(row, &patch).unwrap())
         )
         .is_err());
@@ -470,7 +668,13 @@ mod tests {
         assert_eq!(prefs.role, "preserved");
         assert!(prefs.workspace_read);
         assert!(!store.exists());
+        assert!(super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).is_err());
+        assert_eq!(fs::read_to_string(&patch).unwrap(), row);
         assert!(acl(&["/remove:d", "*S-1-1-0"]).status.success());
+        fs::create_dir(&store).unwrap();
+        assert!(super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap());
+        assert!(store.is_dir());
+        assert_eq!(get_default().unwrap().preferences, prefs);
         fs::remove_dir_all(root).unwrap();
     }
 }

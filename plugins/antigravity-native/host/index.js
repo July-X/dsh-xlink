@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { contextPrefix } from "./context-prefix.js";
 import { explicitSkillContext } from "./skill-context.js";
-import { goalPresetPlugin, openGoalBridge } from "./goal-bridge.js";
+import { openGoalBridge, presetToolGuard } from "./goal-bridge.js";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
@@ -58,7 +59,7 @@ export function apply(ctx, config) {
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
   const ownsPreset = (session) => ctx.agentPresets.presetForSession(session) === name;
-  const goalFeature = goalPresetPlugin(ctx, ownsPreset, config);
+  const toolGuard = presetToolGuard(ctx, ownsPreset, config);
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
@@ -74,7 +75,7 @@ export function apply(ctx, config) {
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
     (session) => ownsPreset(session) ? config : undefined,
     { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id),
-      goalIsReady: goalFeature?.active });
+      guardIsReady: toolGuard?.active, goalIsReady: toolGuard?.goalReady });
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -151,12 +152,12 @@ export function apply(ctx, config) {
     id: name, name: label, description: "使用官方 Antigravity CLI 和个人登录，支持文本、图片和显式引用的技能。",
     plugins: [
       { id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" },
-      ...(goalFeature?.active() ? [goalFeature.plugin] : []),
+      ...(toolGuard?.goalReady() ? [toolGuard.plugin] : []),
     ],
   }));
   ctx.on("agent/created", ({ agent, source }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
-    if (goalFeature?.active()) agent.ctx.tools?.restrict?.({ deny: ["create_goal", "update_goal"] });
+    if (toolGuard?.active()) agent.ctx.tools?.restrict?.({ deny: ["create_goal", "update_goal"] });
     const binding = bind(agent);
     const initial = selectionEvent(agent.session);
     const chooseModel = (catalog) => {
@@ -240,17 +241,38 @@ export function apply(ctx, config) {
   const ready = ctx.get?.("appReady");
   const profile = process.env.DSH_PROFILE;
   if (profile && ready?.onReady) {
-    ctx.effect(() => ready.onReady(() => {
-      const role = typeof config?.role === "string" ? config.role.trim() : "";
-      const flags = [config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true,
-        config?.workspaceSearch === true];
-      const digest = createHash("sha256").update(role).update(Buffer.from(flags)).digest("hex");
-      void fetch(new URL("/v1/acp-preset-applied", url), {
-        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ profile, digest }), signal: AbortSignal.timeout(3_000), redirect: "error",
-      }).then(response => response.body?.cancel()).catch(() => {});
-    }));
+    ctx.effect(() => {
+      const active = new AbortController();
+      const remove = ready.onReady(() => {
+        const role = typeof config?.role === "string" ? config.role.trim() : "";
+        const flags = [config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true,
+          config?.workspaceSearch === true];
+        const digest = createHash("sha256").update(role).update(Buffer.from(flags)).digest("hex");
+        void reportAppliedPreset(url, token, { profile, digest }, active.signal).catch(() => {
+          if (!active.signal.aborted) ctx.logger?.warn?.(`${name}: 无法确认 Gemini 预设应用状态`);
+        });
+      });
+      return () => {
+        active.abort();
+        remove?.();
+      };
+    });
   }
+}
+
+async function reportAppliedPreset(url, token, payload, signal) {
+  for (const wait of [0, 250, 1000]) {
+    await delay(wait, undefined, { signal });
+    const response = await fetch(new URL("/v1/acp-preset-applied", url), {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(payload), signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]), redirect: "error",
+    }).catch(() => null);
+    if (!response) continue;
+    await response.body?.cancel();
+    if (response.ok) return;
+    if (response.status < 500) break;
+  }
+  throw new Error("Preset application acknowledgement unavailable");
 }
 
 const errors = {
@@ -579,9 +601,10 @@ class AntigravityAdapter extends LlmAdapter {
       throw bridgeFailure("request_too_large");
     }
     const goalIsReady = () => preset?.goalTool === true && this.contextServices.goalIsReady?.() === true;
-    const goal = goalIsReady() || preset?.workspaceRead === true || preset?.workspaceSearch === true
+    const guardIsReady = () => this.contextServices.guardIsReady?.() === true;
+    const goal = guardIsReady() && (goalIsReady() || preset?.workspaceRead === true || preset?.workspaceSearch === true)
       ? await openGoalBridge(agent, () => this.agents.get(agent.session.id) === binding && binding.agent === agent
-          && this.presetContext(agent.session) === preset, options.signal, { ...preset, goalIsReady },
+          && this.presetContext(agent.session) === preset, options.signal, { ...preset, guardIsReady, goalIsReady },
         process.platform === "win32" ? async (ticket, signal) => {
           const response = await fetch(new URL("/v1/acp-workspace-read", this.url), {
             method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },

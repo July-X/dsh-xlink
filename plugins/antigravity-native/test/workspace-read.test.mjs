@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openGoalBridge } from "../host/goal-bridge.js";
+import { openGoalBridge, presetToolGuard } from "../host/goal-bridge.js";
 
 async function verifyWorkspaceOperation(name, flag, route, parameters) {
   const fixture = await mkdtemp(join(tmpdir(), "acp-workspace-tool-"));
@@ -49,15 +49,31 @@ async function verifyWorkspaceOperation(name, flag, route, parameters) {
       },
     },
   };
-  let bridge;
+  let bridge, guard, dispose;
   try {
     assert.equal(await openGoalBridge(agent, () => active, undefined, {}), undefined);
     const ticket = "ba".repeat(16);
-    bridge = await openGoalBridge(agent, () => active, undefined, { [flag]: true }, async key => {
+    const settings = { [flag]: true };
+    const run = async key => {
       assert.equal(key, ticket);
       reads += 1;
       return "fixture text";
-    });
+    };
+    assert.equal(await openGoalBridge(agent, () => active, undefined, settings, run), undefined);
+    const installed = presetToolGuard({
+      get: (service) => service === "tools" ? { guard(check) {
+        guard = check;
+        return () => { guard = undefined; };
+      } } : undefined,
+      effect: (apply) => { dispose = apply(); },
+    }, (candidate) => candidate === session, settings);
+    assert.equal(installed.plugin, undefined);
+    assert.equal(guard({ agent, name }), undefined);
+    for (const disabled of ["create_goal", "update_goal", "get_goal", "terminal"]) {
+      assert.match(guard({ agent, name: disabled }), /read-only/u);
+      assert.equal(guard({ agent: { session: {} }, name: disabled }), undefined);
+    }
+    bridge = await openGoalBridge(agent, () => active, undefined, { ...settings, guardIsReady: installed.active }, run);
     assert.equal(bridge.target.goal, false);
     assert.equal(bridge.target[flag], true);
     assert.equal(bridge.target[flag === "workspaceRead" ? "workspaceSearch" : "workspaceRead"], false);
@@ -98,8 +114,11 @@ async function verifyWorkspaceOperation(name, flag, route, parameters) {
     assert.equal((await call()).body.isError, true);
     assert.equal(reads, 1);
     assert.equal(dispatches, 6);
+    dispose();
+    assert.equal((await call()).body.isError, true);
   } finally {
     bridge?.close();
+    if (guard) dispose();
     process.argv[1] = entry;
     await rm(fixture, { recursive: true, force: true });
   }

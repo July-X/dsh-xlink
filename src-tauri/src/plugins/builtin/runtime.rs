@@ -393,6 +393,9 @@ mod tests {
         assert!(patch.contains("dsh-1.0.0-alpha.1"));
         assert!(has_migrated_config(&patch));
 
+        let preferences = patch_path.with_file_name("xlink-gemini-preset.json");
+        let corrupt = b"{damaged";
+        fs::write(&preferences, corrupt).unwrap();
         let deps = kernel.join("node_modules/@deepseek-ai");
         let skill = deps.join("dsh-skill-filesystem/host.js");
         fs::remove_file(&skill).unwrap();
@@ -402,11 +405,13 @@ mod tests {
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(&patch_path).unwrap();
         assert!(!patch.contains(spec.row_id));
+        assert_eq!(fs::read(&preferences).unwrap(), corrupt);
 
         crate::acp::kernel_compat::write_capability_fixture(&kernel);
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let restored = fs::read_to_string(&patch_path).unwrap();
         assert!(has_migrated_config(&restored));
+        assert_eq!(fs::read(&preferences).unwrap(), corrupt);
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         assert_eq!(fs::read_to_string(&patch_path).unwrap(), restored);
         refresh_with_sources(None, &home, "web", &kernel).unwrap();

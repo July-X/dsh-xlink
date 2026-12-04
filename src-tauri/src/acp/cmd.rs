@@ -43,8 +43,11 @@ pub async fn acp_get_preset() -> Result<PresetView, String> {
 }
 
 #[tauri::command]
-pub async fn acp_save_preset(preferences: PresetPreferences) -> Result<PresetView, String> {
-    blocking(move || antigravity_preset::save_default(preferences)).await
+pub async fn acp_save_preset(
+    preferences: PresetPreferences,
+    recover: Option<bool>,
+) -> Result<PresetView, String> {
+    blocking(move || antigravity_preset::save_default(preferences, recover == Some(true))).await
 }
 
 /// 重新检测 CLI（路径 + 版本 + 真实 initialize）。与「打开会话」分开：

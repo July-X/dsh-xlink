@@ -1254,6 +1254,10 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         Some(live) if live.generation == generation => {
             live.agent = Some(agent.clone());
             live.handshake = Some(handshake.clone());
+            live.goal_tool = live
+                .goal_tool
+                .take()
+                .and_then(|bridge| bridge.for_launch(full_access));
             Some(live.goal_tool.as_ref().map(GoalBridge::server).transpose())
         }
         _ => None,
@@ -3745,6 +3749,29 @@ mod tests {
                     assert!(take_workspace_read(&state, "dsh:test", &ticket).is_none());
                 }
             }
+            with_inner(&state, |inner| {
+                let live = inner.live.get_mut("s1").unwrap();
+                let bridge = live.goal_tool.take().unwrap();
+                assert_eq!(bridge.server().unwrap()[0]["args"][3], "7");
+                let mut workspace_only = GoalBridge::new(
+                    "dsh:test",
+                    35012,
+                    serde_json::from_value(json!({
+                        "port":35011, "secret":"11111111111111111111111111111111",
+                        "goal":false, "workspaceRead":true, "workspaceSearch":true
+                    }))
+                    .unwrap(),
+                );
+                workspace_only.workspace = bridge.workspace.clone();
+                workspace_only.search_available = true;
+                assert!(workspace_only.for_launch(true).is_none());
+                let goal_only = bridge.for_launch(true).unwrap();
+                assert_eq!(goal_only.server().unwrap()[0]["args"][3], "1");
+                live.goal_tool = Some(goal_only);
+                live.full_access = true;
+            });
+            assert!(take_tool_access(&state, "dsh:test", &token, &read).is_none());
+            assert!(take_tool_access(&state, "dsh:test", &token, &search("approved")).is_none());
         }
         with_inner(&state, |inner| {
             inner.live.get_mut("s1").unwrap().full_access = true

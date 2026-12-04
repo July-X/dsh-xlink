@@ -203,6 +203,15 @@ impl GoalBridge {
         self.tools().mask() == 0
     }
 
+    pub(super) fn for_launch(mut self, full_access: bool) -> Option<Self> {
+        if full_access {
+            // The CLI skips the per-call approval required by both workspace operations.
+            self.workspace = None;
+            self.search_available = false;
+        }
+        (!self.is_empty()).then_some(self)
+    }
+
     pub(super) fn server(&self) -> Result<Value, String> {
         let command =
             std::env::current_exe().map_err(|error| format!("无法定位 Xlink MCP 入口：{error}"))?;

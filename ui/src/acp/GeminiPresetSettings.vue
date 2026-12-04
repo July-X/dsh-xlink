@@ -20,7 +20,17 @@ const application = computed(() => ({
   pendingRestart: '已保存，重启工作台后生效',
   awaitingWorkbench: '等待兼容的工作台应用',
 })[acpStore.preset?.applyState]);
-const note = '仅作用于 Gemini · Antigravity Agent 预设。角色留空使用默认行为。召回仅转发工作台已为本轮召回的记忆。文件工具仅支持 Windows 本地 NTFS 工作区，搜索限定在 Git 工作区的单个目录。每次访问须批准。保存后下次启动兼容的 DSH 工作台时生效。';
+const note = '仅作用于 Gemini · Antigravity Agent 预设。角色留空使用默认行为。召回仅转发工作台已为本轮召回的记忆。文件工具仅支持 Windows 本地 NTFS 工作区，搜索限定在 Git 工作区的单个目录。读取和搜索须逐次批准，完全访问模式下隐藏这两项工具。保存后下次启动兼容的 DSH 工作台时生效。';
+
+function save(recover = false) {
+  return savePreset({
+    role: role.value,
+    recallMemory: recallMemory.value,
+    goalTool: goalTool.value,
+    workspaceRead: workspaceRead.value,
+    workspaceSearch: workspaceSearch.value,
+  }, recover);
+}
 
 watch(() => acpStore.preset, (preset) => {
   role.value = preset?.role ?? '';
@@ -46,7 +56,8 @@ onMounted(loadPreset);
         <el-switch v-model="goalTool" :disabled="busy" aria-label="Gemini 预设读取会话目标" active-text="允许读取会话目标" />
         <el-switch v-model="workspaceRead" :disabled="busy" aria-label="Gemini 预设读取工作区文件" active-text="允许读取工作区文件" />
         <el-switch v-model="workspaceSearch" :disabled="busy" aria-label="Gemini 预设搜索工作区文本" active-text="允许搜索工作区文本" />
-        <el-button size="small" :disabled="!dirty" :loading="busy" @click="savePreset({ role, recallMemory, goalTool, workspaceRead, workspaceSearch })">保存预设</el-button>
+        <el-button v-if="acpStore.preset.recoverable" size="small" :loading="busy" @click="save(true)">保留损坏原件并保存</el-button>
+        <el-button v-else size="small" :disabled="!dirty" :loading="busy" @click="save()">保存预设</el-button>
       </div>
       <p v-if="application" class="gemini-preset__status" role="status">{{ application }}</p>
       <p v-if="acpStore.preset.warning" class="gemini-preset__status" role="status">{{ acpStore.preset.warning }}</p>
