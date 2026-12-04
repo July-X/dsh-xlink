@@ -11,12 +11,11 @@
 
 pub(crate) mod broker;
 pub(crate) mod cmd;
+pub(crate) mod kernel_compat;
 pub(crate) mod native;
 pub(crate) mod rpc;
 pub(crate) mod store;
 pub(crate) mod verify;
-
-pub(crate) const DSH_VERSION: &str = "0.2.3-alpha.3";
 
 /// 常规启动和环境探测均使用沙箱；完全访问只用于已明确授权的工作台绑定。
 pub(crate) const CLI_ARGS: [&str; 2] = ["acp", "--sandbox"];

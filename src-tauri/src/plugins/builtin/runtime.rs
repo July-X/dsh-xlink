@@ -119,21 +119,15 @@ fn refresh_with_sources(
     )?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
-    if std::fs::read(kernel.join("node_modules/@deepseek-ai/dsh/package.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|package| package["version"] == crate::acp::DSH_VERSION)
-    {
-        wire_internal(
-            native,
-            &["dsh-agent-preset-registry", "dsh-llm"],
-            sources,
-            home,
-            profile,
-            kernel,
-        )?;
-    } else if home.join(native.instance_base_segment()).exists() {
-        super::ensure_unwired(native, home, profile)?;
+    match crate::acp::kernel_compat::probe(kernel) {
+        Ok(()) => wire_internal(native, &[], sources, home, profile, kernel)?,
+        Err(reason) => {
+            record(
+                native.id,
+                format!("当前 DSH 内核不兼容，跳过 Gemini 接线：{reason}"),
+            );
+            super::ensure_unwired(native, home, profile)?;
+        }
     }
     for spec in super::builtins::BUILTINS {
         let started = std::time::Instant::now();
@@ -306,9 +300,9 @@ mod tests {
         assert!(!patch.contains(spec.row_id));
     }
 
-    /// 正式入口只在钉住的内核版本上接线；不依赖设置页开关，也不出现在用户插件列表。
+    /// 正式入口依赖能力预检，不依赖设置页开关，也不出现在用户插件列表。
     #[test]
-    fn antigravity_native_is_wired_on_the_pinned_kernel_without_a_user_switch() {
+    fn antigravity_native_wires_newer_compatible_kernels_and_unwires_on_capability_loss() {
         let root = std::env::temp_dir().join(format!(
             "builtin-native-{}-{}",
             std::process::id(),
@@ -320,15 +314,7 @@ mod tests {
         write_kernel(&kernel);
         let dsh = kernel.join("node_modules/@deepseek-ai/dsh/package.json");
         fs::write(&dsh, r#"{"version":"0.2.3-alpha.3"}"#).unwrap();
-        for package in [
-            "dsh-agent-preset-registry",
-            "dsh-client-ui-conversation",
-            "dsh-api-session-controller",
-        ] {
-            let dir = kernel.join("node_modules/@deepseek-ai").join(package);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
-        }
+        crate::acp::kernel_compat::write_capability_fixture(&kernel);
         let spec = &builtins::ANTIGRAVITY_NATIVE;
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -349,11 +335,26 @@ mod tests {
             fs::read(entry.dir.join("host/index.js")).unwrap(),
             fs::read(source.join("host/index.js")).unwrap()
         );
-        // 内核版本脱离钉住的版本后摘线，不让工作台加载不兼容的模块。
-        fs::write(&dsh, r#"{"version":"1.0.0"}"#).unwrap();
+        fs::write(&dsh, r#"{"version":"1.0.0-alpha.1"}"#).unwrap();
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        assert!(patch.contains(spec.row_id));
+
+        let deps = kernel.join("node_modules/@deepseek-ai");
+        let session = deps.join("dsh-session/host.js");
+        fs::write(&session, "function appendPluginRecord() {} export {}").unwrap();
+        assert!(crate::acp::kernel_compat::probe(&kernel)
+            .unwrap_err()
+            .contains("缺少导出 appendPluginRecord"));
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
         assert!(!patch.contains(spec.row_id));
+
+        crate::acp::kernel_compat::write_capability_fixture(&kernel);
+        fs::remove_file(deps.join("dsh-client-ui-model-selection/client.js")).unwrap();
+        assert!(crate::acp::kernel_compat::probe(&kernel)
+            .unwrap_err()
+            .contains("dsh-client-ui-model-selection 的入口导出 ./client 不可读取"));
         fs::remove_dir_all(&root).unwrap();
     }
 

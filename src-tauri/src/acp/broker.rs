@@ -213,7 +213,8 @@ pub(crate) struct StatusView {
     candidate_path: Option<String>,
     login_state: &'static str,
     kernel_version: Option<String>,
-    supported_kernel: &'static str,
+    kernel_compatible: bool,
+    kernel_compatibility_reason: Option<String>,
     state: String,
     detail: Option<String>,
     agent: Option<AgentInfoView>,
@@ -426,7 +427,20 @@ fn project_name(path: &str) -> String {
 
 pub(crate) fn status(app: &AppHandle) -> StatusView {
     let (family, instance) = crate::shell::instance::resolve_default();
-    let kernel_version = crate::kernel::lifecycle::instance_active_version(family, instance);
+    let selected = crate::kernel::lifecycle::instance_active_version(family, instance);
+    let kernel = crate::plugins::builtin::cmd::resolve_kernel_root(family, selected.as_deref());
+    let kernel_version = kernel
+        .as_deref()
+        .and_then(|root| crate::plugins::builtin::peers::package_version(root, "dsh").ok())
+        .or_else(|| {
+            crate::kernel::lifecycle::read_active(&crate::kernel::lifecycle::data_dir(family))
+        })
+        .or(selected);
+    let kernel_compatibility_reason = kernel
+        .as_deref()
+        .ok_or_else(|| "当前 DSH 内核未安装或入口缺失".to_owned())
+        .and_then(super::kernel_compat::probe)
+        .err();
     let state = state_of(app);
     with_inner(&state, |inner| {
         ensure_loaded(inner);
@@ -461,7 +475,8 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
                 None => "unknown",
             },
             kernel_version,
-            supported_kernel: super::DSH_VERSION,
+            kernel_compatible: kernel_compatibility_reason.is_none(),
+            kernel_compatibility_reason,
             state: state_name,
             detail,
             agent,

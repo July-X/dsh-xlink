@@ -139,11 +139,10 @@ const acpLoginLabel = computed(() => {
   return state === 'signed_in' ? '已登录' : state === 'needs_login' ? '需登录' : '待验证';
 });
 const acpKernelLabel = computed(() => {
-  const { kernelVersion, supportedKernel } = acpStore.status ?? {};
-  if (!kernelVersion) return '当前内核版本未知';
-  return kernelVersion === supportedKernel
+  const { kernelVersion, kernelCompatible } = acpStore.status ?? {};
+  return kernelCompatible
     ? `内核 ${kernelVersion} 支持 Gemini`
-    : `内核 ${kernelVersion} 暂不支持 Gemini（需 ${supportedKernel}）`;
+    : '内核改动过大，Gemini 功能暂不可用，等待开发者适配';
 });
 
 async function forgetApprovedProjects() {
@@ -432,6 +431,9 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
         <div v-if="acpStore.status" class="settings-acp-approved">
           <span>{{ acpKernelLabel }}</span>
           <span>账号{{ acpLoginLabel }}</span>
+        </div>
+        <div v-if="acpStore.status?.kernelCompatibilityReason" class="settings-acp-approved">
+          {{ acpStore.status.kernelCompatibilityReason }}
         </div>
         <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
           <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>

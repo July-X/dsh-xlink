@@ -4,9 +4,6 @@
   "private": true,
   "type": "module",
   "main": "host/index.js",
-  "engines": {
-    "dsh": "0.2.3-alpha.3"
-  },
   "exports": {
     ".": "./host/index.js",
     "./client": "./client/client.js",

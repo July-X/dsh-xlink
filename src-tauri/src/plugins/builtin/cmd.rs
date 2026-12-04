@@ -236,7 +236,10 @@ fn resolve_target() -> Result<
 
 /// 内核根目录解析：`active.txt` 为准，实例记录里的版本只作回退。
 /// 独立成函数是为了让测试不必经过 `default_instance_key` 与注册表。
-fn resolve_kernel_root(family: &str, record_version: Option<&str>) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_kernel_root(
+    family: &str,
+    record_version: Option<&str>,
+) -> Option<std::path::PathBuf> {
     let data_dir = lifecycle::data_dir(family);
     let version = lifecycle::read_active(&data_dir).or_else(|| record_version.map(String::from));
     let adapter = kernel_adapter::lookup(family)?;
