@@ -52,7 +52,7 @@ export async function contextPrefix(cwd, role, budget, cache, logger, { skill, m
   budget = Math.min(budget, maxPrefixBytes);
   const end = "\n[Gemini 上下文结束]\n\n";
   const start = (title) => `[Gemini 上下文 · ${title}]\n`;
-  if (budget <= Buffer.byteLength(start("时间") + end)) return "";
+  if (budget <= Buffer.byteLength(start("时间") + end)) return { text: "", memoryIncluded: false };
 
   let timer;
   const deadline = new Promise((resolve) => {
@@ -69,27 +69,28 @@ export async function contextPrefix(cwd, role, budget, cache, logger, { skill, m
   if (rules) blocks.push(["项目规则", rules]);
   if (typeof role === "string" && role.trim()) blocks.push(["角色", role.trim()]);
   if (skill) blocks.push(["技能", skill]);
-  if (typeof memory === "string" && memory.trim()) blocks.push(["工作台记忆", memory]);
+  const memoryBlock = ["工作台记忆", memory];
+  if (typeof memory === "string" && memory.trim()) blocks.push(memoryBlock);
   blocks.push(["时间", `${localTime} (${zone})`]);
   const render = (blocks) => blocks.map(([title, body]) => start(title) + body + end).join("");
   const full = render(blocks);
   const size = Buffer.byteLength(full);
-  if (size <= budget) return full;
+  if (size <= budget) return { text: full, memoryIncluded: blocks.includes(memoryBlock) };
 
   const note = `[已截断，共 ${size} 字节]\n`;
   // The last block has the lowest priority. Reserve space for the truncation note.
-  while (blocks.length > 1 && Buffer.byteLength(render(blocks)) + Buffer.byteLength(note) > budget) {
+  while (blocks.length && Buffer.byteLength(render(blocks) + note) > budget) {
+    if (blocks.length === 1 && rules) {
+      const room = budget - Buffer.byteLength(start("项目规则") + note + end);
+      if (room <= 0) return { text: "", memoryIncluded: false };
+      const data = Buffer.from(rules);
+      let offset = Math.max(0, data.length - room);
+      while ((data[offset] & 0xc0) === 0x80) offset++;
+      blocks[0][1] = data.subarray(offset).toString("utf8");
+      break;
+    }
     blocks.pop();
   }
-  if (blocks.length > 1) {
-    blocks.at(-1)[1] = note + blocks.at(-1)[1];
-    return render(blocks);
-  }
-  const [[title, body]] = blocks;
-  const room = budget - Buffer.byteLength(start(title) + note + end);
-  if (room <= 0) return "";
-  const data = Buffer.from(body);
-  let offset = Math.max(0, data.length - room);
-  while ((data[offset] & 0xc0) === 0x80) offset++;
-  return start(title) + note + data.subarray(offset).toString("utf8") + end;
+  if (blocks.length) blocks.at(-1)[1] = note + blocks.at(-1)[1];
+  return { text: render(blocks), memoryIncluded: blocks.includes(memoryBlock) };
 }

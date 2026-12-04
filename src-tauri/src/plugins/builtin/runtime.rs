@@ -331,16 +331,33 @@ mod tests {
         let materialized =
             super::super::materialize::find_materialized(&home.join(spec.instance_base_segment()));
         let entry = materialized.first().expect("内嵌插件应已物化");
-        assert_eq!(
-            fs::read(entry.dir.join("host/index.js")).unwrap(),
-            fs::read(source.join("host/index.js")).unwrap()
-        );
+        for file in [
+            "host/index.js",
+            "host/context-prefix.js",
+            "host/skill-context.js",
+        ] {
+            assert_eq!(
+                fs::read(entry.dir.join(file)).unwrap(),
+                fs::read(source.join(file)).unwrap(),
+                "{file}"
+            );
+        }
         fs::write(&dsh, r#"{"version":"1.0.0-alpha.1"}"#).unwrap();
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
         assert!(patch.contains(spec.row_id));
 
         let deps = kernel.join("node_modules/@deepseek-ai");
+        let skill = deps.join("dsh-skill-filesystem/host.js");
+        fs::remove_file(&skill).unwrap();
+        let error = crate::acp::kernel_compat::probe(&kernel).unwrap_err();
+        assert_eq!(error.code(), "capability_missing");
+        assert!(error.to_string().contains("dsh-skill-filesystem"));
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        assert!(!patch.contains(spec.row_id));
+
+        crate::acp::kernel_compat::write_capability_fixture(&kernel);
         let session = deps.join("dsh-session/host.js");
         fs::write(&session, "function appendPluginRecord() {} export {}").unwrap();
         let error = crate::acp::kernel_compat::probe(&kernel).unwrap_err();

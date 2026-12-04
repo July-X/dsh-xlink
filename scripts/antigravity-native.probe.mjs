@@ -57,6 +57,10 @@ const bridge = createServer(async (req, res) => {
     assert.equal(Boolean(match[3]), turn.action.text === "/gemini-probe first only", "仅把本轮新召回的工作台记忆发送到桥");
   }
   requests.push(turn);
+  if (turn.action.text === "/gemini-probe first only"
+      && requests.filter(({ action }) => action.text === turn.action.text).length === 1) {
+    return res.writeHead(409, { "content-type": "application/json" }).end('{"error":"connection_timeout"}');
+  }
   if (turn.action.action !== "prompt") {
     assert.equal(turn.action.action, "models");
     await firstCatalog.promise;
@@ -211,6 +215,14 @@ try {
   }, `第 ${count} 条回复未写入 DSH 会话`);
   const persisted = await sessionLogSize(sessionId);
   await send("/gemini-probe first only");
+  await until(async () => {
+    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId } } });
+    return (page.records ?? page.events ?? page.items).some(entry => {
+      const event = entry.event ?? entry;
+      return event.type === "turn/end" && event.data?.reason?.kind === "error";
+    });
+  }, "首轮连接失败未正常结束，不能验证记忆重试");
+  await send("/gemini-probe first only");
   await completed(1);
   assert.equal((await options({ action: "set", mode: "default" })).mode, "default");
   await waitForFlush(sessionId, persisted);
@@ -229,9 +241,10 @@ try {
     [false, true], "重启后核对原 ACP 会话");
   assert.deepEqual(requests.filter(({ action }) => action.action === "prompt"), [
     { action: "prompt", text: "/gemini-probe first only", model: "gemini-pro", thought: "xhigh", images: [] },
+    { action: "prompt", text: "/gemini-probe first only", model: "gemini-pro", thought: "xhigh", images: [] },
     { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
     { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
-  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 0, protocol: 2 })));
+  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1, protocol: 2 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
   // 普通会话没有专属预置，靠本轮选中的 Gemini 模型补绑；这条路径不能依赖 agent/created。
   const { sessionId: plain } = await api.call("session/create", { request: { workspaceId } });
@@ -340,7 +353,7 @@ try {
   assert.equal(overrides.get(sideSessionId), "accept-edits");
   assert.equal(overrides.get(plain), undefined);
   assert.equal(requests.filter(({ action }) => action.action === "prompt").length, beforeSide);
-  console.log("通过：预设组合和技能菜单、显式技能与当轮记忆、不重放旧前缀、原生选模和命令、重启续聊、取消、纯图片、无正文报错、跨会话选模、登录恢复、侧聊独立权限。");
+  console.log("通过：预设组合和技能菜单、显式技能和当轮记忆、失败重试与不重放旧前缀、原生选模和命令、重启续聊、取消、纯图片、无正文报错、跨会话选模、登录恢复、侧聊独立权限。");
 } finally {
   firstCatalog.resolve();
   await kernel?.stop();

@@ -135,13 +135,15 @@ test("显式技能按当前会话查找，受 UTF-8 预算约束并保留 ACP �
     return reply({ text: "OK" }, { stop: "end_turn" });
   }, catalog, undefined, {
     logger: { warn: (message) => warnings.push(message) },
-    skills: { async get(name, { cwd, scope }) {
+    skills: { async list() { return [{ name: "broken", invocation: { userInvocable: true } }]; }, async get(name, { cwd, scope }) {
       assert.equal(cwd, "/work");
       assert.equal(scope, current);
       lookups.push(name);
       if (name === "broken") throw new Error("provider failure");
       if (name === "hidden") return { invocation: { userInvocable: false }, content: "PRIVATE" };
       if (name === "review") return { invocation: { userInvocable: true }, content: "SKILL_MARKER\n" + "汉🙂".repeat(4000) };
+      if (name === "large") return { invocation: { userInvocable: true }, content: "x".repeat(8175) };
+      if (name === "small") return { invocation: { userInvocable: true }, content: "SECOND_SKILL" };
     } },
   });
   const send = async (text) => {
@@ -167,6 +169,12 @@ test("显式技能按当前会话查找，受 UTF-8 预算约束并保留 ACP �
   assert.deepEqual(sent.slice(2, 4), ["/compact /review", "/unknown /review"]);
   assert.ok(sent.slice(1).every(prompt => !/SKILL_MARKER|PRIVATE|上下文 · 技能/u.test(prompt)));
   assert.deepEqual(warnings, ["Antigravity 无法加载技能 /broken"]);
+  await send("/broken /small");
+  assert.match(sent.at(-1), /\/small\nSECOND_SKILL/u);
+  assert.match(sent.at(-1), /上下文 · 时间/u);
+  await send("/large /small");
+  assert.doesNotMatch(sent.at(-1), /SECOND_SKILL/u);
+  assert.match(warnings.at(-1), /8 KiB.*跳过 \/small/u);
 });
 
 test("已启用的 Gemini 预设只转发记忆插件为本轮输入提供的召回", async (t) => {
@@ -176,33 +184,46 @@ test("已启用的 Gemini 预设只转发记忆插件为本轮输入提供的召
   const regular = agent("memory-off", "standard");
   const lookups = [];
   let recalledFor = input.id;
+  let acknowledged = 0;
+  let stop = "end_turn";
   const { step, stream } = harness(t, ({ action }) => {
     if (action.action === "models") return Response.json(cachedCatalog);
     sent.push(action.text);
-    return reply({ text: "OK" }, { stop: "end_turn" });
+    if (stop === "connection_timeout") return Response.json({ error: stop }, { status: 409 });
+    return reply({ text: "OK" }, { stop });
   }, cachedCatalog, undefined, { config, xlinkMemoryRecallForInput(agent, id) {
     lookups.push([agent, id]);
-    if (id === recalledFor) return "RECALLED_MEMORY";
+    if (id === recalledFor) return { text: "RECALLED_MEMORY", acknowledge() { acknowledged++; recalledFor = undefined; } };
   } });
   const snapshot = { id: "snapshot", source: { kind: "runtime-context", form: "snapshot",
     sections: [{ name: "xlink.memory", text: "HISTORY_MEMORY" }] } };
-  const send = async (agent) => {
-    await step(agent);
-    await Array.fromAsync(stream(agent, "cached", [input, snapshot]));
+  const send = async (agent, text) => {
+    const message = text ? { ...input, content: [{ type: "text", text }] } : input;
+    await step(agent, name, undefined, [message]);
+    await Array.fromAsync(stream(agent, "cached", [message, snapshot]));
   };
 
   await send(current);
   assert.match(sent[0], /旧角色仍可用/u);
   config.recallMemory = true;
+  const exactLimit = "x".repeat(65536);
+  await send(current, exactLimit);
+  assert.equal(sent[1], exactLimit);
+  assert.equal(acknowledged, 0, "未进入预算的记忆不应确认送达");
+  stop = "connection_timeout";
+  await assert.rejects(send(current), { bridgeCode: "connection_timeout" });
+  stop = "cancelled";
   await send(current);
-  assert.match(sent[1], /\[Gemini 上下文 · 工作台记忆\]\nRECALLED_MEMORY\n/u);
-  recalledFor = "old-input";
+  assert.equal(acknowledged, 0);
+  stop = "end_turn";
+  await send(current);
+  assert.equal(acknowledged, 1);
   await send(current);
   await send(regular);
-  assert.deepEqual(lookups, [[current, input.id], [current, input.id]]);
+  assert.deepEqual(lookups, Array.from({ length: 5 }, () => [current, input.id]));
   assert.ok(sent.every(prompt => !prompt.includes("HISTORY_MEMORY")));
-  assert.ok(sent.filter((_, i) => i !== 1).every(prompt => !prompt.includes("RECALLED_MEMORY")));
-  assert.ok(sent.every(prompt => withoutContextPrefix(prompt) === "你好"));
+  assert.deepEqual(sent.map(prompt => prompt.includes("RECALLED_MEMORY")), [false, false, true, true, true, false, false]);
+  assert.ok(sent.filter((_, index) => index !== 1).every(prompt => withoutContextPrefix(prompt) === "你好"));
 });
 
 test("ACP 占用与缓存只进入会话投影，标准 usage 和压缩窗口保持原口径", async (t) => {

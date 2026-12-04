@@ -167,6 +167,12 @@ const CAPABILITIES: &[Capability] = &[
         &["agentPresets", "presetForSession"],
     ),
     (
+        "dsh-skill-filesystem",
+        ".",
+        &["apply"],
+        &["registerProvider"],
+    ),
+    (
         "dsh-llm",
         ".",
         &["LlmAdapter", "LlmError"],

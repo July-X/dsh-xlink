@@ -538,17 +538,19 @@ class AntigravityAdapter extends LlmAdapter {
     const budget = maxPromptBytes - Buffer.byteLength(withParent);
     const slash = /^\/([a-z][\w-]*)(?:\s|$)/iu.exec(text)?.[1];
     const command = nativeCommand || binding.catalog?.commands?.some(({ name }) => name === slash);
-    const skill = budget > 0 && !command && !quoted
-      ? await explicitSkillContext(this.contextServices.skills(), agent, text, slash, options.signal, this.logger) : "";
-    const context = text && !command && (!slash || skill);
+    const skills = budget > 0 && !command && !quoted
+      ? await explicitSkillContext(this.contextServices.skills(), agent, text, slash, options.signal, this.logger)
+      : { text: "", passThrough: Boolean(slash) };
+    const context = text && !command && !skills.passThrough;
     const preset = context ? this.presetContext(agent.session) : undefined;
-    const memory = preset?.recallMemory === true ? this.contextServices.memory(agent, id) : undefined;
+    const recall = preset?.recallMemory === true ? this.contextServices.memory(agent, id) : undefined;
     const prefix = context
       ? await contextPrefix(agent.session.header.cwd, preset?.role,
-        budget, this.ruleCache, this.logger, { skill, memory }) : "";
+        budget, this.ruleCache, this.logger, { skill: skills.text, memory: recall?.text })
+      : { text: "", memoryIncluded: false };
     options.signal?.throwIfAborted();
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
-    const prompt = prefix + withParent;
+    const prompt = prefix.text + withParent;
     if (Buffer.byteLength(prompt) > maxPromptBytes) throw bridgeFailure("text_too_large");
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
@@ -619,7 +621,8 @@ class AntigravityAdapter extends LlmAdapter {
           type = "text";
           text = `\n> ${tool.result?.text ? "结果" : "工具"}：${fallback}\n`;
         }
-        if (stop === "permission_rejected") {
+        const permissionRejected = stop === "permission_rejected";
+        if (permissionRejected) {
           text = (hasText ? "\n\n" : "") + "已拒绝工具操作，Antigravity 未返回后续回复。";
           stop = "end_turn";
         }
@@ -647,6 +650,9 @@ class AntigravityAdapter extends LlmAdapter {
           }
           // A standard DSH usage chunk also changes tokenMeter.measure() and compaction.
           this.recordMeter(agent.session, sample);
+          if (prefix.memoryIncluded && !permissionRejected && !options.signal?.aborted && binding.agent === agent) {
+            recall.acknowledge();
+          }
           yield { type: "finish", reason: { kind: stop === "end_turn" ? "stop" : "max-tokens" } };
           return;
         }
