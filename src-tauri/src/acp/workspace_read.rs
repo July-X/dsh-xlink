@@ -68,6 +68,28 @@ pub(super) use windows::Workspace;
 #[cfg(windows)]
 mod windows_search;
 
+// shortcut: keep the Darwin reader test-only until its APFS boundary is exercised on Intel macOS.
+#[cfg(all(test, target_os = "macos", target_arch = "x86_64"))]
+mod macos_read;
+
+#[cfg(any(windows, all(test, target_os = "macos", target_arch = "x86_64")))]
+fn read_small_text(file: &std::fs::File) -> Option<String> {
+    use std::io::Read;
+
+    const MAX_TEXT: usize = 8192;
+    let mut bytes = Vec::new();
+    file.take((MAX_TEXT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_TEXT {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    text.chars()
+        .all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
+        .then_some(text)
+}
+
 #[cfg(not(windows))]
 pub(super) struct Workspace;
 
@@ -100,7 +122,6 @@ mod windows {
     use super::{Path, RelativeFile};
     use std::ffi::OsStr;
     use std::fs::{File, OpenOptions};
-    use std::io::Read;
     use std::os::windows::{
         ffi::OsStrExt,
         fs::OpenOptionsExt,
@@ -128,7 +149,6 @@ mod windows {
         System::{WindowsProgramming::DRIVE_FIXED, IO::IO_STATUS_BLOCK},
     };
 
-    const MAX_TEXT: usize = 8192;
     pub(super) const DIRECTORY_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     pub(super) const DIRECTORY_SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
@@ -270,18 +290,9 @@ mod windows {
     }
 
     pub(super) fn read_text(file: &File) -> Option<String> {
-        let mut bytes = Vec::new();
-        file.take((MAX_TEXT + 1) as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
+        let text = super::read_small_text(file)?;
         file_info(file, false)?;
-        if bytes.len() > MAX_TEXT {
-            return None;
-        }
-        let text = String::from_utf8(bytes).ok()?;
-        text.chars()
-            .all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
-            .then_some(text)
+        Some(text)
     }
 
     pub(super) fn file_info(file: &File, directory: bool) -> Option<BY_HANDLE_FILE_INFORMATION> {
