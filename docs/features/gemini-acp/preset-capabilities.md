@@ -110,7 +110,7 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 - Windows 本地 NTFS 以已授权的当前项目为根，通过目录句柄逐级打开。联接点、符号链接、多重硬链接、上级路径与其他无法可靠打开的对象均拒绝。文件限制为 8 KiB 以内的 UTF-8 文本。其他平台没有验证过等效的文件打开实现，暂不提供该工具。
 - `search_workspace` 默认关闭，逐次批准绑定目录与查询原文。仅在已授权的 Windows 本地 NTFS Git 仓库根提供，也支持标准 Git linked worktree。普通仓库检查 `.git` 目录。linked worktree 只读取根内不超过 4 KiB 的普通 `.git` 文件，识别指向 `.git/worktrees/<id>` 的布局。指针只用于识别布局，承载权限的是已授权工作区的目录句柄。搜索从不打开指针目标。 [Git worktree 布局](https://git-scm.com/docs/git-worktree#_details)
 - 搜索限定到一个相对目录（`.` 表示根），跳过点路径、隐藏文件、链接和嵌套仓库，不递归。它只在 `.txt`、`.md`、`.rs`、`.js`、`.mjs`、`.ts`、`.vue` 的小型 UTF-8 文本中区分大小写查找单行字面文本。一次最多检查 128 个目录项、尝试打开 32 个文件、返回 12 个匹配行，每条片段最多 160 个字符。达到上限、文件名无法可靠解码或候选文件无法安全读取时，结果标为 `truncated`。
-- Gemini 预设的前台终端暂未开放。Windows DSH 0.2.3-alpha.3 的 ACL 执行器报告 `partial`，约束写入和删除，读取和联网仍使用调用者可用的权限。工作区写入授权还受硬链接别名限制。DSH 原生 `pwsh` 默认可将超时的前台调用转成后台作业。开放前需验证执行边界，并确认取消和超时都结束前台进程及其子进程。
+- Gemini 的 DSH、ACP 和 MCP 桥不提供终端。Gemini 预设的 DSH Agent 即使关闭全部只读工具，守卫也拒绝宿主注册的已识别终端工具。真实 agy CLI 的内置终端行为尚未验收，CLI 权限仍由用户选择。Windows DSH 0.2.3-alpha.3 的 ACL 执行器报告 `partial`，约束写入和删除，读取和联网仍使用调用者可用的权限。工作区写入授权还受硬链接别名限制。jobs 服务可用且采用默认配置时，DSH 原生 `pwsh` 可将超时的前台调用转为后台作业。可配置禁用后台提交与超时转后台，真实进程及其子进程的取消和超时仍待验证。
 
 Intel macOS 的 APFS 文件读取候选仅编入测试。它用已授权目录句柄锚定完整相对路径，由 Darwin 内核拒绝路径越界和任一层链接，读前读后核对句柄路径、卷、文件类型和链接数。较早的内核缺少所需的 `O_RESOLVE_BENEATH`。生产桥继续只在 Windows 提供工作区工具。 [Darwin openat 语义](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/open.2) [较早内核头文件](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/sys/fcntl.h)
 

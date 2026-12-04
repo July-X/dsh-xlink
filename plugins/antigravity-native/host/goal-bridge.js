@@ -5,6 +5,10 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 const tool = "get_goal";
+const terminalTools = new Set([
+  "terminal", "bash", "pwsh", "terminal_open", "terminal_send", "terminal_read",
+  "terminal_signal", "terminal_close", "terminal_list",
+]);
 const workspaceTools = [
   { route: "/workspace", name: "read_workspace_file", flag: "workspaceRead", fields: ["file_path"],
     description: "Read a small UTF-8 text file within the current DSH workspace." },
@@ -19,7 +23,6 @@ const dispatchOwners = new Map();
 
 export function presetToolGuard(ctx, ownsSession, settings) {
   const workspaceEnabled = () => workspaceTools.some(({ flag }) => settings?.[flag] === true);
-  if (settings?.goalTool !== true && !workspaceEnabled()) return;
   const tools = ctx.get?.("tools");
   if (typeof tools?.guard !== "function" || typeof ctx.effect !== "function") return;
   const name = "@deepseek-ai/dsh-tool-goal";
@@ -32,7 +35,7 @@ export function presetToolGuard(ctx, ownsSession, settings) {
       // Workspace operations can still use the host guard without the goal package.
     }
   }
-  if (!plugin && !workspaceEnabled()) return;
+  const bridgeConfigured = Boolean(plugin) || workspaceEnabled();
   const goalEnabled = () => Boolean(plugin) && settings.goalTool === true;
   let active = false;
   ctx.effect(() => {
@@ -43,10 +46,12 @@ export function presetToolGuard(ctx, ownsSession, settings) {
         if (owner && (call.agent !== owner || !ownsSession(owner.session))) {
           return "This Gemini tool requires its current Agent and session.";
         }
-        if ((goalEnabled() || workspaceEnabled()) && call.agent && ownsSession(call.agent.session)
-            && !(call.name === tool && goalEnabled())
-            && !workspaceTools.some(({ name, flag }) => name === call.name && settings[flag] === true)) {
-          return "This Gemini preset permits only its enabled read-only tools.";
+        if (call.agent && ownsSession(call.agent.session)) {
+          if ((goalEnabled() || workspaceEnabled()) && !(call.name === tool && goalEnabled())
+              && !workspaceTools.some(({ name, flag }) => name === call.name && settings[flag] === true)) {
+            return "This Gemini preset permits only its enabled read-only tools.";
+          }
+          if (terminalTools.has(call.name)) return "DSH terminal tools are unavailable in the Gemini preset.";
         }
       });
       if (typeof remove !== "function") return;
@@ -59,7 +64,7 @@ export function presetToolGuard(ctx, ownsSession, settings) {
       // An unproven guard cannot expose preset operations.
     }
   });
-  return { plugin, active: () => active, goalReady: () => active && goalEnabled() };
+  return { plugin, active: () => active && bridgeConfigured, goalReady: () => active && goalEnabled() };
 }
 
 export async function openGoalBridge(agent, isActive, turnSignal, settings = {}, runWorkspace) {
