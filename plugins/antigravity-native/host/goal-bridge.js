@@ -13,6 +13,9 @@ const workspaceTools = [
 ];
 const maxResult = 48 * 1024;
 const denied = { isError: true, content: [{ type: "text", text: "The DSH tool is unavailable in this turn." }] };
+// Bind only our registered definitions and active bridge calls; host tools can run unscoped.
+const workspaceOwners = new WeakMap();
+const dispatchOwners = new Map();
 
 export function presetToolGuard(ctx, ownsSession, settings) {
   const workspaceEnabled = () => workspaceTools.some(({ flag }) => settings?.[flag] === true);
@@ -35,7 +38,12 @@ export function presetToolGuard(ctx, ownsSession, settings) {
   ctx.effect(() => {
     try {
       const remove = tools.guard((call) => {
-        if (active && (goalEnabled() || workspaceEnabled()) && call.agent && ownsSession(call.agent.session)
+        if (!active) return;
+        const owner = dispatchOwners.get(call.callId) ?? workspaceOwners.get(call.definition);
+        if (owner && (call.agent !== owner || !ownsSession(owner.session))) {
+          return "This Gemini tool requires its current Agent and session.";
+        }
+        if ((goalEnabled() || workspaceEnabled()) && call.agent && ownsSession(call.agent.session)
             && !(call.name === tool && goalEnabled())
             && !workspaceTools.some(({ name, flag }) => name === call.name && settings[flag] === true)) {
           return "This Gemini preset permits only its enabled read-only tools.";
@@ -103,6 +111,7 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = {},
           });
           remove = tools.register(definition);
           if (typeof remove === "function" && tools.get(name, agent) === definition) {
+            workspaceOwners.set(definition, agent);
             workspace.set(route, { name, fields, definition, remove });
             continue;
           }
@@ -128,12 +137,12 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = {},
     let result = denied;
     if (permitted && active() && !busy) {
       busy = true;
+      const id = randomUUID();
       try {
         // The selected registry applies DSH policy to the exact current Agent.
         // ACP already owns the tool journal, so no synthetic DSH model step is written.
         const name = operation?.name ?? tool;
         const allowed = operation ? workspaceActive : () => active() && goalReady();
-        const id = randomUUID();
         if (operation && allowed()) {
           let size = 0;
           const chunks = [];
@@ -150,6 +159,7 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = {},
           }
         }
         if (allowed() && tools.get(name, agent) === (operation?.definition ?? goal) && (!operation || permits.has(id))) {
+          dispatchOwners.set(id, agent);
           const batch = await tools.execute({
             agent, signal,
             calls: [{ type: "tool-call", id, name,
@@ -162,6 +172,7 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = {},
       } catch {
         // Policy rejection and a disappearing registry both fail closed.
       } finally {
+        dispatchOwners.delete(id);
         permits.clear();
         busy = false;
       }

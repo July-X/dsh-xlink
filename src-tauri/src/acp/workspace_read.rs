@@ -406,6 +406,7 @@ mod tests {
     fn workspace_search_uses_handle_listing_and_bounded_text_reads() {
         use serde_json::{json, Value};
         use std::fs;
+        use std::os::windows::fs::OpenOptionsExt;
 
         let temp = std::env::temp_dir().join(format!("acp-search-{:016x}", rand::random::<u64>()));
         let root = temp.join("workspace");
@@ -452,12 +453,34 @@ mod tests {
             result["matches"],
             json!([{"file":"inside.MD","line":2,"snippet":"marker inside"}])
         );
-        assert_eq!(result["truncated"], false);
+        assert_eq!(result["truncated"], true);
         assert_eq!(search(".").unwrap(), result);
-        assert_eq!(search("nested").unwrap()["matches"][0]["file"], "child.txt");
+        let complete = search("nested").unwrap();
+        assert_eq!(complete["matches"][0]["file"], "child.txt");
+        assert_eq!(complete["truncated"], false);
         for directory in ["junction", "subrepo", "missing", ".git", ".."] {
             assert!(search(directory).is_none(), "{directory}");
         }
+
+        fs::create_dir(root.join("oversize")).unwrap();
+        fs::write(
+            root.join("oversize/only.txt"),
+            format!("marker {}", "x".repeat(8192)),
+        )
+        .unwrap();
+        let only_large = search("oversize").unwrap();
+        assert_eq!(only_large["matches"], json!([]));
+        assert_eq!(only_large["truncated"], true);
+
+        let exclusive = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("nested/child.txt"))
+            .unwrap();
+        let unreadable = search("nested").unwrap();
+        assert_eq!(unreadable["matches"], json!([]));
+        assert_eq!(unreadable["truncated"], true);
+        drop(exclusive);
 
         for (dir, count, ext) in [("entries", 140, "bin"), ("files", 35, "txt")] {
             fs::create_dir(root.join(dir)).unwrap();

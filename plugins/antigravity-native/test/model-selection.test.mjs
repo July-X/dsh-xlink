@@ -178,7 +178,12 @@ test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度�
   const tools = {
     get: (name) => name === definition.name ? definition : undefined,
     execute: async (request) => {
-      const denial = guard?.({ agent: request.agent, name: request.calls[0].name });
+      const { id: callId, name } = request.calls[0];
+      if (callId) {
+        assert.match(guard({ callId, name, definition }), /current Agent and session/u);
+        assert.equal(guard({ name, definition }), undefined);
+      }
+      const denial = guard?.({ agent: request.agent, name, callId, definition });
       if (denial) return { results: [{ result: { isError: true, content: [{ type: "text", text: denial }] } }] };
       executions.push(request);
       return { results: [{ result: { isError: false, content: [{ type: "text", text: "本会话目标" }] } }] };

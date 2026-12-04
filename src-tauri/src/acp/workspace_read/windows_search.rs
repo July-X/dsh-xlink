@@ -101,7 +101,7 @@ impl Workspace {
             truncated: false,
         };
         let mut files = 0;
-        result.truncated = enumerate(parent, |name, attributes| {
+        let reached_budget = enumerate(parent, |name, attributes| {
             if attributes & SKIP_ATTRIBUTES != 0 || !searchable(name) {
                 return true;
             }
@@ -123,9 +123,12 @@ impl Workspace {
                         }
                     }
                 }
+            } else {
+                result.truncated = true;
             }
             files < MAX_FILES
         })?;
+        result.truncated |= reached_budget;
         serde_json::to_string(&result).ok()
     }
 }

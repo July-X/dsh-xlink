@@ -74,6 +74,11 @@ async function verifyWorkspaceOperation(name, flag, route, parameters) {
       assert.equal(guard({ agent: { session: {} }, name: disabled }), undefined);
     }
     bridge = await openGoalBridge(agent, () => active, undefined, { ...settings, guardIsReady: installed.active }, run);
+    assert.match(guard({ name, definition }), /current Agent and session/u);
+    assert.match(guard({ agent: { session: {} }, name, definition }), /current Agent and session/u);
+    assert.equal(guard({ name, definition: { name } }), undefined);
+    assert.equal(guard({ name: "terminal" }), undefined);
+    assert.equal(guard({ name, agent, definition }), undefined);
     assert.equal(bridge.target.goal, false);
     assert.equal(bridge.target[flag], true);
     assert.equal(bridge.target[flag === "workspaceRead" ? "workspaceSearch" : "workspaceRead"], false);
