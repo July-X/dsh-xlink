@@ -120,11 +120,11 @@ describe('Gemini 预设设置', function () {
     const start = async () => assert.equal((await ipc('start_kernel')).running, true);
     try {
       const header = '# Your patch layer for this dsh profile.\n';
-      writeFileSync(patch, header + '[]\n');
+      writeFileSync(patch, header + '--- [ ] # empty profile\n');
       await start();
       await awaitApplied();
       const wired = readFileSync(patch, 'utf8');
-      assert.ok(wired.startsWith(header));
+      assert.ok(wired.startsWith(header + '--- # empty profile\n'));
       const preset = 'xlink-antigravity-native';
       assert.equal(wired.split(`    - id: ${preset}\n`).length - 1, 1);
       const logs = join(home, 'shell', 'dev', 'logs');

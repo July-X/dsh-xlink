@@ -16,12 +16,19 @@
 //! **fail-loud** 的输入（历史上一次坏模板就让内核启动即崩），所以判据只能是「看不懂
 //! 就不碰」。
 
+fn after_indicator<'a>(line: &'a str, indicator: &str) -> Option<&'a str> {
+    let tail = line.strip_prefix(indicator)?;
+    (tail.is_empty() || tail.starts_with([' ', '\t'])).then(|| tail.trim_start_matches([' ', '\t']))
+}
+
 /// 默认 profile 的流式空列表要先移除括号，才能写入块式接线。保留其余行及行尾注释。
 fn empty_flow_list(text: &str) -> Option<std::ops::Range<usize>> {
     let mut start = 0;
     let mut span = None;
     for line in text.split_inclusive('\n') {
-        let body = line.trim_matches([' ', '\t', '\r', '\n']);
+        let head = line.trim_end_matches(['\r', '\n']);
+        let marked = after_indicator(head, "---");
+        let body = marked.unwrap_or(head).trim_matches([' ', '\t']);
         if !body.is_empty() && !body.starts_with('#') {
             if span.is_some() {
                 return None;
@@ -30,16 +37,26 @@ fn empty_flow_list(text: &str) -> Option<std::ops::Range<usize>> {
             if !inside.trim_matches([' ', '\t']).is_empty() {
                 return None;
             }
-            let end = if tail.is_empty() {
-                start + line.len()
+            let bound = if tail.is_empty() {
+                line.len()
             } else {
                 let comment = tail.trim_start_matches([' ', '\t']);
                 if comment.len() == tail.len() || !comment.starts_with('#') {
                     return None;
                 }
-                start + line.find('#')?
+                line.find('#')?
             };
-            span = Some(start..end);
+            // An inline document start must keep its line break and a separator before a comment.
+            let range = if marked.is_some() {
+                3..if tail.is_empty() {
+                    head.len()
+                } else {
+                    bound - 1
+                }
+            } else {
+                0..bound
+            };
+            span = Some(start + range.start..start + range.end);
         }
         start += line.len();
     }
@@ -56,39 +73,35 @@ fn empty_flow_list(text: &str) -> Option<std::ops::Range<usize>> {
 /// `expected a single document in the stream, but found more`），也就是工作台直接起不来。
 /// 旧实现三处各抄一份、都不查这个；提到共享层之后一处修好三处。
 pub(crate) fn looks_like_patch_list(text: &str) -> bool {
-    // 三条判据，都只对**顶格**的行生效（YAML 规定文档标记必须在行首）：块标量里缩进着的
-    // `---` / `...` 是普通内容，把它当标记会让我们白白拒绝一个本来能安全追加的文件。
-    //
-    // 标记后面允许跟注释（`--- # 说明`），所以判定前先剥掉行尾注释——不剥的话那种写法会被
-    // 当成普通内容，标记一个都数不到，双文档照样漏过去（2026-10-17 评审核对出的漏网形状）。
-    let mut seen_content = false;
-    let mut first_meaningful: Option<&str> = None;
+    let mut seen_start = false;
+    let mut seen_sequence = false;
     for line in text.lines() {
-        let trimmed = line.trim();
+        let trimmed = line.trim_matches([' ', '\t']);
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let head = line.split('#').next().unwrap_or("").trim_end();
-        // ① 文档结束标记：它之后的一切都是另一个文档，往后追加必然造出双文档。
-        if head == "..." {
+        if after_indicator(line, "...").is_some() {
             return false;
         }
-        // ② 文档开始标记：文件开头那一个合法；**已经见过内容之后**再来一个就是第二个文档。
-        //    `--- !!js …` 这种「标记后直接跟内容」也算标记，且这个文档已经算有内容。
-        if let Some(rest) = head.strip_prefix("---") {
-            if seen_content {
+        if let Some(rest) = after_indicator(line, "---") {
+            if seen_start || seen_sequence {
                 return false;
             }
-            seen_content = !rest.trim().is_empty();
+            if !rest.is_empty() && !rest.starts_with('#') {
+                return empty_flow_list(text).is_some();
+            }
+            seen_start = true;
             continue;
         }
-        // ③ 普通内容行。第一行决定「顶层是不是列表」（其余内容不参与这个判断）。
-        seen_content = true;
-        if first_meaningful.is_none() {
-            first_meaningful = Some(trimmed);
+        if !seen_sequence && after_indicator(line, "-").is_none() {
+            return empty_flow_list(text).is_some();
         }
+        seen_sequence = true;
     }
-    first_meaningful.is_none_or(|line| line.starts_with('-')) || empty_flow_list(text).is_some()
+    matches!(
+        (seen_sequence, serde_yaml::from_str(text)),
+        (true, Ok(serde_yaml::Value::Sequence(_))) | (false, Ok(serde_yaml::Value::Null))
+    )
 }
 
 /// 把一段 `- insert:` 块追加到 patch 文本末尾，返回新文本。
@@ -156,7 +169,6 @@ mod tests {
         }
     }
 
-    /// 拒绝判据只看第一个非空、非注释行是不是以 `-` 起头。
     #[test]
     fn patch_list_detection_ignores_comments_and_blanks() {
         assert!(looks_like_patch_list(""));
@@ -203,9 +215,47 @@ mod tests {
             "单个文档开始标记是合法的"
         );
         assert!(looks_like_patch_list("# c\n---\n- a\n"));
-        assert!(looks_like_patch_list("--- !!js [1]\n"));
         // 缩进着的 `...` / `---` 是块标量里的普通内容，不是文档标记：不能因此拒绝追加。
         assert!(looks_like_patch_list("- a\n  ...\n"));
         assert!(looks_like_patch_list("- a\n  ---\n"));
+    }
+
+    #[test]
+    fn append_row_preserves_the_document_start_and_comments() {
+        for (input, expected) in [
+            ("--- []", "---\n\n- a\n"),
+            (
+                "--- [ ] # note\r\n# tail\r\n",
+                "--- # note\r\n# tail\r\n\n- a\n",
+            ),
+            ("# lead\n--- # note\n[]\n", "# lead\n--- # note\n\n- a\n"),
+            ("---\n- old\n", "---\n- old\n\n- a\n"),
+        ] {
+            assert!(looks_like_patch_list(input), "{input:?}");
+            let output = append_row(input, "- a\n");
+            assert_eq!(output, expected);
+            assert!(looks_like_patch_list(&output));
+        }
+    }
+
+    #[test]
+    fn patch_list_detection_rejects_other_document_roots() {
+        for invalid in [
+            "--- {}\n",
+            "--- foo\n",
+            "--- - a\n",
+            "--- !!js [1]\n",
+            "--- []#missing separator\n",
+            "--- [1]\n",
+            "--- []\n---\n",
+            "---\n---\n",
+            "--- # first\n--- # second\n[]\n",
+            "---foo\n",
+            "-foo\n",
+            "  - indented\n",
+            "- unclosed: [\n",
+        ] {
+            assert!(!looks_like_patch_list(invalid), "{invalid:?}");
+        }
     }
 }
