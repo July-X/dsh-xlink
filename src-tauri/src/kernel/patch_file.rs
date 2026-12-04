@@ -16,7 +16,39 @@
 //! **fail-loud** 的输入（历史上一次坏模板就让内核启动即崩），所以判据只能是「看不懂
 //! 就不碰」。
 
-/// 顶层是不是一个 patch 列表，**且是单文档**。只有列表（空、或以 `-` 起头的条目）才允许追加。
+/// 默认 profile 的流式空列表要先移除括号，才能写入块式接线。保留其余行及行尾注释。
+fn empty_flow_list(text: &str) -> Option<std::ops::Range<usize>> {
+    let mut start = 0;
+    let mut span = None;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_matches([' ', '\t', '\r', '\n']);
+        if !body.is_empty() && !body.starts_with('#') {
+            if span.is_some() {
+                return None;
+            }
+            let (inside, tail) = body.strip_prefix('[')?.split_once(']')?;
+            if !inside.trim_matches([' ', '\t']).is_empty() {
+                return None;
+            }
+            let end = if tail.is_empty() {
+                start + line.len()
+            } else {
+                let comment = tail.trim_start_matches([' ', '\t']);
+                if comment.len() == tail.len() || !comment.starts_with('#') {
+                    return None;
+                }
+                start + line.find('#')?
+            };
+            span = Some(start..end);
+        }
+        start += line.len();
+    }
+    let span = span?;
+    let list: Vec<serde_yaml::Value> = serde_yaml::from_str(text).ok()?;
+    list.is_empty().then_some(span)
+}
+
+/// 顶层是不是一个单文档 patch 列表。只接受空内容、明确的流式空列表或块式列表。
 ///
 /// 「单文档」这一条是 2026-10-17 对抗性复核发现的既有隐患：YAML 的 `...` 结束当前文档、
 /// `---` 另起一个，而在这类文件后面追加块序列会造出「一个流里两个文档」——内核
@@ -56,18 +88,21 @@ pub(crate) fn looks_like_patch_list(text: &str) -> bool {
             first_meaningful = Some(trimmed);
         }
     }
-    first_meaningful.is_none_or(|line| line.starts_with('-'))
+    first_meaningful.is_none_or(|line| line.starts_with('-')) || empty_flow_list(text).is_some()
 }
 
 /// 把一段 `- insert:` 块追加到 patch 文本末尾，返回新文本。
 ///
-/// **调用方必须先过一次 [`looks_like_patch_list`]**：这里不做拒绝，只做「有既有条目时
-/// 先补行尾换行再空一行；只有头注释 / 空文件时不制造前导空行」这一件事。
+/// **调用方必须先过一次 [`looks_like_patch_list`]**。括号空列表改用块式；
+/// 有既有条目时留空行，只有注释时直接追加。
 pub(crate) fn append_row(text: &str, block: &str) -> String {
-    let has_entries = text
+    let mut next = text.to_string();
+    if let Some(span) = empty_flow_list(text) {
+        next.replace_range(span, "");
+    }
+    let has_entries = next
         .lines()
         .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
-    let mut next = text.to_string();
     if has_entries {
         if !next.ends_with('\n') {
             next.push('\n');
@@ -98,6 +133,27 @@ mod tests {
         let once = append_row("# head\n", "- a\n");
         let twice = append_row(&once, "- b\n");
         assert_eq!(twice, "# head\n- a\n\n- b\n");
+    }
+
+    #[test]
+    fn append_row_replaces_only_a_valid_empty_flow_list() {
+        let input = "# header\r\n[ ] # keep\r\n# footer\r\n";
+        assert!(looks_like_patch_list(input));
+        let updated = append_row(input, "- a\n");
+        assert_eq!(updated, "# header\r\n# keep\r\n# footer\r\n- a\n");
+        assert_eq!(append_row("# header\n[]\n", "- a\n"), "# header\n- a\n");
+        for invalid in [
+            "[]#missing separator\n",
+            "[]\n[]\n",
+            "[x]\n",
+            "[]\n- other\n",
+            "[]\n---\n",
+            "[]\n...\n",
+            "title: []\n",
+            "[] # invalid \0 comment\n",
+        ] {
+            assert!(!looks_like_patch_list(invalid), "{invalid:?}");
+        }
     }
 
     /// 拒绝判据只看第一个非空、非注释行是不是以 `-` 起头。

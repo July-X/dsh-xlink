@@ -328,9 +328,29 @@ mod tests {
             .unwrap()
             .join("plugins/antigravity-native");
         let sources = HashMap::from([(spec.id, source.clone())]);
-        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch_path = home.join("profiles/web/cordis.patch.yml");
+        fs::create_dir_all(patch_path.parent().unwrap()).unwrap();
+        let header = "# Your patch layer for this dsh profile.\n";
+        fs::write(&patch_path, format!("{header}[]\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&patch_path, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(&patch_path).unwrap();
+        assert!(patch.starts_with(header), "{patch}");
+        assert_eq!(patch.matches(spec.row_id).count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&patch_path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+        }
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        assert_eq!(fs::read_to_string(&patch_path).unwrap(), patch);
         let has_migrated_config = |text: &str| {
             let patches: Vec<serde_yaml::Value> = serde_yaml::from_str(text).unwrap();
             patches

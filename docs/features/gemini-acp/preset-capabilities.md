@@ -116,6 +116,7 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色、记忆和工具开关在 Xlink「设置 → Gemini · Antigravity」编辑，作用于当前壳的默认 DSH 实例及其配置中的 profile。
 
 - 保存时原子写入实例 DSH home 下的 `profiles/<profile>/xlink-gemini-preset.json`。兼容内核下次启动时把偏好写入该实例的 Gemini 插件接线，普通预设继续使用各自的设置。
+- 新 DSH profile 使用空的 `[]` 补丁时，首次接线会写成块列表，保留注释和文件权限。
 - 首次读取时沿用旧的 `cordis.patch.yml` 中 Gemini 插件行已有的角色、记忆和工具开关。切到不兼容内核时，保存有效旧值后摘除接线。兼容内核重写接线时保留同一行上的其他配置。
 - 偏好 JSON 缺项时补默认值。文件损坏或迁移写入失败时，兼容的工作台继续用有效旧值或默认值。设置和日志给出定位，保留异常文件。重复或无法安全识别的 Gemini 接线会提示检查具体文件。
 - 设置页根据当前 DSH 实例和 profile 成功加载的偏好显示应用状态。保存后由用户自行重启工作台。

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { browser, expect } from '@wdio/globals';
 import { inside } from '../launcher.mjs';
+import { connect, parseLaunchUrl } from '../../scripts/side-chat-p0-probe.mjs';
 
 const input = '#gemini-preset-role';
 const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
@@ -113,11 +114,43 @@ describe('Gemini 预设设置', function () {
     const preferences = join(profile, 'xlink-gemini-preset.json');
     const patch = join(profile, 'cordis.patch.yml');
     mkdirSync(profile, { recursive: true });
-    writeFileSync(patch, '- insert:\n    - id: xlink-antigravity-native\n      name: legacy.js\n      config: {role: 保留角色, goalTool: true}\n');
-    writeFileSync(preferences, '{broken');
     const awaitApplied = () => browser.waitUntil(async () => (await ipc('acp_get_preset')).applyState === 'applied');
     const start = async () => assert.equal((await ipc('start_kernel')).running, true);
     try {
+      const header = '# Your patch layer for this dsh profile.\n';
+      writeFileSync(patch, header + '[]\n');
+      await start();
+      await awaitApplied();
+      const wired = readFileSync(patch, 'utf8');
+      assert.ok(wired.startsWith(header));
+      const preset = 'xlink-antigravity-native';
+      assert.equal(wired.split(`    - id: ${preset}\n`).length - 1, 1);
+      const logs = join(home, 'shell', 'dev', 'logs');
+      let api;
+      await browser.waitUntil(async () => {
+        const filename = readdirSync(logs).filter(file => file.includes('default-dev-kernel-')).sort().at(-1);
+        if (!filename) return false;
+        const lines = readFileSync(join(logs, filename), 'utf8').split('\n').reverse().join('\n');
+        const url = parseLaunchUrl(lines);
+        if (!url) return false;
+        try {
+          api = await connect(url, () => lines);
+          return true;
+        } catch {
+          return false;
+        }
+      }, { timeout: 30_000, timeoutMsg: '等待隔离 DSH 工作台启动地址' });
+      const declaration = await api.call('agentPresets/read', { agentPreset: preset });
+      assert.ok(declaration.content);
+      const project = join(runRoot, 'gemini-bootstrap-project');
+      mkdirSync(project);
+      const { workspace: { workspaceId } } = await api.call('workspace/create', { request: { path: project } });
+      const { sessionId } = await api.call('session/create', { request: { workspaceId, agentPreset: preset } });
+      assert.ok(sessionId);
+      console.log('空列表冷启动：真实 DSH RPC 可读 Gemini 预设并新建会话');
+      await ipc('stop_kernel');
+      writeFileSync(patch, '- insert:\n    - id: xlink-antigravity-native\n      name: legacy.js\n      config: {role: 保留角色, goalTool: true}\n');
+      writeFileSync(preferences, '{broken');
       await start();
       await awaitApplied();
       const fallback = await ipc('acp_get_preset');
