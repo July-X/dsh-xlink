@@ -133,6 +133,8 @@
      与前端兜底表 `officialChatTabs.js` 都是这个值）。此前是 Kami 的墨蓝 accent，
      和官网对话的品牌蓝对不上。 */
   --brand-deepseek: #4D6BFE;
+  /* Gemini 品牌蓝：Antigravity 分组边框与图例用；亮色取 Google Blue 800 保证小字对比度。 */
+  --brand-gemini: #1967d2;
   /* 小字号品牌词的可读蓝：logo / 品牌图形仍用 --brand-deepseek，
      功能文字在深色下不能拿 #4D6BFE 去博 4.5:1。 */
   --brand-deepseek-text: #3756d6;
@@ -444,6 +446,8 @@ html.dark {
   /* 深色档同用 DeepSeek 官方蓝：品牌图形不按主题分档；
      品牌词文字改用雾银蓝，保证小字号可读。 */
   --brand-deepseek: #4D6BFE;
+  /* Gemini 品牌蓝：暗色取 Google Blue 200，保证深底小字可读。 */
+  --brand-gemini: #8ab4f8;
   --brand-deepseek-text: #b2c8e5;
   /* 内置插件标记色：语义例外（不是第二个主色），按蓝墨底保持可读。 */
   --builtin: #b3a0d6;
@@ -2664,6 +2668,13 @@ main {
   /* 小字号功能文字用可读蓝；logo / 品牌图形仍用 --brand-deepseek。 */
   /* 小字号功能文字用可读蓝；logo / 品牌图形仍用 --brand-deepseek。 */
   color: var(--brand-deepseek-text);
+}
+
+/* 「Gemini · Antigravity」与 DeepSeek / MiniMax 同一手写体；颜色走 Gemini 品牌蓝。 */
+.gemini-wordmark {
+  font-family: var(--font-hand);
+  letter-spacing: 0.02em;
+  color: var(--brand-gemini);
 }
 
 /* 内置插件（随应用交付的那几个）的来源 chip：放大一档 + 紫色。2026-10-13 用户定，

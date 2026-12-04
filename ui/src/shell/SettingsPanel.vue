@@ -388,7 +388,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
         </div>
         <fieldset class="settings-port-group settings-acp-group">
           <legend>
-            Gemini · Antigravity
+            <span class="gemini-wordmark">Gemini · Antigravity</span>
             <span class="settings-port-kind">实验</span>
             <el-tooltip placement="bottom-start" :show-after="80">
               <template #content>
@@ -805,10 +805,10 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
 .settings-experience__name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-5); }
 .settings-acp-approved { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--text-secondary); font-size: var(--fs-3); }
 .settings-experience__action { display: inline-flex; align-items: center; gap: 8px; }
-/* Gemini 分组与端口分组同款边框，颜色用官方主色（DeepSeek 品牌蓝），不沿用实验粉；
+/* Gemini 分组与端口分组同款边框，颜色用 Gemini 品牌蓝，不沿用实验粉；
    状态行在分组内左状态右动作。 */
-.settings-acp-group { border-color: var(--brand-deepseek); }
-.settings-acp-group legend { display: inline-flex; align-items: center; gap: 8px; color: var(--brand-deepseek); }
+.settings-acp-group { border-color: var(--brand-gemini); }
+.settings-acp-group legend { display: inline-flex; align-items: center; gap: 8px; }
 .settings-acp-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-acp-state { color: var(--text-secondary); font-size: var(--fs-5); }
 /* 「实验」chip 复用来源 chip 的形状，颜色换成实验档（与端口分组的粉色同一语义）。 */

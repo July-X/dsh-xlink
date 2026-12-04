@@ -26,8 +26,8 @@ test('手写体 token 只定义一次，取值是系统手写体 + cursive 兜�
   // 2026-11-08 用户要求英文手写、中文不变）：别处不许借用。
   assert.equal(
     theme.match(/var\(--font-hand\)/g).length,
-    3,
-    '手写体只服务 MiniMax / DeepSeek 两个品牌词与侧栏英文品牌名，别处不许借用',
+    4,
+    '手写体只服务 MiniMax / DeepSeek / Gemini 三个品牌词与侧栏英文品牌名，别处不许借用',
   );
 });
 

@@ -44,13 +44,20 @@ test('双端口保留完整可访问名、整数范围和窄栏退让机制', ()
   assert.match(panel, /<el-form-item label-width="0" class="settings-port-actions">/);
 });
 
-test('Antigravity 分组用官方主色，不沿用实验粉，标识只写「实验」', () => {
+test('Antigravity 分组用 Gemini 品牌色，不沿用实验粉，标识只写「实验」', () => {
   assert.match(panel, /<fieldset class="settings-port-group settings-acp-group">/);
-  assert.match(panel, /\.settings-acp-group\s*\{[^}]*border-color: var\(--brand-deepseek\)/);
-  assert.match(panel, /\.settings-acp-group legend\s*\{[^}]*color: var\(--brand-deepseek\)/);
+  assert.match(panel, /\.settings-acp-group\s*\{[^}]*border-color: var\(--brand-gemini\)/);
   const legend = panel.match(/<fieldset class="settings-port-group settings-acp-group">[\s\S]*?<legend>([\s\S]*?)<\/legend>/)?.[1] ?? '';
-  assert.match(legend, /Gemini · Antigravity/);
+  assert.match(legend, /<span class="gemini-wordmark">Gemini · Antigravity<\/span>/);
   assert.match(legend, /<span class="settings-port-kind">实验<\/span>/);
+  assert.match(theme, /\.gemini-wordmark\s*\{[^}]*font-family: var\(--font-hand\)/);
+  assert.match(theme, /\.gemini-wordmark\s*\{[^}]*color: var\(--brand-gemini\)/);
   assert.doesNotMatch(legend, /实验内核/);
   assert.doesNotMatch(legend, /experimental/);
+  const blocks = [theme.split('html.dark {')[0], theme.split('html.dark {')[1]];
+  for (const block of blocks) {
+    const token = (name) => block.match(new RegExp('--' + name + ': (#[a-f\\d]{6});', 'i'))[1];
+    const [a, b] = [luminance(token('brand-gemini')), luminance(token('canvas'))].sort((x, y) => y - x);
+    assert.ok((a + 0.05) / (b + 0.05) >= 4.5, 'Gemini 品牌色在明暗主题下都要满足 4.5:1');
+  }
 });
