@@ -64,22 +64,23 @@ function hooks() {
   };
 }
 
-function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, sessions, timers = {} }) {
+function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, sessions, uiConversation, timers = {} }) {
   const slots = new Map();
   const permissionEntries = [];
   runInNewContext(source, {
     window: {
       __TAURI_INTERNALS__: invoke && { invoke },
-      __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react : { Button: "button" }).apply({
-        conversation, modelDirectories, sessions, locale: { bind: () => (key) => key },
+      __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react
+        : { Button: "button", DisclosureRow: "disclosure", RiskConfirmation: function RiskConfirmation() {} }).apply({
+        conversation, modelDirectories, sessions, uiConversation, locale: { bind: () => (key) => key },
         effect: (callback) => callback(),
         slots: {
           inject: (_name, cb) => cb(),
-          register: ({ name, id, priority }, render) => {
+          register: ({ name, id, key, priority }, render) => {
             if (name === permission) {
               permissionEntries.push({ options: { id, priority }, component: render });
               slots.set(name, render);
-            } else slots.set(id ? name + ":" + id : name, render);
+            } else slots.set(id || key ? name + ":" + (id || key) : name, render);
           },
           entries: nativePermission ? () => permissionEntries : undefined,
           subscribe: () => () => {},
@@ -125,15 +126,23 @@ const catalog = (mode = "auto") => Response.json({
 });
 const failure = (code, confirmation) => Response.json({ error: code, code, confirmation }, { status: 409 });
 
-test("Gemini 预设同时提供 DSH 原生权限和独立的 CLI 模式", async () => {
-  const { react } = hooks();
-  const selected = [];
-  const { options } = nativePermission;
+test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const decisions = [];
+  let fullAccess = false;
   const slots = client({
-    react, conversation: { blocks: sendBlocks() },
-    nativePermission: {
-      options, component: "native-permission",
-      inject: () => ({ select: async (value) => selected.push(value), hooks: { permissionCatalog: {} } }),
+    react, conversation: { blocks }, nativePermission,
+    fetch: async (_url, { body }) => JSON.parse(body).action === "set"
+      ? failure("confirmation_required", { kind: "full_access", id: "risk" })
+      : Response.json({ modes: [{ id: "default" }, { id: "accept-edits" }, { id: "auto" }, { id: "plan" }],
+        currentMode: "default", mode: fullAccess ? "full-access" : "" }),
+    invoke: async (command, args) => {
+      assert.equal(command, "acp_workbench_confirmation");
+      assert.equal(args.requestId, "risk");
+      decisions.push(args.decision);
+      fullAccess = args.decision === "full_access";
+      return { ok: true };
     },
   });
   const permissionSlot = slots.get(permission);
@@ -143,14 +152,59 @@ test("Gemini 预设同时提供 DSH 原生权限和独立的 CLI 模式", async 
       agentPreset: preset, modelSelection: { next: { provider: preset } }, permissions: { currentValue },
     }[key]),
   });
-  const [dsh, mode] = render("workspace-write").children;
-  assert.equal(dsh.props["aria-label"], "DSH 权限");
+  const mode = render("workspace-write");
   assert.equal(mode.type.name, "ModeSelect");
-  const native = dsh.children[1];
-  await native.props.select("danger-full-access");
-  assert.deepEqual(selected, ["danger-full-access"]);
   assert.equal(render("read-only").type, "native-permission");
-  assert.equal(permissionSlot(props).type.name, "ModeSelect");
+  const view = mount(() => mode.type(mode.props));
+  view.render();
+  await setImmediate();
+  const menu = () => component(view.render(), "ToolbarMenu");
+  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/完全访问");
+  const risk = () => component(view.render(), "RiskConfirmation");
+  await menu().props.onSelect("full-access");
+  assert.equal(risk().props.acknowledged, false);
+  risk().props.onConfirm();
+  assert.equal(decisions.length, 0);
+  risk().props.onCancel();
+  await setImmediate();
+  assert.equal(menu().props.selectedId, "default");
+  await menu().props.onSelect("full-access");
+  risk().props.onAcknowledgedChange(true);
+  risk().props.onConfirm();
+  await setImmediate();
+  assert.deepEqual(decisions, ["cancel", "full_access"]);
+  assert.equal(menu().props.selectedId, "full-access");
+  assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
+  view.close();
+});
+
+test("ACP 工具记录从开始到完成使用同一聊天节点，详情默认折叠", () => {
+  let definition;
+  const slots = client({
+    react: hooks().react, conversation: {},
+    uiConversation: { events: { register: (entry) => { definition = entry; } } },
+  });
+  const event = { type: "plugin:antigravity/tool", seq: 17,
+    data: { version: 1, phase: "start", callId: "call", title: "读文件", status: "in_progress" } };
+  const location = { kind: "turn", turn: { turn: 1 } };
+  const start = { event, location };
+  const match = definition.match(event);
+  assert.equal(match.id, "call");
+  assert.equal(match.role, "start");
+  assert.equal(definition.match({ ...event, type: "tool/call" }), null);
+  const state = definition.start({}, start);
+  const updated = definition.update({ state }, { event: {
+    ...event, data: { phase: "update", status: "completed", result: { text: "已读取" } },
+  } });
+  const node = definition.buildViewNode({ state: updated, start, key: "tool:call", id: "call" });
+  assert.equal(node.anchorSeq, 17);
+  assert.equal(node.key, "tool:call");
+  assert.equal(node.groupTree, "turn");
+  const view = slots.get("conversation.chat.node:antigravity-tool")({ node, useDisclosure: () => ({ expanded: false }) });
+  assert.equal(view.props.title, "读文件");
+  assert.equal(view.props.open, false);
+  assert.equal(view.props.expandable, true);
+  assert.equal(view.props.collapsedContent.children[0], "已完成");
 });
 
 test("Gemini 预设冷目录只有 DSH 模型时仍提供 Gemini 加载入口", () => {
@@ -375,7 +429,7 @@ test("已有缓存的无工作区会话可选目录、取消重选，选模面�
   mode.render();
   await setImmediate();
   assert.ok(blocks.storeFor(props.sessionId).getSnapshot());
-  const pane = slots.get("conversation.input.model.pane")({ ...props, dismiss: () => { dismissed = true; } });
+  const pane = slots.get("conversation.input.model.pane:" + preset)({ ...props, dismiss: () => { dismissed = true; } });
   const setup = mount(() => pane.type(pane.props));
   setup.render();
   await setImmediate();

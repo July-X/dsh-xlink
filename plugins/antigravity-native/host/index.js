@@ -1,4 +1,5 @@
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
+import { appendPluginRecord } from "@deepseek-ai/dsh-session";
 import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -13,6 +14,8 @@ const contextWindow = 128 * 1024;
 const modePath = "/api/xlink-antigravity-mode";
 const emptyCatalog = { models: [], thoughts: [], modes: [], mode: "", commands: [] };
 const commandRequestPrefix = "xlink-antigravity-command:";
+const toolRecord = "plugin:antigravity/tool";
+const terminalToolStatuses = new Set(["completed", "failed", "cancelled"]);
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
 const readOnly = (session) => session.snapshotEvents?.().findLast(({ type }) => type === "sandbox/mode")?.data.mode === "read-only";
@@ -41,7 +44,7 @@ export function apply(ctx) {
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
-    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments);
+    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger);
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -55,6 +58,7 @@ export function apply(ctx) {
     if (binding.agent !== agent) {
       binding.agent = agent;
       binding.input = undefined;
+      binding.coordinates = undefined;
     }
     return binding;
   };
@@ -148,6 +152,13 @@ export function apply(ctx) {
     binding.input = undefined;
     if (!binding.refresh && binding.mode === undefined && !binding.loginRequired && !binding.canRebind) agents.delete(agent.session.id);
   });
+  ctx.on("session/event", (session, event) => {
+    const binding = agents.get(session.id);
+    if (event.type === "step/start" && binding?.agent?.session === session) {
+      const { turn, step } = event.data;
+      binding.coordinates = { turn, step };
+    }
+  });
   ctx.on("agent/pre-step", async ({ agent, messages, step, modelSelection, signal }, next) => {
     // ToolStep 在 pre-step 前已捕获；这里只限 Gemini 的桥接输入，不限制 Agent 的工具。
     if (modelSelection.provider !== name) {
@@ -220,7 +231,7 @@ const errors = {
   needs_login: "请先在官方 agy 登录，再重试。",
   model_unavailable: "请先选择 Gemini 模型、思考等级或模式；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
-  no_text: "Antigravity 本轮没有返回文本；工具或思考输出不算最终回复。",
+  no_text: "Antigravity 本轮没有返回正文或思考内容。",
 };
 
 function recordAccessFailure(binding, error) {
@@ -343,12 +354,13 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
         return Response.json({ ok: true });
       }
       if (body.action === "set") {
-        if (body.mode !== "" && !catalog.modes.some(({ id }) => id === body.mode)) {
+        const fullAccess = body.mode === "full-access";
+        if (body.mode !== "" && !catalog.modes.some(({ id }) => id === (fullAccess ? "default" : body.mode))) {
           return Response.json({ error: "模式无效" }, { status: 400 });
         }
         const response = await adapter.request(agent.session, "save_mode", { value: body.mode });
         const saved = await response.json();
-        if (!saved.ok) throw bridgeFailure(saved.error);
+        if (!saved.ok) throw bridgeFailure(saved.error, saved.confirmation);
         binding.mode = body.mode || undefined;
       }
       return Response.json({ modes: catalog.modes, mode: binding.mode ?? "", currentMode: catalog.mode,
@@ -359,12 +371,12 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       error: error?.bridgeCode ? errors[error.bridgeCode] : "无法读取 Gemini 选项，请在当前会话重试",
       code: error?.bridgeCode ?? "cannot_open",
       confirmation: error?.confirmation,
-    }, { status: 502 });
+    }, { status: error?.confirmation?.kind === "full_access" ? 409 : 502 });
   }
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, promotionSource, attachments) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments, logger) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
@@ -372,6 +384,7 @@ class AntigravityAdapter extends LlmAdapter {
     this.parentContext = parentContext;
     this.promotionSource = promotionSource;
     this.attachments = attachments;
+    this.logger = logger;
     this.catalog = emptyCatalog;
   }
 
@@ -431,7 +444,7 @@ class AntigravityAdapter extends LlmAdapter {
     return fetch(this.url, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
       body: JSON.stringify({ sessionId: session?.id ?? "catalog", cwd: session?.header.cwd ?? "",
-        resume, promotionSource,
+        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined,
         action: { action, ...payload } }),
       signal, redirect: "error",
     });
@@ -449,7 +462,7 @@ class AntigravityAdapter extends LlmAdapter {
       throw new LlmError("Antigravity 不支持 DSH 生成参数；模型和思考等级请在会话的模型菜单里选择", "INVALID_REQUEST");
     }
     const { text, images: imageBlocks } = binding.input;
-    const { agent, mode } = binding;
+    const { agent, mode, coordinates } = binding;
     binding.input = undefined;
     const images = [];
     if (imageBlocks?.length > 4) throw bridgeFailure("too_many_images");
@@ -491,23 +504,76 @@ class AntigravityAdapter extends LlmAdapter {
     }
     const input = Readable.fromWeb(response.body);
     const lines = createInterface({ input, crlfDelay: Infinity });
-    let textSoFar = "";
+    let block;
+    let index = 0;
+    let hasText = false;
+    let hasReasoning = false;
+    const tools = new Map();
+    const endBlock = () => {
+      const chunk = { type: "block-end", index: index++, block };
+      block = undefined;
+      return chunk;
+    };
+    const record = (tool) => {
+      try {
+        appendPluginRecord(agent.session, toolRecord, {
+          ...tool, ...coordinates, version: 1, time: Date.now(),
+        });
+        return true;
+      } catch {
+        this.logger?.warn?.(`${name}: 无法保存 ACP 工具状态`);
+        return false;
+      }
+    };
+    const finishTools = () => {
+      for (const { id, status, recorded } of tools.values()) {
+        if (recorded && !terminalToolStatuses.has(status)) {
+          record({ callId: id, phase: "update", status: "cancelled" });
+        }
+      }
+      tools.clear();
+    };
     try {
       for await (const line of lines) {
-        let { text, stop } = JSON.parse(line);
+        let { type, text, tool, stop } = JSON.parse(line);
+        if (type === "tool" && typeof tool?.callId === "string" && tool.callId) {
+          if (block) yield endBlock();
+          const previous = tools.get(tool.callId);
+          const id = previous?.id ?? crypto.randomUUID();
+          const status = tool.status ?? previous?.status ?? "pending";
+          const recorded = previous?.recorded ?? record({ ...tool, callId: id, phase: "start", status });
+          if (previous?.recorded) record({ ...tool, callId: id, phase: "update", status });
+          tools.set(tool.callId, { id, status, recorded });
+          // The first record is atomic. Fall back for this tool only if it was never stored.
+          if (recorded) continue;
+          const fallback = tool.result?.text ?? tool.title;
+          if (!fallback) continue;
+          type = "text";
+          text = `\n> ${tool.result?.text ? "结果" : "工具"}：${fallback}\n`;
+        }
         if (stop === "permission_rejected") {
-          text = (textSoFar ? "\n\n" : "") + "已拒绝工具操作，Antigravity 未返回后续回复。";
+          text = (hasText ? "\n\n" : "") + "已拒绝工具操作，Antigravity 未返回后续回复。";
           stop = "end_turn";
         }
-        if (typeof text === "string" && text) {
-          if (!textSoFar) yield { type: "block-start", index: 0, blockType: "text" };
-          textSoFar += text;
-          yield { type: "text-delta", index: 0, text };
+        if (typeof text === "string" && text && [undefined, "text", "reasoning"].includes(type)) {
+          const kind = type === "reasoning" ? "reasoning" : "text";
+          if (block && block.type !== kind) yield endBlock();
+          if (!block) {
+            block = { type: kind, text: "" };
+            yield { type: "block-start", index, blockType: kind };
+          }
+          block.text += text;
+          if (text.trim()) {
+            hasText ||= kind === "text";
+            hasReasoning ||= kind === "reasoning";
+          }
+          yield { type: kind === "text" ? "text-delta" : "reasoning-delta", index, text };
         }
         if (!stop) continue;
-        if (textSoFar) yield { type: "block-end", index: 0, block: { type: "text", text: textSoFar } };
+        if (block) yield endBlock();
+        finishTools();
         if (stop === "end_turn" || stop === "max_tokens") {
-          if (!textSoFar) throw new LlmError(errors.no_text, "INVALID_REQUEST");
+          if (!hasText && !hasReasoning) throw new LlmError(errors.no_text, "INVALID_REQUEST");
           yield { type: "finish", reason: { kind: stop === "end_turn" ? "stop" : "max-tokens" } };
           return;
         }
@@ -524,6 +590,7 @@ class AntigravityAdapter extends LlmAdapter {
       }
       throw new LlmError("Antigravity 连接已中断；请检查工作台日志后手动继续", "INVALID_REQUEST");
     } finally {
+      finishTools();
       lines.close();
       input.destroy();
     }

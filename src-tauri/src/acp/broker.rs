@@ -76,6 +76,7 @@ struct Live {
     generation: u64,
     project: PathBuf,
     acp_session_id: Option<String>,
+    full_access: bool,
     agent: Option<Arc<AgentChild>>,
     handshake: Option<verify::AgentHandshake>,
     status: String,
@@ -86,6 +87,7 @@ struct Live {
     pending_order: Vec<String>,
     native_approval: Option<NativeApproval>,
     native_has_text: bool,
+    native_output: Option<NativeOutput>,
     native_permission_rejected: bool,
     stop_reason: Option<String>,
     error: Option<String>,
@@ -96,6 +98,13 @@ struct Live {
     updated_at: u64,
     turn: Option<u128>,
     commands: Vec<Value>,
+}
+
+#[derive(Default)]
+struct NativeOutput {
+    frames: Vec<String>,
+    bytes: usize,
+    has_reasoning: bool,
 }
 
 struct PendingPermission {
@@ -354,6 +363,7 @@ fn sync_record(inner: &mut Inner, id: &str) {
     let snapshot = SessionRecord {
         id: id.to_string(),
         acp_session_id: live.acp_session_id.clone(),
+        full_access: live.full_access,
         project: live.project.to_string_lossy().to_string(),
         title: live.title.clone(),
         updated_at: live.updated_at,
@@ -918,6 +928,7 @@ fn prepare_open(
         let new_record = record.unwrap_or_else(|| SessionRecord {
             id: id.clone(),
             acp_session_id: None,
+            full_access: false,
             project: project_path.to_string_lossy().to_string(),
             title: title.clone(),
             updated_at: now(),
@@ -930,6 +941,7 @@ fn prepare_open(
                 generation,
                 project: project_path.clone(),
                 acp_session_id: new_record.acp_session_id.clone(),
+                full_access: new_record.full_access,
                 agent: None,
                 handshake: None,
                 status: "opening".to_string(),
@@ -940,6 +952,7 @@ fn prepare_open(
                 pending_order: Vec::new(),
                 native_approval: None,
                 native_has_text: false,
+                native_output: None,
                 native_permission_rejected: false,
                 stop_reason: None,
                 error: None,
@@ -1043,9 +1056,14 @@ pub(super) fn promote_native(
         } else if previous.acp_session_id.is_none() {
             return Err(OpenError::BindingMissing);
         }
-        let mut promoted = target_bound.cloned().unwrap_or_else(|| previous.clone());
+        let mut promoted = target_bound.cloned().unwrap_or_else(|| {
+            let mut record = previous.clone();
+            record.full_access = false;
+            record
+        });
         promoted.id = target.to_owned();
         previous.acp_session_id = None;
+        previous.full_access = false;
         previous
             .config_values
             .insert(NATIVE_PROMOTED_TO.into(), target.into());
@@ -1140,7 +1158,17 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
     let on_exit: super::rpc::ExitHook = Arc::new(move |reason| {
         on_agent_exit(&exit_app, &exit_state, &exit_id, generation, reason);
     });
-    let agent = match AgentChild::spawn(&program, &super::CLI_ARGS, &project, handler, on_exit) {
+    let resume_id = record
+        .acp_session_id
+        .as_deref()
+        .filter(|_| !replace_binding);
+    let full_access = is_native(&id) && resume_id.is_some() && record.full_access;
+    let args = if full_access {
+        &super::FULL_ACCESS_ARGS
+    } else {
+        &super::CLI_ARGS
+    };
+    let agent = match AgentChild::spawn(&program, args, &project, handler, on_exit) {
         Ok(agent) => agent,
         Err(error) => {
             set_failure(&app, &state, &id, generation, "error", error);
@@ -1188,10 +1216,6 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         return;
     }
 
-    let resume_id = record
-        .acp_session_id
-        .as_deref()
-        .filter(|_| !replace_binding);
     let outcome: Result<Value, RpcError> = match resume_id {
         Some(acp_session_id) if handshake.resume => agent.request(
             "session/resume",
@@ -1263,6 +1287,7 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
                 if let Some(acp_session_id) = acp_session_id {
                     live.acp_session_id = Some(acp_session_id);
                 }
+                live.full_access = full_access;
                 if !options.is_empty() {
                     for option in &options {
                         live.config_values
@@ -1585,6 +1610,44 @@ fn apply_native_output(live: &mut Live, id: &str, params: &Value, kind: &str, up
     {
         return;
     }
+    if let Some(output) = &mut live.native_output {
+        let frame = match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => {
+                let text = chunk_text(update);
+                if text.is_empty() {
+                    return;
+                }
+                let reasoning = kind == "agent_thought_chunk";
+                if !text.trim().is_empty() {
+                    output.has_reasoning |= reasoning;
+                    live.native_has_text |= !reasoning;
+                }
+                json!({"v":2,"type":if reasoning {"reasoning"} else {"text"},"text":text})
+            }
+            "plan" => {
+                let Some(text) = plan_text(update) else {
+                    return;
+                };
+                json!({"v":2,"type":"reasoning","text":format!("计划：\n{}", text.replace("\n> ", "\n"))})
+            }
+            "tool_call" | "tool_call_update" => {
+                let Some(tool) = native_tool_frame(kind, update) else {
+                    return;
+                };
+                json!({"v":2,"type":"tool","tool":tool})
+            }
+            _ => return,
+        };
+        let line = frame.to_string();
+        if output.bytes + line.len() + 1 > 1024 * 1024 {
+            live.error = Some("CLI 回复内容过大（超过 1 MiB）".into());
+            crate::shell::shell_events::record("acp-native", "结构化流超过本轮 1 MiB 上限");
+            return;
+        }
+        output.bytes += line.len() + 1;
+        output.frames.push(line);
+        return;
+    }
     let text = match kind {
         "agent_message_chunk" => Some(chunk_text(update)),
         "agent_thought_chunk" => {
@@ -1617,6 +1680,44 @@ fn apply_native_output(live: &mut Live, id: &str, params: &Value, kind: &str, up
     }
     append_agent_chunk(live, id, text);
     live.updated_at = now();
+}
+
+fn native_tool_frame(kind: &str, update: &Value) -> Option<Value> {
+    let call_id = update["toolCallId"].as_str()?;
+    if call_id.is_empty() || call_id.len() > 512 || call_id.chars().any(char::is_control) {
+        return None;
+    }
+    let mut tool = json!({
+        "callId":call_id,
+        "phase":if kind == "tool_call" {"start"} else {"update"},
+    });
+    for field in ["title", "kind"] {
+        if let Some(value) = update[field].as_str().filter(|value| !value.is_empty()) {
+            tool[field] = json!(truncate_text(value, 1024));
+        }
+    }
+    if let Some(status @ ("pending" | "in_progress" | "completed" | "failed" | "cancelled")) =
+        update["status"].as_str()
+    {
+        tool["status"] = json!(status);
+    }
+    // Keep file references and already-visible output; arbitrary rawInput may hold credentials.
+    if let Some(locations) = update["locations"].as_array() {
+        let locations: Vec<_> = locations.iter().take(8).filter_map(|item| {
+            Some(json!({"path":truncate_text(item["path"].as_str()?, 1024),"line":item["line"].as_u64()}))
+        }).collect();
+        if !locations.is_empty() {
+            tool["locations"] = json!(locations);
+        }
+    }
+    if let Some(text) = tool_result_text(update) {
+        tool["result"] = json!({
+            "truncated":text.chars().count() > 4000,
+            "text":text,
+            "isError":update["status"] == "failed",
+        });
+    }
+    Some(tool)
 }
 
 fn apply_update(app: &AppHandle, state: &AcpState, id: &str, generation: u64, params: &Value) {
@@ -2191,22 +2292,40 @@ fn prompt_content(text: &str, images: &[NativeImage]) -> Vec<Value> {
     content
 }
 
-pub(super) fn native_state(app: &AppHandle, id: &str) -> (String, String, Option<String>) {
+pub(super) fn native_state(
+    app: &AppHandle,
+    id: &str,
+    cursor: Option<&mut usize>,
+) -> (String, Vec<String>, Option<String>) {
     with_inner(&state_of(app), |inner| {
         let Some(live) = inner.live.get(id) else {
-            return ("closed".into(), String::new(), None);
+            return ("closed".into(), Vec::new(), None);
         };
-        let text = live
-            .transcript
-            .last()
-            .filter(|entry| entry.role == "agent")
-            .map(|entry| entry.text.clone())
-            .unwrap_or_default();
+        let frames = cursor.map_or_else(Vec::new, |sent| {
+            if let Some(output) = &live.native_output {
+                let frames = output.frames.get(*sent..).unwrap_or_default().to_vec();
+                *sent = output.frames.len();
+                return frames;
+            }
+            let Some(text) = live
+                .transcript
+                .last()
+                .filter(|entry| entry.role == "agent")
+                .map(|entry| entry.text.as_str())
+            else {
+                return Vec::new();
+            };
+            let Some(delta) = text.get(*sent..).filter(|delta| !delta.is_empty()) else {
+                return Vec::new();
+            };
+            *sent = text.len();
+            vec![json!({"text":delta}).to_string()]
+        });
         let stop = live
             .stop_reason
             .clone()
             .or_else(|| (live.status == "needs_login").then(|| "needs_login".into()));
-        (live.status.clone(), text, stop)
+        (live.status.clone(), frames, stop)
     })
 }
 
@@ -2384,7 +2503,7 @@ pub(crate) fn answer(
 }
 
 pub(crate) fn prompt(app: &AppHandle, id: &str, text: &str) -> Result<(), String> {
-    prompt_with_images(app, id, text, &[])
+    prompt_with_images(app, id, text, &[], false)
 }
 
 /// 原生附带的图片；`mime_type` 用 ACP 的 `mimeType` 字段。
@@ -2400,6 +2519,7 @@ pub(crate) fn prompt_with_images(
     id: &str,
     text: &str,
     images: &[NativeImage],
+    structured: bool,
 ) -> Result<(), String> {
     let state = state_of(app);
     let text = text.trim().to_string();
@@ -2439,6 +2559,7 @@ pub(crate) fn prompt_with_images(
             live.updated_at = now();
             let generation = live.generation;
             let (turn, entry) = append_user_prompt(live, id, text.clone());
+            live.native_output = structured.then(NativeOutput::default);
             sync_record(inner, id);
             let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
             Ok((agent, acp_session_id, generation, turn, entry, view))
@@ -2523,11 +2644,16 @@ pub(crate) fn prompt_with_images(
 }
 
 fn native_stop_reason<'a>(live: &Live, reason: &'a str) -> &'a str {
+    let has_output = live.native_has_text
+        || live
+            .native_output
+            .as_ref()
+            .is_some_and(|output| output.has_reasoning);
     if live.error.is_some() {
         "error"
     } else if reason == "end_turn" && !live.native_has_text && live.native_permission_rejected {
         "permission_rejected"
-    } else if matches!(reason, "end_turn" | "max_tokens") && !live.native_has_text {
+    } else if matches!(reason, "end_turn" | "max_tokens") && !has_output {
         "no_text"
     } else {
         reason
@@ -2742,8 +2868,26 @@ fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
 }
 
 const MODE_OVERRIDE: &str = "xlink:mode-override";
+pub(super) const FULL_ACCESS_MODE: &str = "full-access";
 
-pub(super) fn save_native_mode(state: &AcpState, id: &str, mode: &str) -> Result<(), String> {
+pub(super) fn native_bound_session(state: &AcpState, id: &str) -> Option<String> {
+    with_inner(state, |inner| {
+        ensure_loaded(inner);
+        inner
+            .records
+            .iter()
+            .find(|record| record.id == id)?
+            .acp_session_id
+            .clone()
+    })
+}
+
+pub(super) fn save_native_mode(
+    state: &AcpState,
+    id: &str,
+    mode: &str,
+    confirmed_session: Option<&str>,
+) -> Result<(), String> {
     with_inner(state, |inner| {
         ensure_loaded(inner);
         if inner.live.contains_key(id) {
@@ -2755,10 +2899,19 @@ pub(super) fn save_native_mode(state: &AcpState, id: &str, mode: &str) -> Result
             .position(|record| record.id == id && record.acp_session_id.is_some())
             .ok_or("请先加载当前会话的 Gemini 选项")?;
         let mut records = inner.records.clone();
-        if mode.is_empty() {
-            records[position].config_values.remove(MODE_OVERRIDE);
+        let record = &mut records[position];
+        let full_access = mode == FULL_ACCESS_MODE;
+        if full_access
+            && (confirmed_session.is_none()
+                || confirmed_session != record.acp_session_id.as_deref())
+        {
+            return Err("Gemini 绑定已变化，请重新确认完全访问".into());
+        }
+        record.full_access = full_access;
+        if mode.is_empty() || full_access {
+            record.config_values.remove(MODE_OVERRIDE);
         } else {
-            records[position]
+            record
                 .config_values
                 .insert(MODE_OVERRIDE.to_owned(), mode.to_owned());
         }
@@ -2801,7 +2954,8 @@ pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> 
             "thoughts": thoughts,
             "modes": modes,
             "mode": mode.map(|option| option.current_value.clone()).unwrap_or_default(),
-            "modeOverride": live.config_values.get(MODE_OVERRIDE),
+            "modeOverride": if live.full_access { Some(FULL_ACCESS_MODE) }
+                else { live.config_values.get(MODE_OVERRIDE).map(String::as_str) },
             "commands": live.commands,
         }))
     })
@@ -2836,6 +2990,12 @@ fn native_updates_for(
             }
         }
     }
+    // 完全访问是进程参数，ACP 会话仍使用 default。
+    let mode = if live.full_access {
+        Some("default")
+    } else {
+        mode
+    };
     if let Some(mode) = mode {
         let option = mode_option(&live.config_options).ok_or("当前 CLI 未返回模式列表")?;
         if !option.values.iter().any(|(value, _)| value == mode) {
@@ -2881,6 +3041,7 @@ pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
         let snapshot = inner.live.get(id).map(|live| SessionRecord {
             id: id.to_string(),
             acp_session_id: live.acp_session_id.clone(),
+            full_access: live.full_access,
             project: live.project.to_string_lossy().to_string(),
             title: live.title.clone(),
             updated_at: now(),
@@ -3646,20 +3807,55 @@ mod tests {
         let home = std::env::temp_dir().join(format!("acp-mode-{:016x}", rand::random::<u64>()));
         let _guard = crate::tests::scoped_xlink_home(&home);
         let state = restored_connection(Vec::new());
-        assert!(save_native_mode(&state, "s1", "auto").is_err());
+        assert!(save_native_mode(&state, "s1", "auto", None).is_err());
         with_inner(&state, |inner| {
             inner.live.remove("s1");
         });
-        assert!(save_native_mode(&state, "unknown", "auto").is_err());
-        save_native_mode(&state, "s1", "auto").unwrap();
+        assert!(save_native_mode(&state, "unknown", "auto", None).is_err());
+        save_native_mode(&state, "s1", "auto", None).unwrap();
         assert_eq!(
             store::load_sessions()[0].config_values[MODE_OVERRIDE],
             "auto"
         );
-        save_native_mode(&state, "s1", "").unwrap();
+        save_native_mode(&state, "s1", "", None).unwrap();
         assert!(!store::load_sessions()[0]
             .config_values
             .contains_key(MODE_OVERRIDE));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn native_full_access_requires_the_confirmed_remote_binding() {
+        let home = std::env::temp_dir().join(format!("acp-access-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            inner.records.push(SessionRecord {
+                id: "native-test".into(),
+                acp_session_id: Some("original".into()),
+                project: home.to_string_lossy().into_owned(),
+                ..SessionRecord::default()
+            });
+        });
+        for stale in [None, Some("superseded")] {
+            assert!(
+                save_native_mode(&state, "native-test", super::FULL_ACCESS_MODE, stale).is_err()
+            );
+        }
+        save_native_mode(
+            &state,
+            "native-test",
+            super::FULL_ACCESS_MODE,
+            Some("original"),
+        )
+        .unwrap();
+        let record = store::load_sessions().pop().unwrap();
+        assert!(record.full_access);
+        assert_eq!(record.acp_session_id.as_deref(), Some("original"));
+        assert!(native_resume_binding(&state, "native-test", &record.project, true).unwrap());
+        save_native_mode(&state, "native-test", "default", None).unwrap();
+        assert!(!store::load_sessions()[0].full_access);
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -3766,6 +3962,59 @@ mod tests {
             super::apply_native_output(live, "s1", &frame, "tool_call", &large);
             assert_eq!(super::native_stop_reason(live, "end_turn"), "error");
             assert!(live.transcript.last().unwrap().text.len() < 1024 * 1024);
+        });
+    }
+
+    #[test]
+    fn native_structured_output_preserves_reasoning_and_passive_tool_order() {
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            live.status = "prompting".into();
+            append_user_prompt(live, "s1", "test".into());
+            live.native_output = Some(super::NativeOutput::default());
+            let frame = json!({"sessionId":"acp-1"});
+            for (kind, data) in [
+                (
+                    "agent_thought_chunk",
+                    json!({"content":{"type":"text","text":"think"}}),
+                ),
+                (
+                    "tool_call",
+                    json!({"toolCallId":"call","title":"Read a.txt","rawInput":{"secret":"do not record"}}),
+                ),
+                (
+                    "tool_call_update",
+                    json!({"toolCallId":"call","status":"completed",
+                    "content":[{"type":"content","content":{"type":"text","text":"正文".repeat(3000)}}]}),
+                ),
+            ] {
+                super::apply_native_output(live, "s1", &frame, kind, &data);
+            }
+            super::apply_native_output(
+                live,
+                "s1",
+                &json!({"sessionId":"wrong"}),
+                "agent_message_chunk",
+                &json!({"content":{"type":"text","text":"ignore"}}),
+            );
+            let output = live.native_output.as_ref().unwrap();
+            let events: Vec<Value> = output
+                .frames
+                .iter()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(events[0], json!({"v":2,"type":"reasoning","text":"think"}));
+            assert_eq!(
+                events[1]["tool"],
+                json!({"phase":"start","callId":"call","title":"Read a.txt"})
+            );
+            assert_eq!(events[2]["tool"]["status"], "completed");
+            assert_eq!(events[2]["tool"]["result"]["truncated"], true);
+            assert_eq!(events.len(), 3);
+            assert!(output.bytes < 64 * 1024);
+            assert_eq!(super::native_stop_reason(live, "end_turn"), "end_turn");
+            assert_eq!(live.transcript.last().unwrap().role, "user");
         });
     }
 
@@ -4051,6 +4300,7 @@ mod tests {
                     generation: 0,
                     project: home.clone(),
                     acp_session_id: Some("acp-1".to_string()),
+                    full_access: false,
                     agent: None,
                     handshake: None,
                     status: "interrupted".to_string(),
@@ -4061,6 +4311,7 @@ mod tests {
                     pending_order: Vec::new(),
                     native_approval: None,
                     native_has_text: false,
+                    native_output: None,
                     native_permission_rejected: false,
                     stop_reason: None,
                     error: Some("CLI 连接已断开".to_string()),

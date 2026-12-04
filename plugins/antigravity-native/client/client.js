@@ -3,7 +3,8 @@ window.__ModuleLoader__.load({
   factory(require) {
     const { createElement: e, useEffect, useState, useSyncExternalStore } = require("react");
     const {
-      Button, Menu, IconChevronDownOutlineRegular,
+      Button, DisclosureRow, Menu, RiskConfirmation, IconChevronDownOutlineRegular, IconCodeOutlineRegular,
+      PermissionIconFullAccessMedium, PermissionIconFullAccessRegular,
       PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular,
       PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular,
       PermissionIconAutoReviewMedium, PermissionIconAutoReviewRegular,
@@ -15,6 +16,46 @@ window.__ModuleLoader__.load({
     const setupChanges = new EventTarget();
     const draftLimitBlock = Symbol("Gemini draft limit");
     const setupPane = { key: preset, title: "Gemini · Antigravity" };
+    const toolKind = "antigravity-tool";
+    const toolStates = { pending: "等待执行", in_progress: "运行中", completed: "已完成", failed: "失败", cancelled: "已停止" };
+    const toolDefinition = {
+      kind: toolKind,
+      target: "chat",
+      match(event) {
+        const data = event.data;
+        if (event.type !== "plugin:antigravity/tool" || data?.version !== 1
+            || typeof data.callId !== "string" || !data.callId || !["start", "update"].includes(data.phase)) return null;
+        return { id: data.callId, role: data.phase };
+      },
+      start: (_context, { event }) => event.data,
+      update: ({ state }, { event }) => ({ ...state, ...event.data }),
+      buildViewNode({ state, start, key, id }) {
+        if (!state || !start) return null;
+        return { key, kind: toolKind, id, target: "chat", anchorSeq: start.event.seq,
+          location: start.location, visibility: "visible", data: state, groupTree: "turn" };
+      },
+    };
+
+    function AntigravityToolView({ node, useDisclosure }) {
+      const { title, kind, status, locations, result } = node.data;
+      const { expanded, toggle } = useDisclosure();
+      const paths = Array.isArray(locations) ? locations.flatMap((location) =>
+        typeof location?.path === "string"
+          ? [Number.isSafeInteger(location.line) ? `${location.path}:${location.line}` : location.path] : []) : [];
+      const text = typeof result?.text === "string" ? result.text : "";
+      const description = typeof title === "string" && title ? title
+        : typeof kind === "string" && kind ? kind : "工具调用";
+      const label = Object.hasOwn(toolStates, status) ? toolStates[status] : toolStates.pending;
+      const details = Boolean(paths.length || text);
+      return e(DisclosureRow, {
+        icon: e(IconCodeOutlineRegular), title: description, open: expanded,
+        expandable: details, expandOnRowClick: true, onToggle: toggle, running: status === "in_progress",
+        collapsedContent: e("span", { "data-antigravity-tool-status": status }, label),
+        keepContentWhenOpen: true,
+      }, details && e("div", { style: { padding: "0 16px 8px 24px" } },
+        paths.length > 0 && e("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, paths.join("\n")),
+        text && e("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, text)));
+    }
 
     async function request(sessionId, payload, signal) {
       const response = await fetch(path, {
@@ -297,12 +338,15 @@ window.__ModuleLoader__.load({
         && !groups.some(({ id, models }) => (!geminiPreset || id === preset) && models.length);
       return e(SetupFallback, { ...props, directory, needed });
     }
-    const labels = { "default": "请求批准", "accept-edits": "接受编辑", "auto": "自动审查", "plan": "计划" };
+    const fullAccessMode = "full-access";
+    const labels = { "default": "请求批准", "accept-edits": "接受编辑",
+      [fullAccessMode]: "完全访问", "auto": "自动审查", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
     const modeIcons = {
       "default": [PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular],
       "accept-edits": [PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular],
       "auto": [PermissionIconAutoReviewMedium, PermissionIconAutoReviewRegular],
+      [fullAccessMode]: [PermissionIconFullAccessMedium, PermissionIconFullAccessRegular],
     };
 
     function ToolbarMenu({ label, accessibleLabel, icon, items, selectedId, disabled, onSelect }) {
@@ -341,6 +385,8 @@ window.__ModuleLoader__.load({
       const [failure, setFailure] = useState(null);
       const [revision, setRevision] = useState(0);
       const [checking, setChecking] = useState(true);
+      const [risk, setRisk] = useState(null);
+      const [acknowledged, setAcknowledged] = useState(false);
       const send = (payload, signal) => request(sessionId, payload, signal);
       const retry = () => {
         setChecking(true);
@@ -422,9 +468,30 @@ window.__ModuleLoader__.load({
         try {
           setCatalog(await request);
         } catch (reason) {
-          setError(reason?.message ?? "无法切换模式");
+          if (next === fullAccessMode && reason.confirmation?.kind === "full_access") {
+            setAcknowledged(false);
+            setRisk(reason.confirmation);
+          } else setError(reason?.message ?? "无法切换模式");
         } finally {
           pendingSaves.delete(sessionId);
+          release();
+          setSaving(false);
+        }
+      };
+      const resolveRisk = async (allow) => {
+        if (saving || (allow && (!acknowledged || running || removed))) return;
+        const release = holdSendBlock(blocks, sessionId, { reason: "正在切换 Gemini 模式…" });
+        setSaving(true);
+        try {
+          await confirmation(sessionId, risk.id, allow ? "full_access" : "cancel");
+          if (allow) {
+            setCatalog((data) => ({ ...data, mode: fullAccessMode }));
+            await checkAccess("recover");
+          }
+        } catch (reason) {
+          setError(reason?.message ?? "无法切换模式");
+        } finally {
+          setRisk(null);
           release();
           setSaving(false);
         }
@@ -439,7 +506,8 @@ window.__ModuleLoader__.load({
       };
       const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
       const { modes = [], mode = "", currentMode = "", commands = [] } = catalog ?? {};
-      const availableModes = modes.filter(({ id }) => id !== "plan");
+      const availableModes = modes.filter(({ id }) => id === "default" || id === "accept-edits");
+      if (availableModes.some(({ id }) => id === "default")) availableModes.push({ id: fullAccessMode });
       const effectiveMode = mode || currentMode;
       const activeMode = availableModes.find(({ id }) => id === effectiveMode);
       const currentLabel = activeMode ? modeName(activeMode) : labels[effectiveMode] ?? effectiveMode;
@@ -452,12 +520,12 @@ window.__ModuleLoader__.load({
       },
         availableModes.length > 0 && e(ToolbarMenu, {
           label: currentLabel || "权限", accessibleLabel: currentLabel ? `Gemini 权限：${currentLabel}` : "Gemini 权限",
-          icon: e(TriggerIcon), selectedId: mode, onSelect: change,
+          icon: e(TriggerIcon), selectedId: effectiveMode, onSelect: change,
           disabled: controlsDisabled || (locked && !blocked?.[draftLimitBlock]),
-          items: [{ id: "", label: "沿用 CLI 当前模式" }, ...availableModes.map((item) => {
+          items: availableModes.map((item) => {
             const Icon = modeIcons[item.id]?.[1];
             return { id: item.id, label: modeName(item), icon: Icon && e(Icon) };
-          })],
+          }),
         }),
         commands.length > 0 && e(ToolbarMenu, {
           label: "命令", accessibleLabel: "Gemini 命令", disabled: controlsDisabled || locked, onSelect: runCommand,
@@ -466,6 +534,16 @@ window.__ModuleLoader__.load({
         !catalog && !error && !failure && e("span", { role: "status", style: caption }, "正在读取 Gemini 权限…"),
         catalog && !availableModes.length && !failure && e("span", { style: caption }, "Gemini 权限由 CLI 管理"),
         saving && !failure && e("span", { role: "status", style: caption }, "正在切换 Gemini 模式…"),
+        risk && e(RiskConfirmation, {
+          open: true, title: "确认启用 Gemini 完全访问？",
+          description: "启用后，Antigravity 会在此会话中关闭 CLI 沙箱并跳过工具审批，可直接执行命令和读写项目外文件。请仅在信任任务和工作区时启用。",
+          acknowledgeLabel: "我已了解风险，并愿意继续",
+          cancelLabel: "取消", closeLabel: "关闭", confirmLabel: "启用完全访问",
+          acknowledged, disabled: controlsDisabled,
+          onAcknowledgedChange: setAcknowledged,
+          onCancel: () => void resolveRisk(false),
+          onConfirm: () => void resolveRisk(true),
+        }),
         failure?.confirmation && e(SetupConfirmation, { pending: failure.confirmation, busy: saving, onDecision: resolveSetup }),
         failure && !failure.confirmation && e("span", { role: "alert" }, failure.message),
         failure && !failure.confirmation && !["needs_login", "project_changed", "session_promoted", "promotion_conflict"].includes(failure.code) && e(Button, {
@@ -480,36 +558,35 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ["slots", "conversation", "modelDirectories", "locale", "sessions"],
+      inject: ["slots", "conversation", "modelDirectories", "locale", "sessions", "uiConversation"],
       apply(ctx) {
         const blocks = ctx.conversation.blocks;
         const sessionList = ctx.sessions?.list ?? emptySessionList;
         const register = (name, entry, component) => {
           ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, ...entry }, component)));
         };
+        if (ctx.uiConversation) {
+          ctx.effect(() => ctx.uiConversation.events.register(toolDefinition));
+          register("conversation.chat.node", { key: toolKind }, AntigravityToolView);
+        }
         const permission = "conversation.input.permission";
         if (ctx.slots.entries) {
           const nativeEntry = () => ctx.slots.entries(permission).find((entry) => entry.component !== PermissionControl);
           function PermissionControl(props) {
             const provider = props.useProjection("modelSelection", (state) => (state?.next ?? state?.lastUsed)?.provider);
             const readOnly = props.useProjection("permissions", (state) => state?.currentValue === "read-only");
-            const geminiPreset = props.useProjection("agentPreset", (value) => value === preset);
             const native = useSyncExternalStore((listener) => ctx.slots.subscribe(permission, listener), nativeEntry);
             const side = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot()?.byId?.[props.sessionId]?.origin === "side");
             // The side composer renders this slot itself. Its hidden InputBar must not hold a second check block.
             if (side && !props.sideComposer) return null;
-            const mode = provider === preset && props.sessionId && !readOnly
-              ? e(ModeSelect, { ...props, key: props.sessionId, blocks }) : null;
-            if (mode && (!geminiPreset || side)) return mode;
+            if (provider === preset && props.sessionId && !readOnly) {
+              return e(ModeSelect, { ...props, key: props.sessionId, blocks });
+            }
             const face = native?.inject?.(props.sessionId);
             const catalog = face?.hooks?.permissionCatalog;
-            if (!catalog || !face.select) return mode;
-            const dsh = e(native.component, { ...props, select: face.select, t: ctx.locale.bind(native.locale),
+            if (!catalog || !face.select) return null;
+            return e(native.component, { ...props, select: face.select, t: ctx.locale.bind(native.locale),
               usePermissionCatalog: (select) => useSyncExternalStore(catalog.subscribe, () => select(catalog.getSnapshot())) });
-            return mode ? e("span", { style: { display: "inline-flex", alignItems: "center", gap: 8 } },
-              e("span", { role: "group", "aria-label": "DSH 权限", title: "此权限仅用于 DSH，Gemini 使用独立的 CLI 沙箱",
-                style: { display: "inline-flex", alignItems: "center", gap: 4 } }, "DSH", dsh),
-              mode) : dsh;
           }
           register(permission, { id: preset, priority: -1 }, PermissionControl);
         } else {

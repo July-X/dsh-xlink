@@ -133,6 +133,7 @@ struct Consent {
 enum ConsentTarget {
     Cli(PathBuf),
     Project { path: PathBuf, program: PathBuf },
+    FullAccess { session: String, program: PathBuf },
 }
 
 fn binding_id(scope: &str, session_id: &str) -> String {
@@ -168,6 +169,7 @@ struct Turn {
     cwd: String,
     promotion_source: Option<String>,
     resume: bool,
+    protocol: Option<u8>,
     action: Action,
 }
 
@@ -196,6 +198,7 @@ struct TurnChoice<'a> {
     thought: Option<&'a str>,
     mode: Option<&'a str>,
     images: &'a [broker::NativeImage],
+    structured: bool,
 }
 
 fn validate_prompt(action: &Action) -> Result<(), &'static str> {
@@ -294,10 +297,10 @@ fn pick_project(app: &AppHandle, binding: &str) -> Value {
 
 fn request_consent(binding: &str, target: ConsentTarget) -> Value {
     let (kind, path) = match &target {
-        ConsentTarget::Cli(path) => ("cli", path),
-        ConsentTarget::Project { path, .. } => ("project", path),
+        ConsentTarget::Cli(path) => ("cli", display_path(path)),
+        ConsentTarget::Project { path, .. } => ("project", display_path(path)),
+        ConsentTarget::FullAccess { .. } => ("full_access", String::new()),
     };
-    let path = display_path(path);
     let mut pending = crate::lock(CONSENTS.get_or_init(Mutex::default));
     {
         let picked = crate::lock(PICKED_PROJECTS.get_or_init(Mutex::default));
@@ -386,6 +389,21 @@ pub(super) fn answer_consent(
             }
             Ok(json!({"ok":true}))
         }
+        (ConsentTarget::FullAccess { session, program }, "full_access") => {
+            let active = crate::lock(&ACTIVE.get_or_init(ActiveRequests::default).0);
+            if active.contains_key(binding)
+                || broker::configured_program(app).as_ref() != Some(&program)
+            {
+                return Err("Gemini 会话正在使用或 CLI 已变化，请重新确认完全访问".into());
+            }
+            broker::save_native_mode(
+                &broker::state_of(app),
+                binding,
+                broker::FULL_ACCESS_MODE,
+                Some(&session),
+            )?;
+            Ok(json!({"ok":true}))
+        }
         _ => Err("确认选项与当前请求不匹配".into()),
     }
 }
@@ -472,6 +490,9 @@ pub(crate) fn serve(
     let Ok(turn) = serde_json::from_slice::<Turn>(&body) else {
         return reply(stream, 400, json!({"error":"invalid_request"}));
     };
+    if !matches!(turn.protocol, None | Some(1 | 2)) {
+        return reply(stream, 400, json!({"error":"invalid_request"}));
+    }
     if matches!(turn.action, Action::Catalog {}) {
         return reply(stream, 200, cached_catalog(app, scope));
     }
@@ -527,7 +548,27 @@ pub(crate) fn serve(
         if value.len() > 64 || value.chars().any(char::is_control) {
             return reply(stream, 400, json!({"error":"invalid_request"}));
         }
-        return match broker::save_native_mode(&broker::state_of(app), &binding, value) {
+        let state = broker::state_of(app);
+        if value == broker::FULL_ACCESS_MODE {
+            let _confirmation = match try_confirmation() {
+                Ok(guard) => guard,
+                Err(data) => return reply(stream, 409, data),
+            };
+            let Some(session) = broker::native_bound_session(&state, &binding) else {
+                return reply(stream, 409, json!({"error":"binding_missing"}));
+            };
+            let Some(program) = broker::configured_program(app) else {
+                return reply(stream, 409, json!({"error":"cli_missing"}));
+            };
+            // Release before the response so the WebView can answer immediately.
+            drop(active);
+            return reply(
+                stream,
+                409,
+                request_consent(&binding, ConsentTarget::FullAccess { session, program }),
+            );
+        }
+        return match broker::save_native_mode(&state, &binding, value, None) {
             Ok(()) => reply(stream, 200, json!({"ok":true})),
             Err(error) => {
                 crate::shell::shell_events::record("acp-native", &error);
@@ -591,6 +632,7 @@ pub(crate) fn serve(
                     thought: thought.as_deref(),
                     mode: mode.as_deref(),
                     images,
+                    structured: turn.protocol == Some(2),
                 },
                 shutdown,
             )
@@ -680,7 +722,7 @@ fn model_request(
 ) -> Value {
     let deadline = Instant::now() + Duration::from_secs(90);
     while !disconnected(stream, shutdown) && Instant::now() < deadline {
-        match broker::native_state(app, binding).0.as_str() {
+        match broker::native_state(app, binding, None).0.as_str() {
             "opening" => {}
             "needs_login" => return json!({"error":"needs_login"}),
             "resume_failed" => return json!({"error":"resume_failed"}),
@@ -713,12 +755,12 @@ fn run_turn(
     // 工具型模型（Orchestrator 等）会连续读取/搜索项目，单轮放宽到 10 分钟；用户可随时停止。
     let deadline = Instant::now() + Duration::from_secs(600);
     while !disconnected(stream, shutdown) && Instant::now() < deadline {
-        let (status, output, reason) = broker::native_state(app, id);
-        if let Some(delta) = output.get(sent..).filter(|s| !s.is_empty()) {
-            if writeln!(stream, "{}", json!({"text": delta})).is_err() {
-                break;
-            }
-            sent = output.len();
+        let (status, frames, reason) = broker::native_state(app, id, Some(&mut sent));
+        if frames
+            .iter()
+            .any(|frame| writeln!(stream, "{frame}").is_err())
+        {
+            break;
         }
         match status.as_str() {
             "opening" | "prompting" => {}
@@ -746,7 +788,9 @@ fn run_turn(
                 if disconnected(stream, shutdown) {
                     break;
                 }
-                if broker::prompt_with_images(app, id, text, choice.images).is_err() {
+                if broker::prompt_with_images(app, id, text, choice.images, choice.structured)
+                    .is_err()
+                {
                     break;
                 }
                 started = true;
@@ -761,7 +805,7 @@ fn run_turn(
     active.stopping();
     if started && broker::stop(app, id).is_ok() {
         let deadline = Instant::now() + broker::STOP_GRACE;
-        while broker::native_state(app, id).0 == "stopping" && Instant::now() < deadline {
+        while broker::native_state(app, id, None).0 == "stopping" && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(40));
         }
     }

@@ -11,6 +11,7 @@ const cachedCatalog = {
 };
 const mocks = {
   "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
+  "@deepseek-ai/dsh-session": "export const appendPluginRecord = (session, type, data) => session.record(type, data)",
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
   if (context.parentURL === host.href && Object.hasOwn(mocks, specifier)) {
@@ -354,6 +355,79 @@ test("拒绝审批后无正文时保留已有输出，并正常结束本轮", as
   }
 });
 
+test("结构化流保留思考，按工具 ID 落盘并结算未完成工具", async (t) => {
+  const { step, stream, events } = harness(t, ({ action, protocol }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    assert.equal(protocol, 2);
+    return reply(
+      { v: 2, type: "reasoning", text: "先" },
+      { v: 2, type: "reasoning", text: "思考" },
+      { v: 2, type: "text", text: "正在读取" },
+      { v: 2, type: "tool", tool: { callId: "read", phase: "update", title: "读文件", status: "in_progress" } },
+      { v: 2, type: "tool", tool: { callId: "read", phase: "start", status: "completed", result: { text: "结果" } } },
+      { v: 2, type: "tool", tool: { callId: "pending", phase: "start" } },
+      { v: 2, type: "text", text: "正文" },
+      { stop: "cancelled" },
+    );
+  });
+  const current = agent("structured");
+  const records = [];
+  current.session.record = (type, data) => records.push({ type, ...data });
+  await step(current);
+  events["session/event"](current.session, { type: "step/start", data: { turn: 2, step: 1 } });
+  const chunks = await Array.fromAsync(stream(current));
+  assert.deepEqual(chunks.filter(({ type }) => type === "block-end").map(({ index, block }) => [index, block]), [
+    [0, { type: "reasoning", text: "先思考" }],
+    [1, { type: "text", text: "正在读取" }],
+    [2, { type: "text", text: "正文" }],
+  ]);
+  assert.equal(chunks.at(-1).reason.kind, "aborted");
+  assert.deepEqual(records.map(({ phase, status }) => [phase, status]), [
+    ["start", "in_progress"], ["update", "completed"], ["start", "pending"], ["update", "cancelled"],
+  ]);
+  assert.ok(records.every(({ type, turn, step }) => type === "plugin:antigravity/tool" && turn === 2 && step === 1));
+  assert.equal(records[0].callId, records[1].callId);
+  assert.equal(records[1].result.text, "结果");
+  assert.equal(records[2].callId, records[3].callId);
+  assert.notEqual(records[0].callId, records[2].callId);
+});
+
+test("纯思考正常完成，首条工具记录保存失败只回退到文本", async (t) => {
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog) : reply(
+      { v: 2, type: "reasoning", text: "思考" },
+      { v: 2, type: "tool", tool: { callId: "failed-write", phase: "start", title: "工具回退" } },
+      { stop: "end_turn" },
+    ));
+  const current = agent("fallback");
+  let attempted = 0;
+  current.session.record = () => { attempted++; throw new Error("write failure"); };
+  await step(current);
+  const chunks = await Array.fromAsync(stream(current));
+  assert.equal(chunks[1].type, "reasoning-delta");
+  assert.equal(attempted, 1);
+  assert.equal(chunks.filter(({ type, text }) => type === "text-delta" && text.includes("工具回退")).length, 1);
+  assert.equal(chunks.at(-1).reason.kind, "stop");
+});
+
+test("完全访问要求壳侧确认，重检从该绑定读取真实模式", async (t) => {
+  const catalog = { ...cachedCatalog, modes: [{ id: "default" }, { id: "accept-edits" }] };
+  let confirmed = false;
+  const { route } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json({ ...catalog, ...(confirmed ? { modeOverride: "full-access" } : {}) });
+    assert.deepEqual(action, { action: "save_mode", value: "full-access" });
+    return Response.json({ error: "confirmation_required", confirmation: { kind: "full_access", id: "risk" } }, { status: 409 });
+  }, catalog);
+  const current = agent("full-access");
+  current.model.select({ provider: name, model: "cached" });
+  const asked = await route(current, { action: "set", mode: "full-access" });
+  assert.equal(asked.status, 409);
+  assert.equal((await asked.json()).confirmation.id, "risk");
+  assert.equal((await (await route(current, { action: "modes" })).json()).mode, "");
+  confirmed = true;
+  assert.equal((await (await route(current, { action: "recover" })).json()).mode, "full-access");
+});
+
 async function settle() { await setImmediate(); await setImmediate(); }
 
 test("选到 Gemini 预设就先把模型目录拉好，菜单不必等首轮", async (t) => {
@@ -445,7 +519,7 @@ test("同一会话换 Agent 后保留模式但不保留旧输入", async (t) => 
   assert.equal((await step(fresh)).kind, "enter");
   await assert.rejects(async () => {
     for await (const _frame of stream(fresh)) {}
-  }, /本轮没有返回文本/);
+  }, /本轮没有返回正文或思考内容/);
 });
 
 test("等待模型目录时可以停止首轮，目录返回也不会发送旧消息", async (t) => {

@@ -45,6 +45,7 @@ impl Default for Config {
 pub(crate) struct SessionRecord {
     pub(crate) id: String,
     pub(crate) acp_session_id: Option<String>,
+    pub(crate) full_access: bool,
     pub(crate) project: String,
     pub(crate) title: String,
     pub(crate) updated_at: u64,

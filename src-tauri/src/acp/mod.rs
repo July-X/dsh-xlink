@@ -18,9 +18,9 @@ pub(crate) mod verify;
 
 pub(crate) const DSH_VERSION: &str = "0.2.3-alpha.3";
 
-/// 启动官方 CLI 的固定参数。`--sandbox` 是设计稿 §6 要求的文档化沙箱开关：
-/// 不提供 `auto` / `accept-edits` / `--dangerously-skip-permissions` 这类放宽项。
+/// 常规启动和环境探测均使用沙箱；完全访问只用于已明确授权的工作台绑定。
 pub(crate) const CLI_ARGS: [&str; 2] = ["acp", "--sandbox"];
+const FULL_ACCESS_ARGS: [&str; 2] = ["acp", "--dangerously-skip-permissions"];
 
 #[cfg(test)]
 mod live_tests;

@@ -104,7 +104,10 @@ pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     id: "antigravity-native",
     row_id: "xlink-antigravity-native",
     entries: &["host", "client", "package.json"],
-    peers: &[PeerSpec::required("dsh-llm")],
+    peers: &[
+        PeerSpec::required("dsh-llm"),
+        PeerSpec::required("dsh-session"),
+    ],
     entry: "host/index.js",
     display_name: "",
     summary: "",
