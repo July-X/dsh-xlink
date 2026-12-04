@@ -364,6 +364,7 @@ window.__ModuleLoader__.load({
       || reason?.code === "stopping" || reason?.code === "session_in_use";
     const modeIcons = {
       "default": [PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular],
+      "plan": [PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular],
       "accept-edits": [PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular],
       "auto": [PermissionIconAutoReviewMedium, PermissionIconAutoReviewRegular],
       [fullAccessMode]: [PermissionIconFullAccessMedium, PermissionIconFullAccessRegular],
@@ -572,9 +573,12 @@ window.__ModuleLoader__.load({
       };
       const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
       const { modes = [], mode = "", currentMode = "", commands = [] } = catalog ?? {};
-      const availableModes = modes.filter(({ id }) => id === "default" || id === "accept-edits" || id === "auto");
+      const availableModes = modes.filter(({ id }) => id === "default" || id === "accept-edits" || id === "auto" || id === "plan");
       if (availableModes.some(({ id }) => id === "default")) availableModes.push({ id: fullAccessMode });
-      const effectiveMode = mode || currentMode;
+      let effectiveMode = mode || currentMode;
+      if (effectiveMode === "plan" && !availableModes.some(({ id }) => id === "plan")) {
+        effectiveMode = currentMode === "plan" ? "" : currentMode;
+      }
       const activeMode = availableModes.find(({ id }) => id === effectiveMode);
       const currentLabel = activeMode ? modeName(activeMode) : labels[effectiveMode] ?? effectiveMode;
       const TriggerIcon = modeIcons[effectiveMode]?.[0] ?? PermissionIconReadOnlyMedium;

@@ -187,7 +187,7 @@ test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认"
   view.render();
   await setImmediate();
   const menu = () => component(view.render(), "ToolbarMenu");
-  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/自动审查/完全访问");
+  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/自动审查/计划/完全访问");
   const risk = () => component(view.render(), "RiskConfirmation");
   await menu().props.onSelect("full-access");
   assert.equal(risk().props.acknowledged, false);
@@ -204,6 +204,42 @@ test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认"
   assert.equal(menu().props.selectedId, "full-access");
   assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
   view.close();
+});
+
+test("计划只在 ACP 模式目录提供时可选，用现有流程保存并遵守忙碌状态", async () => {
+  for (const supportsPlan of [false, true]) {
+    const { react, mount } = hooks();
+    const saved = [];
+    let running = false;
+    const modes = supportsPlan ? [{ id: "default" }, { id: "plan" }] : [{ id: "default" }];
+    const slots = client({
+      react, conversation: { blocks: sendBlocks() },
+      fetch: async (_url, { body }) => {
+        const request = JSON.parse(body);
+        if (request.action === "set") saved.push(request.mode);
+        return Response.json({ modes, currentMode: "default", mode: saved.at(-1) ?? (supportsPlan ? "" : "plan") });
+      },
+    });
+    const entry = slots.get("conversation.input.right:" + preset)({
+      ...props, useSession: (select) => select({ running, pendingSubmissions: [] }),
+    });
+    const picker = entry.type(entry.props);
+    const view = mount(() => picker.type(picker.props));
+    view.render();
+    await setImmediate();
+    const menu = () => component(view.render(), "ToolbarMenu").props;
+    assert.equal(menu().items.some(({ id }) => id === "plan"), supportsPlan);
+    assert.equal(menu().selectedId, "default");
+    if (supportsPlan) {
+      await menu().onSelect("plan");
+      assert.deepEqual(saved, ["plan"]);
+      assert.equal(menu().selectedId, "plan");
+      assert.equal(menu().label, "计划");
+      running = true;
+      assert.equal(menu().disabled, true);
+    }
+    view.close();
+  }
 });
 
 test("工具轮后权限刷新被中止，保留可用目录并解除发送锁", async () => {
