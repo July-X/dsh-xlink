@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, copyFileSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(import.meta.url);
@@ -31,13 +32,30 @@ export function seedSearchFixture(runRoot, project) {
   return { cli, auditPath };
 }
 
+export async function finishSearchChild(child, closed) {
+  const wait = () => Promise.race([closed, delay(1500, null, { ref: false })]);
+  child.stdin.end();
+  let result = await wait();
+  const forced = result === null;
+  if (forced) {
+    child.kill();
+    result = await wait();
+  }
+  assert.ok(result, 'The owned search MCP process did not close');
+  return { pid: child.pid, ...result, forced };
+}
+
 async function callSearch(server, name) {
   assert.equal(server.name, 'xlink-dsh');
   assert.equal(realpathSync(server.command), realpathSync(process.env.DSH_E2E_APP_BINARY));
   assert.equal(server.args[0], '--xlink-acp-goal-stdio');
   const child = spawn(server.command, server.args, { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
   const lines = createInterface({ input: child.stdout });
   let nextId = 0;
+  let exact, mcp;
+  let failed = false;
+  const deniedVariants = [];
   try {
     const ask = (method, params) => new Promise((resolve, reject) => {
       const id = ++nextId;
@@ -64,7 +82,6 @@ async function callSearch(server, name) {
     assert.deepEqual((await ask('tools/list', {})).tools.map(tool => tool.name), ['search_workspace']);
     const call = args => ask('tools/call', { name: 'search_workspace', arguments: args });
     const args = searchCases[name];
-    const deniedVariants = [];
     if (name === 'allow') {
       for (const altered of [{ ...args, query: 'unrelated' }, { ...args, directory: 'alternate' }]) {
         const bypass = await call(altered);
@@ -72,11 +89,20 @@ async function callSearch(server, name) {
         deniedVariants.push(bypass.isError);
       }
     }
-    return { exact: await call(args), deniedVariants };
+    exact = await call(args);
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    child.stdin.end();
     lines.close();
+    try {
+      mcp = await finishSearchChild(child, closed);
+    } catch (error) {
+      if (!failed) throw error;
+      console.error('Search MCP cleanup also failed:', error.message);
+    }
   }
+  return { exact, deniedVariants, mcp };
 }
 
 function serve(auditPath) {
@@ -128,13 +154,13 @@ function serve(auditPath) {
     pending = undefined;
     const decision = frame.result?.outcome?.optionId;
     assert.equal(decision, name === 'reject' ? 'reject' : 'allow');
-    const { exact, deniedVariants } = await callSearch(server, name);
+    const { exact, deniedVariants, mcp } = await callSearch(server, name);
     update({ sessionUpdate: 'tool_call', toolCallId: callId, title, kind: 'other', status: 'in_progress' });
     update({ sessionUpdate: 'tool_call_update', toolCallId: callId, status: exact.isError ? 'failed' : 'completed',
       content: exact.content.map(content => ({ type: 'content', content })) });
     say('Synthetic Gemini search finished: ' + name);
     reply(promptId, { stopReason: 'end_turn' });
-    audit({ case: name, decision, deniedVariants, exact });
+    audit({ case: name, decision, deniedVariants, exact, mcp });
   }
   createInterface({ input: process.stdin }).on('line', line => {
     const frame = JSON.parse(line);

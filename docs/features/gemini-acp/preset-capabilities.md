@@ -172,7 +172,7 @@ P2：
 - 只读目标工具经 ACP 新建、恢复和加载时接入，关闭开关或缺少 DSH 工具组合时保持旧路径。
 - 模拟 ACP 验证允许一次、拒绝后直接尝试调用也被拒绝、完全访问的既有授权和工具事件落盘。
 - 文件读取和文本搜索覆盖工作区范围、逐次审批和会话记录。搜索另测目录项、候选文件、结果行和片段上限。
-- Windows 本地 NTFS 上，将进程的 `TEMP`、`TMP` 和 `DSH_E2E_GEMINI_KERNEL` 指向同一隔离任务目录中的临时目录及 DSH 内核副本，运行 `npm run e2e -- --keep --spec e2e/specs/gemini-search.spec.mjs`。需要本机 Git、兼容 DSH 和可访问的 Windows 桌面。用例通过正式入口打开原生工作台，通过 Windows UI Automation 点击真实审批卡，并用假 ACP 调用实际 stdio MCP。覆盖允许一次、替换查询或目录、拒绝、匹配数和片段截断，以及持久会话中的工具结果。成功证据保存在本轮 `evidence/gemini-search.json`，无需登录或启动真实 CLI。
+- Windows 本地 NTFS 上，将进程的 `TEMP`、`TMP` 和 `DSH_E2E_GEMINI_KERNEL` 指向同一隔离任务目录中的临时目录及 DSH 内核副本，运行 `npm run e2e -- --keep --spec e2e/specs/gemini-search.spec.mjs`。需要本机 Git、兼容 DSH、可访问的 Windows 桌面，以及当前 Windows PowerShell 执行策略允许本地 `.ps1`。用例沿用主机执行策略，通过 Windows UI Automation 点击原生工作台审批卡，并用假 ACP 调用实际 stdio MCP。覆盖允许一次、替换查询或目录、拒绝、截断、会话结果，以及 UIA 不可达时的停止兜底。成功与失败收尾证据分别保存在本轮 `evidence/gemini-search.json` 和 `evidence/gemini-search-cleanup-failure.json`，无需登录或启动真实 CLI。
 
 ## 7. 分期与风险
 

@@ -3,10 +3,12 @@ import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { browser } from '@wdio/globals';
+import { withExecuteOptions } from '@wdio/tauri-service';
 import { inside } from '../launcher.mjs';
 import { connect, parseLaunchUrl } from '../../scripts/side-chat-p0-probe.mjs';
 import { seedSearchFixture, searchCases } from '../fixtures/gemini-search-acp.mjs';
@@ -51,8 +53,8 @@ async function workbenchUrl(home) {
   }, '等待隔离工作台地址');
 }
 
-async function workbench(action, name) {
-  const args = ['-NoProfile', '-NonInteractive', '-File', automation, '-Binary', process.env.DSH_E2E_APP_BINARY,
+async function workbench(action, name, binary = process.env.DSH_E2E_APP_BINARY) {
+  const args = ['-NoProfile', '-NonInteractive', '-File', automation, '-Binary', binary,
     '-Action', action, '-Name', name];
   try {
     const { stdout } = await run('powershell.exe', args, { timeout: 20_000, windowsHide: true });
@@ -60,6 +62,51 @@ async function workbench(action, name) {
   } catch (error) {
     throw new Error('Windows UI Automation ' + action + ' ' + name + ' (' +
       (error.killed ? '超时' : error.code) + '): ' + (error.stderr || error.message), { cause: error });
+  }
+}
+
+function workbenchListening() {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host: '127.0.0.1', port: Number(process.env.DSH_E2E_EXPECTED_PORT) });
+    socket.setTimeout(1000, () => socket.destroy(new Error('隔离工作台端口探测超时')));
+    socket.once('connect', () => { socket.destroy(); resolve(true); });
+    socket.once('error', error => error.code === 'ECONNREFUSED' ? resolve(false) : reject(error));
+  });
+}
+
+async function stopWorkbench(opened, click = name => workbench('click', name)) {
+  if (opened) {
+    try {
+      await waitFor(() => click('概览'), '返回隔离管理面板');
+      await waitFor(() => click('工作台'), '打开隔离工作台状态');
+      await waitFor(() => click('停止工作台'), '停止隔离工作台');
+      await waitFor(async () => !await workbenchListening(), '确认界面已停止隔离工作台');
+      return 'uia';
+    } catch (error) {
+      console.warn('UIA 停止失败，尝试主窗口 stop_kernel', error.message);
+    }
+  }
+  // The main webview remains addressable by label when the harness hides it.
+  await browser.tauri.execute('return window.__TAURI__.core.invoke("stop_kernel");',
+    withExecuteOptions({ windowLabel: 'main' }));
+  await waitFor(async () => !await workbenchListening(), '确认 stop_kernel 已释放隔离端口');
+  return 'ipc';
+}
+
+async function withWorkbenchCleanup(body, cleanup) {
+  let failed = false;
+  try {
+    return await body();
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await cleanup();
+    } catch (error) {
+      if (!failed) throw error;
+      console.error('工作台收尾也失败', error.message);
+    }
   }
 }
 
@@ -97,14 +144,28 @@ describe('Gemini Windows 工作区搜索', function () {
     });
     assert.equal(saved.workspaceSearch, true);
 
+    const earlyError = new Error('synthetic failure before harness becomes reachable');
+    let earlyStop;
+    await assert.rejects(withWorkbenchCleanup(async () => {
+      assert.equal((await ipc('start_kernel')).running, true);
+      assert.equal(await workbenchListening(), true);
+      throw earlyError;
+    }, async () => {
+      earlyStop = await stopWorkbench(true, name => workbench('click', name, join(runRoot, 'missing-uia-fixture.exe')));
+    }), error => error === earlyError);
+    assert.equal(earlyStop, 'ipc');
+    writeFileSync(join(process.env.DSH_E2E_EVIDENCE_DIR, 'gemini-search-cleanup-failure.json'),
+      JSON.stringify({ originalError: earlyError.message, stop: earlyStop, portReleased: !await workbenchListening() }, null, 2) + '\n');
+
     let openedWorkbench = false;
-    try {
+    let updates, sessionId;
+    await withWorkbenchCleanup(async () => {
       assert.equal((await ipc('start_kernel')).running, true);
       await waitFor(async () => (await ipc('acp_get_preset')).applyState === 'applied', '等待搜索配置生效');
       const url = await workbenchUrl(home);
       const api = await connect(url.href, () => 'isolated Gemini search workbench');
       const { workspace: { workspaceId } } = await api.call('workspace/create', { request: { path: project } });
-      const { sessionId } = await api.call('session/create', { request: { workspaceId, agentPreset: preset } });
+      ({ sessionId } = await api.call('session/create', { request: { workspaceId, agentPreset: preset } }));
       const discovered = await api.postJson('/api/xlink-antigravity-mode', JSON.stringify({ sessionId, action: 'discover' }));
       assert.equal(discovered.status, 200, '假 ACP 模型发现');
       await api.call('session/selectModel', { request: { sessionId, provider: preset, model: 'fixture-model' } });
@@ -150,8 +211,13 @@ describe('Gemini Windows 工作区搜索', function () {
       assert.equal(result(budget).truncated, true);
       assert.equal(result(budget).matches.length, 12);
       assert.ok(result(budget).matches.every(item => [...item.snippet].length === 160));
+      for (const row of [allow, reject, budget]) {
+        assert.ok(row.mcp.pid > 0);
+        assert.deepEqual({ code: row.mcp.code, signal: row.mcp.signal, forced: row.mcp.forced },
+          { code: 0, signal: null, forced: false });
+      }
 
-      const updates = await waitFor(async () => {
+      updates = await waitFor(async () => {
         const history = await api.call('session/events', { request: { address: { kind: 'session', sessionId } } });
         const tools = history.records.map(entry => entry.event ?? entry)
           .filter(entry => entry.type === 'plugin:antigravity/tool');
@@ -166,20 +232,9 @@ describe('Gemini Windows 工作区搜索', function () {
         }
         return updates;
       }, '等待 DSH 会话记录工具结果');
-      writeFileSync(join(process.env.DSH_E2E_EVIDENCE_DIR, 'gemini-search.json'),
-        JSON.stringify({ sessionId, rows, updates }, null, 2) + '\n');
-    } catch (error) {
-      console.error(error.message);
-      throw error;
-    } finally {
-      if (openedWorkbench) {
-        await waitFor(() => workbench('click', '概览'), '返回隔离管理面板');
-        await waitFor(() => workbench('click', '工作台'), '打开隔离工作台状态');
-        await waitFor(() => workbench('click', '停止工作台'), '停止隔离工作台');
-      } else {
-        await ipc('stop_kernel');
-      }
-    }
+    }, () => stopWorkbench(openedWorkbench));
+    writeFileSync(join(process.env.DSH_E2E_EVIDENCE_DIR, 'gemini-search.json'),
+      JSON.stringify({ sessionId, rows: readAudit(), updates, portReleased: !await workbenchListening() }, null, 2) + '\n');
 
     function readAudit() {
       return existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
