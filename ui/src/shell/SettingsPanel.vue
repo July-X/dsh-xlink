@@ -838,7 +838,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
   font-weight: 600;
 }
 .settings-port-kind { margin-left: 6px; font-size: var(--fs-3); font-weight: 500; }
-.settings-port-group--experimental { border-color: var(--experimental); }
+/* MiniMax 的实验标识只染图例与 chip，边框跟其他分组一样用默认色。 */
 .settings-port-group--experimental legend { color: var(--experimental); }
 .settings-port-group--experimental .settings-port-kind {
   padding: 2px 6px;

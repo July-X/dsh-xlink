@@ -13,7 +13,7 @@ const luminance = (hex) => {
 test('实验标识与边框共用主题色，明暗下文字满足 4.5:1', () => {
   assert.match(panel, /实验内核/);
   assert.match(panel, /稳定内核/);
-  assert.match(panel, /\.settings-port-group--experimental\s*\{[^}]*border-color: var\(--experimental\)/);
+  assert.doesNotMatch(panel, /\.settings-port-group--experimental\s*\{[^}]*border-color/);
   assert.match(panel, /\.settings-port-group--experimental legend\s*\{[^}]*color: var\(--experimental\)/);
   const blocks = [theme.split('html.dark {')[0], theme.split('html.dark {')[1]];
   for (const block of blocks) {
