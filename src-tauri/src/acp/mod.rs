@@ -12,6 +12,7 @@
 pub(crate) mod broker;
 pub(crate) mod cmd;
 pub(crate) mod kernel_compat;
+pub(crate) mod mcp;
 pub(crate) mod native;
 pub(crate) mod rpc;
 pub(crate) mod store;

@@ -4,6 +4,7 @@ import { browser, expect } from '@wdio/globals';
 
 const input = '#gemini-preset-role';
 const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
+const goal = '[role="switch"][aria-label="Gemini 预设读取会话目标"]';
 
 async function navigate(label) {
   await browser.execute((label) => {
@@ -20,17 +21,17 @@ function waitRole(role) {
   );
 }
 
-function readMemory() {
-  return browser.execute((selector) => document.querySelector(selector)?.getAttribute('aria-checked'), memory);
+function readSwitch(selector) {
+  return browser.execute((selector) => document.querySelector(selector)?.getAttribute('aria-checked'), selector);
 }
 
-async function editAndSave(role, toggleMemory = false) {
-  await browser.execute((input, memory, role, toggleMemory) => {
+async function editAndSave(role, switches) {
+  await browser.execute((input, role, switches) => {
     const textarea = document.querySelector(input);
     textarea.value = role;
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    if (toggleMemory) document.querySelector(memory).closest('.el-switch').click();
-  }, input, memory, role, toggleMemory);
+    for (const selector of switches) document.querySelector(selector).closest('.el-switch').click();
+  }, input, role, switches);
   await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
     .find((button) => button.textContent.trim() === '保存预设').click());
 }
@@ -47,10 +48,11 @@ describe('Gemini 预设设置', function () {
 
     await navigate('设置');
     await waitRole('旧角色');
-    expect(await readMemory()).toBe('true');
-    await editAndSave('  新角色  ', true);
+    expect(await readSwitch(memory)).toBe('true');
+    expect(await readSwitch(goal)).toBe('false');
+    await editAndSave('  新角色  ', [memory, goal]);
     await waitRole('新角色');
-    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '新角色', recallMemory: false });
+    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '新角色', recallMemory: false, goalTool: true });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
     await navigate('概览');
@@ -59,8 +61,9 @@ describe('Gemini 预设设置', function () {
     );
     await navigate('设置');
     await waitRole('新角色');
-    expect(await readMemory()).toBe('false');
-    await editAndSave(' ');
+    expect(await readSwitch(memory)).toBe('false');
+    expect(await readSwitch(goal)).toBe('true');
+    await editAndSave(' ', [goal]);
     await waitRole('');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '', recallMemory: false });
   });

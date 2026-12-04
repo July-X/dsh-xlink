@@ -101,6 +101,9 @@ pub(crate) fn warm_node_cache(app: &tauri::AppHandle) {
 
 /// 应用入口；由 `main.rs` 调用。
 pub fn run() {
+    if acp::mcp::run_stdio_if_requested() {
+        return;
+    }
     // 单实例守卫必须排在**一切**之前：Windows 上点系统通知横幅会让系统再
     // 拉起一个本 exe（未打包应用的默认激活行为）。第二个进程绝不能走到
     // `setup()`——那里会 `reap_orphans` 回收内核，等于用户点一下通知就把

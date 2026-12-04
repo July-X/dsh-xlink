@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-use super::broker;
+use super::{broker, mcp};
 use crate::openai::http::{self, RequestHead};
 
 pub(crate) const ROUTE: &str = "/v1/acp/native-turn";
@@ -170,6 +170,7 @@ struct Turn {
     promotion_source: Option<String>,
     resume: bool,
     protocol: Option<u8>,
+    goal_tool: Option<mcp::GoalTarget>,
     action: Action,
 }
 
@@ -521,6 +522,20 @@ pub(crate) fn serve(
     if let Err(error) = validate_prompt(&turn.action) {
         return reply(stream, 400, json!({"error":error}));
     }
+    let goal_tool = match turn.goal_tool {
+        Some(target)
+            if turn.protocol == Some(2)
+                && matches!(turn.action, Action::Prompt { .. })
+                && target.is_valid() =>
+        {
+            let Ok(address) = stream.local_addr() else {
+                return;
+            };
+            Some(mcp::GoalBridge::new(scope, address.port(), target))
+        }
+        Some(_) => return reply(stream, 400, json!({"error":"invalid_request"})),
+        None => None,
+    };
     if stream
         .set_read_timeout(Some(Duration::from_millis(40)))
         .is_err()
@@ -613,6 +628,7 @@ pub(crate) fn serve(
             project_path.into_owned(),
             bound,
             replace_binding,
+            goal_tool,
         )
         .map_err(open_failure)?;
         let outcome = match &turn.action {
@@ -672,6 +688,28 @@ pub(crate) fn serve(
         Ok(None) => {}
         Err(data) => reply(stream, 409, data),
     }
+}
+
+/// Only the fixed MCP child credential is accepted here. The regular bridge
+/// bearer does not grant access to a pending DSH tool invocation.
+pub(crate) fn serve_goal_call(
+    stream: &mut TcpStream,
+    request: &RequestHead,
+    scope: &str,
+    shutdown: &AtomicBool,
+) {
+    let target = APP
+        .get()
+        .filter(|_| !shutdown.load(Ordering::SeqCst))
+        .and_then(|app| {
+            let secret = request
+                .headers
+                .get("authorization")?
+                .strip_prefix("Bearer ")?;
+            broker::take_goal_access(&broker::state_of(app), scope, secret)
+        });
+    let result = target.map_or_else(mcp::failure, |target| target.invoke());
+    let _ = http::write_response(stream, 200, "application/json", &result.to_string());
 }
 
 fn cached_catalog(app: &AppHandle, scope: &str) -> Value {

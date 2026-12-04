@@ -6,14 +6,17 @@ import { isLoading } from '../shell/loading.js';
 
 const role = shallowRef('');
 const recallMemory = shallowRef(false);
+const goalTool = shallowRef(false);
 const busy = computed(() => isLoading('geminiPreset'));
 const dirty = computed(() => role.value !== acpStore.preset?.role
-  || recallMemory.value !== acpStore.preset?.recallMemory);
-const note = '仅作用于 Gemini · Antigravity Agent 预设。角色留空使用默认行为。召回仅转发工作台已为本轮召回的记忆。保存后下次启动兼容的 DSH 工作台时生效。';
+  || recallMemory.value !== acpStore.preset?.recallMemory
+  || goalTool.value !== (acpStore.preset?.goalTool === true));
+const note = '仅作用于 Gemini · Antigravity Agent 预设。角色留空使用默认行为。召回仅转发工作台已为本轮召回的记忆。目标工具只读取当前会话的目标和进度。保存后下次启动兼容的 DSH 工作台时生效。';
 
 watch(() => acpStore.preset, (preset) => {
   role.value = preset?.role ?? '';
   recallMemory.value = preset?.recallMemory ?? false;
+  goalTool.value = preset?.goalTool === true;
 }, { immediate: true });
 onMounted(loadPreset);
 </script>
@@ -29,7 +32,8 @@ onMounted(loadPreset);
       <el-input id="gemini-preset-role" v-model="role" type="textarea" :rows="2" :disabled="busy" />
       <div class="gemini-preset__actions">
         <el-switch v-model="recallMemory" :disabled="busy" aria-label="Gemini 预设召回工作台记忆" active-text="召回工作台记忆" />
-        <el-button size="small" :disabled="!dirty" :loading="busy" @click="savePreset({ role, recallMemory })">保存预设</el-button>
+        <el-switch v-model="goalTool" :disabled="busy" aria-label="Gemini 预设读取会话目标" active-text="允许读取会话目标" />
+        <el-button size="small" :disabled="!dirty" :loading="busy" @click="savePreset({ role, recallMemory, goalTool })">保存预设</el-button>
       </div>
     </template>
     <div v-else-if="acpStore.presetError" class="gemini-preset__actions" role="status">

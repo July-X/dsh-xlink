@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { contextPrefix } from "./context-prefix.js";
 import { explicitSkillContext } from "./skill-context.js";
+import { goalPresetPlugin, openGoalBridge } from "./goal-bridge.js";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
@@ -55,6 +56,8 @@ export function apply(ctx, config) {
   const token = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
+  const ownsPreset = (session) => ctx.agentPresets.presetForSession(session) === name;
+  const goalPlugin = config?.goalTool === true ? goalPresetPlugin(ctx, ownsPreset) : undefined;
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
@@ -68,7 +71,7 @@ export function apply(ctx, config) {
   const adapter = new AntigravityAdapter(url, token, agents,
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
-    (session) => ctx.agentPresets.presetForSession(session) === name ? config : undefined,
+    (session) => ownsPreset(session) ? config : undefined,
     { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id) });
   const forSession = (session) => {
     const cwd = session.header.cwd;
@@ -144,10 +147,14 @@ export function apply(ctx, config) {
   }));
   ctx.effect(() => ctx.agentPresets.register({
     id: name, name: label, description: "使用官方 Antigravity CLI 和个人登录，支持文本、图片和显式引用的技能。",
-    plugins: [{ id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" }],
+    plugins: [
+      { id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" },
+      ...(goalPlugin ? [goalPlugin] : []),
+    ],
   }));
   ctx.on("agent/created", ({ agent, source }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
+    if (goalPlugin) agent.ctx.tools?.restrict?.({ deny: ["create_goal", "update_goal"] });
     const binding = bind(agent);
     const initial = selectionEvent(agent.session);
     const chooseModel = (catalog) => {
@@ -486,12 +493,12 @@ class AntigravityAdapter extends LlmAdapter {
     return { mode: "normal", maxRetries: 0, retryableCodes: [], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0 };
   }
 
-  request(session, action, payload, signal, resume = hasGeminiHistory(session)) {
+  request(session, action, payload, signal, resume = hasGeminiHistory(session), goalTool) {
     const promotionSource = resume && session?.header.isSeeded ? this.promotionSource?.(session) : undefined;
     return fetch(this.url, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
       body: JSON.stringify({ sessionId: session?.id ?? "catalog", cwd: session?.header.cwd ?? "",
-        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined,
+        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined, goalTool,
         action: { action, ...payload } }),
       signal, redirect: "error",
     });
@@ -555,18 +562,31 @@ class AntigravityAdapter extends LlmAdapter {
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
-    const response = await this.request(agent.session, "prompt",
-      { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, resume);
-    if (!response.ok || !response.body) {
-      try { await checkedJson(response); } catch (error) {
-        if (binding.agent === agent) recordAccessFailure(binding, error);
-        throw error;
+    const goal = preset?.goalTool === true
+      ? await openGoalBridge(agent, () => binding.agent === agent && this.presetContext(agent.session)?.goalTool === true,
+        options.signal).catch(() => { this.logger?.warn?.(`${name}: 当前会话无法接入只读目标工具`); })
+      : undefined;
+    try {
+      const response = await this.request(agent.session, "prompt",
+        { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images },
+        options.signal, resume, goal?.target);
+      if (!response.ok || !response.body) {
+        try { await checkedJson(response); } catch (error) {
+          if (binding.agent === agent) recordAccessFailure(binding, error);
+          throw error;
+        }
       }
+      if (response.headers.get("content-type") !== "application/x-ndjson") {
+        await response.body.cancel();
+        throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
+      }
+      yield* this.readPrompt(response, { agent, binding, coordinates, options, prefix, recall });
+    } finally {
+      goal?.close();
     }
-    if (response.headers.get("content-type") !== "application/x-ndjson") {
-      await response.body.cancel();
-      throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
-    }
+  }
+
+  async *readPrompt(response, { agent, binding, coordinates, options, prefix, recall }) {
     const input = Readable.fromWeb(response.body);
     const lines = createInterface({ input, crlfDelay: Infinity });
     let block;

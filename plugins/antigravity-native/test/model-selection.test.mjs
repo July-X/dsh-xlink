@@ -88,6 +88,55 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
 
 const withoutContextPrefix = (text) => text.replace(/^(?:\[Gemini 上下文 · [^\n]+\]\n[\s\S]*?\n\[Gemini 上下文结束\]\n\n)+/u, "");
 
+test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度器", async (t) => {
+  const config = { goalTool: true };
+  const fetchLocal = globalThis.fetch;
+  const requests = [];
+  const executions = [];
+  const { step, stream } = harness(t, async ({ action, goalTool }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    requests.push(goalTool);
+    if (goalTool) {
+      const endpoint = `http://127.0.0.1:${goalTool.port}/goal`;
+      const options = { method: "POST", signal: AbortSignal.timeout(2_000) };
+      assert.equal((await fetchLocal(endpoint, options)).status, 403);
+      const allowed = await fetchLocal(endpoint, {
+        ...options, headers: { authorization: `Bearer ${goalTool.secret}` },
+      });
+      assert.deepEqual(await allowed.json(), { isError: false, content: [{ type: "text", text: "本会话目标" }] });
+    }
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, { config });
+  const current = agent("with-goal", name);
+  const ordinary = agent("ordinary", "default");
+  const definition = { name: "get_goal" };
+  const tools = {
+    get: (name) => name === definition.name ? definition : undefined,
+    execute: async (request) => {
+      executions.push(request);
+      return { results: [{ result: { isError: false, content: [{ type: "text", text: "本会话目标" }] } }] };
+    },
+  };
+  current.ctx.tools = ordinary.ctx.tools = tools;
+  async function send(session) {
+    await step(session);
+    await Array.fromAsync(stream(session));
+  }
+  await send(current);
+  await send(ordinary);
+  config.goalTool = false;
+  await send(current);
+  config.goalTool = true;
+  current.ctx.tools = {};
+  await send(current);
+  assert.equal(executions.length, 1);
+  assert.equal(executions[0].agent, current);
+  assert.equal(executions[0].calls[0].name, "get_goal");
+  assert.equal(executions[0].calls[0].arguments, "{}");
+  assert.deepEqual(requests.slice(1), [undefined, undefined, undefined]);
+  assert.equal(executions[0].signal.aborted, true);
+});
+
 test("发送路径将规则、角色和时间计入 64 KiB，原文与 ACP 命令保持完整", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "gemini-context-stream-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));

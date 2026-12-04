@@ -14,6 +14,8 @@ use crate::shell::{instance, paths, settings};
 pub struct PresetPreferences {
     role: String,
     recall_memory: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    goal_tool: bool,
 }
 
 fn default_target() -> Result<(PathBuf, String), String> {
@@ -116,6 +118,7 @@ fn from_legacy(row: &Value) -> PresetPreferences {
             .trim()
             .to_owned(),
         recall_memory: config["recallMemory"].as_bool() == Some(true),
+        goal_tool: config["goalTool"].as_bool() == Some(true),
     }
 }
 
@@ -208,6 +211,7 @@ mod tests {
         let reset = save_default(PresetPreferences {
             role: " \n\t ".into(),
             recall_memory: false,
+            goal_tool: false,
         })
         .unwrap();
         assert_eq!(reset, PresetPreferences::default());

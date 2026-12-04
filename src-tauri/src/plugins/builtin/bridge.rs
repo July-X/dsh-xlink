@@ -237,6 +237,10 @@ fn serve(
     let Ok(request) = crate::openai::http::read_request(stream) else {
         return;
     };
+    if request.method == "POST" && request.path == crate::acp::mcp::ROUTE {
+        crate::acp::native::serve_goal_call(stream, &request, scope_key, shutdown);
+        return;
+    }
     let authorized = request
         .headers
         .get("authorization")
