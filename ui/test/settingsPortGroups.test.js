@@ -43,3 +43,14 @@ test('双端口保留完整可访问名、整数范围和窄栏退让机制', ()
   assert.match(panel, /min-inline-size: 0/);
   assert.match(panel, /<el-form-item label-width="0" class="settings-port-actions">/);
 });
+
+test('Antigravity 分组用官方主色，不沿用实验粉，标识只写「实验」', () => {
+  assert.match(panel, /<fieldset class="settings-port-group settings-acp-group">/);
+  assert.match(panel, /\.settings-acp-group\s*\{[^}]*border-color: var\(--brand-deepseek\)/);
+  assert.match(panel, /\.settings-acp-group legend\s*\{[^}]*color: var\(--brand-deepseek\)/);
+  const legend = panel.match(/<fieldset class="settings-port-group settings-acp-group">[\s\S]*?<legend>([\s\S]*?)<\/legend>/)?.[1] ?? '';
+  assert.match(legend, /Gemini · Antigravity/);
+  assert.match(legend, /<span class="settings-port-kind">实验<\/span>/);
+  assert.doesNotMatch(legend, /实验内核/);
+  assert.doesNotMatch(legend, /experimental/);
+});
