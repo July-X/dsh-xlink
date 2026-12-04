@@ -469,6 +469,121 @@ mod tests {
         fs::remove_dir_all(temp).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn workspace_search_keeps_a_git_linked_worktree_inside_its_approved_root() {
+        use serde_json::{json, Value};
+        use std::{fs, process::Command};
+
+        let temp =
+            std::env::temp_dir().join(format!("acp-worktree-{:016x}", rand::random::<u64>()));
+        let main = temp.join("main");
+        let root = temp.join("linked tree");
+        let outside = temp.join("outside");
+        fs::create_dir_all(&main).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&main)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", temp.join("no-user-config"))
+                .env("GIT_CONFIG_COUNT", "0")
+                .env_remove("GIT_CONFIG_PARAMETERS")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .env_remove("GIT_OBJECT_DIRECTORY")
+                .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "--quiet", "--template="]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "initial",
+        ]);
+        git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            root.to_str().unwrap(),
+            "HEAD",
+        ]);
+        let marker_path = root.join(".git");
+        let marker = fs::read_to_string(&marker_path).unwrap();
+        let workspace =
+            Workspace::pin_for_search(&root.canonicalize().unwrap(), root.to_str().unwrap())
+                .unwrap();
+        fs::write(root.join("inside.txt"), "marker in worktree").unwrap();
+        fs::write(main.join("outside.txt"), "marker in main checkout").unwrap();
+        fs::write(outside.join("secret.txt"), "marker out of scope").unwrap();
+        fs::hard_link(outside.join("secret.txt"), root.join("hardlink.txt")).unwrap();
+        crate::shell::link::make_junction(&outside, &root.join("junction")).unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested/.git"), &marker).unwrap();
+        fs::write(root.join("nested/file.txt"), "marker in nested worktree").unwrap();
+        let search = |directory| -> Option<Value> {
+            serde_json::from_str(&workspace.search(&Search::parse(directory, "marker")?)?).ok()
+        };
+        assert!(workspace.supports_search());
+        let expected = json!([{"file":"inside.txt","line":1,"snippet":"marker in worktree"}]);
+        assert_eq!(search(".").unwrap()["matches"], expected);
+        for directory in ["nested", "junction", "..", outside.to_str().unwrap()] {
+            assert!(search(directory).is_none(), "{directory}");
+        }
+        fs::rename(&main, temp.join("offline-main")).unwrap();
+        assert_eq!(search(".").unwrap()["matches"], expected);
+        fs::write(
+            &marker_path,
+            "gitdir: ../main/.git/worktrees/linked-tree\r\n",
+        )
+        .unwrap();
+        assert_eq!(search(".").unwrap()["matches"], expected);
+        for fake in [
+            "ordinary text\n",
+            "gitdir: ../main/.git/modules/submodule\n",
+            "gitdir: ../elsewhere\n",
+            "gitdir: .git/worktrees/impossible\n",
+            "gitdir: F:relative/.git/worktrees/linked\n",
+            "gitdir: //server/share/.git/worktrees/linked\n",
+            "gitdir: ../main/.git/worktrees/linked\nsecond line\n",
+            "gitdir: ../main/.git/worktrees/../\n",
+        ] {
+            fs::write(&marker_path, fake).unwrap();
+            assert!(!workspace.supports_search(), "{fake}");
+            assert!(search(".").is_none(), "{fake}");
+        }
+        fs::write(&marker_path, format!("{}{}", "x".repeat(4096), marker)).unwrap();
+        assert!(search(".").is_none());
+        fs::remove_file(&marker_path).unwrap();
+        let external_marker = outside.join("marker");
+        fs::write(&external_marker, &marker).unwrap();
+        fs::hard_link(&external_marker, &marker_path).unwrap();
+        assert!(search(".").is_none());
+        fs::remove_file(&marker_path).unwrap();
+        fs::create_dir(outside.join("objects")).unwrap();
+        fs::write(outside.join("HEAD"), "ref: refs/heads/lab\n").unwrap();
+        crate::shell::link::make_junction(&outside, &marker_path).unwrap();
+        assert!(search(".").is_none());
+        drop(workspace);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
     #[test]
     fn workspace_paths_reject_absolute_paths_traversal_and_streams() {
         for path in [

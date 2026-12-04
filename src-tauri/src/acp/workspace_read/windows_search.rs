@@ -24,6 +24,7 @@ const MAX_ENTRIES: usize = 128;
 const MAX_FILES: usize = 32;
 const MAX_MATCHES: usize = 12;
 const MAX_SNIPPET: usize = 160;
+const MAX_GITFILE_BYTES: u32 = 4096;
 const HEADER: usize = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
 const SKIP_ATTRIBUTES: u32 = FILE_ATTRIBUTE_DIRECTORY
     | FILE_ATTRIBUTE_HIDDEN
@@ -50,10 +51,19 @@ impl Workspace {
     }
 
     fn repository(&self) -> Option<File> {
-        let metadata = open_child(self.directories.last()?, OsStr::new(".git"), true)?;
-        open_child(&metadata, OsStr::new("HEAD"), false)?;
-        open_child(&metadata, OsStr::new("objects"), true)?;
-        Some(metadata)
+        let root = self.directories.last()?;
+        let name = OsStr::new(".git");
+        if let Some(metadata) = open_child(root, name, true) {
+            open_child(&metadata, OsStr::new("HEAD"), false)?;
+            open_child(&metadata, OsStr::new("objects"), true)?;
+            return Some(metadata);
+        }
+        let gitfile = open_child(root, name, false)?;
+        let info = file_info(&gitfile, false)?;
+        if info.nFileSizeHigh != 0 || info.nFileSizeLow > MAX_GITFILE_BYTES {
+            return None;
+        }
+        linked_worktree_marker(&read_text(&gitfile)?).then_some(gitfile)
     }
 
     pub(in crate::acp) fn search(&self, search: &Search) -> Option<String> {
@@ -118,6 +128,30 @@ impl Workspace {
         })?;
         serde_json::to_string(&result).ok()
     }
+}
+
+fn linked_worktree_marker(text: &str) -> bool {
+    let mut lines = text.lines();
+    let Some(target) = lines.next().and_then(|line| line.strip_prefix("gitdir: ")) else {
+        return false;
+    };
+    if lines.next().is_some() {
+        return false;
+    }
+    // The gitfile is a layout marker only. The approved workspace handle grants all access.
+    let target = target.replace('\\', "/");
+    let absolute =
+        matches!(target.as_bytes(), [drive, b':', b'/', ..] if drive.is_ascii_alphabetic());
+    let path = if absolute { &target[3..] } else { &target };
+    let mut parts = path.rsplit('/').peekable();
+    let Some(id) = parts.next() else {
+        return false;
+    };
+    RelativeFile::parse(id).is_some()
+        && parts.next() == Some("worktrees")
+        && parts.next() == Some(".git")
+        && (absolute || parts.peek().is_some())
+        && parts.all(|part| matches!(part, "." | "..") || RelativeFile::parse(part).is_some())
 }
 
 fn searchable(name: &str) -> bool {
