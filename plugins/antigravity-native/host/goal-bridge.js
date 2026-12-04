@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 const tool = "get_goal";
 const terminalTools = new Set([
   "terminal", "bash", "pwsh", "terminal_open", "terminal_send", "terminal_read",
-  "terminal_signal", "terminal_close", "terminal_list",
+  "terminal_signal", "terminal_close", "terminal_list", "user_terminal_list", "user_terminal_read",
 ]);
 const workspaceTools = [
   { route: "/workspace", name: "read_workspace_file", flag: "workspaceRead", fields: ["file_path"],

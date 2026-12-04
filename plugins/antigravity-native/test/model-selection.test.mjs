@@ -232,10 +232,10 @@ test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度�
 
 test("只读开关全关时仍阻止 Gemini 调用宿主终端工具", async t => {
   const terminalNames = ["terminal", "bash", "pwsh", "terminal_open", "terminal_send", "terminal_read",
-    "terminal_signal", "terminal_close", "terminal_list"];
+    "terminal_signal", "terminal_close", "terminal_list", "user_terminal_list", "user_terminal_read"];
   const executed = [];
   const definitions = new Map([...terminalNames, "other_tool"].map(name => [name, {
-    name, execute: actor => { executed.push([actor.session.id, name]); },
+    name, execute: actor => { executed.push([actor?.session.id ?? "host", name]); },
   }]));
   let guard;
   const { events } = harness(t, () => Response.json(cachedCatalog), cachedCatalog, undefined, {
@@ -254,11 +254,15 @@ test("只读开关全关时仍阻止 Gemini 调用宿主终端工具", async t =
     definition.execute(actor);
   };
   for (const tool of terminalNames) {
-    assert.match(dispatch(gemini, tool), /terminal tools are unavailable/u);
+    assert.match(dispatch(gemini, tool), /terminal tools are unavailable/u, tool);
     assert.equal(dispatch(ordinary, tool), undefined);
+    assert.equal(dispatch(undefined, tool), undefined);
   }
   assert.equal(dispatch(gemini, "other_tool"), undefined);
-  assert.deepEqual(executed, [...terminalNames.map(tool => ["ordinary", tool]), ["gemini", "other_tool"]]);
+  assert.deepEqual(executed, [
+    ...terminalNames.flatMap(tool => [["ordinary", tool], ["host", tool]]),
+    ["gemini", "other_tool"],
+  ]);
 });
 
 test("现成的目标工具在 DSH 未实际装上守卫时不进入预设或 MCP", async t => {
