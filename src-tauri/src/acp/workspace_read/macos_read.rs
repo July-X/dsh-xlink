@@ -135,15 +135,16 @@ fn macos_workspace_read_requires_pinned_apfs_scope() {
     let root = root.canonicalize().unwrap();
     let outside = outside.canonicalize().unwrap();
 
+    // Probe using the fixture directory before pinning, which also needs the flag.
+    match open_beneath(&File::open(&root).unwrap(), c"..", libc::O_DIRECTORY) {
+        Err(error) if error.raw_os_error() == Some(libc::EACCES) => {}
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+            panic!("the kernel rejected O_RESOLVE_BENEATH with EINVAL");
+        }
+        Ok(_) => panic!("the kernel let '..' escape the fixture despite O_RESOLVE_BENEATH"),
+        Err(error) => panic!("expected EACCES from O_RESOLVE_BENEATH for '..', got {error}"),
+    }
     let pinned = MacReadRoot::pin(&root, &root).expect("local APFS workspace");
-    // An old kernel may ignore an unrecognized open flag. Check the actual kernel
-    // denial from the synthetic workspace before trusting any positive result.
-    assert_eq!(
-        open_beneath(&pinned.directory, c"..", libc::O_DIRECTORY)
-            .unwrap_err()
-            .raw_os_error(),
-        Some(libc::ENOTCAPABLE),
-    );
     assert!(MacReadRoot::pin(&root, &outside).is_none());
     let root_alias = temp.canonicalize().unwrap().join("workspace-alias");
     symlink(&root, &root_alias).unwrap();

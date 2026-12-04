@@ -113,7 +113,7 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 
 Intel macOS 的 APFS 文件读取候选仅编入测试。它用已授权目录句柄锚定完整相对路径，由 Darwin 内核拒绝路径越界和任一层链接，读前读后核对句柄路径、卷、文件类型和链接数。较早的内核缺少所需的 `O_RESOLVE_BENEATH`。生产桥继续只在 Windows 提供工作区工具。 [Darwin openat 语义](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/open.2) [较早内核头文件](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/sys/fcntl.h)
 
-在 Intel Mac 上将临时目录指到隔离的本地 APFS，再从 `src-tauri/` 运行 `cargo test --locked --lib macos_workspace_read_requires_pinned_apfs_scope -- --ignored`。用例先验证该机器的内核确实拒绝从夹具工作区尝试向上查找。开放产品入口前，还需在同一机器用隔离 DSH 和假 ACP 核对工作区绑定与逐次审批。
+在 Intel Mac 上将临时目录指到隔离的本地 APFS，再从 `src-tauri/` 运行 `cargo test --locked --lib macos_workspace_read_requires_pinned_apfs_scope -- --ignored`。用例先验证从夹具工作区向上查找 `..` 时返回 `EACCES`。旧内核返回 `EINVAL` 或忽略标志而允许向上查找时，用例会报告对应的失败原因。开放产品入口前，还需在同一机器用隔离 DSH 和假 ACP 核对工作区绑定与逐次审批。 [XNU 向上查找判据](https://github.com/apple-oss-distributions/xnu/blob/xnu-11417.101.15/bsd/vfs/vfs_lookup.c#L1259-L1262)
 
 CLI 的 ACP 权限目录提供 `plan` 时，Gemini 权限菜单显示「计划」。选项沿用本会话的模式切换并在后续发送时传给 ACP，会话运行期间按钮保持禁用。DSH 的 `planMode` 使用独立状态。后续范围包括终端和更广的权限映射。DSH 原生文件读取工具与其只读沙箱暂无工作区内读取保证，因此 Xlink 将受约束的文件读取和搜索注册为独立 DSH 工具。
 
