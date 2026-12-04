@@ -416,7 +416,9 @@ mod tests {
     #[test]
     fn workspace_search_uses_handle_listing_and_bounded_text_reads() {
         use serde_json::{json, Value};
+        use std::ffi::OsString;
         use std::fs;
+        use std::os::windows::ffi::OsStringExt;
         use std::os::windows::fs::OpenOptionsExt;
 
         let temp = std::env::temp_dir().join(format!("acp-search-{:016x}", rand::random::<u64>()));
@@ -466,9 +468,22 @@ mod tests {
         );
         assert_eq!(result["truncated"], true);
         assert_eq!(search(".").unwrap(), result);
+        fs::write(root.join("nested/ignored.bin"), "marker excluded").unwrap();
         let complete = search("nested").unwrap();
-        assert_eq!(complete["matches"][0]["file"], "child.txt");
+        assert_eq!(
+            complete["matches"],
+            json!([{"file":"child.txt","line":1,"snippet":"marker child"}])
+        );
         assert_eq!(complete["truncated"], false);
+
+        let bad_name =
+            OsString::from_wide(&[0xd800, b'.' as u16, b't' as u16, b'x' as u16, b't' as u16]);
+        let undecodable = root.join("nested").join(bad_name);
+        fs::write(&undecodable, "marker undecodable").unwrap();
+        let incomplete = search("nested").unwrap();
+        assert_eq!(incomplete["matches"], complete["matches"]);
+        assert_eq!(incomplete["truncated"], true);
+        fs::remove_file(undecodable).unwrap();
         for directory in ["junction", "subrepo", "missing", ".git", ".."] {
             assert!(search(directory).is_none(), "{directory}");
         }

@@ -101,8 +101,8 @@ impl Workspace {
             truncated: false,
         };
         let mut files = 0;
-        let reached_budget = enumerate(parent, |name, attributes| {
-            if attributes & SKIP_ATTRIBUTES != 0 || !searchable(name) {
+        let incomplete_listing = enumerate(parent, |name| {
+            if !searchable(name) {
                 return true;
             }
             files += 1;
@@ -128,7 +128,7 @@ impl Workspace {
             }
             files < MAX_FILES
         })?;
-        result.truncated |= reached_budget;
+        result.truncated |= incomplete_listing;
         serde_json::to_string(&result).ok()
     }
 }
@@ -175,10 +175,11 @@ fn searchable(name: &str) -> bool {
 #[repr(align(8))]
 struct Batch([u8; 8192]);
 
-/// Returns true if an enumeration, read or match budget stopped the search.
-fn enumerate(listing: &File, mut visit: impl FnMut(&str, u32) -> bool) -> Option<bool> {
+/// Returns true if an entry could not be decoded or a budget stopped the search.
+fn enumerate(listing: &File, mut visit: impl FnMut(&str) -> bool) -> Option<bool> {
     let mut class = FileIdBothDirectoryRestartInfo;
     let mut entries = 0;
+    let mut incomplete = false;
     loop {
         let mut batch = Batch([0; 8192]);
         // SAFETY: the live directory handle and aligned writable buffer cover the entire call.
@@ -192,7 +193,7 @@ fn enumerate(listing: &File, mut visit: impl FnMut(&str, u32) -> bool) -> Option
         } == 0
         {
             // SAFETY: reading this thread's Win32 error immediately after the failing call.
-            return (unsafe { GetLastError() } == ERROR_NO_MORE_FILES).then_some(false);
+            return (unsafe { GetLastError() } == ERROR_NO_MORE_FILES).then_some(incomplete);
         }
         class = FileIdBothDirectoryInfo;
         let mut remaining = batch.0.as_slice();
@@ -216,9 +217,14 @@ fn enumerate(listing: &File, mut visit: impl FnMut(&str, u32) -> bool) -> Option
             let attributes =
                 read_u32(remaining, offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes))?;
             entries += 1;
-            if String::from_utf16(&wide).is_ok_and(|name| !visit(&name, attributes))
-                || entries == MAX_ENTRIES
-            {
+            if attributes & SKIP_ATTRIBUTES == 0 {
+                match String::from_utf16(&wide) {
+                    Ok(name) if !visit(&name) => return Some(true),
+                    Ok(_) => {}
+                    Err(_) => incomplete = true,
+                }
+            }
+            if entries == MAX_ENTRIES {
                 return Some(true);
             }
             if next == 0 {
