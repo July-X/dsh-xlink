@@ -3711,7 +3711,6 @@ mod tests {
                 )
                 .unwrap()
             };
-            let mut request = request;
             request["toolCall"]["title"] = json!("Run mcp_xlink-dsh_search_workspace");
             request["toolCall"]["rawInput"] =
                 json!({"directory":".","query":"approved","toolSummary":"search"});

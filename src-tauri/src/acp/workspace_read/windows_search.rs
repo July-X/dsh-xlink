@@ -204,16 +204,13 @@ fn enumerate(listing: &File, mut visit: impl FnMut(&str) -> bool) -> Option<bool
             let end = HEADER.checked_add(length)?;
             if length == 0
                 || length > 510
-                || length % 2 != 0
-                || (next != 0 && (next < end || next % 8 != 0 || next >= remaining.len()))
+                || !length.is_multiple_of(2)
+                || (next != 0 && (next < end || !next.is_multiple_of(8) || next >= remaining.len()))
             {
                 return None;
             }
-            let wide: Vec<u16> = remaining
-                .get(HEADER..end)?
-                .chunks_exact(2)
-                .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
-                .collect();
+            let (pairs, _) = remaining.get(HEADER..end)?.as_chunks::<2>();
+            let wide: Vec<u16> = pairs.iter().copied().map(u16::from_ne_bytes).collect();
             let attributes =
                 read_u32(remaining, offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes))?;
             entries += 1;

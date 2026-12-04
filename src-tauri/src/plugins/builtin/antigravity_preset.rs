@@ -68,7 +68,7 @@ impl PresetPreferences {
             self.workspace_read.into(),
             self.workspace_search.into(),
         ]);
-        crate::shell::digest::hex(&digest.finalize())
+        crate::shell::digest::hex(digest.finalize())
     }
 }
 
