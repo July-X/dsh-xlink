@@ -105,6 +105,32 @@ struct NativeOutput {
     frames: Vec<String>,
     bytes: usize,
     has_reasoning: bool,
+    occupancy: Option<(u64, u64)>,
+}
+
+const NATIVE_OUTPUT_BYTES: usize = 1024 * 1024;
+
+fn usage_count(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|count| *count < (1 << 53))
+}
+
+fn native_usage_frame(output: &NativeOutput, response: &Value) -> Option<String> {
+    let (used, size) = output.occupancy?;
+    let mut usage = json!({ "contextWindow": size });
+    let actual = &response["usage"];
+    for (from, to) in [
+        ("inputTokens", "inputTokens"),
+        ("outputTokens", "outputTokens"),
+        ("cachedReadTokens", "cacheReadTokens"),
+        ("cachedWriteTokens", "cacheWriteTokens"),
+        ("thoughtTokens", "reasoningTokens"),
+    ] {
+        if let Some(count) = usage_count(&actual[from]) {
+            usage[to] = json!(count);
+        }
+    }
+    let frame = json!({ "v": 2, "type": "usage", "used": used, "usage": usage }).to_string();
+    (output.bytes + frame.len() < NATIVE_OUTPUT_BYTES).then_some(frame)
 }
 
 struct PendingPermission {
@@ -1624,6 +1650,18 @@ fn apply_native_output(live: &mut Live, id: &str, params: &Value, kind: &str, up
     }
     if let Some(output) = &mut live.native_output {
         let frame = match kind {
+            "usage_update" => {
+                match (usage_count(&update["used"]), usage_count(&update["size"])) {
+                    (Some(used), Some(size)) if size > 0 && used <= size => {
+                        output.occupancy = Some((used, size));
+                    }
+                    _ => crate::shell::shell_events::record(
+                        "acp-native",
+                        "忽略无效的 ACP 上下文占用",
+                    ),
+                }
+                return;
+            }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let text = chunk_text(update);
                 if text.is_empty() {
@@ -1651,7 +1689,7 @@ fn apply_native_output(live: &mut Live, id: &str, params: &Value, kind: &str, up
             _ => return,
         };
         let line = frame.to_string();
-        if output.bytes + line.len() + 1 > 1024 * 1024 {
+        if output.bytes + line.len() + 1 > NATIVE_OUTPUT_BYTES {
             live.error = Some("CLI 回复内容过大（超过 1 MiB）".into());
             crate::shell::shell_events::record("acp-native", "结构化流超过本轮 1 MiB 上限");
             return;
@@ -2617,11 +2655,20 @@ pub(crate) fn prompt_with_images(
                                 "end_turn"
                             })
                             .to_string();
-                        live.stop_reason = Some(if !is_native(&id_for_thread) {
+                        let stop = if !is_native(&id_for_thread) {
                             reason.clone()
                         } else {
                             native_stop_reason(live, &reason).to_string()
-                        });
+                        };
+                        if matches!(stop.as_str(), "end_turn" | "max_tokens") {
+                            if let Some(output) = &mut live.native_output {
+                                if let Some(frame) = native_usage_frame(output, response) {
+                                    output.bytes += frame.len() + 1;
+                                    output.frames.push(frame);
+                                }
+                            }
+                        }
+                        live.stop_reason = Some(stop);
                         live.status = "idle".to_string();
                         live.error = if reason == "refusal" {
                             Some("模型拒绝了本轮请求".to_string())
@@ -4075,6 +4122,67 @@ mod tests {
             assert_eq!(super::native_stop_reason(live, "end_turn"), "end_turn");
             assert_eq!(live.transcript.last().unwrap().role, "user");
         });
+    }
+
+    #[test]
+    fn native_usage_keeps_latest_valid_occupancy_and_maps_only_reported_counts() {
+        let home = std::env::temp_dir().join(format!("acp-usage-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir(&home).unwrap();
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            live.status = "prompting".into();
+            append_user_prompt(live, "s1", "test".into());
+            live.native_output = Some(NativeOutput::default());
+            for (session, used, size) in [
+                ("acp-1", json!(0), json!(1048576)),
+                ("acp-1", json!(11638), json!(1048576)),
+                ("another", json!(99), json!(100)),
+                ("acp-1", json!(3), json!(2)),
+                ("acp-1", json!(0), json!(0)),
+                ("acp-1", json!("3"), json!(5)),
+                ("acp-1", json!(3), json!(9007199254740992_u64)),
+            ] {
+                apply_native_output(
+                    live,
+                    "s1",
+                    &json!({"sessionId":session}),
+                    "usage_update",
+                    &json!({"used":used,"size":size}),
+                );
+            }
+            assert_eq!(native_stop_reason(live, "end_turn"), "no_text");
+            let output = live.native_output.as_mut().unwrap();
+            assert!(
+                output.frames.is_empty(),
+                "usage is buffered until the ACP result"
+            );
+            let response = json!({"usage": {"inputTokens":2881,"outputTokens":38,"cachedReadTokens":8719,
+                "cachedWriteTokens":0,"cachedContentTokenCount":999,"thoughtTokens":32,"totalTokens":11638}});
+            let frame: Value =
+                serde_json::from_str(&native_usage_frame(output, &response).unwrap()).unwrap();
+            assert_eq!(
+                frame,
+                json!({"v":2,"type":"usage","used":11638,"usage":{"contextWindow":1048576,
+                "inputTokens":2881,"outputTokens":38,"cacheReadTokens":8719,"cacheWriteTokens":0,"reasoningTokens":32}})
+            );
+            let frame: Value = serde_json::from_str(
+                &native_usage_frame(
+                    output,
+                    &json!({"usage":{"inputTokens":10,"outputTokens":1}}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                frame["usage"],
+                json!({"contextWindow":1048576,"inputTokens":10,"outputTokens":1})
+            );
+            output.bytes = NATIVE_OUTPUT_BYTES;
+            assert!(native_usage_frame(output, &response).is_none());
+        });
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     fn restored_connection(transcript: Vec<Entry>) -> AcpState {

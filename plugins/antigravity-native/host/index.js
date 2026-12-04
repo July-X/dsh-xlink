@@ -9,12 +9,24 @@ export const name = "xlink-antigravity-native";
 export const inject = ["llm", "agentPresets", "connection", "sessionController", "sessions", "attachments"];
 const label = "Gemini · Antigravity";
 const maxPromptBytes = 64 * 1024;
-// shortcut: use a conservative window above DSH's 65,536-token headroom until ACP exposes model capacity.
+// ACP occupancy is separate from the DSH history used by compaction.
 const contextWindow = 128 * 1024;
 const modePath = "/api/xlink-antigravity-mode";
 const emptyCatalog = { models: [], thoughts: [], modes: [], mode: "", commands: [] };
 const commandRequestPrefix = "xlink-antigravity-command:";
 const toolRecord = "plugin:antigravity/tool";
+const meterRecord = "plugin:antigravity/usage";
+const meterCount = (value) => Number.isSafeInteger(value) && value >= 0;
+function meterSample(model, used, usage) {
+  const size = usage?.contextWindow;
+  if (typeof model !== "string" || !model || !meterCount(used) || !meterCount(size) || size === 0 || used > size) return null;
+  const sample = { model, used, contextWindow: size };
+  for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"]) {
+    if (meterCount(usage[key])) sample[key] = usage[key];
+  }
+  return sample;
+}
+const meterSchema = { parse: (value) => meterSample(value?.model, value?.used, value) };
 const terminalToolStatuses = new Set(["completed", "failed", "cancelled"]);
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
@@ -41,10 +53,19 @@ export function apply(ctx) {
   const token = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
+  const projections = ctx.get?.("sessionProjections");
+  if (projections) {
+    void projections.register({
+      key: "antigravityUsage", stateVersion: 1, stateSchema: meterSchema,
+      init: () => null,
+      apply: (state, event) => event.type === meterRecord && event.ignorable === true ? meterSchema.parse(event.data) : state,
+      wire: { viewSchema: meterSchema, view: (state) => state, summary: false },
+    }).catch(() => ctx.logger?.warn?.(`${name}: 无法注册 ACP 上下文占用投影`));
+  }
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
-    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger);
+    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections));
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -331,6 +352,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
             return Response.json({ error: "当前会话无需重新绑定 Gemini", code: "rebind_not_needed" }, { status: 409 });
           }
           if (!await refresh(binding, agent.session, true)) throw binding.error;
+          adapter.recordMeter(agent.session, null);
         } finally {
           binding.newBinding = false;
         }
@@ -379,7 +401,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, promotionSource, attachments, logger) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
@@ -388,10 +410,21 @@ class AntigravityAdapter extends LlmAdapter {
     this.promotionSource = promotionSource;
     this.attachments = attachments;
     this.logger = logger;
+    this.meterAvailable = meterAvailable;
+    this.meterCapacities = new Map();
     this.catalog = emptyCatalog;
   }
 
   providerInfo() { return { id: name, name: label }; }
+
+  recordMeter(session, sample) {
+    if (!this.meterAvailable) return;
+    try {
+      appendPluginRecord(session, meterRecord, sample);
+    } catch {
+      this.logger?.warn?.(`${name}: 无法保存 ACP 上下文占用`);
+    }
+  }
 
   /** 原生模型选择器：只列 CLI 目录里的具体模型，没有「自动」项。 */
   listModels(provider) {
@@ -511,6 +544,7 @@ class AntigravityAdapter extends LlmAdapter {
     let index = 0;
     let hasText = false;
     let hasReasoning = false;
+    let sample = null;
     const tools = new Map();
     const endBlock = () => {
       const chunk = { type: "block-end", index: index++, block };
@@ -538,7 +572,11 @@ class AntigravityAdapter extends LlmAdapter {
     };
     try {
       for await (const line of lines) {
-        let { type, text, tool, stop } = JSON.parse(line);
+        let { v, type, text, tool, stop, used, usage } = JSON.parse(line);
+        if (v === 2 && type === "usage") {
+          sample = meterSample(options.model, used, usage) ?? sample;
+          continue;
+        }
         if (type === "tool" && typeof tool?.callId === "string" && tool.callId) {
           if (block) yield endBlock();
           const previous = tools.get(tool.callId);
@@ -577,6 +615,11 @@ class AntigravityAdapter extends LlmAdapter {
         finishTools();
         if (stop === "end_turn" || stop === "max_tokens") {
           if (!hasText && !hasReasoning) throw new LlmError(errors.no_text, "INVALID_REQUEST");
+          if (sample && this.meterCapacities.get(sample.model) !== sample.contextWindow) {
+            this.meterCapacities.set(sample.model, sample.contextWindow);
+          }
+          // A standard DSH usage chunk also changes tokenMeter.measure() and compaction.
+          this.recordMeter(agent.session, sample);
           yield { type: "finish", reason: { kind: stop === "end_turn" ? "stop" : "max-tokens" } };
           return;
         }

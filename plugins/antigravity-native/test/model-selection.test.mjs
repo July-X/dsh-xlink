@@ -82,6 +82,37 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
   headers: { "content-type": "application/x-ndjson" },
 });
 
+test("ACP 占用与缓存只进入会话投影，标准 usage 和压缩窗口保持原口径", async (t) => {
+  const frames = [];
+  const projections = [];
+  const services = { sessionProjections: { async register(definition) { projections.push(definition); } } };
+  const { adapter, step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog) : reply(...frames), cachedCatalog, undefined, services);
+  const current = agent("meter", name);
+  const events = [];
+  current.session.record = (type, data) => events.push({ type, data, ignorable: true });
+  const usage = { contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719, cacheWriteTokens: 0 };
+  const sample = { v: 2, type: "usage", used: 11638, usage };
+  const run = async (stop, ...meterFrames) => {
+    frames.splice(0, frames.length, { text: "OK" }, ...meterFrames, { stop });
+    await step(current);
+    const chunks = await Array.fromAsync(stream(current));
+    assert.equal(chunks.some(({ type }) => type === "usage"), false);
+    assert.equal(chunks.at(-1).type, "finish");
+  };
+  await run("end_turn", sample, { ...sample, used: 1048577 });
+  const [projection] = projections;
+  assert.deepEqual(projection.apply(null, events[0]), { model: "cached", used: 11638, ...usage });
+  assert.equal(adapter.meterCapacities.get("cached"), 1048576);
+  assert.equal((await adapter.resolveModel(name, "cached")).context.contextWindow, 131072);
+  await run("cancelled", { ...sample, used: 40000 });
+  assert.equal(events.length, 1);
+  await run("end_turn", { ...sample, usage: { contextWindow: 1048576, inputTokens: 2881 } });
+  assert.equal(projection.apply(events[0].data, events[1]).cacheReadTokens, undefined);
+  await run("end_turn");
+  assert.equal(projection.apply(events[1].data, events[2]), null);
+});
+
 test("普通工作台自动发现公开完整 ACP 模型集合，保留用户原选模", async (t) => {
   const ids = [
     "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen",

@@ -105,6 +105,27 @@ const children = (view, type) => view.children.flat().filter((node) => node?.typ
 const button = (view, title) => children(view, "button").find((node) => node.children[0] === title);
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
 
+test("Gemini 占用按 ACP 窗口显示，缓存命中只使用实际输入桶", () => {
+  const slots = client({ react: hooks().react, conversation: {} });
+  const meter = slots.get("conversation.composer.dock:" + preset + "-context");
+  const selection = { next: { provider: preset, model: "neon" } };
+  const sample = { model: "neon", used: 11638, contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719 };
+  const view = (sample, modelSelection = selection, running = false) => meter({
+    useProjection: (key, select) => select({ modelSelection, antigravityUsage: sample }[key]),
+    useSession: (select) => select({ running, pendingSubmissions: [] }),
+  });
+  assert.equal(view(sample).children[0].props.max, 1048576);
+  assert.equal(view(sample).children[1], "Antigravity 上下文 1%");
+  assert.equal(view(sample).children[2].children[0], "缓存命中 75%");
+  assert.equal(view({ ...sample, cacheWriteTokens: 3000 }).children[2].children[0], "缓存命中 60%");
+  assert.equal(view({ ...sample, cacheReadTokens: 0 }).children[2].children[0], "缓存命中 0%");
+  assert.equal(view({ ...sample, inputTokens: undefined }).children[2].children[0], "缓存命中 100%");
+  assert.equal(view({ ...sample, cacheReadTokens: undefined }).children[2], false);
+  assert.equal(view({ ...sample, model: "carbon" }), null);
+  assert.equal(view(sample, { next: { provider: "deepseek", model: "neon" } }), null);
+  assert.equal(view(sample, selection, true), null);
+});
+
 test("切到 Gemini 的普通历史会话显示发送范围，空会话和侧聊不显示", () => {
   const react = hooks();
   const slots = client({

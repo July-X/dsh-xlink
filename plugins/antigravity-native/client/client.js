@@ -394,7 +394,26 @@ window.__ModuleLoader__.load({
       return e(ModeSelect, { key: sessionId, sessionId, useSession, blocks });
     }
 
-    function ModeSelect({ sessionId, useSession, blocks, locked, onAccessReady }) {
+    function ContextMeter({ useProjection, useSession }) {
+      const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
+      const sample = useProjection("antigravityUsage", (state) => state);
+      const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
+      if (running || model?.provider !== preset || !sample || sample.model !== model.model) return null;
+      const { used, contextWindow, inputTokens, cacheReadTokens, cacheWriteTokens } = sample;
+      const percent = Math.round(100 * used / contextWindow);
+      const input = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+      const cacheHit = cacheReadTokens !== undefined && input > 0
+        ? Math.round(100 * cacheReadTokens / input) : null;
+      const label = `Antigravity 上下文 ${percent}%`;
+      return e("span", {
+        "data-antigravity-context": true,
+        title: `最近成功回合 · ${used.toLocaleString()} / ${contextWindow.toLocaleString()} tokens`,
+        style: { color: "var(--dsw-alias-label-secondary)", display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 6, fontSize: 12 },
+      }, e("meter", { value: used, max: contextWindow, "aria-label": label, style: { width: 36, height: 8 } }),
+      label, cacheHit !== null && e("span", { "data-antigravity-cache-hit": true }, `缓存命中 ${cacheHit}%`));
+    }
+
+    function ModeSelect({ sessionId, useSession, useProjection, blocks, locked, onAccessReady, sideComposer }) {
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
       const removed = useSession((state) => state.removed);
       const store = blocks.storeFor(sessionId);
@@ -546,6 +565,7 @@ window.__ModuleLoader__.load({
         style: { display: "inline-flex", alignItems: "center", gap: 10 },
         title: "Antigravity CLI 模式与命令",
       },
+        sideComposer && e(ContextMeter, { useProjection, useSession }),
         availableModes.length > 0 && e(ToolbarMenu, {
           label: currentLabel || "权限", accessibleLabel: currentLabel ? `Gemini 权限：${currentLabel}` : "Gemini 权限",
           icon: e(TriggerIcon), selectedId: effectiveMode, onSelect: change,
@@ -635,6 +655,7 @@ window.__ModuleLoader__.load({
           const side = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot()?.byId?.[sessionId]?.origin === "side");
           return switching && !side && e("div", { role: "status", style: { padding: "4px 8px" } }, "本轮发送当前消息，可引用前文");
         });
+        register("conversation.composer.dock", { id: `${preset}-context` }, ContextMeter);
         register("xlink.side-chat.gemini-setup", {}, SetupFallback);
         if (ctx.modelDirectories) {
           const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);
