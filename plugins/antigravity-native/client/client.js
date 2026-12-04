@@ -399,18 +399,33 @@ window.__ModuleLoader__.load({
       const sample = useProjection("antigravityUsage", (state) => state);
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
       if (running || model?.provider !== preset || !sample || sample.model !== model.model) return null;
-      const { used, contextWindow, inputTokens, cacheReadTokens, cacheWriteTokens } = sample;
+      const { used, contextWindow, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = sample;
       const percent = Math.round(100 * used / contextWindow);
       const input = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
       const cacheHit = cacheReadTokens !== undefined && input > 0
         ? Math.round(100 * cacheReadTokens / input) : null;
-      const label = `Antigravity 上下文 ${percent}%`;
-      return e("span", {
+      const compact = (value) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M`
+        : value >= 1_000 ? `${(value / 1_000).toFixed(1)}K` : String(value);
+      const detail = (label, value) => e("div", {
+        style: { display: "flex", justifyContent: "space-between", gap: 24 },
+      }, e("span", null, label), e("span", null, value));
+      // 和 DSH 内核的用量胶囊一致：只留紧凑读数，点开再看拆分。
+      return e("details", {
         "data-antigravity-context": true,
         title: `最近成功回合 · ${used.toLocaleString()} / ${contextWindow.toLocaleString()} tokens`,
-        style: { color: "var(--dsw-alias-label-secondary)", display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 6, fontSize: 12 },
-      }, e("meter", { value: used, max: contextWindow, "aria-label": label, style: { width: 36, height: 8 } }),
-      label, cacheHit !== null && e("span", { "data-antigravity-cache-hit": true }, `缓存命中 ${cacheHit}%`));
+        style: { fontSize: 12, color: "var(--dsw-alias-label-secondary)" },
+      },
+      e("summary", {
+        style: { cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, listStyle: "none" },
+      }, `${compact(used)} tok`,
+      cacheHit !== null && e("span", { "data-antigravity-cache-hit": true }, `缓存命中 ${cacheHit}%`)),
+      e("div", { style: { paddingTop: 6, display: "grid", gap: 4 } },
+        detail("上下文占用", `${percent}% · ${used.toLocaleString()} / ${contextWindow.toLocaleString()}`),
+        cacheHit !== null && detail("缓存命中", `${cacheHit}%`),
+        inputTokens !== undefined && detail("未缓存输入", `${inputTokens.toLocaleString()} tok`),
+        cacheReadTokens !== undefined && detail("缓存读取", `${cacheReadTokens.toLocaleString()} tok`),
+        cacheWriteTokens !== undefined && detail("缓存写入", `${cacheWriteTokens.toLocaleString()} tok`),
+        outputTokens !== undefined && detail("输出", `${outputTokens.toLocaleString()} tok`)));
     }
 
     function ModeSelect({ sessionId, useSession, useProjection, blocks, locked, onAccessReady, sideComposer }) {
@@ -565,7 +580,6 @@ window.__ModuleLoader__.load({
         style: { display: "inline-flex", alignItems: "center", gap: 10 },
         title: "Antigravity CLI 模式与命令",
       },
-        sideComposer && e(ContextMeter, { useProjection, useSession }),
         availableModes.length > 0 && e(ToolbarMenu, {
           label: currentLabel || "权限", accessibleLabel: currentLabel ? `Gemini 权限：${currentLabel}` : "Gemini 权限",
           icon: e(TriggerIcon), selectedId: effectiveMode, onSelect: change,

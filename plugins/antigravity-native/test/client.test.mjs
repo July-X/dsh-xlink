@@ -105,7 +105,7 @@ const children = (view, type) => view.children.flat().filter((node) => node?.typ
 const button = (view, title) => children(view, "button").find((node) => node.children[0] === title);
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
 
-test("Gemini 占用按 ACP 窗口显示，缓存命中只使用实际输入桶", () => {
+test("Gemini 用量按 DSH 胶囊显示，缓存命中只使用实际输入桶", () => {
   const slots = client({ react: hooks().react, conversation: {} });
   const meter = slots.get("conversation.composer.dock:" + preset + "-context");
   const selection = { next: { provider: preset, model: "neon" } };
@@ -114,13 +114,17 @@ test("Gemini 占用按 ACP 窗口显示，缓存命中只使用实际输入桶",
     useProjection: (key, select) => select({ modelSelection, antigravityUsage: sample }[key]),
     useSession: (select) => select({ running, pendingSubmissions: [] }),
   });
-  assert.equal(view(sample).children[0].props.max, 1048576);
-  assert.equal(view(sample).children[1], "Antigravity 上下文 1%");
-  assert.equal(view(sample).children[2].children[0], "缓存命中 75%");
-  assert.equal(view({ ...sample, cacheWriteTokens: 3000 }).children[2].children[0], "缓存命中 60%");
-  assert.equal(view({ ...sample, cacheReadTokens: 0 }).children[2].children[0], "缓存命中 0%");
-  assert.equal(view({ ...sample, inputTokens: undefined }).children[2].children[0], "缓存命中 100%");
-  assert.equal(view({ ...sample, cacheReadTokens: undefined }).children[2], false);
+  const chip = view(sample);
+  const summary = chip.children[0];
+  assert.equal(summary.children[0], "11.6K tok");
+  assert.equal(summary.children[1].children[0], "缓存命中 75%");
+  const rows = chip.children[1].children.filter(Boolean);
+  assert.equal(rows[0].children[0].children[0], "上下文占用");
+  assert.equal(rows[0].children[1].children[0], "1% · 11,638 / 1,048,576");
+  assert.equal(view({ ...sample, cacheWriteTokens: 3000 }).children[0].children[1].children[0], "缓存命中 60%");
+  assert.equal(view({ ...sample, cacheReadTokens: 0 }).children[0].children[1].children[0], "缓存命中 0%");
+  assert.equal(view({ ...sample, inputTokens: undefined }).children[0].children[1].children[0], "缓存命中 100%");
+  assert.equal(view({ ...sample, cacheReadTokens: undefined }).children[0].children[1], false);
   assert.equal(view({ ...sample, model: "carbon" }), null);
   assert.equal(view(sample, { next: { provider: "deepseek", model: "neon" } }), null);
   assert.equal(view(sample, selection, true), null);
