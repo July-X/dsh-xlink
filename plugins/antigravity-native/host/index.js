@@ -3,6 +3,7 @@ import { appendPluginRecord } from "@deepseek-ai/dsh-session";
 import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { contextPrefix } from "./context-prefix.js";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
@@ -48,7 +49,7 @@ function completedGeminiTurn(session) {
     && completed.has(data?.turn) && fromGemini(data?.message));
 }
 
-export function apply(ctx) {
+export function apply(ctx, config) {
   const url = URL.parse(process.env.DSH_XLINK_BUILTIN_BRIDGE_URL ?? "");
   const token = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
@@ -65,7 +66,8 @@ export function apply(ctx) {
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
   const adapter = new AntigravityAdapter(url, token, agents,
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
-    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections));
+    (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
+    (session) => ctx.agentPresets.presetForSession(session) === name ? config?.role : undefined);
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -401,7 +403,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetRole) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
@@ -413,6 +415,8 @@ class AntigravityAdapter extends LlmAdapter {
     this.meterAvailable = meterAvailable;
     this.meterCapacities = new Map();
     this.catalog = emptyCatalog;
+    this.presetRole = presetRole;
+    this.ruleCache = new Map();
   }
 
   providerInfo() { return { id: name, name: label }; }
@@ -521,8 +525,16 @@ class AntigravityAdapter extends LlmAdapter {
     const contextBudget = maxPromptBytes - textBytes - 2;
     const sideContext = agent.session.header.origin === "side" && contextBudget > 0 && !quoted && !completedGeminiTurn(agent.session)
       ? this.parentContext?.(agent.session, contextBudget) : null;
-    const prompt = sideContext && Buffer.byteLength(sideContext) <= contextBudget
+    const withParent = sideContext && Buffer.byteLength(sideContext) <= contextBudget
       ? `${sideContext}\n\n${text}` : text;
+    // ACP slash commands must remain the very first text. Image-only turns have no user text to prefix.
+    const prefix = text && !/^\/[a-z][\w-]*(?:\s|$)/iu.test(text)
+      ? await contextPrefix(agent.session.header.cwd, this.presetRole(agent.session),
+        maxPromptBytes - Buffer.byteLength(withParent), this.ruleCache, this.logger) : "";
+    options.signal?.throwIfAborted();
+    if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
+    const prompt = prefix + withParent;
+    if (Buffer.byteLength(prompt) > maxPromptBytes) throw bridgeFailure("text_too_large");
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }

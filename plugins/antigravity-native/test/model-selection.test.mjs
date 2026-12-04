@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { captureTextSurface, contextForModel, fitRenderedParentContext } from "../../side-chat/host/context.js";
@@ -59,7 +62,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
       get: (service) => service === "xlinkSideChatModeAccess" ? sideModeAccess : services[service],
       effect: (register) => register(),
       on: (event, fn) => { events[event] = fn; },
-    });
+    }, services.config);
   } finally {
     if (previous === undefined) delete process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
     else process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = previous;
@@ -80,6 +83,43 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
 
 const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(frame)).join("\n"), {
   headers: { "content-type": "application/x-ndjson" },
+});
+
+const withoutContextPrefix = (text) => text.replace(/^(?:\[Gemini 上下文 · [^\n]+\]\n[\s\S]*?\n\[Gemini 上下文结束\]\n\n)+/u, "");
+
+test("发送路径将规则、角色和时间计入 64 KiB，原文与 ACP 命令保持完整", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "gemini-context-stream-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  await writeFile(join(cwd, "AGENTS.md"), "RULE_STAYS");
+  const sent = [];
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    sent.push(action.text);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, { config: { role: "ROLE_STAYS" } });
+  const current = agent("context", name, cwd);
+  const send = async (text) => {
+    const messages = [{ ...input, content: [{ type: "text", text }] }];
+    await step(current, name, undefined, messages);
+    return Array.fromAsync(stream(current, "cached", messages));
+  };
+
+  await send("当前问题");
+  assert.match(sent[0], /^\[Gemini 上下文 · 项目规则\]\nRULE_STAYS\n\[Gemini 上下文结束\]/u);
+  assert.match(sent[0], /\[Gemini 上下文 · 角色\]\nROLE_STAYS/u);
+  assert.match(sent[0], /\[Gemini 上下文 · 时间\]/u);
+  assert.equal(withoutContextPrefix(sent[0]), "当前问题");
+  const nearLimit = "问".repeat(21800);
+  await send(nearLimit);
+  assert.ok(Buffer.byteLength(sent[1]) <= 65536);
+  assert.match(sent[1], /已截断，共 \d+ 字节/u);
+  assert.equal(withoutContextPrefix(sent[1]), nearLimit);
+  const exactLimit = "x".repeat(65536);
+  await send(exactLimit);
+  assert.equal(sent[2], exactLimit);
+  await assert.rejects(send(exactLimit + "x"), { bridgeCode: "text_too_large" });
+  await send("/compact");
+  assert.deepEqual(sent.slice(3), ["/compact"]);
 });
 
 test("ACP 占用与缓存只进入会话投影，标准 usage 和压缩窗口保持原口径", async (t) => {
@@ -202,7 +242,7 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
     const sent = seen.at(-1);
     assert.equal(sent.resume, true);
     assert.equal(sent.promotionSource, id === "formal" ? "archived-side" : undefined);
-    assert.equal(sent.action.text, input.content[0].text);
+    assert.equal(withoutContextPrefix(sent.action.text), input.content[0].text);
   }
   assert.deepEqual(prompts, []);
 });
@@ -238,7 +278,7 @@ test("CLI 无法恢复绑定时保留历史，只在明确重绑后发送本轮"
   assert.deepEqual(requests.map(({ action }) => action.action), ["models", "prompt", "models", "new_binding"]);
   await step(current);
   await Array.fromAsync(stream(current));
-  assert.equal(requests.at(-1).action.text, input.content[0].text);
+  assert.equal(withoutContextPrefix(requests.at(-1).action.text), input.content[0].text);
   assert.equal(requests.at(-1).resume, true);
 });
 
@@ -284,7 +324,7 @@ test("DSH 已冻结的父快照在 Gemini 收到显式引用时跳过，后续�
   const snapshot = "frozen DSH parent";
   const { step, stream } = harness(t, ({ action }) => {
     if (action.action === "models") return Response.json(cachedCatalog);
-    assert.equal(action.text, "[引用材料 1]\nexplicit quote\n[/引用材料]\n\ncurrent question");
+    assert.equal(withoutContextPrefix(action.text), "[引用材料 1]\nexplicit quote\n[/引用材料]\n\ncurrent question");
     return reply({ text: "OK" }, { stop: "end_turn" });
   }, cachedCatalog, undefined, { xlinkSideChatParentContext: () => snapshot });
   const side = agent("dsh-side");
@@ -337,13 +377,14 @@ test("侧聊父快照按 UTF-8 限长，失败后重试仍携带，成功后不�
   );
   await step(side);
   await Array.fromAsync(stream(side));
-  assert.equal(sent[0], sent[1]);
+  assert.equal(withoutContextPrefix(sent[0]), withoutContextPrefix(sent[1]));
   assert.ok(Buffer.byteLength(sent[0]) <= 65536);
   assert.doesNotMatch(sent[0], /\ufffd/u);
   assert.ok(sent[0].endsWith(`${turns[1]}\n\n${question}`));
   assert.doesNotMatch(sent[0], /最旧轮次/u);
-  assert.equal(sent[2], boundary);
-  assert.equal(sent[3], original);
+  assert.ok(Buffer.byteLength(sent[2]) <= 65536);
+  assert.equal(withoutContextPrefix(sent[2]), boundary);
+  assert.equal(withoutContextPrefix(sent[3]), original);
 });
 
 test("桥返回的细分开会话错误保留各自机器码", async (t) => {

@@ -23,7 +23,7 @@ const modes = [{ id: "default", name: "Default" }, { id: "accept-edits", name: "
 const commands = [{ name: "compact", description: "Compact context" }];
 const firstCatalog = Promise.withResolvers();
 let kernel, cancelled = false;
-let otherSession, needsLoginSession;
+let otherSession, needsLoginSession, presetSession;
 const overrides = new Map();
 const bridge = createServer(async (req, res) => {
   if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
@@ -37,6 +37,14 @@ const bridge = createServer(async (req, res) => {
   if (turn.action.action === "save_mode") {
     overrides.set(turn.sessionId, turn.action.value);
     return res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  }
+  if (turn.action.action === "prompt" && turn.action.text && !turn.action.text.startsWith("/")) {
+    const text = turn.action.text;
+    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(\[Gemini 上下文 · 角色\]\nPROBE_ROLE\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
+    const match = prefix.exec(text);
+    assert.ok(match, "桥未收到项目规则和时间分隔块");
+    assert.equal(Boolean(match[1]), turn.sessionId === presetSession, "角色只注入 Gemini 预设会话");
+    turn.action.text = text.slice(match[0].length);
   }
   requests.push(turn);
   if (turn.action.action !== "prompt") {
@@ -116,18 +124,22 @@ async function waitForFlush(sessionId, before) {
 
 try {
   await mkdir(workspace);
+  await writeFile(join(workspace, "AGENTS.md"), "PROBE_RULE\n");
   await mkdir(profile, { recursive: true });
   await cp(new URL("../plugins/antigravity-native/", import.meta.url), plugin, { recursive: true });
   for (const id of ["side-chat-preset", "side-chat"]) {
     await cp(new URL(`../plugins/${id}/`, import.meta.url), join(home, id), { recursive: true });
   }
   await mkdir(join(plugin, "node_modules/@deepseek-ai"), { recursive: true });
-  await symlink(join(kernelDir, "node_modules/@deepseek-ai/dsh-llm"), join(plugin, "node_modules/@deepseek-ai/dsh-llm"), "junction");
+  for (const dependency of ["dsh-llm", "dsh-session"]) {
+    await symlink(join(kernelDir, "node_modules/@deepseek-ai", dependency), join(plugin, "node_modules/@deepseek-ai", dependency), "junction");
+  }
   await writeFile(join(profile, "package.json"), JSON.stringify({
     private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
   }));
   await writeFile(join(profile, "cordis.patch.yml"), [
     "- insert:", `    - id: ${preset}`, `      name: ${JSON.stringify(join(plugin, "host/index.js"))}`,
+    "      config:", "        role: PROBE_ROLE",
     ...["side-chat-preset", "side-chat"].flatMap(id => [
       `    - id: xlink-${id}`, `      name: ${JSON.stringify(join(home, id, "host/index.js"))}`,
     ]), "",
@@ -144,6 +156,7 @@ try {
   let api = await start();
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
+  presetSession = sessionId;
   const options = async (payload) => {
     const response = await api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId, ...payload }));
     assert.equal(response.status, 200, response.text);
@@ -197,7 +210,7 @@ try {
     { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh", images: [] },
     { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
     { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
-  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 0 })));
+  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 0, protocol: 2 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
   // 普通会话没有专属预置，靠本轮选中的 Gemini 模型补绑；这条路径不能依赖 agent/created。
   const { sessionId: plain } = await api.call("session/create", { request: { workspaceId } });
@@ -209,7 +222,7 @@ try {
   await api.call("session/prompt", { request: { sessionId: plain, requestId: randomUUID(), mode: "queue", content: [{ type: "text", text: "plain session" }] } });
   await completed(1, plain);
   assert.deepEqual(requests.find(({ action }) => action.text === "plain session"), {
-    sessionId: plain, cwd: requests[0].cwd, resume: false,
+    sessionId: plain, cwd: requests[0].cwd, resume: false, protocol: 2,
     action: { action: "prompt", text: "plain session", model: "gemini-pro", thought: "xhigh", images: [] },
   });
   // 单像素 RGB PNG 已满足内核的图片规范化要求，桥上应收到原始字节。
@@ -220,7 +233,7 @@ try {
   } });
   await completed(2, plain);
   assert.deepEqual(requests.find(({ action }) => action.images?.length), {
-    sessionId: plain, cwd: requests[0].cwd, resume: true,
+    sessionId: plain, cwd: requests[0].cwd, resume: true, protocol: 2,
     action: { action: "prompt", text: "", model: "gemini-pro", thought: "xhigh", images: [{ mimeType: "image/png", data: png }] },
   });
   // 只发起工具/编排、没有文本的轮次必须明确报错，不能显示空回复。
@@ -235,7 +248,7 @@ try {
     await until(async () => {
       const ends = await countEnds();
       return ends.length > before && ends.at(-1)?.data?.reason?.kind === "error"
-        && JSON.stringify(ends.at(-1)).includes("没有返回文本");
+        && JSON.stringify(ends.at(-1)).includes("没有返回正文或思考内容");
     }, `无正文轮次没有明确报错：${index}`);
   }
   assert.equal((await options({ action: "set", mode: "plan" })).mode, "plan");
