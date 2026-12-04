@@ -234,6 +234,30 @@ test("Gemini 预设冷目录只有 DSH 模型时仍提供 Gemini 加载入口", 
   view.close();
 });
 
+test("普通会话冷目录在输入栏挂载时自动发现，无需点加载菜单", () => {
+  const { react, mount } = hooks();
+  const requests = [];
+  let facts = { status: "ready", groups: [{ id: "deepseek", models: [{ id: "local" }] }] };
+  const directory = { load() {}, store: { subscribe() {}, getSnapshot: () => facts } };
+  const slots = client({
+    react, conversation: {}, modelDirectories: { directoryFor: () => directory },
+    fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); return Response.json({ models: [] }); },
+  });
+  const slot = slots.get("conversation.input.left:" + preset);
+  let sessionId = "regular";
+  const view = mount(() => {
+    const entry = slot({ sessionId, useProjection: (_, pick) => pick("standard") });
+    return entry.type(entry.props);
+  });
+  assert.equal(view.render().props.needed, false);
+  assert.deepEqual(requests, [{ sessionId, action: "discover", automatic: true }]);
+  facts = { ...facts, groups: [...facts.groups, { id: preset, models: [{ id: "claude" }] }] };
+  sessionId = "another";
+  view.render();
+  assert.equal(requests.length, 1);
+  view.close();
+});
+
 test("Gemini 停止收尾超时后可重试连接，成功后解除发送禁用", async () => {
   const { react, mount } = hooks();
   const blocks = sendBlocks();

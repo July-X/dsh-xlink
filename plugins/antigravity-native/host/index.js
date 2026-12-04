@@ -286,6 +286,9 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
       const session = ctx.sessions?.get(body.sessionId) ?? (typeof body.parentSessionId === "string"
         ? await ctx.get?.("xlinkSideChatSetupSession")?.(body.parentSessionId, body.sessionId) : null);
       if (!session) return Response.json({ error: "找不到当前会话" }, { status: 404 });
+      if (body.action === "discover" && body.automatic === true && (!session.header.cwd || session.header.origin)) {
+        return Response.json({ models: [] });
+      }
       if (body.action === "project") {
         if (session.header.cwd) return Response.json({ error: "当前会话已有工作区" }, { status: 409 });
         const selection = await adapter.request(session, "pick_project", {});

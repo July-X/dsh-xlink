@@ -330,13 +330,28 @@ window.__ModuleLoader__.load({
         : e(Button, { type: "button", size: "sm", variant: "toolbar", disabled: locked, onClick: () => setOpen(true) }, "加载 Gemini 模型");
     }
 
-    function EmptyModelFallback({ directory, useProjection, ...props }) {
+    function EmptyModelFallback({ directory, useProjection, sessionId, ...props }) {
       const { groups, status } = useSyncExternalStore(directory.store.subscribe, directory.store.getSnapshot);
       const geminiPreset = useProjection("agentPreset", (value) => value === preset);
+      const hasGemini = groups.some(({ id, models }) => id === preset && models.length > 0);
       useEffect(() => { void directory.load(); }, [directory]);
+      useEffect(() => {
+        if (!sessionId || geminiPreset || hasGemini) return;
+        const controller = new AbortController();
+        const discover = () => {
+          // The same project and CLI consent checks apply to background discovery.
+          void request(sessionId, { action: "discover", automatic: true }, controller.signal).catch(() => {});
+        };
+        discover();
+        window.addEventListener?.("focus", discover);
+        return () => {
+          window.removeEventListener?.("focus", discover);
+          controller.abort();
+        };
+      }, [sessionId, geminiPreset, hasGemini]);
       const needed = status !== "idle" && status !== "loading"
         && !groups.some(({ id, models }) => (!geminiPreset || id === preset) && models.length);
-      return e(SetupFallback, { ...props, directory, needed });
+      return e(SetupFallback, { ...props, sessionId, directory, needed });
     }
     const fullAccessMode = "full-access";
     const labels = { "default": "请求批准", "accept-edits": "接受编辑",

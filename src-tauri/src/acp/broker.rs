@@ -2928,37 +2928,41 @@ pub(super) fn native_models(app: &AppHandle, id: &str) -> Result<Value, String> 
             .get(id)
             .filter(|live| live.status == "idle")
             .ok_or("Antigravity 会话未就绪")?;
-        let model = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
-        let thoughts = thought_option(&live.config_options)
-            .map(|option| {
-                option
-                    .values
-                    .iter()
-                    .map(|(id, name)| json!({"id": id, "name": name}))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mode = mode_option(&live.config_options);
-        let modes = mode
-            .map(|option| {
-                option
-                    .values
-                    .iter()
-                    .map(|(id, name)| json!({"id": id, "name": name}))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        Ok(json!({
-            "models": model.values.iter().map(|(id, name)|
-                json!({"id": id, "name": name})).collect::<Vec<_>>(),
-            "thoughts": thoughts,
-            "modes": modes,
-            "mode": mode.map(|option| option.current_value.clone()).unwrap_or_default(),
-            "modeOverride": if live.full_access { Some(FULL_ACCESS_MODE) }
-                else { live.config_values.get(MODE_OVERRIDE).map(String::as_str) },
-            "commands": live.commands,
-        }))
+        native_catalog(live)
     })
+}
+
+fn native_catalog(live: &Live) -> Result<Value, String> {
+    let model = model_option(&live.config_options).ok_or("当前 CLI 未返回模型列表")?;
+    let thoughts = thought_option(&live.config_options)
+        .map(|option| {
+            option
+                .values
+                .iter()
+                .map(|(id, name)| json!({"id": id, "name": name}))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mode = mode_option(&live.config_options);
+    let modes = mode
+        .map(|option| {
+            option
+                .values
+                .iter()
+                .map(|(id, name)| json!({"id": id, "name": name}))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(json!({
+        "models": model.values.iter().map(|(id, name)|
+            json!({"id": id, "name": name})).collect::<Vec<_>>(),
+        "thoughts": thoughts,
+        "modes": modes,
+        "mode": mode.map(|option| option.current_value.clone()).unwrap_or_default(),
+        "modeOverride": if live.full_access { Some(FULL_ACCESS_MODE) }
+            else { live.config_values.get(MODE_OVERRIDE).map(String::as_str) },
+        "commands": live.commands,
+    }))
 }
 
 /// 本轮要改的 CLI 配置：只返回与当前值不同的项。纯判断，便于单测。
@@ -3479,16 +3483,34 @@ mod tests {
     }
 
     #[test]
-    fn native_catalog_uses_the_acp_model_category() {
+    fn native_catalog_returns_flat_and_grouped_acp_models_without_brand_filtering() {
         let options = parse_config_options(Some(&json!([
             {"id": "mode", "category": "mode", "type": "select", "name": "Mode",
              "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
             {"id": "provider-model", "category": "model", "type": "select", "name": "Model",
-             "currentValue": "fast", "options": [{"value": "fast", "name": "Gemini Fast"}]},
+             "currentValue": "neon", "options": [
+                {"value": "neon", "name": "Gemini 4 Neon"},
+                {"group": "Other models", "options": [
+                    {"value": "orchestrator", "name": "Orchestrator (Neon)"},
+                    {"value": "claude", "name": "Claude Sonnet"},
+                    {"value": "future-id", "name": "New model"}
+                ]}
+             ]},
         ])));
-        let model = model_option(&options).unwrap();
-        assert_eq!(model.id, "provider-model");
-        assert_eq!(model.values, [("fast".into(), "Gemini Fast".into())]);
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            live.config_options = options;
+            assert_eq!(
+                super::native_catalog(live).unwrap()["models"],
+                json!([
+                    {"id":"neon","name":"Gemini 4 Neon"},
+                    {"id":"orchestrator","name":"Orchestrator (Neon)"},
+                    {"id":"claude","name":"Claude Sonnet"},
+                    {"id":"future-id","name":"New model"},
+                ])
+            );
+        });
     }
 
     #[test]

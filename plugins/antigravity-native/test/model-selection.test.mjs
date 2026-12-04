@@ -82,6 +82,33 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
   headers: { "content-type": "application/x-ndjson" },
 });
 
+test("普通工作台自动发现公开完整 ACP 模型集合，保留用户原选模", async (t) => {
+  const ids = [
+    "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen",
+    "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon",
+    "claude-opus-5-5", "claude-sonnet-5-5", "new-unbranded-model",
+  ];
+  const models = ids.map((id) => ({ id, name: id }));
+  let reads = 0;
+  const { route, adapter } = harness(t, ({ action }) => {
+    assert.equal(action.action, "models");
+    reads++;
+    return Response.json({ ...cachedCatalog, models });
+  }, { models: [] });
+  const session = agent("regular", "standard");
+  const selected = { provider: "deepseek", model: "existing" };
+  session.model.select(selected);
+  const action = { action: "discover", automatic: true };
+  assert.deepEqual(await (await route(agent("no-project", "standard", ""), action)).json(), { models: [] });
+  const side = agent("side", "standard");
+  side.session.header.origin = "side";
+  assert.deepEqual(await (await route(side, action)).json(), { models: [] });
+  assert.equal(reads, 0);
+  assert.deepEqual(await (await route(session, action)).json(), { models });
+  assert.deepEqual(adapter.listModels(name).map(({ id }) => id), ids);
+  assert.deepEqual(session.selection(), selected);
+});
+
 test("历史切换与冷目录回退都提供内核可用的 contextWindow", async (t) => {
   const { adapter } = harness(t, () => { throw new Error("metadata must not start CLI"); });
   await settle();
