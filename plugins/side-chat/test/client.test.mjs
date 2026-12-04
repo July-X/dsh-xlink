@@ -84,6 +84,11 @@ test('同一侧聊收到确认失败后，原地解除发送门控并继续发�
   assert.equal(calls[1].sideSessionId, sideSessionId);
   assert.equal(calls[1].content[0].text, draft);
   assert.equal(calls[1].requestId, calls[0].requestId, '取消前未入队，可沿用请求 ID');
+  assert.equal(
+    find(render(), (node) => node.type === 'textarea').props.value,
+    '',
+    '发送受理后输入框必须立刻清空，不在 Gemini 回合期间保留草稿',
+  );
 });
 
 function stripComments(code) {

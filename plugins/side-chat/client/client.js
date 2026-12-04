@@ -1540,7 +1540,7 @@ window.__ModuleLoader__.load({
                 sideSessionId: res.sideSessionId,
                 title: prev.title || titleText,
                 status: 'active',
-                ...(!res.keepDraft ? { draft: '', quotes: [], parentContext: null, pendingRequest: null } : {}),
+                draft: '', quotes: [], parentContext: null, pendingRequest: null,
                 parentContextUsed: res.parentContextUsed ?? prev.parentContextUsed,
                 running: true,
                 hasRenamed: true,
