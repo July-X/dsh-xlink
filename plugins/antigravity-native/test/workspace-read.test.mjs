@@ -69,7 +69,7 @@ async function verifyWorkspaceOperation(name, flag, route, parameters) {
     }, (candidate) => candidate === session, settings);
     assert.equal(installed.plugin, undefined);
     assert.equal(guard({ agent, name }), undefined);
-    for (const disabled of ["create_goal", "update_goal", "get_goal", "terminal"]) {
+    for (const disabled of ["create_goal", "update_goal", "get_goal", "terminal", "pwsh", "bash"]) {
       assert.match(guard({ agent, name: disabled }), /read-only/u);
       assert.equal(guard({ agent: { session: {} }, name: disabled }), undefined);
     }
@@ -90,6 +90,7 @@ async function verifyWorkspaceOperation(name, flag, route, parameters) {
       return { status: response.status, body: await response.json() };
     };
     assert.equal((await call("other-secret")).status, 403);
+    assert.equal((await call(undefined, "/terminal")).status, 403);
     assert.equal((await call(undefined, route === "/search" ? "/workspace" : "/search")).status, 403);
     assert.equal(dispatches, 0);
     const initial = await call();
