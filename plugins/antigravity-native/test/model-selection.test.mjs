@@ -122,7 +122,9 @@ test("发送路径将规则、角色和时间计入 64 KiB，原文与 ACP 命�
   assert.deepEqual(sent.slice(3), ["/compact"]);
 });
 
-test("ACP 占用与缓存只进入会话投影，标准 usage 和压缩窗口保持原口径", async (t) => {
+test("ACP 用量折叠保留最后样本与有效解码累计，取消、缺样本及压缩口径保持不变", async (t) => {
+  let now = 1000;
+  t.mock.method(Date, "now", () => now);
   const frames = [];
   const projections = [];
   const services = { sessionProjections: { async register(definition) { projections.push(definition); } } };
@@ -134,23 +136,41 @@ test("ACP 占用与缓存只进入会话投影，标准 usage 和压缩窗口保
   const usage = { contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719, cacheWriteTokens: 0 };
   const sample = { v: 2, type: "usage", used: 11638, usage };
   const run = async (stop, ...meterFrames) => {
-    frames.splice(0, frames.length, { text: "OK" }, ...meterFrames, { stop });
+    frames.splice(0, frames.length, { type: "reasoning", text: "think" }, { text: "OK" }, ...meterFrames, { stop });
     await step(current);
-    const chunks = await Array.fromAsync(stream(current));
+    const chunks = [];
+    for await (const chunk of stream(current)) {
+      chunks.push(chunk);
+      if (chunk.type === "reasoning-delta") now += 100;
+      if (chunk.type === "text-delta") now += 200;
+    }
     assert.equal(chunks.some(({ type }) => type === "usage"), false);
     assert.equal(chunks.at(-1).type, "finish");
   };
   await run("end_turn", sample, { ...sample, used: 1048577 });
   const [projection] = projections;
-  assert.deepEqual(projection.apply(null, events[0]), { model: "cached", used: 11638, ...usage });
-  assert.equal(adapter.meterCapacities.get("cached"), 1048576);
+  assert.equal(projection.stateVersion, 2);
+  const initial = projection.init();
+  const first = projection.apply(initial, events[0]);
+  assert.deepEqual(first, { last: { model: "cached", used: 11638, ...usage }, decodeMs: 300, decodeTokens: 38 });
+  assert.deepEqual(projection.wire.viewSchema.parse(first), first);
   assert.equal((await adapter.resolveModel(name, "cached")).context.contextWindow, 131072);
   await run("cancelled", { ...sample, used: 40000 });
   assert.equal(events.length, 1);
   await run("end_turn", { ...sample, usage: { contextWindow: 1048576, inputTokens: 2881 } });
-  assert.equal(projection.apply(events[0].data, events[1]).cacheReadTokens, undefined);
+  const missingOutput = projection.apply(first, events[1]);
+  assert.equal(missingOutput.last.cacheReadTokens, undefined);
+  assert.equal(missingOutput.decodeMs, 300);
+  assert.equal(missingOutput.decodeTokens, 38);
   await run("end_turn");
-  assert.equal(projection.apply(events[1].data, events[2]), null);
+  assert.equal(events.length, 2);
+  await run("max_tokens", sample);
+  const final = projection.apply(missingOutput, events[2]);
+  assert.deepEqual(final, { ...first, decodeMs: 600, decodeTokens: 76 });
+  const oldRecord = { ...events[0], data: first.last };
+  assert.deepEqual(projection.apply(initial, oldRecord), { ...initial, last: first.last });
+  assert.equal(projection.apply(final, { ...events[0], ignorable: false }), final);
+  assert.deepEqual(projection.apply(final, { ...events[0], data: null }), initial);
 });
 
 test("普通工作台自动发现公开完整 ACP 模型集合，保留用户原选模", async (t) => {

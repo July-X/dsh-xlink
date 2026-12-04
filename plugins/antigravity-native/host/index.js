@@ -27,7 +27,24 @@ function meterSample(model, used, usage) {
   }
   return sample;
 }
-const meterSchema = { parse: (value) => meterSample(value?.model, value?.used, value) };
+const emptyMeter = () => ({ last: null, decodeMs: 0, decodeTokens: 0 });
+const meterSchema = { parse: (value) => ({
+  last: meterSample(value?.last?.model, value?.last?.used, value?.last),
+  decodeMs: meterCount(value?.decodeMs) ? value.decodeMs : 0,
+  decodeTokens: meterCount(value?.decodeTokens) ? value.decodeTokens : 0,
+}) };
+function foldMeter(state, { type, data, ignorable }) {
+  if (type !== meterRecord || ignorable !== true) return state;
+  if (data === null) return emptyMeter();
+  const last = meterSample(data?.model, data?.used, data);
+  if (!last) return state;
+  const decodeMs = state.decodeMs + data.decodeMs;
+  const decodeTokens = state.decodeTokens + last.outputTokens;
+  if (data.decodeMs > 0 && meterCount(data.decodeMs) && meterCount(decodeMs) && meterCount(decodeTokens)) {
+    return { last, decodeMs, decodeTokens };
+  }
+  return { ...state, last };
+}
 const terminalToolStatuses = new Set(["completed", "failed", "cancelled"]);
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
 const needsModel = (event) => !event || (event.data.provider === name && event.data.model === "agy");
@@ -57,10 +74,8 @@ export function apply(ctx, config) {
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
-      key: "antigravityUsage", stateVersion: 1, stateSchema: meterSchema,
-      init: () => null,
-      apply: (state, event) => event.type === meterRecord && event.ignorable === true ? meterSchema.parse(event.data) : state,
-      wire: { viewSchema: meterSchema, view: (state) => state, summary: false },
+      key: "antigravityUsage", stateVersion: 2, stateSchema: meterSchema, init: emptyMeter,
+      apply: foldMeter, wire: { viewSchema: meterSchema, view: (state) => state, summary: false },
     }).catch(() => ctx.logger?.warn?.(`${name}: 无法注册 ACP 上下文占用投影`));
   }
   // 侧聊的父会话快照是侧聊自己的输入；普通会话不读这个服务。
@@ -413,7 +428,6 @@ class AntigravityAdapter extends LlmAdapter {
     this.attachments = attachments;
     this.logger = logger;
     this.meterAvailable = meterAvailable;
-    this.meterCapacities = new Map();
     this.catalog = emptyCatalog;
     this.presetRole = presetRole;
     this.ruleCache = new Map();
@@ -557,6 +571,7 @@ class AntigravityAdapter extends LlmAdapter {
     let hasText = false;
     let hasReasoning = false;
     let sample = null;
+    let firstTokenAt;
     const tools = new Map();
     const endBlock = () => {
       const chunk = { type: "block-end", index: index++, block };
@@ -589,6 +604,8 @@ class AntigravityAdapter extends LlmAdapter {
           sample = meterSample(options.model, used, usage) ?? sample;
           continue;
         }
+        if (typeof text === "string" && text && [undefined, "text", "reasoning"].includes(type)) firstTokenAt ??= Date.now();
+        const settledAt = stop ? Date.now() : undefined;
         if (type === "tool" && typeof tool?.callId === "string" && tool.callId) {
           if (block) yield endBlock();
           const previous = tools.get(tool.callId);
@@ -627,11 +644,11 @@ class AntigravityAdapter extends LlmAdapter {
         finishTools();
         if (stop === "end_turn" || stop === "max_tokens") {
           if (!hasText && !hasReasoning) throw new LlmError(errors.no_text, "INVALID_REQUEST");
-          if (sample && this.meterCapacities.get(sample.model) !== sample.contextWindow) {
-            this.meterCapacities.set(sample.model, sample.contextWindow);
-          }
           // A standard DSH usage chunk also changes tokenMeter.measure() and compaction.
-          this.recordMeter(agent.session, sample);
+          if (sample) {
+            const decodeMs = firstTokenAt === undefined ? 0 : Math.max(0, settledAt - firstTokenAt);
+            this.recordMeter(agent.session, { ...sample, decodeMs });
+          }
           yield { type: "finish", reason: { kind: stop === "end_turn" ? "stop" : "max-tokens" } };
           return;
         }

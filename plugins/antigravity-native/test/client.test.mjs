@@ -25,6 +25,8 @@ function hooks() {
   const react = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
+    useId: () => ":r1:",
+    useRef: (initial) => react.useState({ current: initial })[0],
     useEffect: (callback, deps) => {
       const index = current.effectIndex++;
       const previous = current.effects[index];
@@ -64,15 +66,17 @@ function hooks() {
   };
 }
 
-function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, sessions, uiConversation, timers = {} }) {
+function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, sessions, uiConversation,
+  translate = () => (key) => key, dismissOutside = () => {}, timers = {} }) {
   const slots = new Map();
   const permissionEntries = [];
   runInNewContext(source, {
     window: {
       __TAURI_INTERNALS__: invoke && { invoke },
       __ModuleLoader__: { load: ({ factory }) => factory((id) => id === "react" ? react
-        : { Button: "button", DisclosureRow: "disclosure", RiskConfirmation: function RiskConfirmation() {} }).apply({
-        conversation, modelDirectories, sessions, uiConversation, locale: { bind: () => (key) => key },
+        : { Button: "button", DisclosureRow: "disclosure", Tooltip: "tooltip", useDismissOnOutsidePointer: dismissOutside,
+          RiskConfirmation: function RiskConfirmation() {} }).apply({
+        conversation, modelDirectories, sessions, uiConversation, locale: { bind: translate },
         effect: (callback) => callback(),
         slots: {
           inject: (_name, cb) => cb(),
@@ -105,32 +109,122 @@ const children = (view, type) => view.children.flat().filter((node) => node?.typ
 const button = (view, title) => children(view, "button").find((node) => node.children[0] === title);
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
 
-test("Gemini 用量按 DSH 胶囊显示，缓存命中只使用实际输入桶", () => {
-  const selection = { next: { provider: preset, model: "neon" } };
-  const sample = { model: "neon", used: 11638, contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719 };
-  const view = (sample, modelSelection = selection, running = false) => {
-    const { react, mount } = hooks();
-    const slots = client({ react, conversation: {} });
-    const meter = slots.get("conversation.composer.dock:" + preset + "-context");
-    const entry = mount(() => meter({
-      useProjection: (key, select) => select({ modelSelection, antigravityUsage: sample }[key]),
-      useSession: (select) => select({ running, pendingSubmissions: [] }),
-    }));
-    return entry.render();
+const statsLocale = () => (key, args) => ({
+  "number.thousand": "{value}K", "number.million": "{value}M", "number.groupSeparator": "_",
+  "message.tokensPerSecond": "{tps} tok/s", "message.turnUsage.count": "{count} tok",
+  "message.turnUsage.reasoning": "（含推理 {tokens}）",
+  "stats.cacheHit": "命中 {percent}%", "context.aria": "上下文 {percent}",
+}[key] ?? key).replace(/\{(\w+)\}/g, (_template, name) => args?.[name]);
+
+const sample = { model: "neon", used: 116380, contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719 };
+const telemetry = { last: sample, decodeMs: 4000, decodeTokens: 38 };
+const selection = { next: { provider: preset, model: "neon" } };
+const statPortal = "portal";
+
+function statistics(kind, { state = telemetry, modelSelection = selection, running = false, ...options } = {}) {
+  const { react } = hooks();
+  const slots = client({ react, conversation: {}, translate: statsLocale, ...options });
+  const item = slots.get("conversation.composer.dock:" + preset + "-" + kind)({
+    sessionId: "session", useDocumentPortal: () => statPortal,
+    useProjection: (key, select) => select({ modelSelection, antigravityUsage: state }[key]),
+    useSession: (select) => select({ running, pendingSubmissions: [] }),
+  });
+  return item.type(item.props);
+}
+
+test("三种胶囊按最后一轮和累计数据分别显示，运行时读数保留", () => {
+  const speed = statistics("speed", { running: true });
+  assert.equal(speed.props.label, "9.5 tok/s");
+  assert.equal(speed.props.rows[0][2], "38 tok");
+  assert.equal(statistics("speed", { state: { ...telemetry, decodeMs: 3141 } }).props.label, "12 tok/s");
+  assert.equal(statistics("speed", { state: { ...telemetry, decodeMs: 0 } }), null);
+
+  const usage = statistics("usage");
+  assert.equal(usage.props.label, "11.6K tok · 命中 75%");
+  assert.equal(usage.props.value, "11_638 tok");
+  assert.equal(statistics("usage", { state: { ...telemetry, last: { ...sample, reasoningTokens: 12 } } })
+    .props.rows.find(([key]) => key === "output")[2], "38 tok（含推理 12）");
+  assert.equal(usage.props.rows.find(([key]) => key === "cacheHit")[2], "75.2%");
+  assert.deepEqual(statistics("usage", { running: true }).props.label, usage.props.label);
+
+  const context = statistics("context");
+  assert.equal(context.props.label, "11%");
+  assert.equal(context.props.value, "116K / 1M");
+  assert.equal(context.props.icon.type, "svg");
+  assert.equal(statistics("context", { state: { ...telemetry, last: { ...sample, used: 2_000_000 } } }).props.label, "100%");
+
+  const anotherGemini = { next: { provider: preset, model: "carbon" } };
+  assert.equal(statistics("speed", { modelSelection: anotherGemini }).props.label, speed.props.label);
+  assert.equal(statistics("usage", { modelSelection: anotherGemini }), null);
+  assert.equal(statistics("context", { modelSelection: anotherGemini }), null);
+  for (const kind of ["speed", "usage", "context"]) {
+    assert.equal(statistics(kind, { modelSelection: { next: { provider: "deepseek" } } }), null);
+  }
+});
+
+test("缓存按精确比例四舍五入，部分命中不会显示 100，缺失桶不显示", () => {
+  const usage = (inputTokens, cacheReadTokens, cacheWriteTokens) => statistics("usage", {
+    state: { ...telemetry, last: { ...sample, inputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens: 39 } },
+  }).props;
+  assert.match(usage(1, 199, 0).label, /99\.5%$/u);
+  assert.match(usage(1, 1999, 0).label, /99\.95%$/u);
+  assert.match(usage(1, 9_007_199_254_740_000, 0).label, /99\.99999+%$/u);
+  assert.match(usage(0, 100, 0).label, /100%$/u);
+  assert.match(usage(0, 100, 100).label, /50%$/u);
+  assert.match(usage(99, 0, 0).label, /0%$/u);
+  assert.doesNotMatch(usage(99, undefined, 3).label, /命中/u);
+  assert.equal(usage(99, undefined, 3).rows.some(([key]) => ["cacheRead", "cacheHit"].includes(key)), false);
+  assert.equal(usage(99, undefined, 3).rows.find(([key]) => key === "output")[2], "38 tok");
+});
+
+test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关闭", () => {
+  const { react, mount } = hooks();
+  const events = new Map();
+  const ownerDocument = {
+    addEventListener: (type, handler) => events.set(type, handler),
+    removeEventListener: (type) => events.delete(type),
   };
-  const chip = view(sample);
-  assert.equal(chip.props.anchor.children[0], "11.6K tok");
-  assert.equal(chip.props.anchor.children[1].children[0], "缓存命中 75%");
-  assert.equal(chip.props.side, "top", "详情悬浮在输入框上方");
-  assert.equal(chip.props.items[0].label.children[0].children[0], "上下文占用");
-  assert.equal(chip.props.items[0].label.children[1].children[0], "1% · 11,638 / 1,048,576");
-  assert.equal(view({ ...sample, cacheWriteTokens: 3000 }).props.anchor.children[1].children[0], "缓存命中 60%");
-  assert.equal(view({ ...sample, cacheReadTokens: 0 }).props.anchor.children[1].children[0], "缓存命中 0%");
-  assert.equal(view({ ...sample, inputTokens: undefined }).props.anchor.children[1].children[0], "缓存命中 100%");
-  assert.equal(view({ ...sample, cacheReadTokens: undefined }).props.anchor.children[1], false);
-  assert.equal(view({ ...sample, model: "carbon" }), null);
-  assert.equal(view(sample, { next: { provider: "deepseek", model: "neon" } }), null);
-  assert.equal(view(sample, selection, true), null);
+  let focused = false, pointerDismiss;
+  const slots = client({ react, conversation: {}, translate: statsLocale,
+    dismissOutside: (_root, open, setOpen) => { pointerDismiss = open ? () => setOpen(false) : undefined; } });
+  const kind = slots.get("conversation.composer.dock:" + preset + "-usage")({
+    sessionId: "session", useDocumentPortal: () => statPortal,
+    useProjection: (key, select) => select({ modelSelection: selection, antigravityUsage: telemetry }[key]),
+  });
+  const pill = kind.type(kind.props);
+  const mounted = mount(() => pill.type(pill.props));
+  const trigger = (view) => view.children[0].children[0];
+  let view = mounted.render();
+  view.props.ref.current = { ownerDocument, closest: () => null, contains: (target) => target === "trigger" };
+  trigger(view).props.ref.current = { focus() { focused = true; } };
+  assert.equal(trigger(view).props["aria-haspopup"], "dialog");
+  assert.equal(trigger(view).props["aria-expanded"], false);
+  trigger(view).props.onClick();
+  view = mounted.render();
+  assert.equal(trigger(view).props["aria-expanded"], true);
+  const portal = view.children[1];
+  assert.equal(portal.type, statPortal);
+  const dialog = portal.children[0];
+  assert.equal(dialog.props.role, "dialog");
+  assert.equal(trigger(view).props["aria-controls"], dialog.props.id);
+  dialog.props.ref.current = { contains: (target) => target === "detail", focus() {} };
+  assert.deepEqual(Array.from(dialog.children[1].children[0], ({ type }) => type).slice(0, 4), ["dt", "dd", "dt", "dd"]);
+  events.get("click")({ target: "detail" });
+  assert.equal(trigger(mounted.render()).props["aria-expanded"], true);
+  portal.props.onKeyDownCapture({ key: "Escape", stopPropagation() {}, preventDefault() {} });
+  assert.equal(trigger(mounted.render()).props["aria-expanded"], false);
+  assert.equal(focused, true);
+
+  trigger(mounted.render()).props.onClick();
+  mounted.render();
+  pointerDismiss();
+  assert.equal(trigger(mounted.render()).props["aria-expanded"], false);
+
+  trigger(mounted.render()).props.onClick();
+  mounted.render();
+  events.get("click")({ target: "outside" });
+  assert.equal(trigger(mounted.render()).props["aria-expanded"], false);
+  assert.equal(events.has("click"), false);
 });
 
 test("切到 Gemini 的普通历史会话显示发送范围，空会话和侧聊不显示", () => {

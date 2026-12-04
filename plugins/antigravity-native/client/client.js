@@ -1,13 +1,14 @@
 window.__ModuleLoader__.load({
   id: "xlink-antigravity-native",
   factory(require) {
-    const { createElement: e, useEffect, useState, useSyncExternalStore } = require("react");
+    const { createElement: e, useEffect, useId, useRef, useState, useSyncExternalStore } = require("react");
     const {
       Button, DisclosureRow, Menu, RiskConfirmation, IconChevronDownOutlineRegular, IconCodeOutlineRegular,
       PermissionIconFullAccessMedium, PermissionIconFullAccessRegular,
       PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular,
       PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular,
       PermissionIconAutoReviewMedium, PermissionIconAutoReviewRegular,
+      IconGaugeOutlineRegular, IconDatabaseOutlineRegular, Tooltip, useDismissOnOutsidePointer,
     } = require("@deepseek-ai/dsh-client-ui-primitives/client");
     const preset = "xlink-antigravity-native";
     const path = "/api/xlink-antigravity-mode";
@@ -394,43 +395,169 @@ window.__ModuleLoader__.load({
       return e(ModeSelect, { key: sessionId, sessionId, useSession, blocks });
     }
 
-    function ContextMeter({ useProjection, useSession }) {
-      const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
-      const sample = useProjection("antigravityUsage", (state) => state);
-      const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
+    function formatTokens(value, t) {
+      const scaled = (number) => String(number >= 100 ? Math.round(number) : Math.round(number * 10) / 10);
+      if (value < 1_000) return String(value);
+      if (value < 1_000_000) return t("number.thousand", { value: scaled(value / 1_000) });
+      return t("number.million", { value: scaled(value / 1_000_000) });
+    }
+
+    function formatExactTokens(value, t) {
+      return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, () => t("number.groupSeparator"));
+    }
+
+    function cacheHitPercent(read, prompt, places = 0) {
+      if (read === undefined || prompt === 0) return null;
+      if (read === prompt) return "100";
+      // Round the exact ratio, increasing precision only when a partial hit would display as 100%.
+      const denominator = BigInt(prompt);
+      const numerator = BigInt(read) * 200n;
+      let scale = 10n ** BigInt(places);
+      let units;
+      for (;;) {
+        units = (numerator * scale + denominator) / (2n * denominator);
+        if (units < 100n * scale) break;
+        scale *= 10n;
+        places++;
+      }
+      if (!places) return String(units);
+      const fraction = String(units % scale).padStart(places, "0").replace(/0+$/, "");
+      return String(units / scale) + (fraction ? "." + fraction : "");
+    }
+
+    function StatPill({ kind, title, value, icon, label, accessible = label, rows, useDocumentPortal }) {
       const [open, setOpen] = useState(false);
-      if (running || model?.provider !== preset || !sample || sample.model !== model.model) return null;
-      const { used, contextWindow, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = sample;
-      const percent = Math.round(100 * used / contextWindow);
-      const input = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
-      const cacheHit = cacheReadTokens !== undefined && input > 0
-        ? Math.round(100 * cacheReadTokens / input) : null;
-      const compact = (value) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M`
-        : value >= 1_000 ? `${(value / 1_000).toFixed(1)}K` : String(value);
-      const row = (label, value) => e("span", {
-        style: { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 24, minWidth: 208 },
-      }, e("span", null, label), e("span", null, value));
-      const items = [
-        { id: "context", label: row("上下文占用", `${percent}% · ${used.toLocaleString()} / ${contextWindow.toLocaleString()}`) },
-        cacheHit !== null && { id: "cache", label: row("缓存命中", `${cacheHit}%`) },
-        inputTokens !== undefined && { id: "input", label: row("未缓存输入", `${inputTokens.toLocaleString()} tok`) },
-        cacheReadTokens !== undefined && { id: "read", label: row("缓存读取", `${cacheReadTokens.toLocaleString()} tok`) },
-        cacheWriteTokens !== undefined && { id: "write", label: row("缓存写入", `${cacheWriteTokens.toLocaleString()} tok`) },
-        outputTokens !== undefined && { id: "output", label: row("输出", `${outputTokens.toLocaleString()} tok`) },
-      ].filter(Boolean);
-      // 和 DSH 内核的用量胶囊一致：只显示紧凑读数，详情悬浮在输入框上方。
-      return e(Menu, {
-        open, items, selectedId: null,
-        onSelect: () => setOpen(false), onClose: () => setOpen(false),
-        side: "top", portal: true,
-        anchor: e("button", {
-          type: "button", "data-antigravity-context": true, "aria-expanded": open,
-          onClick: () => setOpen((value) => !value),
-          style: { display: "inline-flex", alignItems: "center", gap: 6, padding: 0, border: "none",
-            background: "none", color: "var(--dsw-alias-label-secondary)", font: "inherit", fontSize: 12, cursor: "pointer" },
-        }, `${compact(used)} tok`,
-        cacheHit !== null && e("span", { "data-antigravity-cache-hit": true }, `缓存命中 ${cacheHit}%`)),
-      });
+      const root = useRef(null);
+      const trigger = useRef(null);
+      const panel = useRef(null);
+      const id = "xlink-agy-stat-" + useId().replace(/[^\w-]/g, "");
+      const anchorName = "--" + id;
+      const Portal = useDocumentPortal();
+      useDismissOnOutsidePointer(root, open, setOpen, panel);
+      useEffect(() => {
+        if (!open) return;
+        const element = root.current;
+        const doc = element?.ownerDocument;
+        if (!doc) return;
+        panel.current?.focus({ preventScroll: true });
+        const card = element.closest("[data-composer-dock]")?.previousElementSibling;
+        const placeAboveComposer = () => {
+          if (!panel.current) return;
+          const top = card.getBoundingClientRect().top;
+          const offset = element.getBoundingClientRect().top - top + 8;
+          panel.current.style.setProperty("--xlink-agy-panel-offset", Math.max(8, offset) + "px");
+          panel.current.style.maxHeight = "max(0px, calc(" + (top - 8) + "px - max(12px, var(--dsh-frame-overlay-top, 12px))))";
+        };
+        const resize = card?.matches("[data-composer-card]") ? new ResizeObserver(placeAboveComposer) : null;
+        if (resize) {
+          placeAboveComposer();
+          resize.observe(card);
+        }
+        const closeOutside = (event) => {
+          if (!root.current?.contains(event.target) && !panel.current?.contains(event.target)) setOpen(false);
+        };
+        doc.addEventListener("click", closeOutside, true);
+        return () => {
+          resize?.disconnect();
+          doc.removeEventListener("click", closeOutside, true);
+        };
+      }, [open]);
+
+      return e("span", { ref: root, style: { anchorName, display: "inline-flex", minWidth: 0 } },
+        e(Tooltip, { label: accessible, side: "top", portal: true, delayMs: 200, disabled: open },
+          e("button", {
+            ref: trigger, type: "button", ["data-antigravity-" + kind]: true,
+            "aria-label": accessible, "aria-haspopup": "dialog", "aria-expanded": open,
+            "aria-controls": open ? id : undefined, onClick: () => setOpen(!open),
+            style: { display: "inline-flex", alignItems: "center", gap: 6, padding: "1px 8px", minWidth: 0,
+              color: "var(--dsw-alias-label-tertiary)", font: "inherit", fontSize: 12, lineHeight: "20px",
+              fontVariantNumeric: "tabular-nums", border: 0, borderRadius: "var(--dsw-radius-sm)",
+              background: open ? "var(--dsw-alias-interactive-bg-hover)" : "transparent", cursor: "pointer" },
+          }, e("span", { "aria-hidden": true, style: { display: "inline-flex", width: 14, height: 14, flex: "none" } }, icon),
+          e("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, label))),
+        open && e(Portal, { onKeyDownCapture: (event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        } },
+        e("div", {
+          id, ref: panel, role: "dialog", tabIndex: -1, "aria-label": title, "data-antigravity-stat-detail": kind,
+          style: {
+            position: "fixed", zIndex: 1100, positionAnchor: anchorName,
+            left: "clamp(12px, anchor(left), max(12px, calc(100vw - 332px)))",
+            top: "max(12px, var(--dsh-frame-overlay-top, 12px))",
+            bottom: "calc(anchor(top) + var(--xlink-agy-panel-offset, 8px))",
+            alignSelf: "end", height: "fit-content", width: "min(320px, calc(100vw - 24px))",
+            maxHeight: "calc(100dvh - 24px)",
+            boxSizing: "border-box", padding: 16, borderRadius: "var(--dsw-radius-lg)", overflow: "auto",
+            background: "var(--dsw-specific-menu)", backdropFilter: "var(--dsw-menu-backdrop-filter)",
+            boxShadow: "var(--dsw-elevation-prominent)", color: "var(--dsw-alias-label-secondary)",
+            fontSize: 12, lineHeight: "18px", fontVariantNumeric: "tabular-nums",
+          },
+        },
+        e("div", { style: { display: "flex", justifyContent: "space-between", gap: 12, paddingBottom: 8,
+          marginBottom: 10, borderBottom: "1px solid var(--dsw-alias-border-l2)",
+          color: "var(--dsw-alias-label-primary)", fontWeight: 500 } },
+        e("span", null, title), e("span", null, value)),
+        rows.length > 0 && e("dl", { style: { margin: 0, display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gap: "6px 16px" } },
+          rows.flatMap(([key, name, reading]) => [
+            e("dt", { key: key + "-label", style: { color: "var(--dsw-alias-label-tertiary)" } }, name),
+            e("dd", { key, style: { margin: 0, textAlign: "right", overflowWrap: "anywhere" } }, reading),
+          ])))));
+    }
+
+    function MeterPill({ kind, sessionId, useProjection, useDocumentPortal, t, conversationText }) {
+      const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
+      const state = useProjection("antigravityUsage", (value) => value);
+      if (model?.provider !== preset || !state?.last || !useDocumentPortal) return null;
+      const { last, decodeTokens, decodeMs } = state;
+      const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, used, contextWindow } = last;
+      const exact = (number) => t("message.turnUsage.count", { count: formatExactTokens(number, t) });
+      const row = (key, value) => [key, t("message.turnUsage." + key), value];
+      const props = { key: sessionId + ":" + model.model, kind, useDocumentPortal };
+      if (kind === "speed") {
+        if (!(decodeMs > 0) || outputTokens === undefined) return null;
+        const tps = Math.max(0, decodeTokens / (decodeMs / 1000));
+        const label = t("message.tokensPerSecond", { tps: tps >= 10 ? Math.round(tps) : Math.round(tps * 10) / 10 });
+        return e(StatPill, { ...props, title: t("stats.dialog.speed"), label, value: label,
+          icon: e(IconGaugeOutlineRegular), rows: [row("output", exact(decodeTokens))] });
+      }
+      if (last.model !== model.model) return null;
+      if (kind === "usage") {
+        const billed = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+        const total = billed + (outputTokens ?? 0);
+        if (!total || !Number.isSafeInteger(total)) return null;
+        const cache = cacheHitPercent(cacheReadTokens, billed);
+        const count = t("message.turnUsage.count", { count: formatTokens(total, t) });
+        const cacheLabel = cache === null ? null : t("stats.cacheHit", { percent: cache });
+        const detailCache = cache === null ? null : cacheHitPercent(cacheReadTokens, billed, 1) + "%";
+        const rows = [row("model", preset + "/" + last.model)];
+        if (detailCache !== null) rows.push(row("cacheHit", detailCache));
+        for (const [key, number] of [["input", inputTokens], ["cacheRead", cacheReadTokens], ["cacheWrite", cacheWriteTokens]]) {
+          if (number !== undefined) rows.push(row(key, exact(number)));
+        }
+        if (outputTokens !== undefined) {
+          const reasoning = reasoningTokens !== undefined && reasoningTokens <= outputTokens
+            ? t("message.turnUsage.reasoning", { tokens: formatExactTokens(reasoningTokens, t) }) : "";
+          rows.push(row("output", exact(outputTokens) + reasoning));
+        }
+        return e(StatPill, { ...props, title: t("message.turnUsage.title"),
+          label: cacheLabel === null ? count : count + " · " + cacheLabel, value: exact(total),
+          icon: e(IconDatabaseOutlineRegular), rows });
+      }
+      const percent = Math.min(100, Math.round(used / contextWindow * 100));
+      const reading = percent + "%";
+      const circumference = 2 * Math.PI * 5.5;
+      const circle = { cx: 7, cy: 7, r: 5.5, fill: "none", strokeWidth: 2 };
+      const icon = e("svg", { viewBox: "0 0 14 14", width: 14, height: 14 },
+        e("circle", { ...circle, stroke: "var(--dsw-alias-border-l2)" }),
+        e("circle", { ...circle, stroke: "currentColor", strokeDasharray: circumference * percent / 100 + " " + circumference,
+          transform: "rotate(-90 7 7)" }));
+      const title = conversationText("context.aria", { percent: reading });
+      return e(StatPill, { ...props, title, icon, accessible: title, label: reading,
+        value: formatTokens(used, t) + " / " + formatTokens(contextWindow, t), rows: [] });
     }
 
     function ModeSelect({ sessionId, useSession, useProjection, blocks, locked, onAccessReady, sideComposer }) {
@@ -674,7 +801,12 @@ window.__ModuleLoader__.load({
           const side = useSyncExternalStore(sessionList.subscribe, () => sessionList.getSnapshot()?.byId?.[sessionId]?.origin === "side");
           return switching && !side && e("div", { role: "status", style: { padding: "4px 8px" } }, "本轮发送当前消息，可引用前文");
         });
-        register("conversation.composer.dock", { id: `${preset}-context` }, ContextMeter);
+        const statsText = ctx.locale.bind("chat");
+        const contextText = ctx.locale.bind("conversation");
+        for (const [order, kind] of ["speed", "usage", "context"].entries()) {
+          register("conversation.composer.dock", { id: `${preset}-${kind}`, order: order + 1 }, (props) =>
+            e(MeterPill, { ...props, kind, t: statsText, conversationText: contextText }));
+        }
         register("xlink.side-chat.gemini-setup", {}, SetupFallback);
         if (ctx.modelDirectories) {
           const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);

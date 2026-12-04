@@ -155,6 +155,8 @@ CLI 已连接、账号已登录且项目已授权时，普通工作台对话自�
 
 CLI 请求写、删或执行时，在发起会话显示审批卡。壳代写仍按目标路径单独确认。审批答复只接收 DSH 工作台 WebView 的命令，由 Rust 校验待答会话、连接代次与编号。停止或断线使待答审批失效。agy 自身策略放行的操作可能没有向工作台发出审批请求。Windows x64 和 Intel macOS 尚需分别实测实际落盘与权限行为。
 
-输入栏展示最近成功回合的 ACP 数据。上下文占用取最后一条有效 `usage_update` 的 used / size，缓存命中取 `session/prompt` 响应的 cacheRead / (input + cacheRead + cacheWrite)。CLI 未返回缓存读取量时隐藏该比例；取消和失败不更新。占用与用量样本写入会话的 Antigravity 插件记录，标准 DSH usage 和压缩窗口保持现有口径。「用量分析」中的 Antigravity 套餐额度仍由 `agy usage --json` 提供。
+输入栏使用三枚胶囊显示 Antigravity 会话的累计生成速度、最近有效回合的 Token 用量和上下文占用。速度按有效回合的累计输出量除以累计解码用时计算，用时从首个流式正文或思考片段算起。上下文占用取最后一条有效 `usage_update` 的 used / size，缓存命中取 `session/prompt` 响应的 cacheRead / (input + cacheRead + cacheWrite)。CLI 未返回缓存读取量时隐藏该比例。生成中保留上一轮读数，取消、失败和缺少样本的回合不更新。切换 Gemini 模型时只保留速度，回到原模型后可继续查看原样本。
+
+统计写入会话的 Antigravity 插件记录，通过独立投影重建。标准 DSH usage 和压缩窗口保持现有口径。「用量分析」中的 Antigravity 套餐额度仍由 `agy usage --json` 提供。
 
 复验工作台到桥的行为运行 `node scripts/antigravity-native.probe.mjs <隔离的内核目录>`，用真实 DSH 内核和模拟 CLI 桥验证选模、重启、取消和发送。完整实机验收清单及未验证项见[易用性优化方案](usability-optimization.md)。
