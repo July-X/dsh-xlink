@@ -85,7 +85,7 @@ MiniMax 的 Unix 启动器通过独占管道跟随壳存活：壳异常退出时
   DSH `0.2.3-alpha.3` 及以上通过能力探测后接线。「设置 → 工作台」区分版本过旧和能力缺失。CLI 已连接、账号已登录且项目已授权时，普通工作台对话和「Gemini · Antigravity」Agent 预设自动列出 CLI 返回的全部模型，包括可用的 Gemini、Orchestrator 和 Claude。Gemini 权限菜单在 CLI 支持时提供「自动审查」。「完全访问」须勾选风险确认，随后在关闭 CLI 沙箱的进程中恢复同一会话。思考与工具状态可分别展开查看。
   文本消息会一并发送当前本地时间、时区和工作目录的项目规则。规则文件按 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 查找，附加上下文最多 32 KiB。[上下文注入说明](docs/features/gemini-acp/preset-capabilities.md#41-p0上下文前缀注入建议先做)
   发送文本时，Antigravity 会读取当前项目目录中的 `AGENTS.md`（其次尝试 `CLAUDE.md`、`GEMINI.md`），把规则和本地时间随本轮文本一并发送。上下文前缀最多 32 KiB，优先保留用户原文。 [上下文前缀](docs/features/gemini-acp/preset-capabilities.md#41-p0上下文前缀注入建议先做)
-  在工作台用 `/技能名` 引用技能时，Gemini 会收到该技能的正文节选。在「设置 → Gemini · Antigravity」可为该 Agent 预设保存角色与本轮工作台记忆召回开关。角色默认留空，记忆默认关闭。偏好随 DSH 实例和 profile 保留，下次启动兼容的工作台时生效。 [预设设置](docs/features/gemini-acp/preset-capabilities.md#44-预设形态)
+  在工作台用 `/技能名` 引用技能时，Gemini 会收到该技能的正文节选。在「设置 → Gemini · Antigravity」可保存该预设的角色、记忆召回和只读工具开关。Windows 本地 NTFS 工作区支持逐次批准读取小型文本文件。工具和记忆默认关闭。偏好随 DSH 实例和 profile 保留，下次启动兼容的工作台时生效。 [预设设置](docs/features/gemini-acp/preset-capabilities.md#44-预设形态)
   同一处设置可开启「允许读取会话目标」。启用后，该预设可以读取当前 DSH 会话的目标与进度，调用沿用 Antigravity 的工具审批。此开关默认关闭。 [只读工具链](docs/features/gemini-acp/preset-capabilities.md#43-p2dsh-工具桥mcp)
 - **侧边对话**：在 DSH 工作台启用后，无选区新开侧聊会冻结主会话的有效文本历史，按模型窗口独立传入。发送前可以预览、移除，发送后显示实际引用范围。也可在主会话输入 `/side` 或按 `Ctrl+Alt+S`（macOS 为 `⌘⌥S`）打开或恢复侧聊。`/side 问题` 会在新侧聊预填草稿，选中主会话文字也可点「在新侧聊中提问」。主会话继续运行时，侧聊会显示其状态。每条侧聊分别保留问答、草稿、引用和模型。侧聊顶部「+」可再开一条，「⋯」菜单可转为正式会话或恢复已关闭的侧聊。消息和会话状态栏复用 DSH 原生组件。输入框右下角复用 DSH 菜单切换模型，支持的模型可从同一菜单进入思考强度列表。转正会保留问答和最后所选的模型及思考强度。停用入口并重启工作台后，已转正会话仍可继续使用无工具预设。支持范围见[侧聊设计与验收](docs/features/side-chat/design.md)。
   侧聊实时显示原生回复，生成结束后补齐历史。输入区左下角可在首问前设置本侧聊的审核权限。有工作区的侧聊默认可在工作区内修改，越权工具请求由 DSH 原生审批卡处理，可允许一次或拒绝。转正后的会话继续以文本模式运行。

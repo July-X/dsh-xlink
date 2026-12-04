@@ -1,6 +1,6 @@
 # Gemini · Antigravity 预设能力设计
 
-状态：P0 已实现。P1 已接入显式技能和可选记忆，真实 Gemini 回答待复验。P2 首条链路接入只读的当前会话目标。
+状态：P0 已实现。P1 已接入显式技能和可选记忆，真实 Gemini 回答待复验。P2 已接入只读会话目标和 Windows 工作区文本读取。
 核对基线：dsh-xlink `488dfaf1`，DSH 内核 `0.2.3-alpha.3`，Windows agy `1.5.24`。
 
 ## 1. 背景
@@ -100,21 +100,21 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 
 目标：让 Gemini 能使用 DSH 的工具与审批链，使预设里的工具名单有意义。
 
-首条链路使用 ACP 的 `mcpServers`，由同一份定义贯穿新建、恢复和加载。Xlink 提供固定的 stdio 入口，工具名单只有 DSH 的 `get_goal`。用户在「设置 → Gemini · Antigravity」明确开启后，Gemini 预设在当前工具注册表可用的前提下才提供它。工具无需参数，经 `ctx.tools.execute` 读取当前 DSH 会话的目标和进度。
+工具桥使用 ACP 的 `mcpServers`，由同一份定义贯穿新建、恢复和加载。「设置 → Gemini · Antigravity」每项工具单独开启。工具可用时，普通权限下经 ACP 审批卡批准后，以当前 Agent 身份调用 `ctx.tools.execute`。ACP 工具事件记录调用和结果。
 
 安全与审批：
 
-- 普通权限沿用 ACP 审批卡。一次批准只在当前连接和当前轮次授权一次调用，拒绝后 MCP 工具也无法直接调用 DSH。
-- 工作台以当前 Agent 身份交给 DSH 工具调度器执行，沿用其策略检查。ACP 的工具事件负责记录调用和结果。
-- 经原有绑定确认的完全访问继续使用 `--dangerously-skip-permissions`。工具仍只读当前会话目标，调用方无法传入文件路径、程序、环境变量或 URL。
+- `get_goal` 读取当前 DSH 会话的目标和进度，无需参数。经原有绑定确认的完全访问仍可读取当前目标。
+- `read_workspace_file` 只接受工作区相对路径，逐次批准绑定当前轮次与该路径。完全访问下若 CLI 跳过审批，文件工具拒绝调用。工作目录与当前 DSH 会话的原始项目不同、注册表不可用或会话切换途中均拒绝。
+- Windows 本地 NTFS 以已授权的当前项目为根，通过目录句柄逐级打开。联接点、符号链接、多重硬链接、上级路径与其他无法可靠打开的对象均拒绝。文件限制为 8 KiB 以内的 UTF-8 文本。其他平台没有验证过等效的文件打开实现，暂不提供该工具。
 
-后续范围包括文件读取、搜索、终端、计划模式和更广的权限映射。当前 DSH 文件读取工具和只读沙箱没有限定在工作区内的读取契约。
+后续范围包括搜索、终端、计划模式和更广的权限映射。DSH 原生文件读取工具与其只读沙箱暂无工作区内读取保证，因此 Xlink 将受约束的文件读取注册为独立 DSH 工具。
 
 ### 4.4 预设形态
 
-保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色和记忆偏好在 Xlink「设置 → Gemini · Antigravity」编辑，作用于当前壳的默认 DSH 实例及其配置中的 profile。
+保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色、记忆和工具开关在 Xlink「设置 → Gemini · Antigravity」编辑，作用于当前壳的默认 DSH 实例及其配置中的 profile。
 
-- 保存时原子写入实例 DSH home 下的 `profiles/<profile>/xlink-gemini-preset.json`。兼容内核下次启动时把两项偏好写入该实例的 Gemini 插件接线，普通预设继续使用各自的设置。
+- 保存时原子写入实例 DSH home 下的 `profiles/<profile>/xlink-gemini-preset.json`。兼容内核下次启动时把偏好写入该实例的 Gemini 插件接线，普通预设继续使用各自的设置。
 - 首次读取时沿用旧的 `cordis.patch.yml` 中 Gemini 插件行的字符串 `config.role` 和布尔 `config.recallMemory`。启动时在重建或摘除插件行前保存有效旧值。保存后的 JSON 为偏好的来源。切到不兼容内核时摘除 Gemini 接线并保留偏好，切回兼容内核后自动恢复。
 - 角色去除首尾空白，留空恢复默认行为。关闭记忆并保存会覆盖旧的开启状态。开发壳与正式壳的默认实例分开保存。
 

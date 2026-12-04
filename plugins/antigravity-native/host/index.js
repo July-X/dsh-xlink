@@ -57,7 +57,7 @@ export function apply(ctx, config) {
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
   const ownsPreset = (session) => ctx.agentPresets.presetForSession(session) === name;
-  const goalPlugin = config?.goalTool === true ? goalPresetPlugin(ctx, ownsPreset) : undefined;
+  const goalPlugin = config?.goalTool === true ? goalPresetPlugin(ctx, ownsPreset, config.workspaceRead === true) : undefined;
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
@@ -562,9 +562,17 @@ class AntigravityAdapter extends LlmAdapter {
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
-    const goal = preset?.goalTool === true
-      ? await openGoalBridge(agent, () => binding.agent === agent && this.presetContext(agent.session)?.goalTool === true,
-        options.signal).catch(() => { this.logger?.warn?.(`${name}: 当前会话无法接入只读目标工具`); })
+    const goal = preset?.goalTool === true || preset?.workspaceRead === true
+      ? await openGoalBridge(agent, () => this.agents.get(agent.session.id) === binding && binding.agent === agent
+          && this.presetContext(agent.session) === preset, options.signal, preset,
+        process.platform === "win32" ? async (ticket, signal) => {
+          const response = await fetch(new URL("/v1/acp-workspace-read", this.url), {
+            method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+            body: JSON.stringify(ticket), signal, redirect: "error",
+          });
+          if (!response.ok) throw new Error("Workspace read denied");
+          return (await response.json()).text;
+        } : undefined).catch(() => { this.logger?.warn?.(`${name}: 当前会话无法接入预设只读工具`); })
       : undefined;
     try {
       const response = await this.request(agent.session, "prompt",

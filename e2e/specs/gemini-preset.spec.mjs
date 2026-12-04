@@ -5,6 +5,7 @@ import { browser, expect } from '@wdio/globals';
 const input = '#gemini-preset-role';
 const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
 const goal = '[role="switch"][aria-label="Gemini 预设读取会话目标"]';
+const workspace = '[role="switch"][aria-label="Gemini 预设读取工作区文件"]';
 
 async function navigate(label) {
   await browser.execute((label) => {
@@ -50,9 +51,12 @@ describe('Gemini 预设设置', function () {
     await waitRole('旧角色');
     expect(await readSwitch(memory)).toBe('true');
     expect(await readSwitch(goal)).toBe('false');
-    await editAndSave('  新角色  ', [memory, goal]);
+    expect(await readSwitch(workspace)).toBe('false');
+    await editAndSave('  新角色  ', [memory, goal, workspace]);
     await waitRole('新角色');
-    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '新角色', recallMemory: false, goalTool: true });
+    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
+      role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true,
+    });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
     await navigate('概览');
@@ -63,7 +67,8 @@ describe('Gemini 预设设置', function () {
     await waitRole('新角色');
     expect(await readSwitch(memory)).toBe('false');
     expect(await readSwitch(goal)).toBe('true');
-    await editAndSave(' ', [goal]);
+    expect(await readSwitch(workspace)).toBe('true');
+    await editAndSave(' ', [goal, workspace]);
     await waitRole('');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '', recallMemory: false });
   });

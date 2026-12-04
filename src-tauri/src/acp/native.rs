@@ -522,20 +522,13 @@ pub(crate) fn serve(
     if let Err(error) = validate_prompt(&turn.action) {
         return reply(stream, 400, json!({"error":error}));
     }
-    let goal_tool = match turn.goal_tool {
-        Some(target)
-            if turn.protocol == Some(2)
-                && matches!(turn.action, Action::Prompt { .. })
-                && target.is_valid() =>
-        {
-            let Ok(address) = stream.local_addr() else {
-                return;
-            };
-            Some(mcp::GoalBridge::new(scope, address.port(), target))
-        }
-        Some(_) => return reply(stream, 400, json!({"error":"invalid_request"})),
-        None => None,
-    };
+    if turn.goal_tool.as_ref().is_some_and(|target| {
+        turn.protocol != Some(2)
+            || !matches!(turn.action, Action::Prompt { .. })
+            || !target.is_valid()
+    }) {
+        return reply(stream, 400, json!({"error":"invalid_request"}));
+    }
     if stream
         .set_read_timeout(Some(Duration::from_millis(40)))
         .is_err()
@@ -621,6 +614,17 @@ pub(crate) fn serve(
         let bound = broker::native_resume_binding(&state, &binding, &project_path, turn.resume)
             .map_err(open_failure)?;
         prepare(app, &binding, &project)?;
+        let goal_tool = turn.goal_tool.and_then(|target| {
+            let port = stream.local_addr().ok()?.port();
+            let workspace = if target.workspace_read {
+                super::workspace_read::Workspace::pin(&project, &turn.cwd).map(std::sync::Arc::new)
+            } else {
+                None
+            };
+            let mut bridge = mcp::GoalBridge::new(scope, port, target);
+            bridge.workspace = workspace;
+            (!bridge.is_empty()).then_some(bridge)
+        });
         let identity = broker::cli_identity(app);
         broker::open_native(
             app,
@@ -698,18 +702,46 @@ pub(crate) fn serve_goal_call(
     scope: &str,
     shutdown: &AtomicBool,
 ) {
-    let target = APP
-        .get()
-        .filter(|_| !shutdown.load(Ordering::SeqCst))
-        .and_then(|app| {
-            let secret = request
-                .headers
-                .get("authorization")?
-                .strip_prefix("Bearer ")?;
-            broker::take_goal_access(&broker::state_of(app), scope, secret)
-        });
-    let result = target.map_or_else(mcp::failure, |target| target.invoke());
+    let result = (|| {
+        let app = APP.get().filter(|_| !shutdown.load(Ordering::SeqCst))?;
+        let secret = request
+            .headers
+            .get("authorization")?
+            .strip_prefix("Bearer ")?;
+        let body = http::read_body(stream, request, mcp::MAX_CALL).ok()?;
+        let call = mcp::parse_call(&serde_json::from_slice::<Value>(&body).ok()?)?;
+        let state = broker::state_of(app);
+        let (target, ticket) = broker::take_tool_access(&state, scope, secret, &call)?;
+        let result = target.invoke(&call, ticket.as_deref());
+        if let Some(ticket) = ticket {
+            broker::discard_workspace_read(&state, scope, &ticket);
+        }
+        Some(result)
+    })()
+    .unwrap_or_else(mcp::failure);
     let _ = http::write_response(stream, 200, "application/json", &result.to_string());
+}
+
+pub(crate) fn serve_workspace_read(
+    stream: &mut TcpStream,
+    request: &RequestHead,
+    scope: &str,
+    shutdown: &AtomicBool,
+) {
+    let result = (|| {
+        let app = APP.get().filter(|_| !shutdown.load(Ordering::SeqCst))?;
+        let body = http::read_body(stream, request, 128).ok()?;
+        let ticket = serde_json::from_slice::<String>(&body).ok()?;
+        let (workspace, path) =
+            broker::take_workspace_read(&broker::state_of(app), scope, &ticket)?;
+        workspace.read(&path)
+    })();
+    let status = if result.is_some() { 200 } else { 403 };
+    let body = result.map_or_else(
+        || json!({"error":"workspace_read_denied"}),
+        |text| json!({"text":text}),
+    );
+    let _ = http::write_response(stream, status, "application/json", &body.to_string());
 }
 
 fn cached_catalog(app: &AppHandle, scope: &str) -> Value {

@@ -344,6 +344,10 @@ fn serve(
         );
         return;
     }
+    if request.method == "POST" && request.path == crate::acp::mcp::READ_ROUTE {
+        crate::acp::native::serve_workspace_read(stream, &request, scope_key, shutdown);
+        return;
+    }
     if request.method == "POST" && request.path == crate::acp::native::ROUTE {
         crate::acp::native::serve(stream, &request, scope_key, shutdown);
         return;

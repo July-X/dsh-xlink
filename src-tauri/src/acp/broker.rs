@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::mcp::{self, GoalBridge, GoalTarget};
+use super::mcp::{self, GoalBridge, GoalTarget, ToolCall};
 use super::rpc::{AgentChild, Frame, Handler, Reply, RpcError};
 use super::store::{self, Entry, SessionRecord, ToolEntry};
 use super::verify;
@@ -1986,8 +1986,26 @@ fn native_permission(
         return cancelled();
     };
     let tool = params.get("toolCall").filter(|tool| tool.is_object());
-    let is_goal_tool = tool.is_some_and(|tool| tool["title"] == mcp::APPROVAL_TITLE);
-    let permission = if is_goal_tool {
+    let preset_tool = match tool.and_then(ToolCall::permission) {
+        Some(Some(call))
+            if with_inner(state, |inner| {
+                inner
+                    .live
+                    .get_mut(id)
+                    .filter(|live| active_native_request(live, generation, &params["sessionId"]))
+                    .and_then(|live| live.goal_tool.as_mut())
+                    .is_some_and(|bridge| {
+                        bridge.approved = None;
+                        bridge.allows(&call)
+                    })
+            }) =>
+        {
+            Some(call)
+        }
+        Some(_) => return cancelled(),
+        None => None,
+    };
+    let permission = if preset_tool.is_some() {
         NativeToolPermission::Ask
     } else {
         native_tool_permission(tool)
@@ -2034,7 +2052,7 @@ fn native_permission(
         return cancelled();
     }
     let (allow, reject) = (allow.to_owned(), reject.to_owned());
-    let goal_grant = is_goal_tool.then(|| (state.clone(), id.to_owned()));
+    let goal_grant = preset_tool.map(|call| (state.clone(), id.to_owned(), call));
     ask_native(
         state,
         (id, generation),
@@ -2044,7 +2062,7 @@ fn native_permission(
         json!({"title":"允许 Antigravity 运行工具？","target":title,"detail":detail}),
         move |_, approved| {
             if approved {
-                if let Some((state, id)) = goal_grant {
+                if let Some((state, id, call)) = goal_grant {
                     with_inner(&state, |inner| {
                         if let Some(goal) = inner
                             .live
@@ -2056,7 +2074,7 @@ fn native_permission(
                             })
                             .and_then(|live| live.goal_tool.as_mut())
                         {
-                            goal.approved = true;
+                            goal.approved = Some(call);
                         }
                     });
                 }
@@ -2066,7 +2084,12 @@ fn native_permission(
     )
 }
 
-pub(super) fn take_goal_access(state: &AcpState, scope: &str, secret: &str) -> Option<GoalTarget> {
+pub(super) fn take_tool_access(
+    state: &AcpState,
+    scope: &str,
+    secret: &str,
+    call: &ToolCall,
+) -> Option<(GoalTarget, Option<String>)> {
     with_inner(state, |inner| {
         inner.live.values_mut().find_map(|live| {
             let goal = live.goal_tool.as_mut()?;
@@ -2074,12 +2097,64 @@ pub(super) fn take_goal_access(state: &AcpState, scope: &str, secret: &str) -> O
                 || goal.secret != secret
                 || live.status != "prompting"
                 || live.turn.is_none()
+                || !goal.allows(call)
             {
                 return None;
             }
-            (live.full_access || std::mem::take(&mut goal.approved)).then(|| goal.target.clone())
+            if goal.approved.as_ref() != Some(call)
+                && !(live.full_access && matches!(call, ToolCall::Goal))
+            {
+                return None;
+            }
+            let ticket = match call {
+                ToolCall::Goal => None,
+                ToolCall::Read(path) => {
+                    if goal.reader.is_some() {
+                        return None;
+                    }
+                    let ticket = mcp::new_secret();
+                    goal.reader = Some((ticket.clone(), path.clone()));
+                    Some(ticket)
+                }
+            };
+            goal.approved = None;
+            Some((goal.target.clone(), ticket))
         })
     })
+}
+
+pub(super) fn take_workspace_read(
+    state: &AcpState,
+    scope: &str,
+    ticket: &str,
+) -> Option<(
+    std::sync::Arc<super::workspace_read::Workspace>,
+    super::workspace_read::RelativeFile,
+)> {
+    with_inner(state, |inner| {
+        inner.live.values_mut().find_map(|live| {
+            let bridge = live.goal_tool.as_mut()?;
+            if bridge.scope != scope || live.status != "prompting" || live.turn.is_none() {
+                return None;
+            }
+            let (_, path) = bridge.reader.take_if(|(key, _)| key == ticket)?;
+            Some((bridge.workspace.as_ref()?.clone(), path))
+        })
+    })
+}
+
+pub(super) fn discard_workspace_read(state: &AcpState, scope: &str, ticket: &str) {
+    with_inner(state, |inner| {
+        for live in inner.live.values_mut() {
+            if let Some(bridge) = live
+                .goal_tool
+                .as_mut()
+                .filter(|bridge| bridge.scope == scope)
+            {
+                bridge.reader.take_if(|(key, _)| key == ticket);
+            }
+        }
+    });
 }
 
 fn take_native_approval(
@@ -2706,6 +2781,7 @@ pub(crate) fn prompt_with_images(
                     return;
                 }
                 live.turn = None;
+                live.goal_tool = None;
                 if live.agent.is_some() {
                     cancelled = take_cancelled_pending(live);
                 }
@@ -2794,6 +2870,7 @@ fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
         Some("停止请求未在限期内完成，已回收连接；停止前已经发生的写入不会自动撤销".to_string());
     live.agent = None;
     live.turn = None;
+    live.goal_tool = None;
     live.read_only = true;
     live.pending.clear();
     live.pending_order.clear();
@@ -3425,6 +3502,7 @@ mod tests {
         .unwrap();
         let goal = GoalBridge::new("dsh:test", 35012, target);
         let token = goal.secret.clone();
+        let access = |scope, token| take_tool_access(&state, scope, token, &ToolCall::Goal);
         let generation = with_inner(&state, |inner| {
             let live = inner.live.get_mut("s1").unwrap();
             live.agent = Some(agent.clone());
@@ -3434,7 +3512,7 @@ mod tests {
             live.status = "prompting".into();
             live.generation
         });
-        assert!(take_goal_access(&state, "dsh:test", &token).is_none());
+        assert!(access("dsh:test", &token).is_none());
         let request = json!({
             "sessionId":"acp-1",
             "toolCall":{"kind":"other","title":mcp::APPROVAL_TITLE,"rawInput":{"toolSummary":"current goal"}},
@@ -3445,7 +3523,7 @@ mod tests {
                 native_permission(&state, ("s1", generation), &json!(1), &request),
                 Reply::Later
             ));
-            assert!(take_goal_access(&state, "dsh:test", &token).is_none());
+            assert!(access("dsh:test", &token).is_none());
             let id = with_inner(&state, |inner| {
                 format!(
                     "{:032x}",
@@ -3453,22 +3531,70 @@ mod tests {
                 )
             });
             answer_native_approval(&state, "s1", &id, approved).unwrap();
-            assert!(take_goal_access(&state, "dsh:other", &token).is_none());
-            assert!(take_goal_access(&state, "dsh:test", "wrong-token").is_none());
-            assert_eq!(
-                take_goal_access(&state, "dsh:test", &token).is_some(),
-                approved
-            );
-            assert!(take_goal_access(&state, "dsh:test", &token).is_none());
+            assert!(access("dsh:other", &token).is_none());
+            assert!(access("dsh:test", "wrong-token").is_none());
+            assert_eq!(access("dsh:test", &token).is_some(), approved);
+            assert!(access("dsh:test", &token).is_none());
+        }
+        #[cfg(windows)]
+        {
+            let canonical = project.canonicalize().unwrap();
+            let workspace =
+                super::super::workspace_read::Workspace::pin(&canonical, project.to_str().unwrap())
+                    .unwrap();
+            with_inner(&state, |inner| {
+                inner
+                    .live
+                    .get_mut("s1")
+                    .unwrap()
+                    .goal_tool
+                    .as_mut()
+                    .unwrap()
+                    .workspace = Some(Arc::new(workspace));
+            });
+            std::fs::write(project.join("inside.txt"), "approved fixture").unwrap();
+            let read =
+                ToolCall::parse("read_workspace_file", &json!({"file_path":"inside.txt"})).unwrap();
+            let other =
+                ToolCall::parse("read_workspace_file", &json!({"file_path":"different.txt"}))
+                    .unwrap();
+            let mut request = request.clone();
+            request["toolCall"]["title"] = json!("Run mcp_xlink-dsh_read_workspace_file");
+            request["toolCall"]["rawInput"] =
+                json!({"file_path":"inside.txt","toolSummary":"read"});
+            for approved in [true, false, true] {
+                assert!(matches!(
+                    native_permission(&state, ("s1", generation), &json!(2), &request),
+                    Reply::Later
+                ));
+                let id = with_inner(&state, |inner| {
+                    format!(
+                        "{:032x}",
+                        inner.live["s1"].native_approval.as_ref().unwrap().nonce
+                    )
+                });
+                assert!(take_tool_access(&state, "dsh:test", &token, &read).is_none());
+                answer_native_approval(&state, "s1", &id, approved).unwrap();
+                assert!(take_tool_access(&state, "dsh:test", &token, &other).is_none());
+                let grant = take_tool_access(&state, "dsh:test", &token, &read);
+                assert_eq!(grant.is_some(), approved);
+                if let Some((_, Some(ticket))) = grant {
+                    assert!(take_workspace_read(&state, "dsh:other", &ticket).is_none());
+                    let (root, path) = take_workspace_read(&state, "dsh:test", &ticket).unwrap();
+                    assert_eq!(root.read(&path).as_deref(), Some("approved fixture"));
+                    assert!(take_workspace_read(&state, "dsh:test", &ticket).is_none());
+                }
+            }
         }
         with_inner(&state, |inner| {
             inner.live.get_mut("s1").unwrap().full_access = true
         });
-        assert!(take_goal_access(&state, "dsh:test", &token).is_some());
+        assert!(access("dsh:test", &token).is_some());
         with_inner(&state, |inner| {
             inner.live.get_mut("s1").unwrap().status = "stopping".into()
         });
-        assert!(take_goal_access(&state, "dsh:test", &token).is_none());
+        assert!(access("dsh:test", &token).is_none());
+        drop(state);
         agent.close();
         std::fs::remove_dir_all(&project).unwrap();
     }

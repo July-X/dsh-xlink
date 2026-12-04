@@ -16,6 +16,8 @@ pub struct PresetPreferences {
     recall_memory: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     goal_tool: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    workspace_read: bool,
 }
 
 fn default_target() -> Result<(PathBuf, String), String> {
@@ -119,6 +121,7 @@ fn from_legacy(row: &Value) -> PresetPreferences {
             .to_owned(),
         recall_memory: config["recallMemory"].as_bool() == Some(true),
         goal_tool: config["goalTool"].as_bool() == Some(true),
+        workspace_read: config["workspaceRead"].as_bool() == Some(true),
     }
 }
 
@@ -212,6 +215,7 @@ mod tests {
             role: " \n\t ".into(),
             recall_memory: false,
             goal_tool: false,
+            workspace_read: false,
         })
         .unwrap();
         assert_eq!(reset, PresetPreferences::default());
