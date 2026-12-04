@@ -1,5 +1,6 @@
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import { appendPluginRecord } from "@deepseek-ai/dsh-session";
+import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
@@ -235,6 +236,20 @@ export function apply(ctx, config) {
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
     return next();
   });
+  const ready = ctx.get?.("appReady");
+  const profile = process.env.DSH_PROFILE;
+  if (profile && ready?.onReady) {
+    ctx.effect(() => ready.onReady(() => {
+      const role = typeof config?.role === "string" ? config.role.trim() : "";
+      const digest = createHash("sha256").update(role)
+        .update(Buffer.from([config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true]))
+        .digest("hex");
+      void fetch(new URL("/v1/acp-preset-applied", url), {
+        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ profile, digest }), signal: AbortSignal.timeout(3_000), redirect: "error",
+      }).then(response => response.body?.cancel()).catch(() => {});
+    }));
+  }
 }
 
 const errors = {

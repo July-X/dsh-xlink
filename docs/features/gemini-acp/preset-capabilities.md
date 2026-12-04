@@ -115,7 +115,11 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色、记忆和工具开关在 Xlink「设置 → Gemini · Antigravity」编辑，作用于当前壳的默认 DSH 实例及其配置中的 profile。
 
 - 保存时原子写入实例 DSH home 下的 `profiles/<profile>/xlink-gemini-preset.json`。兼容内核下次启动时把偏好写入该实例的 Gemini 插件接线，普通预设继续使用各自的设置。
-- 首次读取时沿用旧的 `cordis.patch.yml` 中 Gemini 插件行的字符串 `config.role` 和布尔 `config.recallMemory`。启动时在重建或摘除插件行前保存有效旧值。保存后的 JSON 为偏好的来源。切到不兼容内核时摘除 Gemini 接线并保留偏好，切回兼容内核后自动恢复。
+- 首次读取时沿用旧的 `cordis.patch.yml` 中 Gemini 插件行已有的角色、记忆和工具开关。切到不兼容内核时，保存有效旧值后摘除接线。兼容内核重写接线时保留同一行上的其他配置。
+- 偏好 JSON 缺项时补默认值。文件损坏或迁移写入失败时，兼容的工作台继续用有效旧值或默认值。设置和日志给出定位，保留异常文件。重复或无法安全识别的 Gemini 接线会提示检查具体文件。
+- 设置页根据当前 DSH 实例和 profile 成功加载的偏好显示应用状态。保存后由用户自行重启工作台。
+
+在隔离开发目录准备 DSH 测试副本后，可通过 `DSH_E2E_GEMINI_KERNEL` 指定副本目录，运行 `npm run e2e -- --spec e2e/specs/gemini-preset.spec.mjs` 复验保存、异常配置和重启生效。该测试不调用模型。
 - 角色去除首尾空白，留空恢复默认行为。关闭记忆并保存会覆盖旧的开启状态。开发壳与正式壳的默认实例分开保存。
 
 ## 5. 数据流（P0）

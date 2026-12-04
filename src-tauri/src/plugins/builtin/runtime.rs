@@ -128,9 +128,13 @@ fn refresh_with_sources(
             super::ensure_wired(native, source, home, profile, kernel)
         });
     if let Err(reason) = native_wiring {
-        // 旧接线可能仍开启记忆。应用失败时摘线；摘线失败则停止启动。
         record(native.id, format!("跳过 Gemini 接线：{reason}"));
-        super::ensure_unwired(native, home, profile)?;
+        if let Err(error) = super::ensure_unwired(native, home, profile) {
+            record(
+                native.id,
+                format!("已保留原 Gemini 接线，请检查配置：{error}"),
+            );
+        }
     }
     for spec in super::builtins::BUILTINS {
         let started = std::time::Instant::now();
@@ -327,6 +331,18 @@ mod tests {
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch_path = home.join("profiles/web/cordis.patch.yml");
         let patch = fs::read_to_string(&patch_path).unwrap();
+        let has_migrated_config = |text: &str| {
+            let patches: Vec<serde_yaml::Value> = serde_yaml::from_str(text).unwrap();
+            patches
+                .iter()
+                .filter_map(|patch| patch["insert"].as_sequence())
+                .flatten()
+                .find(|row| row["id"].as_str() == Some(spec.row_id))
+                .is_some_and(|row| {
+                    row["config"]["role"].as_str() == Some("旧角色\n第二行")
+                        && row["config"]["recallMemory"].as_bool() == Some(true)
+                })
+        };
         assert!(patch.contains(spec.row_id));
         assert!(
             !builtins::BUILTINS.iter().any(|item| item.id == spec.id),
@@ -355,7 +371,7 @@ mod tests {
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(&patch_path).unwrap();
         assert!(patch.contains("dsh-1.0.0-alpha.1"));
-        assert!(patch.contains(r#""role":"旧角色\n第二行","recallMemory":true"#));
+        assert!(has_migrated_config(&patch));
 
         let deps = kernel.join("node_modules/@deepseek-ai");
         let skill = deps.join("dsh-skill-filesystem/host.js");
@@ -370,7 +386,7 @@ mod tests {
         crate::acp::kernel_compat::write_capability_fixture(&kernel);
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let restored = fs::read_to_string(&patch_path).unwrap();
-        assert!(restored.contains(r#""role":"旧角色\n第二行","recallMemory":true"#));
+        assert!(has_migrated_config(&restored));
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         assert_eq!(fs::read_to_string(&patch_path).unwrap(), restored);
         refresh_with_sources(None, &home, "web", &kernel).unwrap();

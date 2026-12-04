@@ -1,6 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { browser, expect } from '@wdio/globals';
+import { inside } from '../launcher.mjs';
 
 const input = '#gemini-preset-role';
 const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
@@ -37,6 +39,20 @@ async function editAndSave(role, switches) {
     .find((button) => button.textContent.trim() === '保存预设').click());
 }
 
+function invoke(command, args = {}) {
+  return browser.executeAsync((command, args, done) => {
+    const core = window.__TAURI__.core;
+    if (command === 'start_kernel') args.onEvent = new core.Channel();
+    core.invoke(command, args).then(result => done({ result }), error => done({ failure: String(error) }));
+  }, command, args);
+}
+
+async function ipc(command, args) {
+  const response = await invoke(command, args);
+  assert.equal(response.failure, undefined);
+  return response.result;
+}
+
 describe('Gemini 预设设置', function () {
   it('读取旧角色与记忆偏好，经真实 IPC 保存并重新载入默认值', async () => {
     // Before this test the repository launcher has verified the runtime's data root.
@@ -71,5 +87,77 @@ describe('Gemini 预设设置', function () {
     await editAndSave(' ', [goal, workspace]);
     await waitRole('');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '', recallMemory: false });
+  });
+
+  const isolatedKernel = process.env.DSH_E2E_GEMINI_KERNEL;
+  (isolatedKernel ? it : it.skip)('隔离 DSH 继续启动并确认重启后实际生效的预设', async function () {
+    this.timeout(320_000);
+    await browser.setTimeout({ script: 120_000 });
+    const runRoot = process.env.DSH_E2E_RUN_ROOT;
+    const fixture = realpathSync(isolatedKernel);
+    assert.ok(inside(dirname(dirname(runRoot)), fixture), 'DSH 测试副本须位于隔离任务目录');
+    const version = JSON.parse(readFileSync(join(fixture, 'node_modules/@deepseek-ai/dsh/package.json'), 'utf8')).version;
+    assert.match(version, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
+    const home = process.env.DSH_E2E_EXPECTED_HOME;
+    const install = join(home, 'kernels', 'dsh', 'versions', version);
+    mkdirSync(dirname(install), { recursive: true });
+    if (!existsSync(install)) symlinkSync(fixture, install, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(realpathSync(install), fixture);
+    const disk = await ipc('disk_usage');
+    const dataDir = dirname(disk.report.unreadable.find(path => path.endsWith('kernels')));
+    writeFileSync(join(dataDir, 'active.txt'), version + '\n');
+    const profile = join(home, 'kernels/dsh/instances/default-dev/home/profiles/web');
+    const preferences = join(profile, 'xlink-gemini-preset.json');
+    const patch = join(profile, 'cordis.patch.yml');
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(patch, '- insert:\n    - id: xlink-antigravity-native\n      name: legacy.js\n      config: {role: 保留角色, goalTool: true}\n');
+    writeFileSync(preferences, '{broken');
+    const awaitApplied = () => browser.waitUntil(async () => (await ipc('acp_get_preset')).applyState === 'applied');
+    const start = async () => assert.equal((await ipc('start_kernel')).running, true);
+    try {
+      await start();
+      await awaitApplied();
+      const fallback = await ipc('acp_get_preset');
+      assert.equal(fallback.role, '保留角色');
+      assert.equal(fallback.goalTool, true);
+      assert.match(fallback.warning, /xlink-gemini-preset\.json/);
+      assert.equal(readFileSync(preferences, 'utf8'), '{broken');
+      await ipc('stop_kernel');
+      writeFileSync(preferences, '{"role":"启动角色"}');
+      await start();
+      await awaitApplied();
+      const before = await ipc('acp_get_preset');
+      assert.equal(before.role, '启动角色');
+      assert.equal(before.recallMemory, false);
+      const saved = await ipc('acp_save_preset', {
+        preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true },
+      });
+      assert.equal(saved.applyState, 'pendingRestart');
+      await navigate('概览');
+      await browser.waitUntil(async () => !(await browser.execute((selector) => !!document.querySelector(selector), input)));
+      await navigate('设置');
+      await waitRole('重启角色');
+      expect(await browser.execute(() => document.querySelector('.gemini-preset__status')?.textContent)).toContain('重启');
+      await ipc('stop_kernel');
+      await start();
+      await awaitApplied();
+      const after = await ipc('acp_get_preset');
+      assert.equal(after.role, '重启角色');
+      assert.equal(after.recallMemory, true);
+      assert.equal(after.goalTool, true);
+      assert.equal(after.workspaceRead, true);
+      await ipc('stop_kernel');
+      const valid = readFileSync(patch, 'utf8');
+      const existing = valid.match(/- insert:\r?\n    - id: xlink-antigravity-native\r?\n      name: [^\n]+\n/);
+      assert.ok(existing);
+      const duplicate = valid + '\n' + existing[0];
+      writeFileSync(patch, duplicate);
+      const rejected = await invoke('acp_save_preset', { preferences: { role: '应拒绝保存' } });
+      assert.match(rejected.failure, /cordis\.patch\.yml/u);
+      await start();
+      assert.equal(readFileSync(patch, 'utf8'), duplicate);
+    } finally {
+      await ipc('stop_kernel').catch(() => {});
+    }
   });
 });

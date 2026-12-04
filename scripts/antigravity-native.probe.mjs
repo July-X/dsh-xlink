@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -17,6 +17,7 @@ const plugin = join(home, "plugin");
 const preset = "xlink-antigravity-native";
 const token = randomUUID();
 const requests = [];
+const applied = [];
 const models = [{ id: "gemini-fast", name: "Gemini Fast" }, { id: "gemini-pro", name: "Gemini Pro" }];
 const thoughts = [{ id: "low", name: "Low" }, { id: "high", name: "High" }, { id: "xhigh", name: "Extra" }];
 const modes = [{ id: "default", name: "Default" }, { id: "accept-edits", name: "Accept edits" }, { id: "plan", name: "Plan" }];
@@ -34,10 +35,14 @@ const bridge = createServer(async (req, res) => {
     return res.writeHead(200, { "content-type": "application/json" })
       .end(JSON.stringify(hit ? { enabled: true, text: "PROBE_MEMORY", generation: 1 } : { enabled: false }));
   }
-  if (req.url !== "/v1/acp/native-turn") return res.writeHead(403).end();
+  if (req.url !== "/v1/acp/native-turn" && req.url !== "/v1/acp-preset-applied") return res.writeHead(403).end();
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const turn = JSON.parse(Buffer.concat(chunks));
+  if (req.url === "/v1/acp-preset-applied") {
+    applied.push(turn);
+    return res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  }
   if (turn.action.action === "catalog") {
     return res.writeHead(200, { "content-type": "application/json" })
       .end(JSON.stringify({ models: requests.length ? models : [], thoughts }));
@@ -170,11 +175,14 @@ try {
   async function start() {
     kernel = await startKernel({ kernelDir, home, workspace, port: await freePort(),
       bridge: { token, url: `http://127.0.0.1:${bridge.address().port}` },
-      extraEnv: { CFFIXED_USER_HOME: home },
+      extraEnv: { CFFIXED_USER_HOME: home, DSH_PROFILE: "web" },
     });
     return connect(kernel.url, kernel.output);
   }
   let api = await start();
+  const fingerprint = createHash("sha256").update("PROBE_ROLE").update(Buffer.from([1, 0, 0])).digest("hex");
+  await until(() => applied.length === 1, "未收到真实 DSH 的预设加载确认");
+  assert.deepEqual(applied[0], { profile: "web", digest: fingerprint });
   const declaration = await api.call("agentPresets/read", { agentPreset: preset });
   assert.match(declaration.content, /@deepseek-ai\/dsh-skill-filesystem/u, "预设查看器读取技能提供器行");
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
@@ -228,6 +236,8 @@ try {
   await waitForFlush(sessionId, persisted);
   await kernel.stop();
   api = await start();
+  await until(() => applied.length === 2, "新内核未再次确认实际加载的预设");
+  assert.deepEqual(applied[1], applied[0]);
   // 重启先从壳读取模型提示，再按恢复的会话核对 CLI 目录。
   const resumedCatalog = await api.call("session/modelCatalog", {});
   assert.ok(resumedCatalog.groups.some(group => group.id === preset), "重启后模型目录丢失");

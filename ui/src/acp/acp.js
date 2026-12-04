@@ -73,7 +73,7 @@ export function savePreset(preferences) {
   return withLoading('geminiPreset', async () => {
     try {
       acpStore.preset = await invoke('acp_save_preset', { preferences });
-      toastSuccess('Gemini 预设已保存，下次启动 DSH 工作台时生效');
+      toastSuccess('Gemini 预设已保存');
     } catch (error) {
       toastActionError('保存 Gemini 预设失败', error, '请检查配置目录后重试');
     }

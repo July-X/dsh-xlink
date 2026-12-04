@@ -7,7 +7,7 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use super::broker;
-use crate::plugins::builtin::antigravity_preset::{self, PresetPreferences};
+use crate::plugins::builtin::antigravity_preset::{self, PresetPreferences, PresetView};
 
 fn panel_session(id: &str) -> Result<(), String> {
     if broker::is_native(id) {
@@ -38,12 +38,12 @@ pub async fn acp_status(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn acp_get_preset() -> Result<PresetPreferences, String> {
+pub async fn acp_get_preset() -> Result<PresetView, String> {
     blocking(antigravity_preset::get_default).await
 }
 
 #[tauri::command]
-pub async fn acp_save_preset(preferences: PresetPreferences) -> Result<PresetPreferences, String> {
+pub async fn acp_save_preset(preferences: PresetPreferences) -> Result<PresetView, String> {
     blocking(move || antigravity_preset::save_default(preferences)).await
 }
 

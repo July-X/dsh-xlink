@@ -13,6 +13,11 @@ const dirty = computed(() => role.value !== acpStore.preset?.role
   || recallMemory.value !== acpStore.preset?.recallMemory
   || goalTool.value !== (acpStore.preset?.goalTool === true)
   || workspaceRead.value !== (acpStore.preset?.workspaceRead === true));
+const application = computed(() => ({
+  applied: '当前工作台已应用保存的预设',
+  pendingRestart: '已保存，重启工作台后生效',
+  awaitingWorkbench: '等待兼容的工作台应用',
+})[acpStore.preset?.applyState]);
 const note = '仅作用于 Gemini · Antigravity Agent 预设。角色留空使用默认行为。召回仅转发工作台已为本轮召回的记忆。目标工具只读取当前会话的目标和进度。文件工具仅支持 Windows 本地 NTFS 工作区，每次读取须批准。保存后下次启动兼容的 DSH 工作台时生效。';
 
 watch(() => acpStore.preset, (preset) => {
@@ -39,6 +44,8 @@ onMounted(loadPreset);
         <el-switch v-model="workspaceRead" :disabled="busy" aria-label="Gemini 预设读取工作区文件" active-text="允许读取工作区文件" />
         <el-button size="small" :disabled="!dirty" :loading="busy" @click="savePreset({ role, recallMemory, goalTool, workspaceRead })">保存预设</el-button>
       </div>
+      <p v-if="application" class="gemini-preset__status" role="status">{{ application }}</p>
+      <p v-if="acpStore.preset.warning" class="gemini-preset__status" role="status">{{ acpStore.preset.warning }}</p>
     </template>
     <div v-else-if="acpStore.presetError" class="gemini-preset__actions" role="status">
       <span>{{ acpStore.presetError }}</span>
@@ -50,6 +57,7 @@ onMounted(loadPreset);
 <style scoped>
 .gemini-preset { margin-top: 12px; }
 .gemini-preset :deep(.el-textarea) { display: block; margin-top: 4px; }
+.gemini-preset__status { margin: 6px 0 0; white-space: pre-line; overflow-wrap: anywhere; }
 .gemini-preset__actions {
   display: flex;
   flex-wrap: wrap;

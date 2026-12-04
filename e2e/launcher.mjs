@@ -214,6 +214,7 @@ const INHERITED_ENV = [
   'USERDOMAIN',
   'COMPUTERNAME',
   'CI',
+  'DSH_E2E_GEMINI_KERNEL',
 ];
 
 // Windows 的环境变量名大小写不敏感，`Path` 与 `PATH` 是同一个变量。
