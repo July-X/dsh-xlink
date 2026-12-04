@@ -106,25 +106,28 @@ const button = (view, title) => children(view, "button").find((node) => node.chi
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
 
 test("Gemini 用量按 DSH 胶囊显示，缓存命中只使用实际输入桶", () => {
-  const slots = client({ react: hooks().react, conversation: {} });
-  const meter = slots.get("conversation.composer.dock:" + preset + "-context");
   const selection = { next: { provider: preset, model: "neon" } };
   const sample = { model: "neon", used: 11638, contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719 };
-  const view = (sample, modelSelection = selection, running = false) => meter({
-    useProjection: (key, select) => select({ modelSelection, antigravityUsage: sample }[key]),
-    useSession: (select) => select({ running, pendingSubmissions: [] }),
-  });
+  const view = (sample, modelSelection = selection, running = false) => {
+    const { react, mount } = hooks();
+    const slots = client({ react, conversation: {} });
+    const meter = slots.get("conversation.composer.dock:" + preset + "-context");
+    const entry = mount(() => meter({
+      useProjection: (key, select) => select({ modelSelection, antigravityUsage: sample }[key]),
+      useSession: (select) => select({ running, pendingSubmissions: [] }),
+    }));
+    return entry.render();
+  };
   const chip = view(sample);
-  const summary = chip.children[0];
-  assert.equal(summary.children[0], "11.6K tok");
-  assert.equal(summary.children[1].children[0], "缓存命中 75%");
-  const rows = chip.children[1].children.filter(Boolean);
-  assert.equal(rows[0].children[0].children[0], "上下文占用");
-  assert.equal(rows[0].children[1].children[0], "1% · 11,638 / 1,048,576");
-  assert.equal(view({ ...sample, cacheWriteTokens: 3000 }).children[0].children[1].children[0], "缓存命中 60%");
-  assert.equal(view({ ...sample, cacheReadTokens: 0 }).children[0].children[1].children[0], "缓存命中 0%");
-  assert.equal(view({ ...sample, inputTokens: undefined }).children[0].children[1].children[0], "缓存命中 100%");
-  assert.equal(view({ ...sample, cacheReadTokens: undefined }).children[0].children[1], false);
+  assert.equal(chip.props.anchor.children[0], "11.6K tok");
+  assert.equal(chip.props.anchor.children[1].children[0], "缓存命中 75%");
+  assert.equal(chip.props.side, "top", "详情悬浮在输入框上方");
+  assert.equal(chip.props.items[0].label.children[0].children[0], "上下文占用");
+  assert.equal(chip.props.items[0].label.children[1].children[0], "1% · 11,638 / 1,048,576");
+  assert.equal(view({ ...sample, cacheWriteTokens: 3000 }).props.anchor.children[1].children[0], "缓存命中 60%");
+  assert.equal(view({ ...sample, cacheReadTokens: 0 }).props.anchor.children[1].children[0], "缓存命中 0%");
+  assert.equal(view({ ...sample, inputTokens: undefined }).props.anchor.children[1].children[0], "缓存命中 100%");
+  assert.equal(view({ ...sample, cacheReadTokens: undefined }).props.anchor.children[1], false);
   assert.equal(view({ ...sample, model: "carbon" }), null);
   assert.equal(view(sample, { next: { provider: "deepseek", model: "neon" } }), null);
   assert.equal(view(sample, selection, true), null);

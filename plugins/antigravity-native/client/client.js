@@ -398,6 +398,7 @@ window.__ModuleLoader__.load({
       const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
       const sample = useProjection("antigravityUsage", (state) => state);
       const running = useSession((state) => state.running || state.pendingSubmissions.length > 0);
+      const [open, setOpen] = useState(false);
       if (running || model?.provider !== preset || !sample || sample.model !== model.model) return null;
       const { used, contextWindow, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = sample;
       const percent = Math.round(100 * used / contextWindow);
@@ -406,26 +407,30 @@ window.__ModuleLoader__.load({
         ? Math.round(100 * cacheReadTokens / input) : null;
       const compact = (value) => value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M`
         : value >= 1_000 ? `${(value / 1_000).toFixed(1)}K` : String(value);
-      const detail = (label, value) => e("div", {
-        style: { display: "flex", justifyContent: "space-between", gap: 24 },
+      const row = (label, value) => e("span", {
+        style: { display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 24, minWidth: 208 },
       }, e("span", null, label), e("span", null, value));
-      // 和 DSH 内核的用量胶囊一致：只留紧凑读数，点开再看拆分。
-      return e("details", {
-        "data-antigravity-context": true,
-        title: `最近成功回合 · ${used.toLocaleString()} / ${contextWindow.toLocaleString()} tokens`,
-        style: { fontSize: 12, color: "var(--dsw-alias-label-secondary)" },
-      },
-      e("summary", {
-        style: { cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, listStyle: "none" },
-      }, `${compact(used)} tok`,
-      cacheHit !== null && e("span", { "data-antigravity-cache-hit": true }, `缓存命中 ${cacheHit}%`)),
-      e("div", { style: { paddingTop: 6, display: "grid", gap: 4 } },
-        detail("上下文占用", `${percent}% · ${used.toLocaleString()} / ${contextWindow.toLocaleString()}`),
-        cacheHit !== null && detail("缓存命中", `${cacheHit}%`),
-        inputTokens !== undefined && detail("未缓存输入", `${inputTokens.toLocaleString()} tok`),
-        cacheReadTokens !== undefined && detail("缓存读取", `${cacheReadTokens.toLocaleString()} tok`),
-        cacheWriteTokens !== undefined && detail("缓存写入", `${cacheWriteTokens.toLocaleString()} tok`),
-        outputTokens !== undefined && detail("输出", `${outputTokens.toLocaleString()} tok`)));
+      const items = [
+        { id: "context", label: row("上下文占用", `${percent}% · ${used.toLocaleString()} / ${contextWindow.toLocaleString()}`) },
+        cacheHit !== null && { id: "cache", label: row("缓存命中", `${cacheHit}%`) },
+        inputTokens !== undefined && { id: "input", label: row("未缓存输入", `${inputTokens.toLocaleString()} tok`) },
+        cacheReadTokens !== undefined && { id: "read", label: row("缓存读取", `${cacheReadTokens.toLocaleString()} tok`) },
+        cacheWriteTokens !== undefined && { id: "write", label: row("缓存写入", `${cacheWriteTokens.toLocaleString()} tok`) },
+        outputTokens !== undefined && { id: "output", label: row("输出", `${outputTokens.toLocaleString()} tok`) },
+      ].filter(Boolean);
+      // 和 DSH 内核的用量胶囊一致：只显示紧凑读数，详情悬浮在输入框上方。
+      return e(Menu, {
+        open, items, selectedId: null,
+        onSelect: () => setOpen(false), onClose: () => setOpen(false),
+        side: "top", portal: true,
+        anchor: e("button", {
+          type: "button", "data-antigravity-context": true, "aria-expanded": open,
+          onClick: () => setOpen((value) => !value),
+          style: { display: "inline-flex", alignItems: "center", gap: 6, padding: 0, border: "none",
+            background: "none", color: "var(--dsw-alias-label-secondary)", font: "inherit", fontSize: 12, cursor: "pointer" },
+        }, `${compact(used)} tok`,
+        cacheHit !== null && e("span", { "data-antigravity-cache-hit": true }, `缓存命中 ${cacheHit}%`)),
+      });
     }
 
     function ModeSelect({ sessionId, useSession, useProjection, blocks, locked, onAccessReady, sideComposer }) {
