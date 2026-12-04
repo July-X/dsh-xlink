@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-xlink"
-version = "0.8.1"
+version = "0.8.2-rc.1"
 dependencies = [
  "base64 0.22.1",
  "block2",
