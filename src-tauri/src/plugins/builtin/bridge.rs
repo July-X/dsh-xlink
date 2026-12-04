@@ -2739,4 +2739,44 @@ mod tests {
         assert!(shutdown(other));
         fs::remove_dir_all(home).unwrap();
     }
+
+    #[test]
+    fn mcp_routes_keep_the_builtin_bearer_and_worker_credentials_separate() {
+        use serde_json::Value;
+        let home = temp_dir("gemini-mcp-bearers");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let scope = "dsh:gemini-mcp-http-test";
+        let (url, token) = launch(&home, scope).unwrap();
+        let worker = "0123456789abcdef0123456789abcdef";
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(3)))
+            .build()
+            .into();
+        let post = |route, bearer: Option<&str>| {
+            let request = client.post(format!("{url}{route}"));
+            let request = match bearer {
+                Some(value) => request.header("Authorization", &format!("Bearer {value}")),
+                None => request,
+            };
+            let mut response = request.send_empty().unwrap();
+            (
+                response.status().as_u16(),
+                response.body_mut().read_json::<Value>().unwrap(),
+            )
+        };
+        use crate::acp::mcp::{READ_ROUTE, ROUTE};
+        for bearer in [None, Some(worker), Some(token.as_str())] {
+            let (status, response) = post(ROUTE, bearer);
+            assert_eq!(status, 200);
+            assert_eq!(response["isError"], true);
+        }
+        for bearer in [None, Some(worker)] {
+            assert_eq!(post(READ_ROUTE, bearer).0, 401);
+        }
+        assert_eq!(post(READ_ROUTE, Some(&token)).0, 403);
+        assert!(shutdown(scope));
+        fs::remove_dir_all(home).unwrap();
+    }
 }

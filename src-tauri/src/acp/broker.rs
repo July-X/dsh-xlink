@@ -3474,6 +3474,111 @@ mod tests {
     }
 
     #[test]
+    fn mcp_http_checks_the_turn_bearer_and_denies_stale_or_stopped_calls() {
+        use crate::openai::http;
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        let root =
+            std::env::temp_dir().join(format!("acp-mcp-http-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&root);
+        let state = restored_connection(Vec::new());
+        let host = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = serde_json::from_value(json!({
+            "port":host.local_addr().unwrap().port(), "secret":"11111111111111111111111111111111"
+        }))
+        .unwrap();
+        let scope = "dsh:auth-test";
+        let bridge = GoalBridge::new(scope, 35012, target);
+        let credential = |secret: &str| format!("Bearer {secret}");
+        let original = credential(&bridge.secret);
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            append_user_prompt(live, "s1", "fixture".into());
+            live.status = "prompting".into();
+            live.full_access = true;
+            live.goal_tool = Some(bridge);
+        });
+        let post = |bearer: Option<&str>, scope: &'static str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let state = state.clone();
+            let responder = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = http::read_request(&mut stream).unwrap();
+                assert_eq!(request.path, mcp::ROUTE);
+                super::super::native::serve_tool_call(&mut stream, &request, scope, Some(&state));
+            });
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let authorization =
+                bearer.map_or_else(String::new, |value| format!("Authorization: {value}\r\n"));
+            let body = r#"{"name":"get_goal","arguments":{}}"#;
+            let request = format!(
+                "POST {} HTTP/1.1\r\nHost: {address}\r\n{authorization}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                mcp::ROUTE, body.len(),
+            );
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            responder.join().unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        for invalid in [
+            None,
+            Some("Basic wrong"),
+            Some("Bearer builtin-example"),
+            Some("Bearer wrong"),
+        ] {
+            assert_eq!(post(invalid, scope)["isError"], true);
+        }
+        assert_eq!(post(Some(&original), "dsh:other-scope")["isError"], true);
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = host.accept().unwrap();
+            let request = http::read_request(&mut stream).unwrap();
+            assert_eq!(request.path, "/goal");
+            assert_eq!(
+                request.headers["authorization"],
+                "Bearer 11111111111111111111111111111111"
+            );
+            http::write_response(
+                &mut stream,
+                200,
+                "application/json",
+                r#"{"content":[{"type":"text","text":"fixture goal"}]}"#,
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            post(Some(&original), scope)["content"][0]["text"],
+            "fixture goal"
+        );
+        responder.join().unwrap();
+        let current = with_inner(&state, |inner| {
+            let bridge = inner
+                .live
+                .get_mut("s1")
+                .unwrap()
+                .goal_tool
+                .as_mut()
+                .unwrap();
+            bridge.secret = mcp::new_secret();
+            credential(&bridge.secret)
+        });
+        assert_eq!(post(Some(&original), scope)["isError"], true);
+        with_inner(&state, |inner| {
+            inner.live.get_mut("s1").unwrap().status = "stopping".into()
+        });
+        assert_eq!(post(Some(&current), scope)["isError"], true);
+        with_inner(&state, |inner| inner.live.remove("s1"));
+        assert_eq!(post(Some(&current), scope)["isError"], true);
+    }
+
+    #[test]
     fn goal_mcp_needs_a_single_current_approval_or_confirmed_full_access() {
         use crate::acp::stub_tests::{node_available, stub_script};
 

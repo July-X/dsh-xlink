@@ -58,7 +58,7 @@ export function apply(ctx, config) {
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
   const ownsPreset = (session) => ctx.agentPresets.presetForSession(session) === name;
-  const goalPlugin = config?.goalTool === true ? goalPresetPlugin(ctx, ownsPreset, config) : undefined;
+  const goalFeature = goalPresetPlugin(ctx, ownsPreset, config);
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
@@ -73,7 +73,8 @@ export function apply(ctx, config) {
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
     (session) => ownsPreset(session) ? config : undefined,
-    { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id) });
+    { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id),
+      goalIsReady: goalFeature?.active });
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -150,12 +151,12 @@ export function apply(ctx, config) {
     id: name, name: label, description: "使用官方 Antigravity CLI 和个人登录，支持文本、图片和显式引用的技能。",
     plugins: [
       { id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" },
-      ...(goalPlugin ? [goalPlugin] : []),
+      ...(goalFeature?.active() ? [goalFeature.plugin] : []),
     ],
   }));
   ctx.on("agent/created", ({ agent, source }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
-    if (goalPlugin) agent.ctx.tools?.restrict?.({ deny: ["create_goal", "update_goal"] });
+    if (goalFeature?.active()) agent.ctx.tools?.restrict?.({ deny: ["create_goal", "update_goal"] });
     const binding = bind(agent);
     const initial = selectionEvent(agent.session);
     const chooseModel = (catalog) => {
@@ -577,9 +578,10 @@ class AntigravityAdapter extends LlmAdapter {
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
-    const goal = preset?.goalTool === true || preset?.workspaceRead === true || preset?.workspaceSearch === true
+    const goalIsReady = () => preset?.goalTool === true && this.contextServices.goalIsReady?.() === true;
+    const goal = goalIsReady() || preset?.workspaceRead === true || preset?.workspaceSearch === true
       ? await openGoalBridge(agent, () => this.agents.get(agent.session.id) === binding && binding.agent === agent
-          && this.presetContext(agent.session) === preset, options.signal, preset,
+          && this.presetContext(agent.session) === preset, options.signal, { ...preset, goalIsReady },
         process.platform === "win32" ? async (ticket, signal) => {
           const response = await fetch(new URL("/v1/acp-workspace-read", this.url), {
             method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },

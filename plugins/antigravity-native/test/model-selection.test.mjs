@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +51,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
   const events = {};
   const prompts = [];
   const live = new Map();
+  const effects = [];
   let adapter, route, current;
   try {
     apply({
@@ -58,10 +59,14 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
       sessions: { get: (id) => live.get(id) },
       connection: { fetch: { register: (entry) => { route = entry.fetch; } } },
       sessionController: { resolveAgent: async () => ({ agent: current }), prompt: async (request) => prompts.push(request) },
-      agentPresets: { register() {}, presetForSession: (session) => session.preset },
+      agentPresets: { register: services.registerPreset ?? (() => {}), presetForSession: (session) => session.preset },
       get: (service) => service === "xlinkSideChatModeAccess" ? sideModeAccess : services[service],
       logger: services.logger,
-      effect: (register) => register(),
+      effect: (register) => {
+        const dispose = register();
+        if (typeof dispose === "function") effects.push(dispose);
+        return dispose;
+      },
       on: (event, fn) => { events[event] = fn; },
     }, services.config);
   } finally {
@@ -69,7 +74,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
     else process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = previous;
   }
   return {
-    events, adapter, prompts, live,
+    events, adapter, prompts, live, effects,
     route(agent, action, remember = true) {
       current = agent;
       if (remember) live.set(agent.session.id, agent.session);
@@ -88,12 +93,28 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
 
 const withoutContextPrefix = (text) => text.replace(/^(?:\[Gemini 上下文 · [^\n]+\]\n[\s\S]*?\n\[Gemini 上下文结束\]\n\n)+/u, "");
 
+async function fixtureGoalPackage(t) {
+  const root = await mkdtemp(join(tmpdir(), "gemini-goal-guard-"));
+  const pkg = join(root, "node_modules/@deepseek-ai/dsh-tool-goal");
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, "index.js"), "");
+  const previous = process.argv[1];
+  process.argv[1] = join(root, "fixture.js");
+  t.after(async () => {
+    process.argv[1] = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+}
+
 test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度器", async (t) => {
+  await fixtureGoalPackage(t);
   const config = { goalTool: true };
   const fetchLocal = globalThis.fetch;
   const requests = [];
   const executions = [];
-  const { step, stream } = harness(t, async ({ action, goalTool }) => {
+  let guard;
+  let registered;
+  const { step, stream, effects } = harness(t, async ({ action, goalTool }) => {
     if (action.action === "models") return Response.json(cachedCatalog);
     requests.push(goalTool);
     if (goalTool) {
@@ -104,19 +125,49 @@ test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度�
         ...options, headers: { authorization: `Bearer ${goalTool.secret}` },
       });
       assert.deepEqual(await allowed.json(), { isError: false, content: [{ type: "text", text: "本会话目标" }] });
+      effects[0]();
+      const expired = await fetchLocal(endpoint, {
+        ...options, headers: { authorization: `Bearer ${goalTool.secret}` },
+      });
+      assert.equal((await expired.json()).isError, true);
     }
     return reply({ text: "OK" }, { stop: "end_turn" });
-  }, cachedCatalog, undefined, { config });
+  }, cachedCatalog, undefined, {
+    config,
+    registerPreset: value => { registered = value; },
+    goals: {},
+    tools: { guard: check => { guard = check; return () => { guard = undefined; }; } },
+  });
   const current = agent("with-goal", name);
   const ordinary = agent("ordinary", "default");
   const definition = { name: "get_goal" };
   const tools = {
     get: (name) => name === definition.name ? definition : undefined,
     execute: async (request) => {
+      const denial = guard?.({ agent: request.agent, name: request.calls[0].name });
+      if (denial) return { results: [{ result: { isError: true, content: [{ type: "text", text: denial }] } }] };
       executions.push(request);
       return { results: [{ result: { isError: false, content: [{ type: "text", text: "本会话目标" }] } }] };
     },
   };
+  assert.equal(registered.plugins.some(plugin => plugin.id === "tool-goal"), true);
+  const admitted = async (actor, tool) => {
+    const outcome = await tools.execute({ agent: actor, calls: [{ name: tool }] });
+    return outcome.results[0].result.isError === false;
+  };
+  for (const tool of ["create_goal", "update_goal", "terminal", "read_workspace_file", "search_workspace"]) {
+    assert.equal(await admitted(current, tool), false);
+    assert.equal(await admitted(ordinary, tool), true);
+  }
+  config.workspaceRead = config.workspaceSearch = true;
+  for (const tool of ["get_goal", "read_workspace_file", "search_workspace"]) {
+    assert.equal(await admitted(current, tool), true);
+  }
+  config.goalTool = false;
+  assert.equal(await admitted(current, "update_goal"), true);
+  config.goalTool = true;
+  config.workspaceRead = config.workspaceSearch = false;
+  executions.length = 0;
   current.ctx.tools = ordinary.ctx.tools = tools;
   async function send(session) {
     await step(session);
@@ -127,14 +178,42 @@ test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度�
   config.goalTool = false;
   await send(current);
   config.goalTool = true;
+  await send(current);
   current.ctx.tools = {};
   await send(current);
   assert.equal(executions.length, 1);
   assert.equal(executions[0].agent, current);
   assert.equal(executions[0].calls[0].name, "get_goal");
   assert.equal(executions[0].calls[0].arguments, "{}");
-  assert.deepEqual(requests.slice(1), [undefined, undefined, undefined]);
+  assert.deepEqual(requests.slice(1), [undefined, undefined, undefined, undefined]);
   assert.equal(executions[0].signal.aborted, true);
+});
+
+test("现成的目标工具在 DSH 未实际装上守卫时不进入预设或 MCP", async t => {
+  await fixtureGoalPackage(t);
+  const requests = [];
+  let registered;
+  let unprovenGuard;
+  const { step, stream } = harness(t, ({ action, goalTool }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    requests.push(goalTool);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    config: { goalTool: true },
+    registerPreset: value => { registered = value; },
+    goals: {},
+    tools: { guard(check) { unprovenGuard = check; } },
+  });
+  const current = agent("no-guard", name);
+  current.ctx.tools = {
+    get: () => ({ name: "get_goal" }),
+    execute: () => assert.fail("unprotected host tool must not execute"),
+  };
+  assert.equal(registered.plugins.some(plugin => plugin.id === "tool-goal"), false);
+  assert.equal(unprovenGuard({ agent: current, name: "update_goal" }), undefined);
+  await step(current);
+  await Array.fromAsync(stream(current));
+  assert.deepEqual(requests, [undefined]);
 });
 
 test("发送路径将规则、角色和时间计入 64 KiB，原文与 ACP 命令保持完整", async (t) => {

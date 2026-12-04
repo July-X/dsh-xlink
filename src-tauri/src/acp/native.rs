@@ -713,19 +713,31 @@ pub(crate) fn serve_goal_call(
     scope: &str,
     shutdown: &AtomicBool,
 ) {
+    let state = APP
+        .get()
+        .filter(|_| !shutdown.load(Ordering::SeqCst))
+        .map(broker::state_of);
+    serve_tool_call(stream, request, scope, state.as_ref());
+}
+
+pub(super) fn serve_tool_call(
+    stream: &mut TcpStream,
+    request: &RequestHead,
+    scope: &str,
+    state: Option<&broker::AcpState>,
+) {
     let result = (|| {
-        let app = APP.get().filter(|_| !shutdown.load(Ordering::SeqCst))?;
+        let state = state?;
         let secret = request
             .headers
             .get("authorization")?
             .strip_prefix("Bearer ")?;
         let body = http::read_body(stream, request, mcp::MAX_CALL).ok()?;
         let call = mcp::parse_call(&serde_json::from_slice::<Value>(&body).ok()?)?;
-        let state = broker::state_of(app);
-        let (target, ticket) = broker::take_tool_access(&state, scope, secret, &call)?;
+        let (target, ticket) = broker::take_tool_access(state, scope, secret, &call)?;
         let result = target.invoke(&call, ticket.as_deref());
         if let Some(ticket) = ticket {
-            broker::discard_workspace_read(&state, scope, &ticket);
+            broker::discard_workspace_read(state, scope, &ticket);
         }
         Some(result)
     })()

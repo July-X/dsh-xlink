@@ -15,29 +15,44 @@ const maxResult = 48 * 1024;
 const denied = { isError: true, content: [{ type: "text", text: "The DSH tool is unavailable in this turn." }] };
 
 export function goalPresetPlugin(ctx, ownsSession, settings) {
+  if (settings?.goalTool !== true) return;
   const tools = ctx.get?.("tools");
-  if (typeof tools?.guard !== "function" || !ctx.get?.("goals")) return;
+  if (typeof tools?.guard !== "function" || typeof ctx.effect !== "function" || !ctx.get?.("goals")) return;
   const name = "@deepseek-ai/dsh-tool-goal";
   try {
     createRequire(process.argv[1]).resolve(name);
   } catch {
     return;
   }
-  // DSH mounts its goal tools as one plugin. The preset permits just the read.
-  ctx.effect(() => tools.guard((call) => {
-    if (call.agent && ownsSession(call.agent.session)
-        && call.name !== tool && !workspaceTools.some(({ name, flag }) => name === call.name && settings?.[flag] === true)) {
-      return "This Gemini preset permits only its enabled read-only tools.";
+  let active = false;
+  ctx.effect(() => {
+    try {
+      const remove = tools.guard((call) => {
+        if (active && settings.goalTool === true && call.agent && ownsSession(call.agent.session)
+            && call.name !== tool
+            && !workspaceTools.some(({ name, flag }) => name === call.name && settings[flag] === true)) {
+          return "This Gemini preset permits only its enabled read-only tools.";
+        }
+      });
+      if (typeof remove !== "function") return;
+      active = true;
+      return () => {
+        active = false;
+        remove();
+      };
+    } catch {
+      // Unsupported registries leave the goal package and MCP tool unavailable.
     }
-  }));
-  return { id: "tool-goal", name };
+  });
+  return { plugin: { id: "tool-goal", name }, active: () => active };
 }
 
-export async function openGoalBridge(agent, isActive, turnSignal, settings = { goalTool: true }, runWorkspace) {
+export async function openGoalBridge(agent, isActive, turnSignal, settings = {}, runWorkspace) {
   const tools = agent.ctx?.tools;
   const cwd = agent.session.header.cwd;
   if (!cwd || typeof tools?.get !== "function" || typeof tools.execute !== "function") return;
-  const goal = settings.goalTool === true ? tools.get(tool, agent) : undefined;
+  const goalReady = () => settings.goalTool === true && settings.goalIsReady?.() === true;
+  const goal = goalReady() ? tools.get(tool, agent) : undefined;
 
   const secret = randomBytes(16).toString("hex");
   const token = Buffer.from(`Bearer ${secret}`);
@@ -109,7 +124,7 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = { g
         // The selected registry applies DSH policy to the exact current Agent.
         // ACP already owns the tool journal, so no synthetic DSH model step is written.
         const name = operation?.name ?? tool;
-        const allowed = operation ? workspaceActive : active;
+        const allowed = operation ? workspaceActive : () => active() && goalReady();
         const id = randomUUID();
         if (operation && allowed()) {
           let size = 0;
