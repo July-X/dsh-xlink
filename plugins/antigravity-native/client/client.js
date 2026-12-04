@@ -339,7 +339,7 @@ window.__ModuleLoader__.load({
       const hasGemini = groups.some(({ id, models }) => id === preset && models.length > 0);
       useEffect(() => { void directory.load(); }, [directory]);
       useEffect(() => {
-        if (!sessionId || geminiPreset || hasGemini) return;
+        if (!sessionId || hasGemini) return;
         const controller = new AbortController();
         const discover = () => {
           // The same project and CLI consent checks apply to background discovery.

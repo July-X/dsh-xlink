@@ -287,29 +287,40 @@ test("Gemini 预设冷目录只有 DSH 模型时仍提供 Gemini 加载入口", 
   view.close();
 });
 
-test("普通会话冷目录在输入栏挂载时自动发现，无需点加载菜单", () => {
-  const { react, mount } = hooks();
-  const requests = [];
-  let facts = { status: "ready", groups: [{ id: "deepseek", models: [{ id: "local" }] }] };
-  const directory = { load() {}, store: { subscribe() {}, getSnapshot: () => facts } };
-  const slots = client({
-    react, conversation: {}, modelDirectories: { directoryFor: () => directory },
-    fetch: async (_url, init) => { requests.push(JSON.parse(init.body)); return Response.json({ models: [] }); },
+for (const [label, activePreset] of [["普通", "standard"], ["Gemini 预设", preset]]) {
+  test(`${label}会话冷目录在输入栏挂载时自动发现，无需点加载菜单`, async () => {
+    const { react, mount } = hooks();
+    const requests = [];
+    let facts = { status: "ready", groups: [{ id: "deepseek", models: [{ id: "local" }] }] };
+    const directory = { load() {}, store: { subscribe() {}, getSnapshot: () => facts } };
+    const slots = client({
+      react, conversation: {}, modelDirectories: { directoryFor: () => directory },
+      fetch: async (_url, init) => {
+        requests.push(JSON.parse(init.body));
+        return failure("confirmation_required", { kind: "project", id: "approval" });
+      },
+    });
+    const slot = slots.get("conversation.input.left:" + preset);
+    let sessionId = "regular";
+    const view = mount(() => {
+      const entry = slot({ sessionId, useProjection: (_, pick) => pick(activePreset) });
+      return entry.type(entry.props);
+    });
+    assert.equal(view.render().props.needed, activePreset === preset);
+    assert.deepEqual(requests, [{ sessionId, action: "discover", automatic: true }]);
+    await setImmediate();
+    const fallback = view.render();
+    const pane = mount(() => fallback.type(fallback.props));
+    const control = pane.render();
+    if (activePreset === preset) assert.deepEqual(control.children, ["加载 Gemini 模型"]);
+    else assert.equal(control, null);
+    facts = { ...facts, groups: [...facts.groups, { id: preset, models: [{ id: "claude" }] }] };
+    sessionId = "another";
+    assert.equal(view.render().props.needed, false);
+    assert.equal(requests.length, 1);
+    view.close();
   });
-  const slot = slots.get("conversation.input.left:" + preset);
-  let sessionId = "regular";
-  const view = mount(() => {
-    const entry = slot({ sessionId, useProjection: (_, pick) => pick("standard") });
-    return entry.type(entry.props);
-  });
-  assert.equal(view.render().props.needed, false);
-  assert.deepEqual(requests, [{ sessionId, action: "discover", automatic: true }]);
-  facts = { ...facts, groups: [...facts.groups, { id: preset, models: [{ id: "claude" }] }] };
-  sessionId = "another";
-  view.render();
-  assert.equal(requests.length, 1);
-  view.close();
-});
+}
 
 test("Gemini 停止收尾超时后可重试连接，成功后解除发送禁用", async () => {
   const { react, mount } = hooks();
