@@ -139,10 +139,11 @@ const acpLoginLabel = computed(() => {
   return state === 'signed_in' ? '已登录' : state === 'needs_login' ? '需登录' : '待验证';
 });
 const acpKernelLabel = computed(() => {
-  const { kernelVersion, kernelCompatible } = acpStore.status ?? {};
-  return kernelCompatible
-    ? `内核 ${kernelVersion} 支持 Gemini`
-    : '内核改动过大，Gemini 功能暂不可用，等待开发者适配';
+  const { kernelVersion, kernelCompatible, kernelCompatibilityCode } = acpStore.status ?? {};
+  if (kernelCompatible) return `内核 ${kernelVersion} 支持 Gemini`;
+  if (kernelCompatibilityCode === 'version_too_old') return 'DSH 内核版本过旧，升级后可使用 Gemini';
+  if (kernelCompatibilityCode === 'capability_missing') return '内核改动过大，Gemini 功能暂不可用，等待开发者适配';
+  return '暂无法确认 DSH 内核支持 Gemini';
 });
 
 async function forgetApprovedProjects() {

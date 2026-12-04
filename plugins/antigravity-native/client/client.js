@@ -63,7 +63,10 @@ window.__ModuleLoader__.load({
         body: JSON.stringify({ sessionId, ...payload }),
         signal,
       });
-      const data = await response.json().catch(() => ({}));
+      const data = await response.json().catch((reason) => {
+        if (signal?.aborted || reason?.name === "AbortError") throw reason;
+        return {};
+      });
       if (!response.ok || data.error) {
         throw Object.assign(new Error(data.error ?? "无法连接 Antigravity，请在当前会话重试。"), { code: data.code, confirmation: data.confirmation });
       }
@@ -357,6 +360,8 @@ window.__ModuleLoader__.load({
     const labels = { "default": "请求批准", "accept-edits": "接受编辑",
       [fullAccessMode]: "完全访问", "auto": "自动审查", "plan": "计划" };
     const modeName = (item) => labels[item.id] ?? item.name ?? item.id;
+    const interruptedModeCheck = (reason) => reason?.name === "AbortError"
+      || reason?.code === "stopping" || reason?.code === "session_in_use";
     const modeIcons = {
       "default": [PermissionIconReadOnlyMedium, PermissionIconReadOnlyRegular],
       "accept-edits": [PermissionIconWorkspaceWriteMedium, PermissionIconWorkspaceWriteRegular],
@@ -410,7 +415,10 @@ window.__ModuleLoader__.load({
       };
       const publishCatalog = (data) => setupChanges.dispatchEvent(new CustomEvent(sessionId, { detail: data }));
       useEffect(() => {
-        if (running) return;
+        if (running) {
+          setChecking(false);
+          return;
+        }
         setChecking(true);
         setFailure(null);
         const controller = new AbortController();
@@ -432,10 +440,13 @@ window.__ModuleLoader__.load({
         }).then((data) => {
           if (!signal.aborted) publishCatalog(data);
         }).catch((reason) => {
-          if (!signal.aborted) {
-            setFailure(reason);
-            setChecking(false);
-          }
+          if (signal.aborted) return;
+          const aborted = reason?.name === "AbortError";
+          if (catalog && interruptedModeCheck(reason)) release();
+          if (!aborted) setFailure(reason);
+          else if (!catalog) setFailure({ message: "Gemini 权限读取已中止，请重试连接。" });
+        }).finally(() => {
+          if (!signal.aborted) setChecking(false);
         });
         return () => {
           setupChanges.removeEventListener(sessionId, onSetupChange);
@@ -482,6 +493,7 @@ window.__ModuleLoader__.load({
         pendingSaves.set(sessionId, request);
         try {
           setCatalog(await request);
+          setFailure(null);
         } catch (reason) {
           if (next === fullAccessMode && reason.confirmation?.kind === "full_access") {
             setAcknowledged(false);
@@ -521,13 +533,14 @@ window.__ModuleLoader__.load({
       };
       const caption = { color: "var(--dsw-alias-label-secondary, #8a8f98)" };
       const { modes = [], mode = "", currentMode = "", commands = [] } = catalog ?? {};
-      const availableModes = modes.filter(({ id }) => id === "default" || id === "accept-edits");
+      const availableModes = modes.filter(({ id }) => id === "default" || id === "accept-edits" || id === "auto");
       if (availableModes.some(({ id }) => id === "default")) availableModes.push({ id: fullAccessMode });
       const effectiveMode = mode || currentMode;
       const activeMode = availableModes.find(({ id }) => id === effectiveMode);
       const currentLabel = activeMode ? modeName(activeMode) : labels[effectiveMode] ?? effectiveMode;
       const TriggerIcon = modeIcons[effectiveMode]?.[0] ?? PermissionIconReadOnlyMedium;
-      const controlsDisabled = removed || running || saving || checking || Boolean(failure);
+      const controlsDisabled = removed || running || saving || checking
+        || Boolean(failure && !(catalog && interruptedModeCheck(failure)));
       const needsProject = failure?.code === "project_required" || failure?.action === "project";
       return e("span", {
         style: { display: "inline-flex", alignItems: "center", gap: 10 },

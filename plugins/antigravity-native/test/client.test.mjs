@@ -159,7 +159,7 @@ test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认"
   view.render();
   await setImmediate();
   const menu = () => component(view.render(), "ToolbarMenu");
-  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/完全访问");
+  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/自动审查/完全访问");
   const risk = () => component(view.render(), "RiskConfirmation");
   await menu().props.onSelect("full-access");
   assert.equal(risk().props.acknowledged, false);
@@ -175,6 +175,59 @@ test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认"
   assert.deepEqual(decisions, ["cancel", "full_access"]);
   assert.equal(menu().props.selectedId, "full-access");
   assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
+  view.close();
+});
+
+test("工具轮后权限刷新被中止，保留可用目录并解除发送锁", async () => {
+  const { react, mount } = hooks();
+  const blocks = sendBlocks();
+  const snapshot = blocks.storeFor(props.sessionId).getSnapshot;
+  const interrupted = Promise.withResolvers();
+  const saved = [];
+  let running = false, reads = 0;
+  const slots = client({ react, conversation: { blocks }, fetch: async (_url, { body }) => {
+    const request = JSON.parse(body);
+    if (request.action === "set") {
+      saved.push(request.mode);
+      return catalog(request.mode);
+    }
+    if (++reads === 1) return catalog("full-access");
+    if (reads === 3) return failure("stopping");
+    return { ok: true, json: () => interrupted.promise };
+  } });
+  const entry = slots.get("conversation.input.right:" + preset)({ ...props,
+    useSession: (select) => select({ running, pendingSubmissions: [] }),
+  });
+  const picker = entry.type(entry.props);
+  const view = mount(() => picker.type({ ...picker.props, locked: Boolean(snapshot()) }));
+  const menu = () => component(view.render(), "ToolbarMenu")?.props;
+  view.render();
+  await setImmediate();
+  assert.equal(menu().disabled, false);
+  running = true;
+  assert.equal(menu().disabled, true);
+  running = false;
+  view.render();
+  await setImmediate();
+  assert.ok(snapshot());
+  interrupted.reject(Object.assign(new Error("Body read aborted"), { name: "AbortError" }));
+  await setImmediate();
+  assert.equal(menu()?.selectedId, "full-access");
+  assert.equal(menu()?.disabled, false);
+  assert.equal(snapshot(), undefined);
+  running = true;
+  view.render();
+  running = false;
+  view.render();
+  await setImmediate();
+  assert.equal(menu().disabled, false);
+  assert.equal(snapshot(), undefined);
+  assert.ok(button(view.render(), "重试连接"));
+  await menu().onSelect("accept-edits");
+  await menu().onSelect("auto");
+  assert.deepEqual(saved, ["accept-edits", "auto"]);
+  assert.equal(menu().selectedId, "auto");
+  assert.equal(menu().disabled, false);
   view.close();
 });
 

@@ -214,6 +214,7 @@ pub(crate) struct StatusView {
     login_state: &'static str,
     kernel_version: Option<String>,
     kernel_compatible: bool,
+    kernel_compatibility_code: Option<&'static str>,
     kernel_compatibility_reason: Option<String>,
     state: String,
     detail: Option<String>,
@@ -436,9 +437,9 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             crate::kernel::lifecycle::read_active(&crate::kernel::lifecycle::data_dir(family))
         })
         .or(selected);
-    let kernel_compatibility_reason = kernel
+    let kernel_incompatibility = kernel
         .as_deref()
-        .ok_or_else(|| "当前 DSH 内核未安装或入口缺失".to_owned())
+        .ok_or(super::kernel_compat::IncompatibleKernel::MissingKernel)
         .and_then(super::kernel_compat::probe)
         .err();
     let state = state_of(app);
@@ -475,8 +476,9 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
                 None => "unknown",
             },
             kernel_version,
-            kernel_compatible: kernel_compatibility_reason.is_none(),
-            kernel_compatibility_reason,
+            kernel_compatible: kernel_incompatibility.is_none(),
+            kernel_compatibility_code: kernel_incompatibility.as_ref().map(|error| error.code()),
+            kernel_compatibility_reason: kernel_incompatibility.map(|error| error.to_string()),
             state: state_name,
             detail,
             agent,
@@ -1177,12 +1179,7 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         .acp_session_id
         .as_deref()
         .filter(|_| !replace_binding);
-    let full_access = is_native(&id) && resume_id.is_some() && record.full_access;
-    let args = if full_access {
-        &super::FULL_ACCESS_ARGS
-    } else {
-        &super::CLI_ARGS
-    };
+    let (full_access, args) = session_launch_args(&record, resume_id);
     let agent = match AgentChild::spawn(&program, args, &project, handler, on_exit) {
         Ok(agent) => agent,
         Err(error) => {
@@ -2885,6 +2882,17 @@ fn mode_option(options: &[ConfigOption]) -> Option<&ConfigOption> {
 const MODE_OVERRIDE: &str = "xlink:mode-override";
 pub(super) const FULL_ACCESS_MODE: &str = "full-access";
 
+fn session_launch_args(
+    record: &SessionRecord,
+    resume_id: Option<&str>,
+) -> (bool, &'static [&'static str]) {
+    if is_native(&record.id) && resume_id.is_some() && record.full_access {
+        (true, &super::FULL_ACCESS_ARGS)
+    } else {
+        (false, &super::CLI_ARGS)
+    }
+}
+
 pub(super) fn native_bound_session(state: &AcpState, id: &str) -> Option<String> {
     with_inner(state, |inner| {
         ensure_loaded(inner);
@@ -3891,8 +3899,22 @@ mod tests {
         assert!(record.full_access);
         assert_eq!(record.acp_session_id.as_deref(), Some("original"));
         assert!(native_resume_binding(&state, "native-test", &record.project, true).unwrap());
-        save_native_mode(&state, "native-test", "default", None).unwrap();
-        assert!(!store::load_sessions()[0].full_access);
+        assert_eq!(
+            session_launch_args(&record, record.acp_session_id.as_deref()),
+            (true, ["acp", "--dangerously-skip-permissions"].as_slice()),
+        );
+        assert_eq!(
+            session_launch_args(&record, None),
+            (false, ["acp", "--sandbox"].as_slice())
+        );
+        save_native_mode(&state, "native-test", "accept-edits", None).unwrap();
+        let downgraded = store::load_sessions().pop().unwrap();
+        assert!(!downgraded.full_access);
+        assert_eq!(downgraded.acp_session_id, record.acp_session_id);
+        assert_eq!(
+            session_launch_args(&downgraded, downgraded.acp_session_id.as_deref()),
+            (false, ["acp", "--sandbox"].as_slice()),
+        );
         std::fs::remove_dir_all(home).unwrap();
     }
 

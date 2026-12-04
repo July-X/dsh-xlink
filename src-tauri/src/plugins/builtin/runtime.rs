@@ -343,9 +343,9 @@ mod tests {
         let deps = kernel.join("node_modules/@deepseek-ai");
         let session = deps.join("dsh-session/host.js");
         fs::write(&session, "function appendPluginRecord() {} export {}").unwrap();
-        assert!(crate::acp::kernel_compat::probe(&kernel)
-            .unwrap_err()
-            .contains("缺少导出 appendPluginRecord"));
+        let error = crate::acp::kernel_compat::probe(&kernel).unwrap_err();
+        assert_eq!(error.code(), "capability_missing");
+        assert!(error.to_string().contains("缺少导出 appendPluginRecord"));
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
         assert!(!patch.contains(spec.row_id));
@@ -354,6 +354,7 @@ mod tests {
         fs::remove_file(deps.join("dsh-client-ui-model-selection/client.js")).unwrap();
         assert!(crate::acp::kernel_compat::probe(&kernel)
             .unwrap_err()
+            .to_string()
             .contains("dsh-client-ui-model-selection 的入口导出 ./client 不可读取"));
         fs::remove_dir_all(&root).unwrap();
     }

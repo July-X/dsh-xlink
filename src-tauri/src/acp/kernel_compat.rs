@@ -8,11 +8,43 @@ use crate::plugins::builtin::peers::{package_path, package_version};
 
 const MIN_VERSION: &str = "0.2.3-alpha.3";
 
-fn check_version(version: &str) -> Result<(), String> {
-    let version = Version::parse(version).map_err(|_| "DSH 内核版本号无效")?;
+#[derive(Debug)]
+pub(crate) enum IncompatibleKernel {
+    MissingKernel,
+    InvalidVersion,
+    VersionTooOld(Version),
+    MissingCapability(String),
+}
+
+impl IncompatibleKernel {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::MissingKernel => "kernel_missing",
+            Self::InvalidVersion => "invalid_version",
+            Self::VersionTooOld(_) => "version_too_old",
+            Self::MissingCapability(_) => "capability_missing",
+        }
+    }
+}
+
+impl std::fmt::Display for IncompatibleKernel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingKernel => f.write_str("当前 DSH 内核未安装或入口缺失"),
+            Self::InvalidVersion => f.write_str("无法读取有效的 DSH 内核版本号"),
+            Self::VersionTooOld(version) => {
+                write!(f, "DSH 内核 {version} 低于最低版本 {MIN_VERSION}")
+            }
+            Self::MissingCapability(reason) => f.write_str(reason),
+        }
+    }
+}
+
+fn check_version(version: &str) -> Result<(), IncompatibleKernel> {
+    let version = Version::parse(version).map_err(|_| IncompatibleKernel::InvalidVersion)?;
     let minimum = Version::parse(MIN_VERSION).expect("valid minimum DSH version");
     if version.cmp_precedence(&minimum).is_lt() {
-        return Err(format!("DSH 内核 {version} 低于最低版本 {minimum}"));
+        return Err(IncompatibleKernel::VersionTooOld(version));
     }
     Ok(())
 }
@@ -95,19 +127,24 @@ fn has_export(source: &str, name: &str) -> bool {
         })
 }
 
-pub(crate) fn probe(kernel: &Path) -> Result<(), String> {
-    let version = package_version(kernel, "dsh").map_err(|_| "无法读取 DSH 内核包版本")?;
+pub(crate) fn probe(kernel: &Path) -> Result<(), IncompatibleKernel> {
+    let version = package_version(kernel, "dsh").map_err(|_| IncompatibleKernel::InvalidVersion)?;
     check_version(&version)?;
     for (package, subpath, exports, markers) in CAPABILITIES {
-        let source = read_entry(kernel, package, subpath)?;
+        let source =
+            read_entry(kernel, package, subpath).map_err(IncompatibleKernel::MissingCapability)?;
         for name in *exports {
             if !has_export(&source, name) {
-                return Err(format!("{package} 缺少导出 {name}"));
+                return Err(IncompatibleKernel::MissingCapability(format!(
+                    "{package} 缺少导出 {name}"
+                )));
             }
         }
         for marker in *markers {
             if !source.contains(marker) {
-                return Err(format!("{package} 缺少能力 {marker}"));
+                return Err(IncompatibleKernel::MissingCapability(format!(
+                    "{package} 缺少能力 {marker}"
+                )));
             }
         }
     }
@@ -259,6 +296,14 @@ mod tests {
         ] {
             assert_eq!(check_version(version).is_ok(), supported, "{version}");
         }
+        assert_eq!(
+            check_version("0.2.3-alpha.2").unwrap_err().code(),
+            "version_too_old"
+        );
+        assert_eq!(
+            check_version("nightly").unwrap_err().code(),
+            "invalid_version"
+        );
     }
 
     #[test]
