@@ -48,7 +48,7 @@ async function projectRules(cwd, cache, logger) {
   return "";
 }
 
-export async function contextPrefix(cwd, role, budget, cache, logger) {
+export async function contextPrefix(cwd, role, budget, cache, logger, { skill, memory } = {}) {
   budget = Math.min(budget, maxPrefixBytes);
   const end = "\n[Gemini 上下文结束]\n\n";
   const start = (title) => `[Gemini 上下文 · ${title}]\n`;
@@ -68,6 +68,8 @@ export async function contextPrefix(cwd, role, budget, cache, logger) {
   const blocks = [];
   if (rules) blocks.push(["项目规则", rules]);
   if (typeof role === "string" && role.trim()) blocks.push(["角色", role.trim()]);
+  if (skill) blocks.push(["技能", skill]);
+  if (typeof memory === "string" && memory.trim()) blocks.push(["工作台记忆", memory]);
   blocks.push(["时间", `${localTime} (${zone})`]);
   const render = (blocks) => blocks.map(([title, body]) => start(title) + body + end).join("");
   const full = render(blocks);

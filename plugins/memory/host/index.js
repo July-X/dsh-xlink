@@ -158,6 +158,11 @@ function apply(ctx) {
   // 每个会话一份注入状态。**为什么按会话存而不是留在 pre-step 的闭包里**：压缩事件是
   // 插件级收到的，要按会话路由回对应那份状态（见下面的订阅）。
   const agentStates = new Map();
+  const recalls = new WeakMap();
+  ctx.provide?.('xlinkMemoryRecallForInput', (agent, inputId) => {
+    const recall = recalls.get(agent);
+    return recall?.id === inputId ? recall?.text : undefined;
+  });
   const MAX_TRACKED_SESSIONS = 64;
   /**
    * 「静默期到点再叫醒一次提取」的定时器账本（按会话一份）。
@@ -771,6 +776,8 @@ function apply(ctx) {
       });
 
       agent.ctx.on('agent/pre-step', async ({ agent: subject, messages, turn, step }, next) => {
+        const currentAgent = subject ?? agent;
+        recalls.delete(currentAgent);
         // 先拿到别的插件的决定，再检索，最后原样返回——排序与拒绝不归这里管。
         const decision = await next();
         try {
@@ -918,6 +925,10 @@ function apply(ctx) {
           }
           const delta = contextDelta(previousMemory, previousHandoff, box.state.text, box.handoff.text);
           if (delta !== null) box.contextText = delta;
+          if (result.ok && result.value?.enabled && delta && decision.kind !== 'reject') {
+            const input = messages.find(({ source }) => source?.kind === 'user' && source.rpcId && !source.principal);
+            if (input) recalls.set(currentAgent, { id: input.id, text: delta });
+          }
           if (!result.ok) {
             ctx.logger?.warn?.(`${name}: 本次检索失败，本回合不注入记忆：${result.reason}`);
           }

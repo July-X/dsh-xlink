@@ -4,6 +4,7 @@ import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { contextPrefix } from "./context-prefix.js";
+import { explicitSkillContext } from "./skill-context.js";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
@@ -67,7 +68,8 @@ export function apply(ctx, config) {
   const adapter = new AntigravityAdapter(url, token, agents,
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
-    (session) => ctx.agentPresets.presetForSession(session) === name ? config?.role : undefined);
+    (session) => ctx.agentPresets.presetForSession(session) === name ? config : undefined,
+    { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id) });
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -141,7 +143,8 @@ export function apply(ctx, config) {
     fetch: (request) => handleMode(request, ctx, adapter, forSession, bind, refresh),
   }));
   ctx.effect(() => ctx.agentPresets.register({
-    id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
+    id: name, name: label, description: "使用官方 Antigravity CLI 和个人登录，支持文本、图片和显式引用的技能。",
+    plugins: [{ id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" }],
   }));
   ctx.on("agent/created", ({ agent, source }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
@@ -219,6 +222,9 @@ export function apply(ctx, config) {
       throw new LlmError("所选 Gemini 模型已失效，请从模型菜单重新选择", "INVALID_REQUEST");
     }
     binding.input = step === 1 ? userText(messages) : undefined;
+    if (binding.input) {
+      binding.input.nativeCommand = messages.some(({ source }) => source?.rpcId?.startsWith(commandRequestPrefix));
+    }
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
     return next();
   });
@@ -403,7 +409,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetRole) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetContext, contextServices) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
@@ -415,7 +421,8 @@ class AntigravityAdapter extends LlmAdapter {
     this.meterAvailable = meterAvailable;
     this.meterCapacities = new Map();
     this.catalog = emptyCatalog;
-    this.presetRole = presetRole;
+    this.presetContext = presetContext;
+    this.contextServices = contextServices;
     this.ruleCache = new Map();
   }
 
@@ -501,7 +508,7 @@ class AntigravityAdapter extends LlmAdapter {
     if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length) {
       throw new LlmError("Antigravity 不支持 DSH 生成参数；模型和思考等级请在会话的模型菜单里选择", "INVALID_REQUEST");
     }
-    const { text, images: imageBlocks } = binding.input;
+    const { id, text, images: imageBlocks, nativeCommand } = binding.input;
     const { agent, mode, coordinates } = binding;
     binding.input = undefined;
     const images = [];
@@ -527,10 +534,18 @@ class AntigravityAdapter extends LlmAdapter {
       ? this.parentContext?.(agent.session, contextBudget) : null;
     const withParent = sideContext && Buffer.byteLength(sideContext) <= contextBudget
       ? `${sideContext}\n\n${text}` : text;
-    // ACP slash commands must remain the very first text. Image-only turns have no user text to prefix.
-    const prefix = text && !/^\/[a-z][\w-]*(?:\s|$)/iu.test(text)
-      ? await contextPrefix(agent.session.header.cwd, this.presetRole(agent.session),
-        maxPromptBytes - Buffer.byteLength(withParent), this.ruleCache, this.logger) : "";
+    // ACP commands keep their leading slash. Quoted Side Chat material is not a skill gesture.
+    const budget = maxPromptBytes - Buffer.byteLength(withParent);
+    const slash = /^\/([a-z][\w-]*)(?:\s|$)/iu.exec(text)?.[1];
+    const command = nativeCommand || binding.catalog?.commands?.some(({ name }) => name === slash);
+    const skill = budget > 0 && !command && !quoted
+      ? await explicitSkillContext(this.contextServices.skills(), agent, text, slash, options.signal, this.logger) : "";
+    const context = text && !command && (!slash || skill);
+    const preset = context ? this.presetContext(agent.session) : undefined;
+    const memory = preset?.recallMemory === true ? this.contextServices.memory(agent, id) : undefined;
+    const prefix = context
+      ? await contextPrefix(agent.session.header.cwd, preset?.role,
+        budget, this.ruleCache, this.logger, { skill, memory }) : "";
     options.signal?.throwIfAborted();
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
     const prompt = prefix + withParent;
