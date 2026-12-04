@@ -1,6 +1,42 @@
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Search {
+    directory: Option<RelativeFile>,
+    query: String,
+}
+
+impl Search {
+    pub(super) fn parse(directory: &str, query: &str) -> Option<Self> {
+        if query.is_empty() || query.len() > 128 || query.chars().any(char::is_control) {
+            return None;
+        }
+        let directory = if directory == "." {
+            None
+        } else {
+            let path = RelativeFile::parse(directory)?;
+            let mut parts = path.as_str().split('/');
+            if parts.clone().count() > 8 || parts.any(|part| part.starts_with('.')) {
+                return None;
+            }
+            Some(path)
+        };
+        Some(Self {
+            directory,
+            query: query.to_owned(),
+        })
+    }
+
+    pub(super) fn directory(&self) -> &str {
+        self.directory.as_ref().map_or(".", RelativeFile::as_str)
+    }
+
+    pub(super) fn query(&self) -> &str {
+        &self.query
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RelativeFile(String);
 
 impl RelativeFile {
@@ -29,6 +65,8 @@ impl RelativeFile {
 
 #[cfg(windows)]
 pub(super) use windows::Workspace;
+#[cfg(windows)]
+mod windows_search;
 
 #[cfg(not(windows))]
 pub(super) struct Workspace;
@@ -40,7 +78,19 @@ impl Workspace {
         None
     }
 
+    pub(super) fn pin_for_search(_: &Path, _: &str) -> Option<Self> {
+        None
+    }
+
     pub(super) fn read(&self, _: &RelativeFile) -> Option<String> {
+        None
+    }
+
+    pub(super) fn supports_search(&self) -> bool {
+        false
+    }
+
+    pub(super) fn search(&self, _: &Search) -> Option<String> {
         None
     }
 }
@@ -58,6 +108,7 @@ mod windows {
     };
     use std::path::{Component, Prefix};
     use std::ptr::null_mut;
+    use std::sync::Mutex;
     use windows_sys::Wdk::{
         Foundation::OBJECT_ATTRIBUTES,
         Storage::FileSystem::{
@@ -70,28 +121,39 @@ mod windows {
         Storage::FileSystem::{
             GetDriveTypeW, GetFileInformationByHandle, GetFileType, GetVolumeInformationByHandleW,
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_TYPE_DISK,
-            SYNCHRONIZE,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+            FILE_TYPE_DISK, SYNCHRONIZE,
         },
         System::{WindowsProgramming::DRIVE_FIXED, IO::IO_STATUS_BLOCK},
     };
 
     const MAX_TEXT: usize = 8192;
-    const DIRECTORY_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-    const DIRECTORY_SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    pub(super) const DIRECTORY_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    pub(super) const DIRECTORY_SHARING: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 
     // Omitting FILE_SHARE_DELETE keeps each directory in its validated parent until the read ends.
-    pub(in crate::acp) struct Workspace(Vec<File>);
+    pub(in crate::acp) struct Workspace {
+        pub(super) directories: Vec<File>,
+        pub(super) listing: Option<Mutex<()>>,
+    }
 
     impl Workspace {
         pub(in crate::acp) fn pin(project: &Path, cwd: &str) -> Option<Self> {
+            Self::pin_directory(project, cwd, false)
+        }
+
+        pub(in crate::acp) fn pin_for_search(project: &Path, cwd: &str) -> Option<Self> {
+            Self::pin_directory(project, cwd, true)
+        }
+
+        fn pin_directory(project: &Path, cwd: &str, listing: bool) -> Option<Self> {
             let original = super::super::native::display_path(Path::new(cwd)).replace('/', "\\");
             let canonical = super::super::native::display_path(project);
             if original.trim_end_matches('\\') != canonical.trim_end_matches('\\') {
                 return None;
             }
-            let mut parts = project.components();
+            let mut parts = project.components().peekable();
             let Some(Component::Prefix(prefix)) = parts.next() else {
                 return None;
             };
@@ -109,7 +171,14 @@ mod windows {
                 return None;
             }
             let root = OpenOptions::new()
-                .access_mode(DIRECTORY_ACCESS)
+                .access_mode(
+                    DIRECTORY_ACCESS
+                        | if listing && parts.peek().is_none() {
+                            FILE_LIST_DIRECTORY
+                        } else {
+                            0
+                        },
+                )
                 .share_mode(DIRECTORY_SHARING)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(volume)
@@ -134,46 +203,70 @@ mod windows {
                 return None;
             }
             let mut pinned = vec![root];
-            for part in parts {
+            while let Some(part) = parts.next() {
                 let Component::Normal(name) = part else {
                     return None;
                 };
-                pinned.push(open_child(pinned.last()?, name, true)?);
+                let parent = pinned.last()?;
+                let child = if listing && parts.peek().is_none() {
+                    open_listing_directory(parent, name)?
+                } else {
+                    open_child(parent, name, true)?
+                };
+                pinned.push(child);
             }
-            Some(Self(pinned))
+            Some(Self {
+                directories: pinned,
+                listing: listing.then(|| Mutex::new(())),
+            })
         }
 
         pub(in crate::acp) fn read(&self, path: &RelativeFile) -> Option<String> {
             let mut parents = Vec::new();
             let mut parts = path.as_str().split('/').peekable();
             while let Some(part) = parts.next() {
-                let parent = parents.last().or_else(|| self.0.last())?;
+                let parent = parents.last().or_else(|| self.directories.last())?;
                 let directory = parts.peek().is_some();
                 let file = open_child(parent, OsStr::new(part), directory)?;
                 if directory {
                     parents.push(file);
                     continue;
                 }
-                let mut bytes = Vec::new();
-                (&file)
-                    .take((MAX_TEXT + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .ok()?;
-                file_info(&file, false)?;
-                if bytes.len() > MAX_TEXT {
-                    return None;
-                }
-                let text = String::from_utf8(bytes).ok()?;
-                return text
-                    .chars()
-                    .all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
-                    .then_some(text);
+                return read_text(&file);
             }
             None
         }
     }
 
-    fn file_info(file: &File, directory: bool) -> Option<BY_HANDLE_FILE_INFORMATION> {
+    pub(super) fn open_listing_directory(parent: &File, name: &OsStr) -> Option<File> {
+        let directory = open_relative(
+            parent,
+            name,
+            DIRECTORY_ACCESS | FILE_LIST_DIRECTORY,
+            DIRECTORY_SHARING,
+            FILE_DIRECTORY_FILE,
+        )
+        .ok()?;
+        file_info(&directory, true)?;
+        Some(directory)
+    }
+
+    pub(super) fn read_text(file: &File) -> Option<String> {
+        let mut bytes = Vec::new();
+        file.take((MAX_TEXT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        file_info(file, false)?;
+        if bytes.len() > MAX_TEXT {
+            return None;
+        }
+        let text = String::from_utf8(bytes).ok()?;
+        text.chars()
+            .all(|ch| !ch.is_control() || matches!(ch, '\r' | '\n' | '\t'))
+            .then_some(text)
+    }
+
+    pub(super) fn file_info(file: &File, directory: bool) -> Option<BY_HANDLE_FILE_INFORMATION> {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: both calls use the open file handle and the writable info buffer.
         if unsafe {
@@ -188,12 +281,35 @@ mod windows {
         Some(info)
     }
 
-    fn open_child(parent: &File, name: &OsStr, directory: bool) -> Option<File> {
+    pub(super) fn open_child(parent: &File, name: &OsStr, directory: bool) -> Option<File> {
+        let (access, sharing, kind) = if directory {
+            (DIRECTORY_ACCESS, DIRECTORY_SHARING, FILE_DIRECTORY_FILE)
+        } else {
+            (
+                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_SHARE_READ,
+                FILE_NON_DIRECTORY_FILE,
+            )
+        };
+        let file = open_relative(parent, name, access, sharing, kind).ok()?;
+        file_info(&file, directory)?;
+        Some(file)
+    }
+
+    pub(super) fn open_relative(
+        parent: &File,
+        name: &OsStr,
+        access: u32,
+        sharing: u32,
+        kind: u32,
+    ) -> Result<File, i32> {
+        use windows_sys::Win32::Foundation::STATUS_INVALID_PARAMETER;
         let mut wide: Vec<u16> = name.encode_wide().collect();
         if wide.is_empty() || wide.iter().any(|&ch| matches!(ch, 0 | 47 | 58 | 92)) {
-            return None;
+            return Err(STATUS_INVALID_PARAMETER);
         }
-        let length = u16::try_from(wide.len().checked_mul(2)?).ok()?;
+        let length = u16::try_from(wide.len().checked_mul(2).ok_or(STATUS_INVALID_PARAMETER)?)
+            .map_err(|_| STATUS_INVALID_PARAMETER)?;
         let mut name = UNICODE_STRING {
             Length: length,
             MaximumLength: length,
@@ -208,17 +324,8 @@ mod windows {
         };
         let mut handle = null_mut();
         let mut status = IO_STATUS_BLOCK::default();
-        let (access, sharing, kind) = if directory {
-            (DIRECTORY_ACCESS, DIRECTORY_SHARING, FILE_DIRECTORY_FILE)
-        } else {
-            (
-                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                FILE_SHARE_READ,
-                FILE_NON_DIRECTORY_FILE,
-            )
-        };
         // SAFETY: the parent handle, name and output allocations are valid for this synchronous open.
-        if unsafe {
+        let result = unsafe {
             NtOpenFile(
                 &mut handle,
                 access,
@@ -227,21 +334,140 @@ mod windows {
                 sharing,
                 kind | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             )
-        } != 0
-            || handle.is_null()
-        {
-            return None;
+        };
+        if result != 0 || handle.is_null() {
+            return Err(result);
         }
         // SAFETY: NtOpenFile returned a fresh owned disk handle, transferred to File once.
-        let file = unsafe { File::from_raw_handle(handle) };
-        file_info(&file, directory)?;
-        Some(file)
+        Ok(unsafe { File::from_raw_handle(handle) })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_requires_a_literal_and_a_visible_relative_directory() {
+        for path in [
+            "",
+            "..",
+            "name/../other",
+            ".git",
+            "src/.private",
+            "Z:\\work",
+            "\\outside",
+            "a/b/c/d/e/f/g/h/i",
+        ] {
+            assert!(Search::parse(path, "sample").is_none(), "{path}");
+        }
+        for query in ["", "a\nb", "\0", &"文".repeat(43)] {
+            assert!(Search::parse(".", query).is_none());
+        }
+        assert_eq!(
+            Search::parse(r"src\doc", ".[sample]").unwrap().directory(),
+            "src/doc"
+        );
+        assert_eq!(
+            Search::parse(".", ".[sample]").unwrap().query(),
+            ".[sample]"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn workspace_search_uses_handle_listing_and_bounded_text_reads() {
+        use serde_json::{json, Value};
+        use std::fs;
+
+        let temp = std::env::temp_dir().join(format!("acp-search-{:016x}", rand::random::<u64>()));
+        let root = temp.join("workspace");
+        let other = temp.join("other");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::create_dir(&other).unwrap();
+        let project = root.canonicalize().unwrap();
+        let workspace = Workspace::pin_for_search(&project, root.to_str().unwrap()).unwrap();
+        assert!(!workspace.supports_search());
+        assert!(workspace
+            .search(&Search::parse(".", "marker").unwrap())
+            .is_none());
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/lab\n").unwrap();
+        fs::write(root.join(".git/secret.md"), "marker out of scope").unwrap();
+        fs::write(
+            root.join("inside.MD"),
+            "line one\nmarker inside\nMarker only",
+        )
+        .unwrap();
+        fs::write(root.join(".hidden.md"), "marker hidden").unwrap();
+        fs::write(root.join("excluded.json"), "marker unsupported").unwrap();
+        fs::write(root.join("binary.txt"), b"marker\0").unwrap();
+        fs::write(
+            root.join("large.txt"),
+            format!("marker{}", "a".repeat(8192)),
+        )
+        .unwrap();
+        fs::write(root.join("nested/child.txt"), "marker child").unwrap();
+        let foreign = other.join("foreign.txt");
+        fs::write(&foreign, "marker outside").unwrap();
+        fs::hard_link(&foreign, root.join("linked.txt")).unwrap();
+        crate::shell::link::make_junction(&other, &root.join("junction")).unwrap();
+        fs::create_dir_all(root.join("subrepo/.git")).unwrap();
+        fs::write(root.join("subrepo/file.txt"), "marker nested repo").unwrap();
+        assert!(workspace.supports_search());
+
+        let search = |directory| -> Option<Value> {
+            let response = workspace.search(&Search::parse(directory, "marker")?)?;
+            serde_json::from_str(&response).ok()
+        };
+        let result = search(".").unwrap();
+        assert_eq!(
+            result["matches"],
+            json!([{"file":"inside.MD","line":2,"snippet":"marker inside"}])
+        );
+        assert_eq!(result["truncated"], false);
+        assert_eq!(search(".").unwrap(), result);
+        assert_eq!(search("nested").unwrap()["matches"][0]["file"], "child.txt");
+        for directory in ["junction", "subrepo", "missing", ".git", ".."] {
+            assert!(search(directory).is_none(), "{directory}");
+        }
+
+        for (dir, count, ext) in [("entries", 140, "bin"), ("files", 35, "txt")] {
+            fs::create_dir(root.join(dir)).unwrap();
+            for number in 0..count {
+                fs::write(
+                    root.join(dir).join(format!("{number:03}.{ext}")),
+                    "no result",
+                )
+                .unwrap();
+            }
+            let bounded = search(dir).unwrap();
+            assert_eq!(bounded["matches"], json!([]));
+            assert_eq!(bounded["truncated"], true);
+        }
+        fs::write(
+            root.join("nested/child.txt"),
+            format!(
+                "marker{}\n{}",
+                "界".repeat(300),
+                "marker short\n".repeat(19)
+            ),
+        )
+        .unwrap();
+        let bounded = search("nested").unwrap();
+        assert_eq!(bounded["matches"].as_array().unwrap().len(), 12);
+        assert_eq!(
+            bounded["matches"][0]["snippet"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            160
+        );
+        assert_eq!(bounded["truncated"], true);
+        drop(workspace);
+        fs::remove_dir_all(temp).unwrap();
+    }
 
     #[test]
     fn workspace_paths_reject_absolute_paths_traversal_and_streams() {

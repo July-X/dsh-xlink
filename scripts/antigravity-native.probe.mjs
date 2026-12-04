@@ -180,7 +180,7 @@ try {
     return connect(kernel.url, kernel.output);
   }
   let api = await start();
-  const fingerprint = createHash("sha256").update("PROBE_ROLE").update(Buffer.from([1, 0, 0])).digest("hex");
+  const fingerprint = createHash("sha256").update("PROBE_ROLE").update(Buffer.from([1, 0, 0, 0])).digest("hex");
   await until(() => applied.length === 1, "未收到真实 DSH 的预设加载确认");
   assert.deepEqual(applied[0], { profile: "web", digest: fingerprint });
   const declaration = await api.call("agentPresets/read", { agentPreset: preset });

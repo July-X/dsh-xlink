@@ -8,6 +8,7 @@ const input = '#gemini-preset-role';
 const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
 const goal = '[role="switch"][aria-label="Gemini 预设读取会话目标"]';
 const workspace = '[role="switch"][aria-label="Gemini 预设读取工作区文件"]';
+const search = '[role="switch"][aria-label="Gemini 预设搜索工作区文本"]';
 
 async function navigate(label) {
   await browser.execute((label) => {
@@ -68,10 +69,11 @@ describe('Gemini 预设设置', function () {
     expect(await readSwitch(memory)).toBe('true');
     expect(await readSwitch(goal)).toBe('false');
     expect(await readSwitch(workspace)).toBe('false');
-    await editAndSave('  新角色  ', [memory, goal, workspace]);
+    expect(await readSwitch(search)).toBe('false');
+    await editAndSave('  新角色  ', [memory, goal, workspace, search]);
     await waitRole('新角色');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true,
+      role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true,
     });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
@@ -84,7 +86,8 @@ describe('Gemini 预设设置', function () {
     expect(await readSwitch(memory)).toBe('false');
     expect(await readSwitch(goal)).toBe('true');
     expect(await readSwitch(workspace)).toBe('true');
-    await editAndSave(' ', [goal, workspace]);
+    expect(await readSwitch(search)).toBe('true');
+    await editAndSave(' ', [goal, workspace, search]);
     await waitRole('');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({ role: '', recallMemory: false });
   });
@@ -130,7 +133,7 @@ describe('Gemini 预设设置', function () {
       assert.equal(before.role, '启动角色');
       assert.equal(before.recallMemory, false);
       const saved = await ipc('acp_save_preset', {
-        preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true },
+        preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
       });
       assert.equal(saved.applyState, 'pendingRestart');
       await navigate('概览');
@@ -146,6 +149,7 @@ describe('Gemini 预设设置', function () {
       assert.equal(after.recallMemory, true);
       assert.equal(after.goalTool, true);
       assert.equal(after.workspaceRead, true);
+      assert.equal(after.workspaceSearch, true);
       await ipc('stop_kernel');
       const valid = readFileSync(patch, 'utf8');
       const existing = valid.match(/- insert:\r?\n    - id: xlink-antigravity-native\r?\n      name: [^\n]+\n/);

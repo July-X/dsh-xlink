@@ -616,13 +616,24 @@ pub(crate) fn serve(
         prepare(app, &binding, &project)?;
         let goal_tool = turn.goal_tool.and_then(|target| {
             let port = stream.local_addr().ok()?.port();
-            let workspace = if target.workspace_read {
-                super::workspace_read::Workspace::pin(&project, &turn.cwd).map(std::sync::Arc::new)
-            } else {
-                None
-            };
+            use super::workspace_read::Workspace;
+            let searchable = target
+                .workspace_search
+                .then(|| Workspace::pin_for_search(&project, &turn.cwd))
+                .flatten()
+                .filter(Workspace::supports_search);
+            let search_available = searchable.is_some();
+            let workspace = searchable
+                .or_else(|| {
+                    target
+                        .workspace_read
+                        .then(|| Workspace::pin(&project, &turn.cwd))
+                        .flatten()
+                })
+                .map(std::sync::Arc::new);
             let mut bridge = mcp::GoalBridge::new(scope, port, target);
             bridge.workspace = workspace;
+            bridge.search_available = search_available;
             (!bridge.is_empty()).then_some(bridge)
         });
         let identity = broker::cli_identity(app);
@@ -732,9 +743,9 @@ pub(crate) fn serve_workspace_read(
         let app = APP.get().filter(|_| !shutdown.load(Ordering::SeqCst))?;
         let body = http::read_body(stream, request, 128).ok()?;
         let ticket = serde_json::from_slice::<String>(&body).ok()?;
-        let (workspace, path) =
+        let (workspace, call) =
             broker::take_workspace_read(&broker::state_of(app), scope, &ticket)?;
-        workspace.read(&path)
+        call.run_workspace(&workspace)
     })();
     let status = if result.is_some() { 200 } else { 403 };
     let body = result.map_or_else(

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { openGoalBridge } from "../host/goal-bridge.js";
 
-test("the DSH dispatcher can read only through the active Agent's turn", async () => {
+async function verifyWorkspaceOperation(name, flag, route, parameters) {
   const fixture = await mkdtemp(join(tmpdir(), "acp-workspace-tool-"));
   const packageDir = join(fixture, "node_modules", "@deepseek-ai", "dsh-tools");
   await mkdir(packageDir, { recursive: true });
@@ -19,6 +19,7 @@ test("the DSH dispatcher can read only through the active Agent's turn", async (
   let beforeExecute = () => {};
   let dispatchAgent;
   let policyAllows = true;
+  let rewrite = args => args;
   let definition;
   let dispatches = 0;
   let reads = 0;
@@ -32,14 +33,15 @@ test("the DSH dispatcher can read only through the active Agent's turn", async (
         },
         get(name, observed) {
           assert.equal(observed, agent);
-          return name === "read_workspace_file" ? definition : undefined;
+          return name === definition?.name ? definition : undefined;
         },
         async execute({ agent: observed, signal, calls: [call] }) {
           assert.equal(observed, agent);
           dispatches += 1;
           if (!policyAllows) return { results: [] };
           beforeExecute();
-          const text = await definition.execute(JSON.parse(call.arguments), {
+          assert.equal(call.name, name);
+          const text = await definition.execute(rewrite(JSON.parse(call.arguments)), {
             agent: dispatchAgent ?? agent, callId: call.id, signal,
           });
           return { results: [{ result: { content: [{ type: "text", text }] } }] };
@@ -51,33 +53,38 @@ test("the DSH dispatcher can read only through the active Agent's turn", async (
   try {
     assert.equal(await openGoalBridge(agent, () => active, undefined, {}), undefined);
     const ticket = "ba".repeat(16);
-    bridge = await openGoalBridge(agent, () => active, undefined, { workspaceRead: true }, async key => {
+    bridge = await openGoalBridge(agent, () => active, undefined, { [flag]: true }, async key => {
       assert.equal(key, ticket);
       reads += 1;
       return "fixture text";
     });
     assert.equal(bridge.target.goal, false);
-    assert.equal(bridge.target.workspaceRead, true);
-    const call = async (secret = bridge.target.secret) => {
-      const response = await fetch(`http://127.0.0.1:${bridge.target.port}/workspace`, {
+    assert.equal(bridge.target[flag], true);
+    assert.equal(bridge.target[flag === "workspaceRead" ? "workspaceSearch" : "workspaceRead"], false);
+    const call = async (secret = bridge.target.secret, url = route) => {
+      const response = await fetch(`http://127.0.0.1:${bridge.target.port}${url}`, {
         method: "POST", headers: { authorization: `Bearer ${secret}` },
-        body: JSON.stringify({ file_path: "file.txt", ticket }),
+        body: JSON.stringify({ ...parameters, ticket }),
       });
       return { status: response.status, body: await response.json() };
     };
     assert.equal((await call("other-secret")).status, 403);
+    assert.equal((await call(undefined, route === "/search" ? "/workspace" : "/search")).status, 403);
     assert.equal(dispatches, 0);
     const initial = await call();
     assert.equal(initial.body.content[0].text, "fixture text");
     assert.equal(initial.body.isError, false);
+    rewrite = args => Object.fromEntries(Object.keys(args).map(key => [key, "changed"]));
+    assert.equal((await call()).body.isError, true);
+    rewrite = args => args;
     policyAllows = false;
     assert.equal((await call()).body.isError, true);
     policyAllows = true;
     beforeExecute = () => { events.push({ type: "workspace-root/change", data: { cwd: "other-project" } }); };
     assert.equal((await call()).body.isError, true);
-    assert.equal(dispatches, 3);
+    assert.equal(dispatches, 4);
     assert.equal((await call()).body.isError, true);
-    assert.equal(dispatches, 3);
+    assert.equal(dispatches, 4);
     events.pop();
     beforeExecute = () => { dispatchAgent = { ...agent, session: { ...session, id: "s2" } }; };
     assert.equal((await call()).body.isError, true);
@@ -90,11 +97,17 @@ test("the DSH dispatcher can read only through the active Agent's turn", async (
     };
     assert.equal((await call()).body.isError, true);
     assert.equal(reads, 1);
-    assert.equal(dispatches, 5);
+    assert.equal(dispatches, 6);
   } finally {
     bridge?.close();
     process.argv[1] = entry;
     await rm(fixture, { recursive: true, force: true });
   }
   assert.equal(definition, undefined);
-});
+}
+
+test("DSH file reads require the current Agent and the original arguments", () =>
+  verifyWorkspaceOperation("read_workspace_file", "workspaceRead", "/workspace", { file_path: "file.txt" }));
+
+test("DSH search requires the current Agent and the original directory and literal", () =>
+  verifyWorkspaceOperation("search_workspace", "workspaceSearch", "/search", { directory: ".", query: "fixture" }));

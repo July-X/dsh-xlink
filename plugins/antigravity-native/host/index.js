@@ -58,7 +58,7 @@ export function apply(ctx, config) {
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
   const ownsPreset = (session) => ctx.agentPresets.presetForSession(session) === name;
-  const goalPlugin = config?.goalTool === true ? goalPresetPlugin(ctx, ownsPreset, config.workspaceRead === true) : undefined;
+  const goalPlugin = config?.goalTool === true ? goalPresetPlugin(ctx, ownsPreset, config) : undefined;
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
@@ -241,9 +241,9 @@ export function apply(ctx, config) {
   if (profile && ready?.onReady) {
     ctx.effect(() => ready.onReady(() => {
       const role = typeof config?.role === "string" ? config.role.trim() : "";
-      const digest = createHash("sha256").update(role)
-        .update(Buffer.from([config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true]))
-        .digest("hex");
+      const flags = [config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true,
+        config?.workspaceSearch === true];
+      const digest = createHash("sha256").update(role).update(Buffer.from(flags)).digest("hex");
       void fetch(new URL("/v1/acp-preset-applied", url), {
         method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ profile, digest }), signal: AbortSignal.timeout(3_000), redirect: "error",
@@ -577,7 +577,7 @@ class AntigravityAdapter extends LlmAdapter {
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
-    const goal = preset?.goalTool === true || preset?.workspaceRead === true
+    const goal = preset?.goalTool === true || preset?.workspaceRead === true || preset?.workspaceSearch === true
       ? await openGoalBridge(agent, () => this.agents.get(agent.session.id) === binding && binding.agent === agent
           && this.presetContext(agent.session) === preset, options.signal, preset,
         process.platform === "win32" ? async (ticket, signal) => {
@@ -585,7 +585,7 @@ class AntigravityAdapter extends LlmAdapter {
             method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
             body: JSON.stringify(ticket), signal, redirect: "error",
           });
-          if (!response.ok) throw new Error("Workspace read denied");
+          if (!response.ok) throw new Error("Workspace tool denied");
           return (await response.json()).text;
         } : undefined).catch(() => { this.logger?.warn?.(`${name}: 当前会话无法接入预设只读工具`); })
       : undefined;

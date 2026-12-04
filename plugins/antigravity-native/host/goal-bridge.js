@@ -5,11 +5,16 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 const tool = "get_goal";
-const workspaceTool = "read_workspace_file";
+const workspaceTools = [
+  { route: "/workspace", name: "read_workspace_file", flag: "workspaceRead", fields: ["file_path"],
+    description: "Read a small UTF-8 text file within the current DSH workspace." },
+  { route: "/search", name: "search_workspace", flag: "workspaceSearch", fields: ["directory", "query"],
+    description: "Find literal text in small UTF-8 source and documentation files in one Git workspace directory." },
+];
 const maxResult = 48 * 1024;
 const denied = { isError: true, content: [{ type: "text", text: "The DSH tool is unavailable in this turn." }] };
 
-export function goalPresetPlugin(ctx, ownsSession, workspaceRead) {
+export function goalPresetPlugin(ctx, ownsSession, settings) {
   const tools = ctx.get?.("tools");
   if (typeof tools?.guard !== "function" || !ctx.get?.("goals")) return;
   const name = "@deepseek-ai/dsh-tool-goal";
@@ -21,14 +26,14 @@ export function goalPresetPlugin(ctx, ownsSession, workspaceRead) {
   // DSH mounts its goal tools as one plugin. The preset permits just the read.
   ctx.effect(() => tools.guard((call) => {
     if (call.agent && ownsSession(call.agent.session)
-        && call.name !== tool && !(workspaceRead && call.name === workspaceTool)) {
+        && call.name !== tool && !workspaceTools.some(({ name, flag }) => name === call.name && settings?.[flag] === true)) {
       return "This Gemini preset permits only its enabled read-only tools.";
     }
   }));
   return { id: "tool-goal", name };
 }
 
-export async function openGoalBridge(agent, isActive, turnSignal, settings = { goalTool: true }, readFile) {
+export async function openGoalBridge(agent, isActive, turnSignal, settings = { goalTool: true }, runWorkspace) {
   const tools = agent.ctx?.tools;
   const cwd = agent.session.header.cwd;
   if (!cwd || typeof tools?.get !== "function" || typeof tools.execute !== "function") return;
@@ -40,54 +45,62 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = { g
   const signal = turnSignal ? AbortSignal.any([turnSignal, controller.signal]) : controller.signal;
   const active = () => !signal.aborted && isActive() && agent.session.header.cwd === cwd;
   const directoryChange = (events) => events?.findLastIndex(({ type }) => type === "workspace-root/change");
-  const initialEvents = settings.workspaceRead === true ? agent.session.snapshotEvents?.() : undefined;
+  const requested = workspaceTools.filter(({ flag }) => settings[flag] === true);
+  const initialEvents = requested.length ? agent.session.snapshotEvents?.() : undefined;
   const directoryBinding = directoryChange(initialEvents);
   // DSH's working-directory projection uses the header and committed workspace-root events.
   const workspaceActive = () => active()
     && (directoryBinding === -1 || initialEvents?.[directoryBinding]?.data?.cwd === cwd)
     && directoryChange(agent.session.snapshotEvents?.()) === directoryBinding;
   const permits = new Map();
-  let workspace;
-  let removeWorkspace;
-  if (settings.workspaceRead === true && typeof readFile === "function"
+  const workspace = new Map();
+  if (requested.length && typeof runWorkspace === "function"
       && typeof tools.register === "function" && workspaceActive()) {
     try {
       const entry = createRequire(process.argv[1]).resolve("@deepseek-ai/dsh-tools");
       const { defineTool } = await import(pathToFileURL(entry).href);
-      workspace = defineTool({
-        name: workspaceTool,
-        description: "Read a small UTF-8 text file within the current DSH workspace.",
-        parameters: { file_path: { type: "string", required: true } },
-        output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
-        async execute({ file_path }, exec) {
-          const permit = permits.get(exec.callId);
-          if (exec.agent !== agent || permit?.path !== file_path || !workspaceActive()) {
-            throw new Error("Workspace read denied");
+      for (const { route, name, fields, description } of requested) {
+        let remove;
+        try {
+          const definition = defineTool({
+            name, description,
+            parameters: Object.fromEntries(fields.map(field => [field, { type: "string", required: true }])),
+            output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
+            async execute(args, exec) {
+              const permit = permits.get(exec.callId);
+              if (exec.agent !== agent || permit?.name !== name || !workspaceActive()
+                  || !fields.every(field => args[field] === permit.args[field])) {
+                throw new Error("Workspace tool denied");
+              }
+              permits.delete(exec.callId);
+              const text = await runWorkspace(permit.ticket, exec.signal);
+              if (!workspaceActive()) throw new Error("Workspace tool denied");
+              return text;
+            },
+          });
+          remove = tools.register(definition);
+          if (typeof remove === "function" && tools.get(name, agent) === definition) {
+            workspace.set(route, { name, fields, definition, remove });
+            continue;
           }
-          permits.delete(exec.callId);
-          const text = await readFile(permit.ticket, exec.signal);
-          if (!workspaceActive()) throw new Error("Workspace read denied");
-          return text;
-        },
-      });
-      removeWorkspace = tools.register(workspace);
-      if (typeof removeWorkspace !== "function" || tools.get(workspaceTool, agent) !== workspace) {
-        workspace = undefined;
+        } catch {
+          // The kernel can decline one operation without disabling the others.
+        }
+        if (typeof remove === "function") remove();
       }
     } catch {
-      workspace = undefined;
+      // Missing tool registration support leaves the workspace operations unavailable.
     }
   }
-  if (!workspace) {
-    if (typeof removeWorkspace === "function") removeWorkspace();
-    removeWorkspace = undefined;
-  }
-  if (!goal && !workspace) return;
+  if (!goal && !workspace.size) return;
+  const removeWorkspace = () => {
+    for (const { remove } of workspace.values()) remove();
+  };
   let busy = false;
   const server = createServer({ headersTimeout: 5_000, requestTimeout: 5_000 }, async (request, response) => {
     const received = Buffer.from(request.headers.authorization ?? "");
-    const isWorkspace = request.url === "/workspace";
-    const permitted = request.method === "POST" && (isWorkspace ? workspace : request.url === "/goal" && goal)
+    const operation = workspace.get(request.url);
+    const permitted = request.method === "POST" && (operation || request.url === "/goal" && goal)
       && received.length === token.length && timingSafeEqual(received, token);
     let result = denied;
     if (permitted && active() && !busy) {
@@ -95,27 +108,29 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = { g
       try {
         // The selected registry applies DSH policy to the exact current Agent.
         // ACP already owns the tool journal, so no synthetic DSH model step is written.
-        const name = isWorkspace ? workspaceTool : tool;
-        const allowed = isWorkspace ? workspaceActive : active;
+        const name = operation?.name ?? tool;
+        const allowed = operation ? workspaceActive : active;
         const id = randomUUID();
-        if (isWorkspace && allowed()) {
+        if (operation && allowed()) {
           let size = 0;
           const chunks = [];
           for await (const chunk of request) {
             size += chunk.length;
-            if (size > 8192) throw new Error("Workspace read denied");
+            if (size > 8192) throw new Error("Workspace tool denied");
             chunks.push(chunk);
           }
-          const { file_path, ticket } = JSON.parse(Buffer.concat(chunks));
-          if (typeof file_path === "string" && typeof ticket === "string" && /^[0-9a-f]{32}$/.test(ticket)) {
-            permits.set(id, { path: file_path, ticket });
+          const { ticket, ...args } = JSON.parse(Buffer.concat(chunks));
+          if (Object.keys(args).length === operation.fields.length
+              && operation.fields.every(field => typeof args[field] === "string")
+              && typeof ticket === "string" && /^[0-9a-f]{32}$/.test(ticket)) {
+            permits.set(id, { name, args, ticket });
           }
         }
-        if (allowed() && tools.get(name, agent) === (isWorkspace ? workspace : goal) && (!isWorkspace || permits.has(id))) {
+        if (allowed() && tools.get(name, agent) === (operation?.definition ?? goal) && (!operation || permits.has(id))) {
           const batch = await tools.execute({
             agent, signal,
             calls: [{ type: "tool-call", id, name,
-              arguments: isWorkspace ? JSON.stringify({ file_path: permits.get(id).path }) : "{}" }],
+              arguments: JSON.stringify(permits.get(id)?.args ?? {}) }],
           });
           const outcome = batch.results[0]?.result;
           const content = outcome?.content.filter((block) => block.type === "text");
@@ -136,16 +151,17 @@ export async function openGoalBridge(agent, isActive, turnSignal, settings = { g
   try {
     await once(server, "listening");
   } catch (error) {
-    removeWorkspace?.();
+    removeWorkspace();
     throw error;
   }
   server.unref();
   return {
     target: { port: server.address().port, secret,
-      ...(workspace ? { goal: Boolean(goal), workspaceRead: true } : {}) },
+      ...(workspace.size ? { goal: Boolean(goal), workspaceRead: workspace.has("/workspace"),
+        workspaceSearch: workspace.has("/search") } : {}) },
     close() {
       controller.abort();
-      removeWorkspace?.();
+      removeWorkspace();
       server.close();
       server.closeAllConnections();
     },

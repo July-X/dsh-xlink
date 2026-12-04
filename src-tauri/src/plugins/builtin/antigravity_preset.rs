@@ -19,6 +19,8 @@ pub struct PresetPreferences {
     goal_tool: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     workspace_read: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    workspace_search: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,6 +45,7 @@ impl PresetPreferences {
             self.recall_memory.into(),
             self.goal_tool.into(),
             self.workspace_read.into(),
+            self.workspace_search.into(),
         ]);
         crate::shell::digest::hex(&digest.finalize())
     }
@@ -193,6 +196,7 @@ fn from_legacy(row: &Value) -> PresetPreferences {
         recall_memory: config["recallMemory"].as_bool() == Some(true),
         goal_tool: config["goalTool"].as_bool() == Some(true),
         workspace_read: config["workspaceRead"].as_bool() == Some(true),
+        workspace_search: config["workspaceSearch"].as_bool() == Some(true),
     }
 }
 
@@ -243,7 +247,13 @@ pub(super) fn wire(
         .remove("config")
         .and_then(|value| value.as_mapping().cloned())
         .unwrap_or_default();
-    for key in ["role", "recallMemory", "goalTool", "workspaceRead"] {
+    for key in [
+        "role",
+        "recallMemory",
+        "goalTool",
+        "workspaceRead",
+        "workspaceSearch",
+    ] {
         config.remove(key);
     }
     if *desired != PresetPreferences::default() {
@@ -322,6 +332,7 @@ mod tests {
             recall_memory: false,
             goal_tool: false,
             workspace_read: false,
+            workspace_search: false,
         })
         .unwrap()
         .preferences;

@@ -2108,12 +2108,12 @@ pub(super) fn take_tool_access(
             }
             let ticket = match call {
                 ToolCall::Goal => None,
-                ToolCall::Read(path) => {
+                ToolCall::Read(_) | ToolCall::Search(_) => {
                     if goal.reader.is_some() {
                         return None;
                     }
                     let ticket = mcp::new_secret();
-                    goal.reader = Some((ticket.clone(), path.clone()));
+                    goal.reader = Some((ticket.clone(), call.clone()));
                     Some(ticket)
                 }
             };
@@ -2127,18 +2127,15 @@ pub(super) fn take_workspace_read(
     state: &AcpState,
     scope: &str,
     ticket: &str,
-) -> Option<(
-    std::sync::Arc<super::workspace_read::Workspace>,
-    super::workspace_read::RelativeFile,
-)> {
+) -> Option<(std::sync::Arc<super::workspace_read::Workspace>, ToolCall)> {
     with_inner(state, |inner| {
         inner.live.values_mut().find_map(|live| {
             let bridge = live.goal_tool.as_mut()?;
             if bridge.scope != scope || live.status != "prompting" || live.turn.is_none() {
                 return None;
             }
-            let (_, path) = bridge.reader.take_if(|(key, _)| key == ticket)?;
-            Some((bridge.workspace.as_ref()?.clone(), path))
+            let (_, call) = bridge.reader.take_if(|(key, _)| key == ticket)?;
+            Some((bridge.workspace.as_ref()?.clone(), call))
         })
     })
 }
@@ -3539,18 +3536,28 @@ mod tests {
         #[cfg(windows)]
         {
             let canonical = project.canonicalize().unwrap();
-            let workspace =
-                super::super::workspace_read::Workspace::pin(&canonical, project.to_str().unwrap())
-                    .unwrap();
+            std::fs::create_dir_all(project.join(".git/objects")).unwrap();
+            std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/fixture").unwrap();
+            let workspace = super::super::workspace_read::Workspace::pin_for_search(
+                &canonical,
+                project.to_str().unwrap(),
+            )
+            .unwrap();
             with_inner(&state, |inner| {
-                inner
+                let bridge = inner
                     .live
                     .get_mut("s1")
                     .unwrap()
                     .goal_tool
                     .as_mut()
-                    .unwrap()
-                    .workspace = Some(Arc::new(workspace));
+                    .unwrap();
+                bridge.target = serde_json::from_value(json!({
+                    "port":35011, "secret":"11111111111111111111111111111111",
+                    "workspaceRead":true,"workspaceSearch":true
+                }))
+                .unwrap();
+                bridge.search_available = workspace.supports_search();
+                bridge.workspace = Some(Arc::new(workspace));
             });
             std::fs::write(project.join("inside.txt"), "approved fixture").unwrap();
             let read =
@@ -3580,8 +3587,56 @@ mod tests {
                 assert_eq!(grant.is_some(), approved);
                 if let Some((_, Some(ticket))) = grant {
                     assert!(take_workspace_read(&state, "dsh:other", &ticket).is_none());
-                    let (root, path) = take_workspace_read(&state, "dsh:test", &ticket).unwrap();
-                    assert_eq!(root.read(&path).as_deref(), Some("approved fixture"));
+                    let (root, call) = take_workspace_read(&state, "dsh:test", &ticket).unwrap();
+                    assert_eq!(
+                        call.run_workspace(&root).as_deref(),
+                        Some("approved fixture")
+                    );
+                    assert!(take_workspace_read(&state, "dsh:test", &ticket).is_none());
+                }
+            }
+            let search = |literal| {
+                ToolCall::parse(
+                    "search_workspace",
+                    &json!({"directory":".","query":literal}),
+                )
+                .unwrap()
+            };
+            let mut request = request;
+            request["toolCall"]["title"] = json!("Run mcp_xlink-dsh_search_workspace");
+            request["toolCall"]["rawInput"] =
+                json!({"directory":".","query":"approved","toolSummary":"search"});
+            request["sessionId"] = json!("different-session");
+            assert!(matches!(
+                native_permission(&state, ("s1", generation), &json!(3), &request),
+                Reply::Now(_)
+            ));
+            assert!(take_tool_access(&state, "dsh:test", &token, &search("approved")).is_none());
+            request["sessionId"] = json!("acp-1");
+            for approved in [false, true] {
+                assert!(matches!(
+                    native_permission(&state, ("s1", generation), &json!(3), &request),
+                    Reply::Later
+                ));
+                let id = with_inner(&state, |inner| {
+                    format!(
+                        "{:032x}",
+                        inner.live["s1"].native_approval.as_ref().unwrap().nonce
+                    )
+                });
+                answer_native_approval(&state, "s1", &id, approved).unwrap();
+                assert!(
+                    take_tool_access(&state, "dsh:test", &token, &search("different")).is_none()
+                );
+                let access = take_tool_access(&state, "dsh:test", &token, &search("approved"));
+                assert_eq!(access.is_some(), approved);
+                if let Some((_, Some(ticket))) = access {
+                    assert!(take_workspace_read(&state, "dsh:other", &ticket).is_none());
+                    let (root, operation) =
+                        take_workspace_read(&state, "dsh:test", &ticket).unwrap();
+                    let result: Value =
+                        serde_json::from_str(&operation.run_workspace(&root).unwrap()).unwrap();
+                    assert_eq!(result["matches"][0]["snippet"], "approved fixture");
                     assert!(take_workspace_read(&state, "dsh:test", &ticket).is_none());
                 }
             }
