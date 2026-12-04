@@ -2183,9 +2183,10 @@ test('工作台卡两个内核的端口并排摆着，表单与保存按钮各�
   const form = left[0].children.find((node) => node.tag === 'el-form');
   assert.ok(form, '工作台卡要有 el-form');
   const groups = form.children.filter((node) => node.tag === 'fieldset');
-  assert.equal(groups.length, 2, '两套端口使用独立语义分组');
-  assert.equal(directive(groups[0], 'if'), undefined, 'DSH 稳定端口恒显');
-  assert.equal(directive(groups[1], 'if')?.exp?.content, 'mcodeExperience',
+  assert.equal(groups.length, 3, 'Antigravity 与两套端口使用独立语义分组');
+  assert.equal(directive(groups[0], 'if'), undefined, 'Antigravity 分组恒显（内容随状态为空）');
+  assert.equal(directive(groups[1], 'if'), undefined, 'DSH 稳定端口恒显');
+  assert.equal(directive(groups[2], 'if')?.exp?.content, 'mcodeExperience',
     'MiniMax 实验端口整组仅在体验开启时出现');
   for (const group of groups) assert.ok(group.children.some((node) => node.tag === 'legend'));
   const items = [

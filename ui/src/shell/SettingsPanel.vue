@@ -386,60 +386,62 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
             />
           </span>
         </div>
-        <div class="settings-experience settings-acp">
-          <span class="settings-experience__name">
+        <fieldset class="settings-port-group settings-port-group--experimental settings-acp-group">
+          <legend>
             Gemini · Antigravity
-            <span class="origin-chip settings-experience-chip">实验</span>
+            <span class="settings-port-kind">实验内核</span>
             <el-tooltip placement="bottom-start" :show-after="80">
               <template #content>
                 <div class="card-info-tooltip">{{ ACP_NOTE }}</div>
               </template>
               <el-icon class="card-info-icon" tabindex="0" :aria-label="ACP_NOTE"><QuestionFilled /></el-icon>
             </el-tooltip>
-          </span>
-          <span class="settings-experience__action">
+          </legend>
+          <div class="settings-acp-row">
             <span class="settings-acp-state" aria-live="polite" :title="acpStore.statusError || acpStore.status?.detail">{{ acpStateWord }}</span>
-            <el-button
-              v-if="acpStore.statusError"
-              text
-              size="small"
-              :loading="isLoading('acpStatus')"
-              @click="refreshAcpSettings"
-            >重试</el-button>
-            <el-button
-              v-else-if="acpStore.status?.candidatePath"
-              text
-              size="small"
-              :loading="isLoading('acpCheck')"
-              @click="checkSettingsCli"
-            >确认路径</el-button>
-            <el-button
-              v-else-if="acpStore.status"
-              text
-              size="small"
-              :loading="isLoading('acpCheck')"
-              @click="checkSettingsCli"
-            >重新检测</el-button>
-            <el-button
-              v-if="acpStore.status"
-              text
-              size="small"
-              :loading="isLoading('acpChooseCli')"
-              @click="chooseCliPath"
-            >选择 CLI</el-button>
-          </span>
-        </div>
-        <div v-if="acpStore.status" class="settings-acp-approved">
-          <span>{{ acpKernelLabel }}</span>
-          <span>账号{{ acpLoginLabel }}</span>
-        </div>
-        <div v-if="acpStore.status?.kernelCompatibilityReason" class="settings-acp-approved">
-          {{ acpStore.status.kernelCompatibilityReason }}
-        </div>
-        <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
-          <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>
-          <el-button text size="small" :loading="isLoading('acpForget')" @click="forgetApprovedProjects">清除</el-button>
-        </div>
+            <span class="settings-experience__action">
+              <el-button
+                v-if="acpStore.statusError"
+                text
+                size="small"
+                :loading="isLoading('acpStatus')"
+                @click="refreshAcpSettings"
+              >重试</el-button>
+              <el-button
+                v-else-if="acpStore.status?.candidatePath"
+                text
+                size="small"
+                :loading="isLoading('acpCheck')"
+                @click="checkSettingsCli"
+              >确认路径</el-button>
+              <el-button
+                v-else-if="acpStore.status"
+                text
+                size="small"
+                :loading="isLoading('acpCheck')"
+                @click="checkSettingsCli"
+              >重新检测</el-button>
+              <el-button
+                v-if="acpStore.status"
+                text
+                size="small"
+                :loading="isLoading('acpChooseCli')"
+                @click="chooseCliPath"
+              >选择 CLI</el-button>
+            </span>
+          </div>
+          <div v-if="acpStore.status" class="settings-acp-approved">
+            <span>{{ acpKernelLabel }}</span>
+            <span>账号{{ acpLoginLabel }}</span>
+          </div>
+          <div v-if="acpStore.status?.kernelCompatibilityReason" class="settings-acp-approved">
+            {{ acpStore.status.kernelCompatibilityReason }}
+          </div>
+          <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
+            <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>
+            <el-button text size="small" :loading="isLoading('acpForget')" @click="forgetApprovedProjects">清除</el-button>
+          </div>
+        </fieldset>
         <fieldset class="settings-port-group">
           <legend><span class="deepseek-wordmark">DeepSeek</span> <span class="settings-port-kind">稳定内核</span></legend>
           <el-form-item label="Web UI 端口">
@@ -803,8 +805,9 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
 .settings-experience__name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-5); }
 .settings-acp-approved { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--text-secondary); font-size: var(--fs-3); }
 .settings-experience__action { display: inline-flex; align-items: center; gap: 8px; }
-/* Gemini 与会话页共用同一份开关；横线把它与上面的 MiniMax 体验分开。 */
-.settings-acp { padding-top: 8px; border-top: 1px solid var(--border-soft); }
+/* Gemini 分组与端口分组同款边框；状态行在分组内左状态右动作。 */
+.settings-acp-group legend { display: inline-flex; align-items: center; gap: 8px; }
+.settings-acp-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-acp-state { color: var(--text-secondary); font-size: var(--fs-5); }
 /* 「实验」chip 复用来源 chip 的形状，颜色换成实验档（与端口分组的粉色同一语义）。 */
 .settings-experience-chip {
@@ -833,7 +836,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
   font-weight: 600;
 }
 .settings-port-kind { margin-left: 6px; font-size: var(--fs-3); font-weight: 500; }
-.settings-port-group--experimental { border-color: var(--experimental); background: var(--experimental-fill); }
+.settings-port-group--experimental { border-color: var(--experimental); }
 .settings-port-group--experimental legend { color: var(--experimental); }
 .settings-port-group--experimental .settings-port-kind {
   padding: 2px 6px;
