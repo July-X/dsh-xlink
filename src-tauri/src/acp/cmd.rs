@@ -7,6 +7,7 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use super::broker;
+use crate::plugins::builtin::antigravity_preset::{self, PresetPreferences};
 
 fn panel_session(id: &str) -> Result<(), String> {
     if broker::is_native(id) {
@@ -34,6 +35,16 @@ where
 #[tauri::command]
 pub async fn acp_status(app: AppHandle) -> Result<Value, String> {
     blocking(move || to_value(broker::status(&app))).await
+}
+
+#[tauri::command]
+pub async fn acp_get_preset() -> Result<PresetPreferences, String> {
+    blocking(antigravity_preset::get_default).await
+}
+
+#[tauri::command]
+pub async fn acp_save_preset(preferences: PresetPreferences) -> Result<PresetPreferences, String> {
+    blocking(move || antigravity_preset::save_default(preferences)).await
 }
 
 /// 重新检测 CLI（路径 + 版本 + 真实 initialize）。与「打开会话」分开：

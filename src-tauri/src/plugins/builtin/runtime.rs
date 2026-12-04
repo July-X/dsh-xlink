@@ -119,15 +119,18 @@ fn refresh_with_sources(
     )?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
-    match crate::acp::kernel_compat::probe(kernel) {
-        Ok(()) => wire_internal(native, &[], sources, home, profile, kernel)?,
-        Err(reason) => {
-            record(
-                native.id,
-                format!("当前 DSH 内核不兼容，跳过 Gemini 接线：{reason}"),
-            );
-            super::ensure_unwired(native, home, profile)?;
-        }
+    let native_wiring = crate::acp::kernel_compat::probe(kernel)
+        .map_err(|reason| format!("当前 DSH 内核不兼容：{reason}"))
+        .and_then(|()| {
+            let source = sources
+                .and_then(|map| map.get(native.id))
+                .ok_or("缺少 Gemini 插件资源，请重新构建或安装 dsh-xlink")?;
+            super::ensure_wired(native, source, home, profile, kernel)
+        });
+    if let Err(reason) = native_wiring {
+        // 旧接线可能仍开启记忆。应用失败时摘线；摘线失败则停止启动。
+        record(native.id, format!("跳过 Gemini 接线：{reason}"));
+        super::ensure_unwired(native, home, profile)?;
     }
     for spec in super::builtins::BUILTINS {
         let started = std::time::Instant::now();
@@ -322,7 +325,8 @@ mod tests {
             .join("plugins/antigravity-native");
         let sources = HashMap::from([(spec.id, source.clone())]);
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
-        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        let patch_path = home.join("profiles/web/cordis.patch.yml");
+        let patch = fs::read_to_string(&patch_path).unwrap();
         assert!(patch.contains(spec.row_id));
         assert!(
             !builtins::BUILTINS.iter().any(|item| item.id == spec.id),
@@ -342,10 +346,16 @@ mod tests {
                 "{file}"
             );
         }
+        fs::write(
+            &patch_path,
+            format!("{patch}      config:\n        role: |\n          旧角色\n          第二行\n        recallMemory: true\n"),
+        )
+        .unwrap();
         fs::write(&dsh, r#"{"version":"1.0.0-alpha.1"}"#).unwrap();
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
-        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
-        assert!(patch.contains(spec.row_id));
+        let patch = fs::read_to_string(&patch_path).unwrap();
+        assert!(patch.contains("dsh-1.0.0-alpha.1"));
+        assert!(patch.contains(r#""role":"旧角色\n第二行","recallMemory":true"#));
 
         let deps = kernel.join("node_modules/@deepseek-ai");
         let skill = deps.join("dsh-skill-filesystem/host.js");
@@ -354,10 +364,21 @@ mod tests {
         assert_eq!(error.code(), "capability_missing");
         assert!(error.to_string().contains("dsh-skill-filesystem"));
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
-        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        let patch = fs::read_to_string(&patch_path).unwrap();
         assert!(!patch.contains(spec.row_id));
 
         crate::acp::kernel_compat::write_capability_fixture(&kernel);
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let restored = fs::read_to_string(&patch_path).unwrap();
+        assert!(restored.contains(r#""role":"旧角色\n第二行","recallMemory":true"#));
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        assert_eq!(fs::read_to_string(&patch_path).unwrap(), restored);
+        refresh_with_sources(None, &home, "web", &kernel).unwrap();
+        assert!(!fs::read_to_string(&patch_path)
+            .unwrap()
+            .contains(spec.row_id));
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        assert_eq!(fs::read_to_string(&patch_path).unwrap(), restored);
         let session = deps.join("dsh-session/host.js");
         fs::write(&session, "function appendPluginRecord() {} export {}").unwrap();
         let error = crate::acp::kernel_compat::probe(&kernel).unwrap_err();

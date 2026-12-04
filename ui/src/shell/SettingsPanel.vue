@@ -15,6 +15,7 @@ import PageHeadIcon from './PageHeadIcon.vue';
 import { mcode, refreshMcodeStatus, saveMcodePorts } from '../kernel/mcode.js';
 import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
 import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, forgetProjects, refreshAcpSettings } from '../acp/acp.js';
+import GeminiPresetSettings from '../acp/GeminiPresetSettings.vue';
 import { invoke } from './bridge.js';
 import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -441,6 +442,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
             <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>
             <el-button text size="small" :loading="isLoading('acpForget')" @click="forgetApprovedProjects">清除</el-button>
           </div>
+          <GeminiPresetSettings />
         </fieldset>
         <fieldset class="settings-port-group">
           <legend><span class="deepseek-wordmark">DeepSeek</span> <span class="settings-port-kind">稳定内核</span></legend>

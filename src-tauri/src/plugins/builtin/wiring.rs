@@ -80,7 +80,7 @@ pub(crate) fn remove_row(text: &str, row_id: &str) -> Result<Option<String>, Str
     let mut drop: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        if lines[i] == "- insert:" {
+        if lines[i].trim_end_matches('\r') == "- insert:" {
             let block_start = i;
             let mut rows: Vec<(usize, usize)> = Vec::new(); // (start, end_exclusive)
             let mut j = i + 1;
@@ -100,8 +100,10 @@ pub(crate) fn remove_row(text: &str, row_id: &str) -> Result<Option<String>, Str
                     j += 1;
                 }
             }
-            let ours: Vec<&(usize, usize)> =
-                rows.iter().filter(|(s, _)| lines[*s] == id_line).collect();
+            let ours: Vec<&(usize, usize)> = rows
+                .iter()
+                .filter(|(s, _)| lines[*s].trim_end_matches('\r') == id_line)
+                .collect();
             if rows.len() == 1 && ours.len() == 1 {
                 // 整块都是我们的：连块头（及其前面的一个空行）一起摘。
                 let mut start = block_start;

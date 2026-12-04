@@ -690,6 +690,8 @@ pub fn run() {
             // Gemini · Antigravity（ACP，实验、默认关）。命令面在
             // acp/cmd.rs；连接与进程回收在 acp/broker.rs。
             acp::cmd::acp_status,
+            acp::cmd::acp_get_preset,
+            acp::cmd::acp_save_preset,
             acp::cmd::acp_workbench_confirmation,
             acp::cmd::acp_check,
             acp::cmd::acp_set_enabled,
