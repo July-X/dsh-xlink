@@ -20,10 +20,14 @@ function sendBlocks() {
   };
 }
 
-function hooks() {
+function hooks({ bindRef } = {}) {
   let current;
   const react = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
+    createElement: (type, props, ...children) => {
+      const node = { type, props, children };
+      if (props?.ref && bindRef) bindRef(node);
+      return node;
+    },
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useId: () => ":r1:",
     useRef: (initial) => react.useState({ current: initial })[0],
@@ -110,7 +114,7 @@ const button = (view, title) => children(view, "button").find((node) => node.chi
 const component = (view, name) => view.children.find((node) => node?.type?.name === name);
 
 const statsLocale = () => (key, args) => ({
-  "number.thousand": "{value}K", "number.million": "{value}M", "number.groupSeparator": "_",
+  "number.thousand": "{value}K", "number.million": "{value}M", "number.billion": "{value}B",
   "message.tokensPerSecond": "{tps} tok/s", "message.turnUsage.count": "{count} tok",
   "message.turnUsage.reasoning": "（含推理 {tokens}）",
   "stats.cacheHit": "命中 {percent}%", "context.aria": "上下文 {percent}",
@@ -141,7 +145,7 @@ test("三种胶囊按最后一轮和累计数据分别显示，运行时读数�
 
   const usage = statistics("usage");
   assert.equal(usage.props.label, "11.6K tok · 命中 75%");
-  assert.equal(usage.props.value, "11_638 tok");
+  assert.equal(usage.props.value, "11.6K tok");
   assert.equal(statistics("usage", { state: { ...telemetry, last: { ...sample, reasoningTokens: 12 } } })
     .props.rows.find(([key]) => key === "output")[2], "38 tok（含推理 12）");
   assert.equal(usage.props.rows.find(([key]) => key === "cacheHit")[2], "75.2%");
@@ -149,7 +153,7 @@ test("三种胶囊按最后一轮和累计数据分别显示，运行时读数�
 
   const context = statistics("context");
   assert.equal(context.props.label, "11%");
-  assert.equal(context.props.value, "116K / 1M");
+  assert.equal(context.props.value, "116K / 1.0M");
   assert.equal(context.props.icon.type, "svg");
   assert.equal(statistics("context", { state: { ...telemetry, last: { ...sample, used: 2_000_000 } } }).props.label, "100%");
 
@@ -160,6 +164,13 @@ test("三种胶囊按最后一轮和累计数据分别显示，运行时读数�
   for (const kind of ["speed", "usage", "context"]) {
     assert.equal(statistics(kind, { modelSelection: { next: { provider: "deepseek" } } }), null);
   }
+});
+
+test("用量详情不再显示提供方与模型名，完整值和去前缀模型名都不出现", () => {
+  const usage = statistics("usage").props;
+  assert.equal(usage.rows.some(([key]) => key === "model"), false);
+  assert.equal(usage.rows.some(([, name]) => name === "message.turnUsage.model"), false);
+  assert.doesNotMatch(JSON.stringify(usage.rows), /neon|xlink-antigravity-native/u);
 });
 
 test("缓存按精确比例四舍五入，部分命中不会显示 100，缺失桶不显示", () => {
@@ -175,6 +186,30 @@ test("缓存按精确比例四舍五入，部分命中不会显示 100，缺失�
   assert.doesNotMatch(usage(99, undefined, 3).label, /命中/u);
   assert.equal(usage(99, undefined, 3).rows.some(([key]) => ["cacheRead", "cacheHit"].includes(key)), false);
   assert.equal(usage(99, undefined, 3).rows.find(([key]) => key === "output")[2], "38 tok");
+});
+
+test("token 读数统一走 K/M/B 缩写，0 与小于一千保持原值", () => {
+  const reading = (numbers, key) => statistics("usage", {
+    state: { ...telemetry, last: { model: "neon", used: 1, contextWindow: 100, ...numbers } },
+  }).props.rows.find(([row]) => row === key)[2];
+  assert.equal(reading({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 }, "input"), "0 tok");
+  assert.equal(reading({ inputTokens: 999, outputTokens: 0 }, "input"), "999 tok");
+  assert.equal(reading({ inputTokens: 1_029, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }, "input"), "1.0K tok");
+  assert.equal(reading({ inputTokens: 23_284, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }, "input"), "23.3K tok");
+  assert.equal(reading({ inputTokens: 2_250_000, outputTokens: 0 }, "input"), "2.3M tok");
+  assert.equal(reading({ inputTokens: 1_250_000_000, outputTokens: 0 }, "input"), "1.3B tok");
+  assert.equal(reading({ inputTokens: 1, outputTokens: 1_029, reasoningTokens: 500 }, "output"), "1.0K tok（含推理 500）");
+  const usage = statistics("usage", {
+    state: { ...telemetry, last: { model: "neon", used: 1, contextWindow: 100,
+      inputTokens: 23_284, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 } },
+  }).props;
+  assert.equal(usage.value, "23.3K tok");
+  assert.equal(usage.label, "23.3K tok · 命中 0%");
+  assert.doesNotMatch(JSON.stringify(usage.rows), /\d,\d{3}/u);
+  const speed = statistics("speed", {
+    state: { ...telemetry, decodeTokens: 999, last: { ...sample, outputTokens: 999 } },
+  }).props;
+  assert.equal(speed.rows[0][2], "999 tok");
 });
 
 test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关闭", () => {
@@ -225,6 +260,60 @@ test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关�
   events.get("click")({ target: "outside" });
   assert.equal(trigger(mounted.render()).props["aria-expanded"], false);
   assert.equal(events.has("click"), false);
+});
+
+test("用量浮层以触发按钮为锚：贴合 8px，左缘优先，窄窗改右缘并随缩放更新", () => {
+  const listeners = new Map();
+  const doc = {
+    defaultView: {
+      innerWidth: 830, innerHeight: 700,
+      addEventListener: (type, handler) => listeners.set(type, handler),
+      removeEventListener: (type) => listeners.delete(type),
+    },
+    addEventListener: (type, handler) => listeners.set("doc:" + type, handler),
+    removeEventListener: (type) => listeners.delete("doc:" + type),
+  };
+  let rect = { left: 120, right: 420, top: 600, bottom: 620 };
+  const trigger = { ownerDocument: doc, getBoundingClientRect: () => rect, focus() {} };
+  const panel = { ownerDocument: doc, style: {}, contains: () => false, focus() {} };
+  const root = { ownerDocument: doc, closest: () => null, contains: () => false };
+  const { react, mount } = hooks({ bindRef(node) {
+    if (node.props["data-antigravity-usage"]) node.props.ref.current = trigger;
+    else if (node.props["data-antigravity-stat-detail"]) node.props.ref.current = panel;
+    else if (node.props.ref && node.props.style?.display === "inline-flex") node.props.ref.current = root;
+  } });
+  const slots = client({ react, conversation: {}, translate: statsLocale });
+  const kind = slots.get("conversation.composer.dock:" + preset + "-usage")({
+    sessionId: "session", useDocumentPortal: () => statPortal,
+    useProjection: (key, select) => select({ modelSelection: selection, antigravityUsage: telemetry }[key]),
+  });
+  const pill = kind.type(kind.props);
+  const mounted = mount(() => pill.type(pill.props));
+  let view = mounted.render();
+  view.children[0].children[0].props.onClick();
+  view = mounted.render();
+  assert.equal(panel.style.left, "120px");
+  assert.equal(panel.style.bottom, "108px");
+  assert.equal(panel.style.maxHeight, "580px");
+  assert.equal(panel.style.visibility, "visible");
+
+  rect = { left: 700, right: 800, top: 600, bottom: 620 };
+  listeners.get("resize")();
+  assert.equal(panel.style.left, "480px");
+
+  doc.defaultView.innerWidth = 400;
+  rect = { left: 150, right: 350, top: 600, bottom: 620 };
+  listeners.get("resize")();
+  assert.equal(panel.style.width, "320px");
+  assert.equal(panel.style.left, "30px");
+
+  doc.defaultView.innerWidth = 300;
+  rect = { left: 100, right: 200, top: 600, bottom: 620 };
+  listeners.get("resize")();
+  assert.equal(panel.style.width, "276px");
+  assert.equal(panel.style.left, "12px");
+  mounted.close();
+  assert.equal(listeners.has("resize"), false);
 });
 
 test("切到 Gemini 的普通历史会话显示发送范围，空会话和侧聊不显示", () => {

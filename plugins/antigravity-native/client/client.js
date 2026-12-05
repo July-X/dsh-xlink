@@ -582,14 +582,15 @@ window.__ModuleLoader__.load({
     }
 
     function formatTokens(value, t) {
-      const scaled = (number) => String(number >= 100 ? Math.round(number) : Math.round(number * 10) / 10);
-      if (value < 1_000) return String(value);
-      if (value < 1_000_000) return t("number.thousand", { value: scaled(value / 1_000) });
-      return t("number.million", { value: scaled(value / 1_000_000) });
-    }
-
-    function formatExactTokens(value, t) {
-      return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, () => t("number.groupSeparator"));
+      const amount = Number(value) || 0;
+      const scaled = (number) => {
+        const rounded = Math.round(number * 10) / 10;
+        return rounded >= 100 ? String(Math.round(rounded)) : rounded.toFixed(1);
+      };
+      if (amount < 1_000) return String(amount);
+      if (amount < 1_000_000) return t("number.thousand", { value: scaled(amount / 1_000) });
+      if (amount < 1_000_000_000) return t("number.million", { value: scaled(amount / 1_000_000) });
+      return t("number.billion", { value: scaled(amount / 1_000_000_000) });
     }
 
     function cacheHitPercent(read, prompt, places = 0) {
@@ -617,39 +618,50 @@ window.__ModuleLoader__.load({
       const trigger = useRef(null);
       const panel = useRef(null);
       const id = "xlink-agy-stat-" + useId().replace(/[^\w-]/g, "");
-      const anchorName = "--" + id;
       const Portal = useDocumentPortal();
       useDismissOnOutsidePointer(root, open, setOpen, panel);
       useEffect(() => {
         if (!open) return;
         const element = root.current;
+        const button = trigger.current;
         const doc = element?.ownerDocument;
         if (!doc) return;
-        panel.current?.focus({ preventScroll: true });
-        const card = element.closest("[data-composer-dock]")?.previousElementSibling;
-        const placeAboveComposer = () => {
-          if (!panel.current) return;
-          const top = card.getBoundingClientRect().top;
-          const offset = element.getBoundingClientRect().top - top + 8;
-          panel.current.style.setProperty("--xlink-agy-panel-offset", Math.max(8, offset) + "px");
-          panel.current.style.maxHeight = "max(0px, calc(" + (top - 8) + "px - max(12px, var(--dsh-frame-overlay-top, 12px))))";
+        // 用真实触发按钮定位：浮层底边距按钮顶部 8px，左缘优先对齐；
+        // 右侧放不下时改为右缘对齐，并始终夹在视口内。
+        const place = () => {
+          const view = button?.ownerDocument?.defaultView;
+          if (!panel.current || !button || !view) return;
+          const rect = button.getBoundingClientRect();
+          const margin = 12;
+          const gap = 8;
+          const width = Math.min(320, Math.max(0, view.innerWidth - margin * 2));
+          let left = rect.left;
+          if (left + width > view.innerWidth - margin) left = rect.right - width;
+          left = Math.max(margin, Math.min(left, Math.max(margin, view.innerWidth - width - margin)));
+          panel.current.style.width = width + "px";
+          panel.current.style.left = left + "px";
+          panel.current.style.bottom = Math.max(margin, view.innerHeight - rect.top + gap) + "px";
+          panel.current.style.maxHeight = Math.max(0, rect.top - gap - margin) + "px";
+          panel.current.style.visibility = "visible";
         };
-        const resize = card?.matches("[data-composer-card]") ? new ResizeObserver(placeAboveComposer) : null;
-        if (resize) {
-          placeAboveComposer();
-          resize.observe(card);
-        }
+        place();
+        panel.current?.focus({ preventScroll: true });
+        const view = button?.ownerDocument?.defaultView;
+        view?.addEventListener("resize", place);
+        const resize = typeof ResizeObserver === "function" && button ? new ResizeObserver(place) : null;
+        resize?.observe(button);
         const closeOutside = (event) => {
           if (!root.current?.contains(event.target) && !panel.current?.contains(event.target)) setOpen(false);
         };
         doc.addEventListener("click", closeOutside, true);
         return () => {
           resize?.disconnect();
+          view?.removeEventListener("resize", place);
           doc.removeEventListener("click", closeOutside, true);
         };
       }, [open]);
 
-      return e("span", { ref: root, style: { anchorName, display: "inline-flex", minWidth: 0 } },
+      return e("span", { ref: root, style: { display: "inline-flex", minWidth: 0 } },
         e(Tooltip, { label: accessible, side: "top", portal: true, delayMs: 200, disabled: open },
           e("button", {
             ref: trigger, type: "button", ["data-antigravity-" + kind]: true,
@@ -671,11 +683,8 @@ window.__ModuleLoader__.load({
         e("div", {
           id, ref: panel, role: "dialog", tabIndex: -1, "aria-label": title, "data-antigravity-stat-detail": kind,
           style: {
-            position: "fixed", zIndex: 1100, positionAnchor: anchorName,
-            left: "clamp(12px, anchor(left), max(12px, calc(100vw - 332px)))",
-            top: "max(12px, var(--dsh-frame-overlay-top, 12px))",
-            bottom: "calc(anchor(top) + var(--xlink-agy-panel-offset, 8px))",
-            alignSelf: "end", height: "fit-content", width: "min(320px, calc(100vw - 24px))",
+            position: "fixed", zIndex: 1100, visibility: "hidden",
+            left: 12, bottom: 8, height: "fit-content", width: "min(320px, calc(100vw - 24px))",
             maxHeight: "calc(100dvh - 24px)",
             boxSizing: "border-box", padding: 16, borderRadius: "var(--dsw-radius-lg)", overflow: "auto",
             background: "var(--dsw-specific-menu)", backdropFilter: "var(--dsw-menu-backdrop-filter)",
@@ -700,7 +709,7 @@ window.__ModuleLoader__.load({
       if (model?.provider !== preset || !state?.last || !useDocumentPortal) return null;
       const { last, decodeTokens, decodeMs } = state;
       const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, used, contextWindow } = last;
-      const exact = (number) => t("message.turnUsage.count", { count: formatExactTokens(number, t) });
+      const token = (number) => t("message.turnUsage.count", { count: formatTokens(number, t) });
       const row = (key, value) => [key, t("message.turnUsage." + key), value];
       const props = { key: sessionId + ":" + model.model, kind, useDocumentPortal };
       if (kind === "speed") {
@@ -708,7 +717,7 @@ window.__ModuleLoader__.load({
         const tps = Math.max(0, decodeTokens / (decodeMs / 1000));
         const label = t("message.tokensPerSecond", { tps: tps >= 10 ? Math.round(tps) : Math.round(tps * 10) / 10 });
         return e(StatPill, { ...props, title: t("stats.dialog.speed"), label, value: label,
-          icon: e(IconGaugeOutlineRegular), rows: [row("output", exact(decodeTokens))] });
+          icon: e(IconGaugeOutlineRegular), rows: [row("output", token(decodeTokens))] });
       }
       if (last.model !== model.model) return null;
       if (kind === "usage") {
@@ -716,21 +725,21 @@ window.__ModuleLoader__.load({
         const total = billed + (outputTokens ?? 0);
         if (!total || !Number.isSafeInteger(total)) return null;
         const cache = cacheHitPercent(cacheReadTokens, billed);
-        const count = t("message.turnUsage.count", { count: formatTokens(total, t) });
+        const count = token(total);
         const cacheLabel = cache === null ? null : t("stats.cacheHit", { percent: cache });
         const detailCache = cache === null ? null : cacheHitPercent(cacheReadTokens, billed, 1) + "%";
-        const rows = [row("model", preset + "/" + last.model)];
+        const rows = [];
         if (detailCache !== null) rows.push(row("cacheHit", detailCache));
         for (const [key, number] of [["input", inputTokens], ["cacheRead", cacheReadTokens], ["cacheWrite", cacheWriteTokens]]) {
-          if (number !== undefined) rows.push(row(key, exact(number)));
+          if (number !== undefined) rows.push(row(key, token(number)));
         }
         if (outputTokens !== undefined) {
           const reasoning = reasoningTokens !== undefined && reasoningTokens <= outputTokens
-            ? t("message.turnUsage.reasoning", { tokens: formatExactTokens(reasoningTokens, t) }) : "";
-          rows.push(row("output", exact(outputTokens) + reasoning));
+            ? t("message.turnUsage.reasoning", { tokens: formatTokens(reasoningTokens, t) }) : "";
+          rows.push(row("output", token(outputTokens) + reasoning));
         }
         return e(StatPill, { ...props, title: t("message.turnUsage.title"),
-          label: cacheLabel === null ? count : count + " · " + cacheLabel, value: exact(total),
+          label: cacheLabel === null ? count : count + " · " + cacheLabel, value: count,
           icon: e(IconDatabaseOutlineRegular), rows });
       }
       const percent = Math.min(100, Math.round(used / contextWindow * 100));
