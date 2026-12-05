@@ -109,9 +109,11 @@ pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
         PeerSpec::required("dsh-session"),
     ],
     entry: "host/index.js",
-    display_name: "",
-    summary: "",
-    note: "",
+    display_name: "Gemini · Antigravity",
+    summary: "把本机 Antigravity CLI 的 Gemini 模型接进工作台，并配置角色、记忆与只读工具",
+    note: "实验性内置插件：依赖本机安装的 Google Antigravity CLI 与你的账号登录，壳不读取或保存账号凭据。\
+           角色、记忆与工具开关在工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片里编辑；\
+           壳设置只负责启用开关与环境状态。",
     has_account_card: false,
     upstream: None,
 };
@@ -385,6 +387,17 @@ mod tests {
             );
             assert!(!spec.display_name.is_empty() && !spec.note.is_empty());
         }
+    }
+
+    /// Gemini · Antigravity 由 ACP 运行时单独接线，不在用户可拨开关的 `BUILTINS`
+    /// 列表里；它仍是一枚内置插件，面板 / 日志拿到的身份不能是空串。
+    #[test]
+    fn antigravity_keeps_a_readable_builtin_identity() {
+        let spec = &ANTIGRAVITY_NATIVE;
+        assert_eq!(spec.display_name, "Gemini · Antigravity");
+        assert!(spec.summary.contains("Antigravity CLI"));
+        assert!(spec.note.contains("实验性"));
+        assert!(spec.note.contains("Antigravity CLI"));
     }
 
     /// 四个内置插件是 OpenAI OAuth、Ponytail、本地记忆与官网对话引用——新增第五个时

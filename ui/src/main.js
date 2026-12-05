@@ -18,7 +18,6 @@ import {
   ElDropdownMenu,
 } from 'element-plus/es/components/dropdown/index.mjs';
 import { ElCheckbox } from 'element-plus/es/components/checkbox/index.mjs';
-import { ElCollapse, ElCollapseItem } from 'element-plus/es/components/collapse/index.mjs';
 import { provideGlobalConfig } from 'element-plus/es/components/config-provider/index.mjs';
 import { ElDialog } from 'element-plus/es/components/dialog/index.mjs';
 import { ElEmpty } from 'element-plus/es/components/empty/index.mjs';
@@ -42,7 +41,6 @@ import { applyTheme, followSystemThemeChanges, followThemeBroadcast, reportTheme
 import 'element-plus/es/components/alert/style/css.mjs';
 import 'element-plus/es/components/button/style/css.mjs';
 import 'element-plus/es/components/checkbox/style/css.mjs';
-import 'element-plus/es/components/collapse/style/css.mjs';
 import 'element-plus/es/components/dialog/style/css.mjs';
 // dropdown：**上面第 15 行 import 了这个组件，却漏了它的样式**，于是
 // `el-dropdown.css` 从没进过产物。`.el-dropdown-menu` 与
@@ -157,8 +155,6 @@ const app = createApp(root);
   ElDropdownItem,
   ElDropdownMenu,
   ElCheckbox,
-  ElCollapse,
-  ElCollapseItem,
   ElDialog,
   ElEmpty,
   ElForm,
