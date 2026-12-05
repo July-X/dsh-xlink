@@ -91,7 +91,7 @@ export function apply(ctx, config) {
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
     (session) => ownsPreset(session) ? config : undefined,
     // 每轮直接读当前 DSH 预设的人设，不缓存旧值；切换默认预设后下一轮即跟随。
-    (session, model) => ownsPreset(session) ? currentPersona(ctx.agentPresets, model).persona : "",
+    (session, model) => ownsPreset(session) ? currentPersona(ctx.agentPresets, model, ctx.logger).persona : "",
     { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id),
       guardIsReady: toolGuard?.active, goalIsReady: toolGuard?.goalReady });
   const forSession = (session) => {

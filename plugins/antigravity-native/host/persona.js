@@ -33,18 +33,24 @@ function fillModel(prefix, model) {
 /**
  * @param {object | undefined} registry - `ctx.agentPresets`
  * @param {string | undefined} model - selected adapter model id
+ * @param {object | undefined} logger - host logger; failures are logged, never thrown
  * @returns {{ presetId: string | null, presetName: string | null, persona: string }}
  */
-export function currentPersona(registry, model) {
-  const presetId = typeof registry?.defaultId === "string" ? registry.defaultId.trim() : "";
-  if (!presetId) return { presetId: null, presetName: null, persona: "" };
-  const definition = registry.definitions?.get?.(presetId)?.config;
-  const persona = findPersonaRow(definition?.plugins) ?? "";
-  const name = typeof definition?.name === "string" && definition.name.trim()
-    ? definition.name.trim() : presetId;
-  return {
-    presetId,
-    presetName: name,
-    persona: persona ? fillModel(persona, model) : "",
-  };
+export function currentPersona(registry, model, logger) {
+  try {
+    const presetId = typeof registry?.defaultId === "string" ? registry.defaultId.trim() : "";
+    if (!presetId) return { presetId: null, presetName: null, persona: "" };
+    const definition = registry.definitions?.get?.(presetId)?.config;
+    const persona = findPersonaRow(definition?.plugins) ?? "";
+    const name = typeof definition?.name === "string" && definition.name.trim()
+      ? definition.name.trim() : presetId;
+    return {
+      presetId,
+      presetName: name,
+      persona: persona ? fillModel(persona, model) : "",
+    };
+  } catch (error) {
+    logger?.warn?.(`Antigravity 无法读取 DSH 当前预设人设，本轮不发送角色：${error?.message ?? error}`);
+    return { presetId: null, presetName: null, persona: "" };
+  }
 }

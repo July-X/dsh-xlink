@@ -386,6 +386,61 @@ test("角色每轮跟随 DSH 当前预设，切换后下一轮生效，无 perso
   assert.doesNotMatch(sent[2], /Gemini 上下文 · 角色/u);
 });
 
+test("角色跟随处理模型变量、空白 persona、缺失或抛错的注册表", async (t) => {
+  const sent = [];
+  const warnings = [];
+  const registry = presetRegistry([{ id: "ptc", name: "PTC", persona: "MODEL={{model}}" }]);
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    sent.push(action.text);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    agentPresets: registry,
+    logger: { warn: (message) => warnings.push(message) },
+  });
+  const current = agent("persona-edges", name);
+  const send = async () => {
+    await step(current);
+    await Array.fromAsync(stream(current, "cached", [input]));
+  };
+
+  await send();
+  assert.match(sent[0], /\[Gemini 上下文 · 角色\]\nMODEL=cached/u);
+
+  registry.definitions.get("ptc").config.plugins[0].config.prefix = " \n\t ";
+  await send();
+  assert.doesNotMatch(sent[1], /Gemini 上下文 · 角色/u);
+
+  registry.defaultId = undefined;
+  await send();
+  assert.doesNotMatch(sent[2], /Gemini 上下文 · 角色/u);
+
+  Object.defineProperty(registry, "defaultId", {
+    configurable: true,
+    get() { throw new Error("registry exploded"); },
+  });
+  await send();
+  assert.doesNotMatch(sent[3], /Gemini 上下文 · 角色/u);
+  assert.equal(sent.length, 4, "注册表抛错不能中断发送");
+  assert.match(warnings.at(-1), /无法读取 DSH 当前预设人设.*registry exploded/u);
+});
+
+test("超长 persona 超过前缀预算时不注入角色块且不阻塞发送", async (t) => {
+  const sent = [];
+  const registry = presetRegistry([{ id: "ptc", name: "PTC", persona: "P".repeat(40_000) }]);
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    sent.push(action.text);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, { agentPresets: registry });
+  const current = agent("persona-huge", name);
+  await step(current);
+  await Array.fromAsync(stream(current, "cached", [input]));
+  assert.equal(sent.length, 1);
+  assert.doesNotMatch(sent[0], /Gemini 上下文 · 角色/u);
+  assert.equal(sent[0], "你好", "超长 persona 只丢弃角色块，用户原文照发");
+});
+
 test("显式技能按当前会话查找，受 UTF-8 预算约束并保留 ACP 命令", async (t) => {
   const sent = [];
   const lookups = [];

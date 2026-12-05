@@ -549,8 +549,15 @@ fn followed_persona_default(home: &Path, profile: &str) -> FollowedPersona {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return FollowedPersona::default(),
         };
-        let Ok(mut parsed) = serde_yaml::from_str::<Vec<Value>>(&text) else {
+        let Ok(value) = serde_yaml::from_str::<Value>(&text) else {
             return FollowedPersona::default();
+        };
+        // unwire 摘空后的文件、纯注释文件和空文件都解析成 Null；它们是合法的
+        // 空层，要继续看下一层或回落 standard，而不是当作「没有跟随信息」。
+        let mut parsed = match value {
+            Value::Null => Vec::new(),
+            Value::Sequence(rows) => rows,
+            _ => return FollowedPersona::default(),
         };
         patches.append(&mut parsed);
     }
@@ -933,7 +940,9 @@ fn write_row(
     row: Value,
     desired: &PresetPreferences,
 ) -> Result<Option<String>, String> {
+    let role_cleared = active["config"].get("role").is_none();
     if active["name"].as_str() == Some(entry)
+        && role_cleared
         && from_legacy(active).preferences.row_config_matches(desired)
     {
         return Ok(None);
@@ -1030,6 +1039,26 @@ mod tests {
     fn personas(patch: &str, dir: &Path) -> FollowedPersona {
         let patches: Vec<Value> = serde_yaml::from_str(patch).unwrap();
         resolve_followed_persona(&patches, Some(dir))
+    }
+
+    /// 在当前临时 Xlink home 里摆一个活动内核与预设文件，返回实例 home 和 profile。
+    fn active_kernel_fixture(presets: &[(&str, &str)]) -> (PathBuf, String) {
+        let (family, id) = instance::resolve_default();
+        let version = "9.9.9";
+        let mut record = crate::shell::instance::InstanceRecord::new(id, family, 3090, 1);
+        record.kernel_version = Some(version.into());
+        crate::shell::instance::save_record_to_disk(&record).unwrap();
+        let kernel = paths::kernel_version_dir(family, version);
+        let bin = kernel.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "").unwrap();
+        let preset_dir = kernel.join("node_modules/@deepseek-ai/dsh-web-app/presets");
+        fs::create_dir_all(&preset_dir).unwrap();
+        for (name, text) in presets {
+            fs::write(preset_dir.join(name), text).unwrap();
+        }
+        let (_, home, profile) = default_target().unwrap();
+        (home, profile)
     }
 
     #[test]
@@ -1386,6 +1415,36 @@ mod tests {
     }
 
     #[test]
+    fn same_entry_still_strips_the_legacy_role_from_the_wire_row() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-preset-same-entry-role-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _guard = crate::tests::scoped_xlink_home(&root);
+        let (_, home, profile) = default_target().unwrap();
+        let path = patch_path(&home, &profile);
+        let row = "- insert:\n    - id: xlink-antigravity-native\n      name: old.js\n      config: {role: 旧角色, recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true}\n";
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, row).unwrap();
+
+        // entry 与四项工具都已一致，但旧接线行还残留 role：必须重写这一行。
+        let next = wire(row, &home, &profile, "old.js")
+            .unwrap()
+            .expect("role 残留不能被短路放过");
+        let active = legacy_row(&next, &path).unwrap();
+        assert_eq!(active["name"].as_str(), Some("old.js"));
+        assert!(
+            active["config"]["role"].is_null(),
+            "旧 role 必须从接线行摘掉"
+        );
+        assert_eq!(active["config"]["workspaceSearch"].as_bool(), Some(true));
+
+        // role 摘干净后，同 entry 且工具一致才允许短路。
+        assert!(wire(&next, &home, &profile, "old.js").unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn preference_files_without_enabled_migrate_from_saved_configuration() {
         let root = std::env::temp_dir().join(format!(
             "gemini-preset-migration-{:016x}",
@@ -1553,23 +1612,10 @@ mod tests {
             rand::random::<u64>()
         ));
         let _scope = crate::tests::scoped_xlink_home(&root);
-        let (family, id) = instance::resolve_default();
-        let version = "9.9.9";
-        let mut record = crate::shell::instance::InstanceRecord::new(id, family, 3090, 1);
-        record.kernel_version = Some(version.into());
-        crate::shell::instance::save_record_to_disk(&record).unwrap();
-        let kernel = paths::kernel_version_dir(family, version);
-        let bin = kernel.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
-        fs::create_dir_all(bin.parent().unwrap()).unwrap();
-        fs::write(&bin, "").unwrap();
-        let preset_dir = kernel.join("node_modules/@deepseek-ai/dsh-web-app/presets");
-        fs::create_dir_all(&preset_dir).unwrap();
-        fs::write(
-            preset_dir.join("ptc.patch.yml"),
+        let (home, profile) = active_kernel_fixture(&[(
+            "ptc.patch.yml",
             "- insert:\n    - id: preset-ptc\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: ptc\n        name: PTC\n        plugins:\n          - id: persona\n            name: '@deepseek-ai/dsh-persona'\n            config: {prefix: PERSONA_FROM_KERNEL}\n",
-        )
-        .unwrap();
-        let (_, home, profile) = default_target().unwrap();
+        )]);
         let patch = patch_path(&home, &profile);
         fs::create_dir_all(patch.parent().unwrap()).unwrap();
         fs::write(
@@ -1587,6 +1633,38 @@ mod tests {
             view.follow.persona_summary.as_deref(),
             Some("PERSONA_FROM_KERNEL")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn empty_or_comment_patch_falls_back_to_standard_persona() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-persona-empty-layer-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _scope = crate::tests::scoped_xlink_home(&root);
+        let (home, profile) = active_kernel_fixture(&[(
+            "standard.patch.yml",
+            "- insert:\n    - id: preset-standard\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: standard\n        name: STANDARD\n        plugins:\n          - id: persona\n            name: '@deepseek-ai/dsh-persona'\n            config: {prefix: STANDARD_PERSONA}\n",
+        )]);
+        let patch = patch_path(&home, &profile);
+        fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        for text in ["", "# profile 暂时为空\n", "[]\n", "---\n# 仅注释\n"] {
+            fs::write(&patch, text).unwrap();
+            let view = get_default().unwrap();
+            assert_eq!(
+                view.follow.preset_id.as_deref(),
+                Some("standard"),
+                "{text:?}"
+            );
+            assert_eq!(view.follow.preset_name.as_deref(), Some("STANDARD"));
+            assert!(view.follow.persona_configured, "{text:?}");
+            assert_eq!(
+                view.follow.persona_summary.as_deref(),
+                Some("STANDARD_PERSONA"),
+                "{text:?}"
+            );
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
