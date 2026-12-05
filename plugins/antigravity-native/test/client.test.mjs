@@ -70,7 +70,7 @@ function hooks({ bindRef } = {}) {
   };
 }
 
-function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, sessions, uiConversation,
+function client({ react, conversation, fetch, invoke, modelDirectories, navigator, nativePermission, nativeStats, sessions, uiConversation,
   translate = () => (key) => key, dismissOutside = () => {}, timers = {} }) {
   const slots = new Map();
   const permissionEntries = [];
@@ -90,7 +90,9 @@ function client({ react, conversation, fetch, invoke, modelDirectories, navigato
               slots.set(name, render);
             } else slots.set(id || key ? name + ":" + (id || key) : name, render);
           },
-          entries: nativePermission ? () => permissionEntries : undefined,
+          entries: nativePermission || nativeStats
+            ? (name) => name === permission ? permissionEntries : (nativeStats ?? [])
+            : undefined,
           subscribe: () => () => {},
         },
       }) },
@@ -117,81 +119,141 @@ const statsLocale = () => (key, args) => ({
   "number.thousand": "{value}K", "number.million": "{value}M", "number.billion": "{value}B",
   "message.tokensPerSecond": "{tps} tok/s", "message.turnUsage.count": "{count} tok",
   "message.turnUsage.reasoning": "（含推理 {tokens}）",
-  "stats.cacheHit": "命中 {percent}%", "context.aria": "上下文 {percent}",
+  "message.turnUsage.cacheHit": "缓存命中", "message.turnUsage.input": "未缓存输入",
+  "message.turnUsage.cacheRead": "缓存读取", "message.turnUsage.cacheWrite": "缓存写入",
+  "message.turnUsage.output": "输出",
+  "stats.cacheHit": "缓存命中 {percent}%", "stats.counts": "{turns} 轮 {steps} 步",
+  "stats.dialog.title": "会话统计", "stats.dialog.usageTitle": "Token 用量",
+  "stats.dialog.llmTime": "模型用时", "stats.dialog.toolTime": "工具调用用时",
+  "stats.dialog.ttft": "首 token 平均（TTFT）", "stats.dialog.speed": "输出速度（TPS）",
+  "duration.compactSeconds": "{seconds}秒", "duration.compactMinutes": "{minutes}分{seconds}秒",
+  "context.aria": "上下文已用 {percent}", "context.used": "上下文已用",
 }[key] ?? key).replace(/\{(\w+)\}/g, (_template, name) => args?.[name]);
 
 const sample = { model: "neon", used: 116380, contextWindow: 1048576, inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719 };
 const telemetry = { last: sample, decodeMs: 4000, decodeTokens: 38 };
 const selection = { next: { provider: preset, model: "neon" } };
 const statPortal = "portal";
+const defaultSessionStats = {
+  turns: 1, steps: 1, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
+};
 
-function statistics(kind, { state = telemetry, modelSelection = selection, running = false, ...options } = {}) {
+function statsContext({ state = telemetry, modelSelection = selection, sessionStats = defaultSessionStats, useChat, ...options } = {}) {
   const { react } = hooks();
   const slots = client({ react, conversation: {}, translate: statsLocale, ...options });
-  const item = slots.get("conversation.composer.dock:" + preset + "-" + kind)({
+  const entryProps = {
     sessionId: "session", useDocumentPortal: () => statPortal,
-    useProjection: (key, select) => select({ modelSelection, antigravityUsage: state }[key]),
-    useSession: (select) => select({ running, pendingSubmissions: [] }),
-  });
-  return item.type(item.props);
+    useProjection: (key, select) => select({ modelSelection, antigravityUsage: state, sessionStats }[key]),
+    useChat: useChat ?? (() => undefined),
+  };
+  const item = slots.get("conversation.composer.dock:activity")(entryProps);
+  return { pill: item.type(item.props), slots, entryProps };
 }
 
-test("三种胶囊按最后一轮和累计数据分别显示，运行时读数保留", () => {
-  const speed = statistics("speed", { running: true });
-  assert.equal(speed.props.label, "9.5 tok/s");
-  assert.equal(speed.props.rows[0][2], "38 tok");
-  assert.equal(statistics("speed", { state: { ...telemetry, decodeMs: 3141 } }).props.label, "12 tok/s");
-  assert.equal(statistics("speed", { state: { ...telemetry, decodeMs: 0 } }), null);
+function statistics(options) {
+  return statsContext(options).pill;
+}
 
-  const usage = statistics("usage");
-  assert.equal(usage.props.label, "11.6K tok · 命中 75%");
-  assert.equal(usage.props.value, "11.6K tok");
-  assert.equal(statistics("usage", { state: { ...telemetry, last: { ...sample, reasoningTokens: 12 } } })
-    .props.rows.find(([key]) => key === "output")[2], "38 tok（含推理 12）");
-  assert.equal(usage.props.rows.find(([key]) => key === "cacheHit")[2], "75.2%");
-  assert.deepEqual(statistics("usage", { running: true }).props.label, usage.props.label);
+const sectionOf = (pill, key) => pill.props.sections.find((section) => section.key === key);
+const rowsOf = (pill, key) => sectionOf(pill, key).rows;
+const finding = (pill, section, key) => rowsOf(pill, section).find(([row]) => row === key)?.[2];
 
-  const context = statistics("context");
-  assert.equal(context.props.label, "11%");
-  assert.equal(context.props.value, "116K / 1.0M");
-  assert.equal(context.props.icon.type, "svg");
-  assert.equal(statistics("context", { state: { ...telemetry, last: { ...sample, used: 2_000_000 } } }).props.label, "100%");
+test("会话统计与输出速度合并为一个入口，详情按 DSH 分区和顺序展示", () => {
+  const pill = statistics();
+  assert.equal(pill.props.kind, "stats");
+  assert.equal(pill.props.accessible, "1 轮 1 步 · 9.5 tok/s · 11.6K tok · 缓存命中 75% · 11%");
+  assert.equal(pill.props.sections.length, 2);
 
-  const anotherGemini = { next: { provider: preset, model: "carbon" } };
-  assert.equal(statistics("speed", { modelSelection: anotherGemini }).props.label, speed.props.label);
-  assert.equal(statistics("usage", { modelSelection: anotherGemini }), null);
-  assert.equal(statistics("context", { modelSelection: anotherGemini }), null);
-  for (const kind of ["speed", "usage", "context"]) {
-    assert.equal(statistics(kind, { modelSelection: { next: { provider: "deepseek" } } }), null);
-  }
+  const stats = sectionOf(pill, "stats");
+  assert.equal(stats.title, "会话统计");
+  assert.equal(stats.value, "1 轮 1 步");
+  assert.equal(stats.rows.map(([key]) => key).join(","), "speed,context");
+  assert.equal(finding(pill, "stats", "speed"), "9.5 tok/s");
+  assert.equal(finding(pill, "stats", "context"), "11% · 116K / 1.0M");
+
+  const usage = sectionOf(pill, "usage");
+  assert.equal(usage.title, "Token 用量");
+  assert.equal(usage.value, "11.6K tok");
+  assert.equal(usage.rows.map(([key]) => key).join(","), "cacheHit,input,cacheRead,output");
+  assert.equal(finding(pill, "usage", "cacheHit"), "75.2%");
+  assert.equal(finding(pill, "usage", "input"), "2.9K tok");
+  assert.equal(finding(pill, "usage", "cacheRead"), "8.7K tok");
+  assert.equal(finding(pill, "usage", "output"), "38 tok");
+
+  assert.equal(statistics({ state: { ...telemetry, decodeMs: 0 } }).props.accessible,
+    "1 轮 1 步 · 11.6K tok · 缓存命中 75% · 11%");
+  assert.equal(statistics({ modelSelection: { next: { provider: preset, model: "carbon" } } }), null);
+  assert.equal(statistics({ modelSelection: { next: { provider: "deepseek" } } }), null);
+});
+
+test("统计与速度只保留一个入口，Gemini 下不渲染第二个 usage 入口", () => {
+  const { pill, slots, entryProps } = statsContext();
+  assert.match(pill.props.accessible, /1 轮 1 步/u);
+  assert.match(pill.props.accessible, /9\.5 tok\/s/u);
+  const dockKeys = [...slots.keys()].filter((key) => key.startsWith("conversation.composer.dock:")).sort();
+  assert.deepEqual(dockKeys, ["conversation.composer.dock:activity", "conversation.composer.dock:usage"]);
+  const usage = slots.get("conversation.composer.dock:usage")(entryProps);
+  assert.equal(usage.type(usage.props), null);
+});
+
+test("非 Gemini 会话把同位统计入口交还原生组件", () => {
+  const nativeActivity = "native-activity";
+  const nativeUsage = "native-usage";
+  const nativeStats = [
+    { component: nativeActivity, options: { id: "activity" }, inject: () => ({}) },
+    { component: nativeUsage, options: { id: "usage" }, inject: () => ({}) },
+  ];
+  const { react } = hooks();
+  const slots = client({ react, conversation: {}, translate: statsLocale, nativeStats });
+  const deepseek = { next: { provider: "deepseek", model: "other" } };
+  const entryProps = {
+    sessionId: "session", useDocumentPortal: () => statPortal,
+    useProjection: (key, select) => select({ modelSelection: deepseek, antigravityUsage: telemetry, sessionStats: defaultSessionStats }[key]),
+    useChat: () => undefined, usePerformanceUsage: () => "detailed",
+  };
+  const activity = slots.get("conversation.composer.dock:activity")(entryProps);
+  assert.equal(activity.type(activity.props).type, nativeActivity);
+  const usage = slots.get("conversation.composer.dock:usage")(entryProps);
+  assert.equal(usage.type(usage.props).type, nativeUsage);
+});
+
+test("sessionStats 缺席时用窗口节点回退轮次与步数", () => {
+  const pill = statistics({
+    sessionStats: null,
+    useChat: (select) => select({ legacy: { nodes: [
+      { kind: "assistant", turn: 1 }, { kind: "assistant", turn: 1 }, { kind: "assistant", turn: 2 },
+    ] } }),
+  });
+  assert.match(pill.props.accessible, /^2 轮 3 步/u);
 });
 
 test("用量详情不再显示提供方与模型名，完整值和去前缀模型名都不出现", () => {
-  const usage = statistics("usage").props;
-  assert.equal(usage.rows.some(([key]) => key === "model"), false);
-  assert.equal(usage.rows.some(([, name]) => name === "message.turnUsage.model"), false);
-  assert.doesNotMatch(JSON.stringify(usage.rows), /neon|xlink-antigravity-native/u);
+  const pill = statistics();
+  const rows = pill.props.sections.flatMap((section) => section.rows);
+  assert.equal(rows.some(([key]) => key === "model"), false);
+  assert.equal(rows.some(([, name]) => name === "message.turnUsage.model"), false);
+  assert.doesNotMatch(JSON.stringify(rows), /neon|xlink-antigravity-native/u);
 });
 
 test("缓存按精确比例四舍五入，部分命中不会显示 100，缺失桶不显示", () => {
-  const usage = (inputTokens, cacheReadTokens, cacheWriteTokens) => statistics("usage", {
+  const usage = (inputTokens, cacheReadTokens, cacheWriteTokens) => statistics({
     state: { ...telemetry, last: { ...sample, inputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens: 39 } },
-  }).props;
-  assert.match(usage(1, 199, 0).label, /99\.5%$/u);
-  assert.match(usage(1, 1999, 0).label, /99\.95%$/u);
-  assert.match(usage(1, 9_007_199_254_740_000, 0).label, /99\.99999+%$/u);
-  assert.match(usage(0, 100, 0).label, /100%$/u);
-  assert.match(usage(0, 100, 100).label, /50%$/u);
-  assert.match(usage(99, 0, 0).label, /0%$/u);
-  assert.doesNotMatch(usage(99, undefined, 3).label, /命中/u);
-  assert.equal(usage(99, undefined, 3).rows.some(([key]) => ["cacheRead", "cacheHit"].includes(key)), false);
-  assert.equal(usage(99, undefined, 3).rows.find(([key]) => key === "output")[2], "38 tok");
+  });
+  assert.match(finding(usage(1, 199, 0), "usage", "cacheHit"), /^99\.5%$/u);
+  assert.match(finding(usage(1, 1999, 0), "usage", "cacheHit"), /^99\.95%$/u);
+  assert.match(finding(usage(1, 9_007_199_254_740_000, 0), "usage", "cacheHit"), /^99\.99999+%$/u);
+  assert.match(finding(usage(0, 100, 0), "usage", "cacheHit"), /^100%$/u);
+  assert.match(finding(usage(0, 100, 100), "usage", "cacheHit"), /^50%$/u);
+  assert.match(finding(usage(99, 0, 0), "usage", "cacheHit"), /^0%$/u);
+  assert.doesNotMatch(usage(99, undefined, 3).props.accessible, /缓存命中/u);
+  assert.equal(rowsOf(usage(99, undefined, 3), "usage").some(([key]) => ["cacheRead", "cacheHit"].includes(key)), false);
+  assert.equal(finding(usage(99, undefined, 3), "usage", "output"), "38 tok");
 });
 
 test("token 读数统一走 K/M/B 缩写，0 与小于一千保持原值", () => {
-  const reading = (numbers, key) => statistics("usage", {
+  const reading = (numbers, key) => finding(statistics({
     state: { ...telemetry, last: { model: "neon", used: 1, contextWindow: 100, ...numbers } },
-  }).props.rows.find(([row]) => row === key)[2];
+  }), "usage", key);
   assert.equal(reading({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 }, "input"), "0 tok");
   assert.equal(reading({ inputTokens: 999, outputTokens: 0 }, "input"), "999 tok");
   assert.equal(reading({ inputTokens: 1_029, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }, "input"), "1.0K tok");
@@ -199,17 +261,13 @@ test("token 读数统一走 K/M/B 缩写，0 与小于一千保持原值", () =>
   assert.equal(reading({ inputTokens: 2_250_000, outputTokens: 0 }, "input"), "2.3M tok");
   assert.equal(reading({ inputTokens: 1_250_000_000, outputTokens: 0 }, "input"), "1.3B tok");
   assert.equal(reading({ inputTokens: 1, outputTokens: 1_029, reasoningTokens: 500 }, "output"), "1.0K tok（含推理 500）");
-  const usage = statistics("usage", {
+  const pill = statistics({
     state: { ...telemetry, last: { model: "neon", used: 1, contextWindow: 100,
       inputTokens: 23_284, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 } },
-  }).props;
-  assert.equal(usage.value, "23.3K tok");
-  assert.equal(usage.label, "23.3K tok · 命中 0%");
-  assert.doesNotMatch(JSON.stringify(usage.rows), /\d,\d{3}/u);
-  const speed = statistics("speed", {
-    state: { ...telemetry, decodeTokens: 999, last: { ...sample, outputTokens: 999 } },
-  }).props;
-  assert.equal(speed.rows[0][2], "999 tok");
+  });
+  assert.equal(sectionOf(pill, "usage").value, "23.3K tok");
+  assert.match(pill.props.accessible, /23\.3K tok · 缓存命中 0%/u);
+  assert.doesNotMatch(JSON.stringify(pill.props.sections), /\d,\d{3}/u);
 });
 
 test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关闭", () => {
@@ -222,9 +280,11 @@ test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关�
   let focused = false, pointerDismiss;
   const slots = client({ react, conversation: {}, translate: statsLocale,
     dismissOutside: (_root, open, setOpen) => { pointerDismiss = open ? () => setOpen(false) : undefined; } });
-  const kind = slots.get("conversation.composer.dock:" + preset + "-usage")({
+  const kind = slots.get("conversation.composer.dock:activity")({
     sessionId: "session", useDocumentPortal: () => statPortal,
-    useProjection: (key, select) => select({ modelSelection: selection, antigravityUsage: telemetry }[key]),
+    useProjection: (key, select) => select({ modelSelection: selection, antigravityUsage: telemetry,
+      sessionStats: defaultSessionStats }[key]),
+    useChat: () => undefined,
   });
   const pill = kind.type(kind.props);
   const mounted = mount(() => pill.type(pill.props));
@@ -232,6 +292,7 @@ test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关�
   let view = mounted.render();
   view.props.ref.current = { ownerDocument, closest: () => null, contains: (target) => target === "trigger" };
   trigger(view).props.ref.current = { focus() { focused = true; } };
+  assert.equal(trigger(view).props["data-antigravity-stats"], "stats");
   assert.equal(trigger(view).props["aria-haspopup"], "dialog");
   assert.equal(trigger(view).props["aria-expanded"], false);
   trigger(view).props.onClick();
@@ -241,9 +302,12 @@ test("详情通过 portal 打开，静态行可读，点击外部和 Escape 关�
   assert.equal(portal.type, statPortal);
   const dialog = portal.children[0];
   assert.equal(dialog.props.role, "dialog");
+  assert.equal(dialog.props["data-antigravity-stats-detail"], "stats");
   assert.equal(trigger(view).props["aria-controls"], dialog.props.id);
   dialog.props.ref.current = { contains: (target) => target === "detail", focus() {} };
-  assert.deepEqual(Array.from(dialog.children[1].children[0], ({ type }) => type).slice(0, 4), ["dt", "dd", "dt", "dd"]);
+  assert.equal(dialog.children.length, 2);
+  const statsSection = dialog.children[0].children[0];
+  assert.deepEqual(statsSection.children[2].children.slice(0, 4).map(({ type }) => type), ["dt", "dd", "dt", "dd"]);
   events.get("click")({ target: "detail" });
   assert.equal(trigger(mounted.render()).props["aria-expanded"], true);
   portal.props.onKeyDownCapture({ key: "Escape", stopPropagation() {}, preventDefault() {} });
@@ -278,14 +342,16 @@ test("用量浮层以触发按钮为锚：贴合 8px，左缘优先，窄窗改�
   const panel = { ownerDocument: doc, style: {}, contains: () => false, focus() {} };
   const root = { ownerDocument: doc, closest: () => null, contains: () => false };
   const { react, mount } = hooks({ bindRef(node) {
-    if (node.props["data-antigravity-usage"]) node.props.ref.current = trigger;
-    else if (node.props["data-antigravity-stat-detail"]) node.props.ref.current = panel;
+    if (node.props["data-antigravity-stats"]) node.props.ref.current = trigger;
+    else if (node.props["data-antigravity-stats-detail"]) node.props.ref.current = panel;
     else if (node.props.ref && node.props.style?.display === "inline-flex") node.props.ref.current = root;
   } });
   const slots = client({ react, conversation: {}, translate: statsLocale });
-  const kind = slots.get("conversation.composer.dock:" + preset + "-usage")({
+  const kind = slots.get("conversation.composer.dock:activity")({
     sessionId: "session", useDocumentPortal: () => statPortal,
-    useProjection: (key, select) => select({ modelSelection: selection, antigravityUsage: telemetry }[key]),
+    useProjection: (key, select) => select({ modelSelection: selection, antigravityUsage: telemetry,
+      sessionStats: defaultSessionStats }[key]),
+    useChat: () => undefined,
   });
   const pill = kind.type(kind.props);
   const mounted = mount(() => pill.type(pill.props));
@@ -295,17 +361,18 @@ test("用量浮层以触发按钮为锚：贴合 8px，左缘优先，窄窗改�
   assert.equal(panel.style.left, "120px");
   assert.equal(panel.style.bottom, "108px");
   assert.equal(panel.style.maxHeight, "580px");
+  assert.equal(panel.style.width, "440px");
   assert.equal(panel.style.visibility, "visible");
 
   rect = { left: 700, right: 800, top: 600, bottom: 620 };
   listeners.get("resize")();
-  assert.equal(panel.style.left, "480px");
+  assert.equal(panel.style.left, "360px");
 
   doc.defaultView.innerWidth = 400;
   rect = { left: 150, right: 350, top: 600, bottom: 620 };
   listeners.get("resize")();
-  assert.equal(panel.style.width, "320px");
-  assert.equal(panel.style.left, "30px");
+  assert.equal(panel.style.width, "376px");
+  assert.equal(panel.style.left, "12px");
 
   doc.defaultView.innerWidth = 300;
   rect = { left: 100, right: 200, top: 600, bottom: 620 };
