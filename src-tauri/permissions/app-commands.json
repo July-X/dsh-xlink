@@ -62,6 +62,16 @@
       }
     },
     {
+      "identifier": "allow-acp-preset",
+      "description": "Allow the DSH workbench page (kernel webui at http://127.0.0.1:<port>) to read and save the Gemini · Antigravity preset from the card at the bottom of Settings → Models: role text, memory recall, and the three read-only tool switches. Only these two commands are granted; the rest of the ACP command surface stays with the local management panel (allow-local-commands). Writes only touch the default instance's xlink-gemini-preset.json and take effect on the next workbench start, so a compromised page can change what Gemini is told, but this grant cannot read prompts, credentials or sessions.",
+      "commands": {
+        "allow": [
+          "acp_get_preset",
+          "acp_save_preset"
+        ]
+      }
+    },
+    {
       "identifier": "allow-show-workbench-edit-menu",
       "description": "Allow the loopback harness webview to ask the shell for a native right-click edit menu (undo / redo / cut / copy / paste / select all, or copy alone when only a read-only selection exists). The workbench suppresses the engine's own context menu at the DOM layer, so without this command the kernel webui would have no mouse path to copy or paste; the kernel's own Electron desktop shell offers exactly this menu. The command only builds and pops a native menu on the harness window — it reads no state and writes none, and the menu actions are performed by the platform (standard selectors on macOS, synthesized Ctrl+<key> on Windows).",
       "commands": {

@@ -877,3 +877,167 @@ for (const first of [0, 1]) for (const code of ["confirmation_required", "needs_
     }
   });
 }
+
+function deepFind(root, predicate) {
+  if (Array.isArray(root)) {
+    for (const child of root) {
+      const found = deepFind(child, predicate);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!root || typeof root !== "object") return undefined;
+  if (predicate(root)) return root;
+  for (const child of root.children ?? []) {
+    const found = deepFind(child, predicate);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function deepFindAll(root, predicate, found = []) {
+  if (Array.isArray(root)) {
+    for (const child of root) deepFindAll(child, predicate, found);
+    return found;
+  }
+  if (!root || typeof root !== "object") return found;
+  if (predicate(root)) found.push(root);
+  for (const child of root.children ?? []) deepFindAll(child, predicate, found);
+  return found;
+}
+
+const findButton = (view, label) => deepFind(view,
+  (node) => node.type === "button" && (node.children ?? [])[0] === label);
+const cardPreset = (overrides = {}) => ({
+  role: "", recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
+  enabled: true, applyState: "applied", ...overrides,
+});
+
+test("工作台模型设置页注册 Gemini 卡片，读取成功后才渲染", async () => {
+  const { react, mount } = hooks();
+  const calls = [];
+  const slots = client({
+    react, conversation: {},
+    invoke: async (command) => {
+      calls.push(command);
+      return cardPreset({ role: "保持简洁", workspaceRead: true });
+    },
+  });
+  const card = slots.get("settings.models.footer:" + preset);
+  assert.equal(typeof card, "function", "页尾卡必须按插件 settingsNs 注册成组件");
+  const view = mount(() => card());
+  assert.equal(view.render(), null, "读取完成前不渲染空卡");
+  await setImmediate();
+  const rendered = view.render();
+  assert.equal(rendered.props["data-antigravity-settings"], "card");
+  assert.deepEqual(calls, ["acp_get_preset"]);
+  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.value, "保持简洁");
+  const boxes = deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox");
+  assert.deepEqual(boxes.map(({ props }) => [props["data-antigravity-tool"], props.checked]), [
+    ["recallMemory", false],
+    ["goalTool", false],
+    ["workspaceRead", true],
+    ["workspaceSearch", false],
+  ]);
+  assert.equal(findButton(rendered, "保存"), undefined, "与服务端一致时不显示保存");
+  view.close();
+});
+
+test("卡片只在 dirty 时显示保存，保存提交完整偏好并回填应用状态", async () => {
+  const { react, mount } = hooks();
+  const invokes = [];
+  const slots = client({
+    react, conversation: {},
+    invoke: async (command, args) => {
+      invokes.push([command, args && { ...args, preferences: { ...args.preferences } }]);
+      if (command === "acp_get_preset") return cardPreset();
+      if (command === "acp_save_preset") {
+        return cardPreset({ ...args.preferences, applyState: "pendingRestart" });
+      }
+      throw new Error("unexpected " + command);
+    },
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  view.render();
+  await setImmediate();
+  assert.equal(findButton(view.render(), "保存"), undefined, "未改动不显示保存");
+  deepFind(view.render(), (node) => node.type === "textarea")
+    .props.onChange({ target: { value: "新角色" } });
+  assert.ok(findButton(view.render(), "保存"), "修改角色后出现保存");
+  findButton(view.render(), "全部开启").props.onClick();
+  assert.deepEqual(
+    deepFindAll(view.render(), (node) => node.type === "input" && node.props?.type === "checkbox")
+      .slice(1).map(({ props }) => props.checked),
+    [true, true, true],
+    "快捷「全部开启」只改草稿",
+  );
+  findButton(view.render(), "保存").props.onClick();
+  await setImmediate();
+  assert.equal(invokes.at(-1)[0], "acp_save_preset");
+  assert.deepEqual(invokes.at(-1)[1], {
+    preferences: {
+      role: "新角色", recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true,
+    },
+  });
+  const rendered = view.render();
+  assert.equal(findButton(rendered, "保存"), undefined, "保存成功后 dirty 清空");
+  const status = deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-status");
+  assert.equal(status.children[0], "已保存，重启工作台后生效");
+  view.close();
+});
+
+test("损坏的预设只提供保留原件后保存", async () => {
+  const { react, mount } = hooks();
+  let saved = null;
+  const slots = client({
+    react, conversation: {},
+    invoke: async (command, args) => {
+      if (command === "acp_get_preset") {
+        return cardPreset({
+          role: "旧角色",
+          recoverable: true,
+          warning: "损坏的原预设已保留在 /tmp/xlink-gemini-preset.json.corrupt-01",
+        });
+      }
+      if (command === "acp_save_preset") {
+        saved = { ...args, preferences: { ...args.preferences } };
+        return cardPreset({ role: "旧角色" });
+      }
+      throw new Error("unexpected " + command);
+    },
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  view.render();
+  await setImmediate();
+  const rendered = view.render();
+  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined,
+    "损坏时普通保存会失败，不应摆在按钮里");
+  const recover = deepFind(rendered, (node) => node.props?.["data-antigravity-recover"]);
+  assert.ok(recover, "recoverable 时必须提供保留损坏原件的保存");
+  assert.match(
+    deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-warning").children[0],
+    /corrupt-01/,
+  );
+  recover.props.onClick();
+  await setImmediate();
+  assert.deepEqual(saved, {
+    preferences: {
+      role: "旧角色", recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
+    },
+    recover: true,
+  });
+  view.close();
+});
+
+test("读取预设失败时工作台不渲染空卡片", async () => {
+  const { react, mount } = hooks();
+  const slots = client({
+    react, conversation: {},
+    invoke: async () => { throw new Error("读取失败"); },
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  assert.equal(view.render(), null);
+  await setImmediate();
+  assert.equal(view.render(), null, "壳设置负责说明失败原因，页尾不画空卡");
+  view.close();
+});

@@ -241,6 +241,149 @@ window.__ModuleLoader__.load({
         e(Button, { type: "button", size: "sm", onClick: clearError }, "关闭错误提示")));
     }
 
+    // 工作台「设置 → 模型」页尾的角色 / 工具卡：表单只属于插件自己，壳设置里
+    // 不再维护第二份。样式与 openai-oauth 的账户卡同一套 --dsw-alias-* 令牌，
+    // 明暗主题由工作台跟随。
+    const settingsCardStyleId = "xlink-antigravity-settings-style";
+    const settingsCardCss = `
+.xlink-antigravity-card{border:.5px solid var(--dsw-alias-settings-card-stroke);background:var(--dsw-alias-settings-card-fill);border-radius:var(--dsw-radius-lg);padding:12px 14px;display:grid;gap:8px}
+.xlink-antigravity-title{font-weight:600}
+.xlink-antigravity-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.xlink-antigravity-warning{margin:0;font-size:12px;color:var(--dsw-alias-state-warning-primary,#b45309);white-space:pre-line;overflow-wrap:anywhere}
+.xlink-antigravity-error{margin:0;font-size:12px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
+.xlink-antigravity-field{display:grid;gap:4px;font-size:13px}
+.xlink-antigravity-field textarea{box-sizing:border-box;width:100%;min-height:64px;resize:vertical;padding:6px 8px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit}
+.xlink-antigravity-tools{display:flex;flex-wrap:wrap;gap:4px 14px}
+.xlink-antigravity-check{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+.xlink-antigravity-check input{flex:none;margin:0}
+.xlink-antigravity-actions{display:flex;flex-wrap:wrap;gap:6px}
+.xlink-antigravity-btn{box-sizing:border-box;height:28px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.xlink-antigravity-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.xlink-antigravity-btn:disabled{opacity:.45;cursor:default}
+.xlink-antigravity-button-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.xlink-antigravity-status{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.xlink-antigravity-recover{display:grid;gap:6px;border-top:.5px solid var(--dsw-alias-settings-card-stroke);padding-top:8px}
+.xlink-antigravity-recover p{margin:0}
+`;
+    const applyStates = {
+      applied: "当前工作台已应用保存的预设",
+      pendingRestart: "已保存，重启工作台后生效",
+      awaitingWorkbench: "等待兼容的工作台应用",
+    };
+    const presetDraft = (view) => ({
+      role: typeof view?.role === "string" ? view.role : "",
+      recallMemory: view?.recallMemory === true,
+      goalTool: view?.goalTool === true,
+      workspaceRead: view?.workspaceRead === true,
+      workspaceSearch: view?.workspaceSearch === true,
+    });
+
+    function ensureSettingsCardStyle() {
+      try {
+        const documentRef = globalThis.window?.document;
+        if (!documentRef?.head || documentRef.getElementById(settingsCardStyleId)) return;
+        const style = documentRef.createElement("style");
+        style.id = settingsCardStyleId;
+        style.textContent = settingsCardCss;
+        documentRef.head.appendChild(style);
+      } catch {
+        // 样式注入失败不阻断卡片：控件退回工作台默认外观，仍可编辑与保存。
+      }
+    }
+
+    function SettingsCard() {
+      const [loaded, setLoaded] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState("");
+      useEffect(() => {
+        let active = true;
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke !== "function") return undefined;
+        invoke("acp_get_preset").then((view) => {
+          if (!active || !view) return;
+          setLoaded({ view, draft: presetDraft(view) });
+        }).catch(() => {
+          // 读取失败时不渲染空卡：壳设置仍负责说明失败原因。
+        });
+        return () => { active = false; };
+      }, []);
+      if (!loaded) return null;
+      const { view, draft } = loaded;
+      const dirty = draft.role !== (typeof view.role === "string" ? view.role : "")
+        || draft.recallMemory !== (view.recallMemory === true)
+        || draft.goalTool !== (view.goalTool === true)
+        || draft.workspaceRead !== (view.workspaceRead === true)
+        || draft.workspaceSearch !== (view.workspaceSearch === true);
+      const update = (patch) => setLoaded((current) => (
+        current ? { ...current, draft: { ...current.draft, ...patch } } : current));
+      const save = async (recover) => {
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke !== "function") {
+          setError("桌面壳连接不可用，请在工作台重新打开设置后重试。");
+          return;
+        }
+        setBusy(true);
+        setError("");
+        try {
+          const next = await invoke("acp_save_preset", recover
+            ? { preferences: draft, recover: true }
+            : { preferences: draft });
+          if (!next) throw new Error("保存后没有返回预设状态");
+          setLoaded({ view: next, draft: presetDraft(next) });
+        } catch (reason) {
+          setError(String(reason?.message ?? reason ?? "保存 Gemini 预设失败"));
+        } finally {
+          setBusy(false);
+        }
+      };
+      const tool = (key, label) => e("label", { className: "xlink-antigravity-check" },
+        e("input", {
+          type: "checkbox", checked: draft[key], disabled: busy,
+          "data-antigravity-tool": key,
+          onChange: (event) => update({ [key]: event.target.checked }),
+        }),
+        label);
+      const quick = (label, patch, title) => e("button", {
+        type: "button", className: "xlink-antigravity-btn", title, disabled: busy,
+        onClick: () => update(patch),
+      }, label);
+      const applyText = applyStates[view.applyState] ?? "";
+      return e("div", { className: "xlink-antigravity-card", "data-antigravity-settings": "card" },
+        e("span", { className: "xlink-antigravity-title" }, "Gemini · Antigravity"),
+        e("p", { className: "xlink-antigravity-hint" },
+          "角色、记忆与工具开关只作用于 Gemini 预设；保存后按「应用状态」提示生效时机。"),
+        view.warning && e("p", { className: "xlink-antigravity-warning", role: "status" }, view.warning),
+        e("label", { className: "xlink-antigravity-field" },
+          e("span", null, "预设角色"),
+          e("textarea", {
+            rows: 3, value: draft.role, disabled: busy, "data-antigravity-role": true,
+            onChange: (event) => update({ role: event.target.value }),
+          })),
+        e("div", { className: "xlink-antigravity-tools" }, tool("recallMemory", "召回工作台记忆")),
+        e("div", { className: "xlink-antigravity-tools" },
+          tool("goalTool", "读取会话目标"),
+          tool("workspaceRead", "读取工作区文件"),
+          tool("workspaceSearch", "搜索工作区文本")),
+        e("div", { className: "xlink-antigravity-actions" },
+          quick("全部关闭", { goalTool: false, workspaceRead: false, workspaceSearch: false }, "关闭全部三个只读工具"),
+          quick("只读", { goalTool: false, workspaceRead: true, workspaceSearch: true }, "只开启工作区读取与搜索，不读取会话目标"),
+          quick("全部开启", { goalTool: true, workspaceRead: true, workspaceSearch: true }, "开启全部三个只读工具")),
+        applyText && e("p", { className: "xlink-antigravity-status", role: "status" }, applyText),
+        error && e("p", { className: "xlink-antigravity-error", role: "alert" }, error),
+        dirty && !view.recoverable && e("div", { className: "xlink-antigravity-button-row" },
+          e("button", {
+            type: "button", className: "xlink-antigravity-btn", disabled: busy,
+            "data-antigravity-save": true, onClick: () => void save(false),
+          }, busy ? "保存中…" : "保存")),
+        view.recoverable && e("div", { className: "xlink-antigravity-recover" },
+          e("p", { className: "xlink-antigravity-status" }, "预设文件损坏；保存会先把损坏的原件留在同目录。"),
+          e("div", { className: "xlink-antigravity-button-row" },
+            e("button", {
+              type: "button", className: "xlink-antigravity-btn", disabled: busy,
+              "data-antigravity-recover": true, onClick: () => void save(true),
+            }, busy ? "保存中…" : "保留损坏原件并保存"))));
+    }
+
     function SetupPane({ sessionId, parentSessionId, directory, dismiss, locked, blocks, onSelect }) {
       const [result, setResult] = useState(null);
       const [action, setAction] = useState({ name: "discover", revision: 0 });
@@ -636,6 +779,10 @@ window.__ModuleLoader__.load({
         const register = (name, entry, component) => {
           ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({ name, ...entry }, component)));
         };
+        ensureSettingsCardStyle();
+        // 工作台「设置 → 模型」页尾：key 用插件 settingsNs，和 openai-oauth 的
+        // 账户卡同一条页尾列表；角色 / 工具配置只在这里维护。
+        register("settings.models.footer", { id: preset }, SettingsCard);
         if (ctx.uiConversation) {
           ctx.effect(() => ctx.uiConversation.events.register(toolDefinition));
           register("conversation.chat.node", { key: toolKind }, AntigravityToolView);
