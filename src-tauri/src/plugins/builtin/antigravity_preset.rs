@@ -19,6 +19,9 @@ pub struct PresetPreferences {
     goal_tool: bool,
     workspace_read: bool,
     workspace_search: bool,
+    /// 用户是否在工作台模型菜单里启用 Gemini。旧版本没有这个字段，读取时按
+    /// 「已经保存过角色或工具偏好」迁移为开启；新装默认关闭。
+    enabled: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -34,7 +37,17 @@ pub struct PresetView {
 }
 
 type PreferenceFields = JsonMap<String, Json>;
-const PREFERENCE_KEYS: [&str; 5] = [
+/// 预设文件里的键（含 `enabled`）。
+const PREFERENCE_KEYS: [&str; 6] = [
+    "role",
+    "recallMemory",
+    "goalTool",
+    "workspaceRead",
+    "workspaceSearch",
+    "enabled",
+];
+/// 写进插件行 `config` 的键：`enabled` 只决定接线与否，不是内核侧配置。
+const ROW_CONFIG_KEYS: [&str; 5] = [
     "role",
     "recallMemory",
     "goalTool",
@@ -69,6 +82,26 @@ impl PresetPreferences {
             self.workspace_search.into(),
         ]);
         crate::shell::digest::hex(digest.finalize())
+    }
+
+    /// 旧版本没有 `enabled` 字段：只要用户保存过角色、记忆或任一工具，就视为
+    /// 他们此前确实在使用 Gemini，迁移为开启。空行（旧版本无条件写入的接线）
+    /// 迁移为关闭，由 `wire` 摘除。
+    fn has_config(&self) -> bool {
+        !self.role.trim().is_empty()
+            || self.recall_memory
+            || self.goal_tool
+            || self.workspace_read
+            || self.workspace_search
+    }
+
+    /// 接线行只携带角色与工具配置；`enabled` 由接线本身表达。
+    fn row_config_matches(&self, other: &Self) -> bool {
+        self.role == other.role
+            && self.recall_memory == other.recall_memory
+            && self.goal_tool == other.goal_tool
+            && self.workspace_read == other.workspace_read
+            && self.workspace_search == other.workspace_search
     }
 }
 
@@ -130,9 +163,19 @@ pub(crate) fn save_default(
     let (scope, home, profile) = default_target()?;
     let patch = read_patch(&home, &profile)?;
     let legacy = from_legacy(&preference_row(&patch, &home, &profile)?);
-    let (fields, warning) = match load(&home, &profile, &legacy) {
+    let (fields, warning, enabled) = match load(&home, &profile, &legacy) {
         Ok(_) if recover => return Err("预设文件已变化，请重新读取后保存".into()),
-        Ok(saved) => (saved.map(|saved| saved.fields).unwrap_or_default(), None),
+        Ok(saved) => {
+            let enabled = saved
+                .as_ref()
+                .map(|saved| saved.effective.enabled)
+                .unwrap_or(legacy.enabled);
+            (
+                saved.map(|saved| saved.fields).unwrap_or_default(),
+                None,
+                enabled,
+            )
+        }
         Err(ReadFailure {
             invalid_bytes: Some(bytes),
             ..
@@ -149,13 +192,57 @@ pub(crate) fn save_default(
             (
                 PreferenceFields::new(),
                 Some(format!("损坏的原预设已保留在 {}", backup.display())),
+                legacy.enabled,
             )
         }
         Err(failure) => return Err(failure.message),
     };
+    // 启用开关有独立命令；保存草稿不能顺带改写它。这样即使面板里拿着旧的
+    // 草稿对象保存，也不会把用户刚拨的开关拨回去。
+    preferences.enabled = enabled;
     preferences.role = preferences.role.trim().to_owned();
     save(&home, &profile, fields, &preferences)?;
     Ok(view(&scope, &profile, preferences, warning, false))
+}
+
+/// 只改写启用位。未提交的角色与工具草稿留在面板里，不进入这条命令。
+pub(crate) fn set_enabled_default(enabled: bool) -> Result<PresetView, String> {
+    let _guard = crate::lock(&PATCH_MUTATION);
+    let (scope, home, profile) = default_target()?;
+    let patch = read_patch(&home, &profile)?;
+    let legacy = from_legacy(&preference_row(&patch, &home, &profile)?);
+    let (fields, mut preferences) = match load(&home, &profile, &legacy) {
+        Ok(saved) => {
+            let fields = saved
+                .as_ref()
+                .map(|saved| saved.fields.clone())
+                .unwrap_or_default();
+            (fields, saved.map(|saved| saved.effective).unwrap_or(legacy))
+        }
+        Err(failure) => return Err(failure.message),
+    };
+    preferences.enabled = enabled;
+    save(&home, &profile, fields, &preferences)?;
+    // 关闭必须立刻摘掉接线（旧版本写入的行也一样）。开启只落偏好，等下一次
+    // 工作台启动由 `wire` 按内核兼容性决定是否接线；环境未就绪不妨碍编辑。
+    if !enabled {
+        if let Some(next) = unwire(&patch, &home, &profile)? {
+            write_patch(&home, &profile, &next)?;
+        }
+    }
+    Ok(view(&scope, &profile, preferences, None, false))
+}
+
+fn write_patch(home: &Path, profile: &str, next: &str) -> Result<(), String> {
+    let path = patch_path(home, profile);
+    crate::shell::atomic_write::atomic_write_preserving_permissions(&path, next.as_bytes()).map_err(
+        |error| {
+            format!(
+                "写入插件配置文件失败（{}）：{error}；当前设置未生效，可安全重试",
+                path.display()
+            )
+        },
+    )
 }
 
 fn view(
@@ -208,7 +295,12 @@ fn load(
         let mut effective = PreferenceFields::new();
         effective.extend(serde_json::to_value(legacy)?.as_object().unwrap().clone());
         effective.extend(fields.clone());
-        let effective = serde_json::from_value(Json::Object(effective))?;
+        let mut effective = serde_json::from_value::<PresetPreferences>(Json::Object(effective))?;
+        // 旧版本没有这个键。旧文件的迁移规则（2026-12）：已经有角色、记忆或
+        // 任一工具偏好 → 开启；其余（含旧版本无条件写入的空行）→ 关闭。
+        if !fields.contains_key("enabled") {
+            effective.enabled = effective.has_config();
+        }
         Ok(SavedPreferences { fields, effective })
     });
     decoded.map(Some).map_err(|err| ReadFailure {
@@ -328,7 +420,7 @@ fn legacy_row(text: &str, path: &Path) -> Result<Value, String> {
 
 fn from_legacy(row: &Value) -> PresetPreferences {
     let config = &row["config"];
-    PresetPreferences {
+    let mut preferences = PresetPreferences {
         role: config["role"]
             .as_str()
             .unwrap_or_default()
@@ -338,7 +430,10 @@ fn from_legacy(row: &Value) -> PresetPreferences {
         goal_tool: config["goalTool"].as_bool() == Some(true),
         workspace_read: config["workspaceRead"].as_bool() == Some(true),
         workspace_search: config["workspaceSearch"].as_bool() == Some(true),
-    }
+        enabled: false,
+    };
+    preferences.enabled = preferences.has_config();
+    preferences
 }
 
 /// Runs under PATCH_MUTATION with the caller's atomic patch write.
@@ -360,6 +455,9 @@ pub(super) fn wire(
         Err(failure) => {
             crate::shell::shell_events::record("gemini-preset", &failure.message);
             // Fall back in memory and keep the preference file byte for byte.
+            if !legacy.enabled {
+                return unwire(text, home, profile);
+            }
             return write_row(text, entry, &active, row, &legacy);
         }
     };
@@ -378,6 +476,9 @@ pub(super) fn wire(
             }
         }
     }
+    if !desired.enabled {
+        return unwire(text, home, profile);
+    }
     write_row(text, entry, &active, row, desired)
 }
 
@@ -388,7 +489,7 @@ fn write_row(
     row: Value,
     desired: &PresetPreferences,
 ) -> Result<Option<String>, String> {
-    if active["name"].as_str() == Some(entry) && &from_legacy(active) == desired {
+    if active["name"].as_str() == Some(entry) && from_legacy(active).row_config_matches(desired) {
         return Ok(None);
     }
     let id = ANTIGRAVITY_NATIVE.row_id;
@@ -408,12 +509,13 @@ fn write_row(
         .remove("config")
         .and_then(|value| value.as_mapping().cloned())
         .unwrap_or_default();
-    for key in PREFERENCE_KEYS {
+    for key in ROW_CONFIG_KEYS {
         config.remove(key);
     }
-    if *desired != PresetPreferences::default() {
-        let known: Mapping =
+    if desired.has_config() {
+        let mut known: Mapping =
             serde_yaml::from_str(&json(desired)?).map_err(|error| error.to_string())?;
+        known.remove("enabled");
         config.extend(known);
     }
     if !config.is_empty() {
@@ -544,20 +646,24 @@ mod tests {
                 goal_tool: false,
                 workspace_read: false,
                 workspace_search: false,
+                // 保存草稿不能顺带关闭启用位；这里刻意传旧值验证被忽略。
+                enabled: false,
             },
             false,
         )
         .unwrap()
         .preferences;
-        assert_eq!(reset, PresetPreferences::default());
+        assert!(reset.enabled);
+        assert_eq!(reset.role, "");
+        assert!(!reset.recall_memory);
+        assert!(!reset.goal_tool);
+        assert!(!reset.workspace_read);
+        assert!(!reset.workspace_search);
         assert_eq!(get_default().unwrap().preferences, reset);
         let reconnected = wire(&reconnected, &home, &profile, "new.js")
             .unwrap()
             .unwrap();
-        assert_eq!(
-            from_legacy(&legacy_row(&reconnected, &path).unwrap()),
-            reset
-        );
+        assert!(from_legacy(&legacy_row(&reconnected, &path).unwrap()).row_config_matches(&reset));
         assert_eq!(saved(&home, "other-profile"), None);
         let other_instance = paths::instance_dsh_home(family, "another-instance");
         assert_eq!(saved(&other_instance, &profile), None);
@@ -689,6 +795,129 @@ mod tests {
                 .contains("cordis.patch.yml"));
             assert_eq!(fs::read_to_string(&patch_path).unwrap(), malformed);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disabled_by_default_does_not_wire_and_removes_rows_left_by_older_versions() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-preset-disabled-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _guard = crate::tests::scoped_xlink_home(&root);
+        let (_, home, profile) = default_target().unwrap();
+        let path = patch_path(&home, &profile);
+        let id = ANTIGRAVITY_NATIVE.row_id;
+
+        assert!(!get_default().unwrap().preferences.enabled);
+        assert!(wire("", &home, &profile, "new.js").unwrap().is_none());
+        assert!(!path.exists(), "新装且未启用时不应创建接线文件");
+
+        let old_row = format!("- insert:\n    - id: {id}\n      name: old.js\n");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &old_row).unwrap();
+        assert!(!get_default().unwrap().preferences.enabled);
+        let removed = wire(&old_row, &home, &profile, "new.js")
+            .unwrap()
+            .expect("旧版本留下的空行必须能摘除");
+        assert!(!removed.contains(id));
+        fs::write(&path, &removed).unwrap();
+        assert!(!wire(&removed, &home, &profile, "new.js").unwrap().is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn enabled_toggle_preserves_saved_configuration_and_only_the_row_decides_wiring() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-preset-toggle-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _guard = crate::tests::scoped_xlink_home(&root);
+        let (_, home, profile) = default_target().unwrap();
+        let path = patch_path(&home, &profile);
+        let id = ANTIGRAVITY_NATIVE.row_id;
+        let legacy = format!(
+            "- insert:\n    - id: {id}\n      name: old.js\n      config: {{role: 旧角色, workspaceRead: true}}\n"
+        );
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &legacy).unwrap();
+
+        // 旧版本写了配置但还没有 enabled 字段：迁移为开启。
+        let migrated = get_default().unwrap().preferences;
+        assert!(migrated.enabled);
+        assert_eq!(migrated.role, "旧角色");
+        assert!(migrated.workspace_read);
+
+        let disabled = set_enabled_default(false).unwrap().preferences;
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.role, "旧角色", "关闭只改启用位，角色必须保留");
+        assert!(disabled.workspace_read);
+        assert!(!fs::read_to_string(&path).unwrap().contains(id));
+        let saved: Json =
+            serde_json::from_str(&fs::read_to_string(preferences_path(&home, &profile)).unwrap())
+                .unwrap();
+        assert_eq!(saved["enabled"], Json::Bool(false));
+        assert_eq!(saved["role"], Json::String("旧角色".into()));
+
+        let reopened = get_default().unwrap().preferences;
+        assert!(!reopened.enabled);
+        assert_eq!(reopened.role, "旧角色");
+        assert!(reopened.workspace_read);
+
+        let enabled = set_enabled_default(true).unwrap().preferences;
+        assert!(enabled.enabled);
+        assert_eq!(enabled.role, "旧角色");
+        assert!(
+            !fs::read_to_string(&path).unwrap().contains(id),
+            "开启只落偏好，接线交给下一次工作台启动"
+        );
+        let wired = wire(
+            &fs::read_to_string(&path).unwrap(),
+            &home,
+            &profile,
+            "new.js",
+        )
+        .unwrap()
+        .unwrap();
+        let row = legacy_row(&wired, &path).unwrap();
+        assert_eq!(row["name"].as_str(), Some("new.js"));
+        assert_eq!(row["config"]["role"].as_str(), Some("旧角色"));
+        assert_eq!(row["config"]["workspaceRead"].as_bool(), Some(true));
+        assert!(
+            row["config"]["enabled"].is_null(),
+            "enabled 不是内核侧配置，不能漏进接线行"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preference_files_without_enabled_migrate_from_saved_configuration() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-preset-migration-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _guard = crate::tests::scoped_xlink_home(&root);
+        let (_, home, profile) = default_target().unwrap();
+        let path = preferences_path(&home, &profile);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        fs::write(&path, r#"{"role":"迁移角色","goalTool":true}"#).unwrap();
+        let configured = get_default().unwrap().preferences;
+        assert!(configured.enabled);
+        assert_eq!(configured.role, "迁移角色");
+        assert!(configured.goal_tool);
+
+        fs::write(
+            &path,
+            r#"{"role":"","recallMemory":false,"goalTool":false,"workspaceRead":false,"workspaceSearch":false}"#,
+        )
+        .unwrap();
+        assert!(!get_default().unwrap().preferences.enabled);
+
+        fs::write(&path, r#"{"role":"显式关闭","enabled":false}"#).unwrap();
+        let explicit = get_default().unwrap().preferences;
+        assert!(!explicit.enabled, "显式关闭优先于角色非空的迁移规则");
+        assert_eq!(explicit.role, "显式关闭");
         fs::remove_dir_all(root).unwrap();
     }
 

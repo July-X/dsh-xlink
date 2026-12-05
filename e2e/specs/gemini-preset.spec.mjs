@@ -6,10 +6,20 @@ import { inside } from '../launcher.mjs';
 import { connect, parseLaunchUrl } from '../../scripts/side-chat-p0-probe.mjs';
 
 const input = '#gemini-preset-role';
+const enabled = '[role="switch"][aria-label="启用 Gemini · Antigravity 预设"]';
 const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
 const goal = '[role="switch"][aria-label="Gemini 预设读取会话目标"]';
 const workspace = '[role="switch"][aria-label="Gemini 预设读取工作区文件"]';
 const search = '[role="switch"][aria-label="Gemini 预设搜索工作区文本"]';
+
+async function openPresetGroups() {
+  await browser.waitUntil(async () => await browser.execute((selector) => {
+    for (const header of document.querySelectorAll('.gemini-preset .el-collapse-item__header')) {
+      if (header.getAttribute('aria-expanded') !== 'true') header.click();
+    }
+    return !!document.querySelector(selector);
+  }, input));
+}
 
 async function navigate(label) {
   await browser.execute((label) => {
@@ -21,9 +31,9 @@ async function navigate(label) {
 }
 
 function waitRole(role) {
-  return browser.waitUntil(async () =>
+  return openPresetGroups().then(() => browser.waitUntil(async () =>
     (await browser.execute((selector) => document.querySelector(selector)?.value, input)) === role
-  );
+  ));
 }
 
 function readSwitch(selector) {
@@ -31,6 +41,7 @@ function readSwitch(selector) {
 }
 
 async function editAndSave(role, switches) {
+  await openPresetGroups();
   await browser.execute((input, role, switches) => {
     const textarea = document.querySelector(input);
     textarea.value = role;
@@ -67,6 +78,7 @@ describe('Gemini 预设设置', function () {
 
     await navigate('设置');
     await waitRole('旧角色');
+    expect(await readSwitch(enabled)).toBe('true');
     expect(await readSwitch(memory)).toBe('true');
     expect(await readSwitch(goal)).toBe('false');
     expect(await readSwitch(workspace)).toBe('false');
@@ -74,7 +86,7 @@ describe('Gemini 预设设置', function () {
     await editAndSave('  新角色  ', [memory, goal, workspace, search]);
     await waitRole('新角色');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true,
+      role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
     });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
@@ -91,7 +103,7 @@ describe('Gemini 预设设置', function () {
     await editAndSave(' ', [goal, workspace, search]);
     await waitRole('');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
+      role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false, enabled: true,
     });
   });
 
@@ -121,6 +133,7 @@ describe('Gemini 预设设置', function () {
     try {
       const header = '# Your patch layer for this dsh profile.\n';
       writeFileSync(patch, header + '--- [ ] # empty profile\n');
+      writeFileSync(preferences, '{"enabled":true}');
       await start();
       await awaitApplied();
       const wired = readFileSync(patch, 'utf8');
@@ -188,7 +201,9 @@ describe('Gemini 预设设置', function () {
       await browser.waitUntil(async () => !(await browser.execute((selector) => !!document.querySelector(selector), input)));
       await navigate('设置');
       await waitRole('重启角色');
-      expect(await browser.execute(() => document.querySelector('.gemini-preset__status')?.textContent)).toContain('重启');
+      await browser.waitUntil(async () => await browser.execute(() =>
+        [...document.querySelectorAll('.gemini-preset__status')].some((node) => node.textContent.includes('重启'))
+      ));
       await ipc('stop_kernel');
       await start();
       await awaitApplied();

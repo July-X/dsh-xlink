@@ -230,6 +230,7 @@
           "acp_status",
           "acp_get_preset",
           "acp_save_preset",
+          "acp_set_preset_enabled",
           "acp_check",
           "acp_set_enabled",
           "acp_set_cli_path",
