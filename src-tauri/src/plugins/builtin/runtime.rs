@@ -348,8 +348,8 @@ mod tests {
             "新装默认关闭，兼容内核也不应接线"
         );
 
-        // 显式启用后的接线与旧配置迁移：旧行里的角色 / 记忆迁进预设文件，
-        // 同时按新内核指纹重写入口路径。
+        // 显式启用后的接线与旧配置迁移：旧行里的记忆迁进预设文件，旧角色只
+        // 作为历史值保留在偏好文件里；接线行本身不再携带角色。
         let preferences = patch_path.with_file_name("xlink-gemini-preset.json");
         let has_migrated_config = |text: &str| {
             let patches: Vec<serde_yaml::Value> = serde_yaml::from_str(text).unwrap();
@@ -359,7 +359,7 @@ mod tests {
                 .flatten()
                 .find(|row| row["id"].as_str() == Some(spec.row_id))
                 .is_some_and(|row| {
-                    row["config"]["role"].as_str() == Some("旧角色\n第二行")
+                    row["config"]["role"].is_null()
                         && row["config"]["recallMemory"].as_bool() == Some(true)
                 })
         };
@@ -377,6 +377,11 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&preferences).unwrap()).unwrap();
         assert_eq!(saved["enabled"], serde_json::Value::Bool(true));
+        assert_eq!(
+            saved["role"],
+            serde_json::Value::String("旧角色\n第二行".into()),
+            "旧角色必须保留在偏好文件中供卡片提示"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -398,6 +403,7 @@ mod tests {
         for file in [
             "host/index.js",
             "host/context-prefix.js",
+            "host/persona.js",
             "host/skill-context.js",
         ] {
             assert_eq!(

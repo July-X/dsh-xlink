@@ -1,7 +1,7 @@
 <script setup>
 // Gemini · Antigravity 的壳侧入口：只保留启用开关与环境摘要。
-// 角色、记忆与工具属于工作台插件自带的设置卡（「设置 → 模型」页尾），
-// 壳设置不再维护第二份表单与保存按钮。
+// 角色跟随 DSH 当前预设；记忆与工具属于工作台插件自带的设置卡
+// （「设置 → 模型」页尾），壳设置不再维护第二份表单与保存按钮。
 import { computed, onMounted } from 'vue';
 import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, loadPreset, recoverPreset, refreshAcpSettings, setPresetEnabled } from './acp.js';
 import { confirmDialog } from '../shell/notify.js';
@@ -9,12 +9,12 @@ import { isLoading } from '../shell/loading.js';
 
 const DISABLED_NOTE = '开启后，Gemini 才会出现在工作台模型菜单。';
 const ENABLED_NOTE = 'Gemini 已启用；保存的配置会在兼容的工作台启动时应用。';
-const WORKBENCH_HINT = '角色与工具在工作台「设置 → 模型」里配置。';
+const WORKBENCH_HINT = '角色跟随 DSH 当前预设；跟随状态与工具在工作台「设置 → 模型」里查看。';
 const DISABLE_TITLE = '关闭 Gemini · Antigravity？';
 const DISABLE_DETAIL = [
   '模型菜单里的 Gemini 项会消失。',
   '正在使用 Gemini 的工作台窗口需要重启工作台后才回到默认模型。',
-  '已保存的角色与工具配置会保留，重新开启即恢复。',
+  '已保存的工具配置会保留，重新开启即恢复；角色继续跟随 DSH 当前预设。',
   '未保存的改动会丢弃。',
 ].join('\n');
 

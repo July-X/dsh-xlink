@@ -1158,12 +1158,21 @@ function deepFindAll(root, predicate, found = []) {
 
 const findButton = (view, label) => deepFind(view,
   (node) => node.type === "button" && (node.children ?? [])[0] === label);
-const cardPreset = (overrides = {}) => ({
-  role: "", recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
-  enabled: true, applyState: "applied", ...overrides,
+const followed = (overrides = {}) => ({
+  source: "dsh",
+  presetId: "ptc",
+  presetName: "PTC",
+  personaConfigured: true,
+  personaSummary: "You are a coding agent powered by the {{model}} model.",
+  ...overrides,
 });
+const cardPreset = (overrides = {}) => ({
+  recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
+  enabled: true, applyState: "applied", follow: followed(), ...overrides,
+});
+const personaText = (view) => deepFind(view, (node) => node.props?.["data-antigravity-persona"])?.children[0];
 
-test("工作台模型设置页注册 Gemini 卡片，四个工具恒为固定开启", async () => {
+test("工作台模型设置页注册 Gemini 卡片，角色只读跟随且四个工具恒为固定开启", async () => {
   const { react, mount } = hooks();
   const calls = [];
   const slots = client({
@@ -1171,7 +1180,7 @@ test("工作台模型设置页注册 Gemini 卡片，四个工具恒为固定开
     invoke: async (command) => {
       calls.push(command);
       // 旧视图里的 false 也必须渲染成固定开启，不能再出现可取消的复选框。
-      return cardPreset({ role: "保持简洁", workspaceRead: true });
+      return cardPreset({ workspaceRead: true });
     },
   });
   const card = slots.get("settings.models.footer:" + preset);
@@ -1182,7 +1191,12 @@ test("工作台模型设置页注册 Gemini 卡片，四个工具恒为固定开
   const rendered = view.render();
   assert.equal(rendered.props["data-antigravity-settings"], "card");
   assert.deepEqual(calls, ["acp_get_preset"]);
-  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.value, "保持简洁");
+  assert.equal(deepFind(rendered, (node) => node.type === "textarea"), undefined, "角色不再可编辑");
+  assert.equal(
+    deepFind(rendered, (node) => node.props?.["data-antigravity-follow-name"]).children[0],
+    "角色跟随 DSH 预设：PTC",
+  );
+  assert.match(personaText(rendered), /人设摘要：You are a coding agent/u);
   assert.equal(deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox").length, 0,
     "不再渲染可取消的工具复选框");
   const fixed = deepFind(rendered, (node) => node.props?.["data-antigravity-fixed-tools"]);
@@ -1190,23 +1204,33 @@ test("工作台模型设置页注册 Gemini 卡片，四个工具恒为固定开
   assert.match(fixed.children[0], /固定开启/u);
   assert.match(fixed.props["aria-label"], /固定开启/u);
   assert.equal(fixed.props.tabIndex, 0, "说明必须可聚焦");
-  for (const label of ["全部关闭", "只读", "全部开启"]) {
+  for (const label of ["全部关闭", "只读", "全部开启", "保存"]) {
     assert.equal(findButton(rendered, label), undefined, `${label} 快捷按钮必须删除`);
   }
-  assert.equal(findButton(rendered, "保存"), undefined, "与服务端一致时不显示保存");
+  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined);
   view.close();
 });
 
-test("卡片只在 dirty 时显示保存，保存提交完整偏好并回填应用状态", async () => {
+test("无 persona 时说明默认行为；旧自定义角色明示停用并可一次性移除", async () => {
   const { react, mount } = hooks();
   const invokes = [];
+  let retired = false;
   const slots = client({
     react, conversation: {},
     invoke: async (command, args) => {
-      invokes.push([command, args && { ...args, preferences: { ...args.preferences } }]);
-      if (command === "acp_get_preset") return cardPreset();
+      invokes.push([command, args]);
+      if (command === "acp_get_preset") {
+        return cardPreset({
+          enabled: true,
+          follow: followed({ personaConfigured: false, personaSummary: undefined }),
+          ...(retired ? {} : { legacyRole: "旧手填角色" }),
+        });
+      }
       if (command === "acp_save_preset") {
-        return cardPreset({ ...args.preferences, applyState: "pendingRestart" });
+        assert.equal(invokes.filter(([name]) => name === "acp_get_preset").length > 1, true,
+          "停用旧角色前必须复核启用位");
+        retired = true;
+        return cardPreset({ follow: followed({ personaConfigured: false, personaSummary: undefined }) });
       }
       throw new Error("unexpected " + command);
     },
@@ -1214,22 +1238,25 @@ test("卡片只在 dirty 时显示保存，保存提交完整偏好并回填应�
   const view = mount(() => slots.get("settings.models.footer:" + preset)());
   view.render();
   await setImmediate();
-  assert.equal(findButton(view.render(), "保存"), undefined, "未改动不显示保存");
-  deepFind(view.render(), (node) => node.type === "textarea")
-    .props.onChange({ target: { value: "新角色" } });
-  assert.ok(findButton(view.render(), "保存"), "修改角色后出现保存");
-  findButton(view.render(), "保存").props.onClick();
-  await setImmediate();
-  assert.equal(invokes.at(-1)[0], "acp_save_preset");
-  assert.deepEqual(invokes.at(-1)[1], {
-    preferences: {
-      role: "新角色", recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true,
-    },
-  }, "保存时四项固定写入 true，不受旧视图 false 影响");
   const rendered = view.render();
-  assert.equal(findButton(rendered, "保存"), undefined, "保存成功后 dirty 清空");
-  const status = deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-status");
-  assert.equal(status.children[0], "已保存，重启工作台后生效");
+  assert.equal(personaText(rendered), "当前预设未配置人设，使用默认行为");
+  const legacy = deepFind(rendered, (node) => node.props?.["data-antigravity-legacy-role"]);
+  assert.ok(legacy, "旧角色必须显式展示停用状态");
+  assert.match(deepFind(legacy, (node) => node.props?.className === "xlink-antigravity-warning").children[0],
+    /旧自定义角色已停用/);
+  const retire = deepFind(rendered, (node) => node.props?.["data-antigravity-retire-role"]);
+  assert.ok(retire, "必须提供一次性停用入口");
+  retire.props.onClick();
+  await setImmediate();
+  const save = invokes.filter(([name]) => name === "acp_save_preset").at(-1);
+  assert.deepEqual({
+    ...save[1],
+    preferences: { ...save[1].preferences },
+  }, {
+    preferences: { recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
+    retireLegacyRole: true,
+  }, "停用旧角色只提交固定工具与显式停用位");
+  assert.equal(deepFind(view.render(), (node) => node.props?.["data-antigravity-legacy-role"]), undefined);
   view.close();
 });
 
@@ -1241,14 +1268,14 @@ test("损坏的预设只提供保留原件后保存", async () => {
     invoke: async (command, args) => {
       if (command === "acp_get_preset") {
         return cardPreset({
-          role: "旧角色",
+          follow: followed({ personaConfigured: false, personaSummary: undefined }),
           recoverable: true,
           warning: "损坏的原预设已保留在 /tmp/xlink-gemini-preset.json.corrupt-01",
         });
       }
       if (command === "acp_save_preset") {
         saved = { ...args, preferences: { ...args.preferences } };
-        return cardPreset({ role: "旧角色" });
+        return cardPreset({ follow: followed({ personaConfigured: false, personaSummary: undefined }) });
       }
       throw new Error("unexpected " + command);
     },
@@ -1269,21 +1296,21 @@ test("损坏的预设只提供保留原件后保存", async () => {
   await setImmediate();
   assert.deepEqual(saved, {
     preferences: {
-      role: "旧角色", recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true,
+      recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true,
     },
     recover: true,
   });
   view.close();
 });
 
-test("读取预设失败时显示错误与重试，恢复后渲染卡片", async () => {
+test("读取预设失败时显示错误与重试，恢复后渲染跟随状态", async () => {
   const { react, mount } = hooks();
   let fail = true;
   const slots = client({
     react, conversation: {},
     invoke: async () => {
       if (fail) throw new Error("读取失败");
-      return cardPreset({ role: "恢复角色" });
+      return cardPreset({ follow: followed({ presetName: "恢复预设", personaSummary: "恢复人设" }) });
     },
   });
   const view = mount(() => slots.get("settings.models.footer:" + preset)());
@@ -1303,7 +1330,11 @@ test("读取预设失败时显示错误与重试，恢复后渲染卡片", async
   await setImmediate();
   const recovered = view.render();
   assert.equal(recovered.props["data-antigravity-settings"], "card");
-  assert.equal(deepFind(recovered, (node) => node.type === "textarea").props.value, "恢复角色");
+  assert.equal(
+    deepFind(recovered, (node) => node.props?.["data-antigravity-follow-name"]).children[0],
+    "角色跟随 DSH 预设：恢复预设",
+  );
+  assert.match(personaText(recovered), /恢复人设/u);
   view.close();
 });
 
@@ -1311,7 +1342,9 @@ test("Gemini 在壳设置中关闭时卡片只读并给出提示", async () => {
   const { react, mount } = hooks();
   const slots = client({
     react, conversation: {},
-    invoke: async () => cardPreset({ role: "旧角色", recallMemory: true, enabled: false, recoverable: true, warning: "损坏" }),
+    invoke: async () => cardPreset({
+      recallMemory: true, enabled: false, recoverable: true, warning: "损坏", legacyRole: "旧角色",
+    }),
   });
   const view = mount(() => slots.get("settings.models.footer:" + preset)());
   view.render();
@@ -1320,15 +1353,19 @@ test("Gemini 在壳设置中关闭时卡片只读并给出提示", async () => {
   const closed = deepFind(rendered, (node) => node.props?.["data-antigravity-closed"]);
   assert.ok(closed, "关闭态必须说明已在壳设置中关闭");
   assert.match(closed.children[0], /已在壳设置中关闭/);
-  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.disabled, true);
+  assert.equal(deepFind(rendered, (node) => node.type === "textarea"), undefined);
   assert.equal(deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox").length, 0,
     "关闭态也不再出现工具复选框");
+  assert.ok(deepFind(rendered, (node) => node.props?.["data-antigravity-follow"]), "关闭态仍显示跟随状态");
+  assert.ok(deepFind(rendered, (node) => node.props?.["data-antigravity-legacy-role"]),
+    "关闭态仍提示旧角色已停用");
   const fixed = deepFind(rendered, (node) => node.props?.["data-antigravity-fixed-tools"]);
   assert.ok(fixed, "关闭态同样显示固定开启状态");
-  for (const label of ["全部关闭", "只读", "全部开启"]) {
+  for (const label of ["全部关闭", "只读", "全部开启", "保存"]) {
     assert.equal(findButton(rendered, label), undefined, `${label} 快捷按钮必须删除`);
   }
-  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined);
+  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-retire-role"]), undefined,
+    "关闭态不能提供写动作");
   assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-recover"]), undefined,
     "禁用态的恢复入口在壳设置，卡片不提供可写动作");
   assert.equal(deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-status"
@@ -1336,14 +1373,16 @@ test("Gemini 在壳设置中关闭时卡片只读并给出提示", async () => {
   view.close();
 });
 
-test("卡片保存前复核启用位：壳设置关闭后拒绝写入", async () => {
+test("停用旧角色前复核启用位：壳设置关闭后拒绝写入", async () => {
   const { react, mount } = hooks();
   let enabled = true;
   let saves = 0;
   const slots = client({
     react, conversation: {},
     invoke: async (command) => {
-      if (command === "acp_get_preset") return cardPreset({ enabled, role: "旧角色" });
+      if (command === "acp_get_preset") {
+        return cardPreset({ enabled, ...(enabled ? { legacyRole: "旧角色" } : {}) });
+      }
       if (command === "acp_save_preset") { saves += 1; return cardPreset(); }
       throw new Error("unexpected " + command);
     },
@@ -1351,16 +1390,14 @@ test("卡片保存前复核启用位：壳设置关闭后拒绝写入", async ()
   const view = mount(() => slots.get("settings.models.footer:" + preset)());
   view.render();
   await setImmediate();
-  deepFind(view.render(), (node) => node.type === "textarea")
-    .props.onChange({ target: { value: "新角色" } });
   enabled = false;
-  findButton(view.render(), "保存").props.onClick();
+  const retire = deepFind(view.render(), (node) => node.props?.["data-antigravity-retire-role"]);
+  assert.ok(retire);
+  retire.props.onClick();
   await setImmediate();
   assert.equal(saves, 0, "壳设置已关闭时不许写盘");
   const rendered = view.render();
   assert.ok(deepFind(rendered, (node) => node.props?.["data-antigravity-closed"]));
-  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.disabled, true);
-  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined);
   assert.match(
     deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-error").children[0],
     /已在壳设置中关闭/,
@@ -1368,13 +1405,13 @@ test("卡片保存前复核启用位：壳设置关闭后拒绝写入", async ()
   view.close();
 });
 
-test("卡片保存失败时保留草稿并显示错误，可再次保存", async () => {
+test("停用旧角色失败时保留提示与重试入口", async () => {
   const { react, mount } = hooks();
   let saves = 0;
   const slots = client({
     react, conversation: {},
     invoke: async (command) => {
-      if (command === "acp_get_preset") return cardPreset({ role: "旧角色" });
+      if (command === "acp_get_preset") return cardPreset({ legacyRole: "旧角色" });
       if (command === "acp_save_preset") {
         saves += 1;
         throw new Error("磁盘只读");
@@ -1385,9 +1422,7 @@ test("卡片保存失败时保留草稿并显示错误，可再次保存", async
   const view = mount(() => slots.get("settings.models.footer:" + preset)());
   view.render();
   await setImmediate();
-  deepFind(view.render(), (node) => node.type === "textarea")
-    .props.onChange({ target: { value: "新角色" } });
-  findButton(view.render(), "保存").props.onClick();
+  deepFind(view.render(), (node) => node.props?.["data-antigravity-retire-role"]).props.onClick();
   await setImmediate();
   assert.equal(saves, 1);
   const rendered = view.render();
@@ -1395,8 +1430,8 @@ test("卡片保存失败时保留草稿并显示错误，可再次保存", async
     deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-error").children[0],
     "磁盘只读",
   );
-  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.value, "新角色", "失败后草稿不能丢");
-  assert.ok(findButton(rendered, "保存"), "失败后仍可重试保存");
+  assert.ok(deepFind(rendered, (node) => node.props?.["data-antigravity-legacy-role"]), "失败后提示不能丢");
+  assert.ok(deepFind(rendered, (node) => node.props?.["data-antigravity-retire-role"]), "失败后仍可重试");
   view.close();
 });
 
@@ -1408,4 +1443,5 @@ test("工作台 capability 只放行预设读取与保存，说明覆盖确认�
   assert.deepEqual(permission.commands.allow, ["acp_get_preset", "acp_save_preset"]);
   assert.match(permission.description, /acp_workbench_confirmation/);
   assert.match(permission.description, /corrupt-/);
+  assert.match(permission.description, /follows the current DSH Agent preset|旧自定义角色|legacy hand-written role/u);
 });

@@ -1,13 +1,13 @@
 # Gemini · Antigravity 预设能力设计
 
-状态：P0 已实现。P1 已接入显式技能和记忆，真实 Gemini 回答待复验。P2 已接入只读会话目标、Windows 工作区文本读取和限定目录搜索；2026-12-05 起记忆与三个只读工具固定开启，界面不再提供关闭入口。
+状态：P0 已实现。P1 已接入显式技能和记忆，真实 Gemini 回答待复验。P2 已接入只读会话目标、Windows 工作区文本读取和限定目录搜索；2026-12-05 起记忆与三个只读工具固定开启，界面不再提供关闭入口；角色改为运行时跟随 DSH 当前 Agent 预设，不再保存独立角色文本。
 核对基线：dsh-xlink `488dfaf1`，DSH 内核 `0.2.3-alpha.3`，Windows agy `1.5.24`。
 
 ## 1. 背景
 
 DSH 的「Agent 预设」页面可以查看各卡片的插件组合，例如 persona、项目规则、时间上下文、文件与终端工具、技能和计划模式。安装的 Web profile 用 Cordis patch 声明内置预设。
 
-Antigravity 最初以代码方式注册空预设。P0 增加了项目规则、角色和时间，P1 增加了按需加载技能，以及取用工作台已生成的当轮记忆。
+Antigravity 最初以代码方式注册空预设。P0 增加了项目规则、角色和时间，P1 增加了按需加载技能，以及取用工作台已生成的当轮记忆；P0 的角色后来改为运行时跟随 DSH 当前 Agent 预设。
 
 本文回答两件事：
 
@@ -52,7 +52,7 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 | 预设名称/说明/排序 | `name` / `description` / `order` | 直接可用 | 只影响卡片 |
 | 默认模型/思考强度 | 预设配置或插件默认值 | 需适配器支持 | 现在由 `agentDefaultModel` 全局值决定 |
 | 项目规则（AGENTS.md） | 当前会话的工作目录 | P0 | 文件读取和截断由适配器处理 |
-| 角色设定 | 内置插件 `role` | P0 | 仅用于 Gemini 预设 |
+| 角色设定 | DSH 当前 Agent 预设的 `@deepseek-ai/dsh-persona` | P0；2026-12-05 起运行时跟随 | 读当前 `selectedDefault` 预设的 `config.prefix`，Gemini 不再保存独立角色文本 |
 | 时间上下文 | 本地时间和时区 | P0 | 由适配器生成 |
 | 记忆召回 | 记忆插件的当轮召回结果 | P1，固定开启 | 仅用于 Gemini 预设 |
 | 技能 | 工作台 `/技能名`、DSH 技能注册表 | P1 | 用户显式引用后发送技能正文节选 |
@@ -71,7 +71,7 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 1. 适配器在发送前组装有界前缀（默认 32 KB，UTF-8）：
    - 工作目录的 `AGENTS.md`（读不到时尝试 `CLAUDE.md`、`GEMINI.md`）；
    - 当前本地时间与时区；
-   - 预设可选的角色说明（见 4.4）。
+   - 当前 DSH Agent 预设的人设说明（见 4.4 / 4.5）。
 2. 前缀以明确分隔块拼到用户文本前：
 
    ```
@@ -86,7 +86,7 @@ Windows agy 1.5.24 的 `session/new`、`session/resume`、`session/load` 已验�
 4. 读取失败、文件过大、编码异常时跳过该段并记日志，绝不阻塞发送。
 5. 前缀计入 prompt 字节上限，超出时按优先级裁剪：时间 → 角色 → 项目规则（保留尾部）。
 
-实现中，`32 KiB` 还要受 ACP 总文本 `64 KiB` 的剩余空间约束。本轮用户文本和已有侧聊快照优先保留。文件只读取当前会话工作目录内的普通文件，超过 256 KiB、非 UTF-8 或读取超时则跳过。时间和角色按独立分隔块发送。可选角色来自插件配置的 `role` 字段，仅在 Antigravity 预设会话使用，P0 保留代码注册。ACP 斜杠命令与纯图片输入沿用原始发送格式。
+实现中，`32 KiB` 还要受 ACP 总文本 `64 KiB` 的剩余空间约束。本轮用户文本和已有侧聊快照优先保留。文件只读取当前会话工作目录内的普通文件，超过 256 KiB、非 UTF-8 或读取超时则跳过。时间和角色按独立分隔块发送。角色来自运行时读取的 DSH 当前 Agent 预设 persona：host 每轮从 `ctx.agentPresets` 当前默认预设的 `@deepseek-ai/dsh-persona` 取 `config.prefix`，不读也不写 Gemini 插件行里的旧 `role`。`{{model}}` 用本轮模型 id 替换；预设没有 persona 时不发角色块。ACP 斜杠命令与纯图片输入沿用原始发送格式。
 
 收益：Gemini 遵守仓库规则与角色设定；预设第一次有实际作用；成本最低、风险最小。
 
@@ -120,35 +120,29 @@ CLI 的 ACP 权限目录提供 `plan` 时，Gemini 权限菜单显示「计划�
 
 ### 4.4 预设形态
 
-保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色在工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片里编辑；记忆与三个只读工具固定开启，只显示一行不可关闭的状态。配置作用于当前壳的默认 DSH 实例及其配置中的 profile；壳设置只保留启用开关、CLI / 内核 / 登录 / 授权摘要、刷新、选择 CLI，以及禁用态下的损坏预设恢复入口。工作台卡片在 `enabled=false` 时只读并提示已在壳设置中关闭；读取失败时显示错误与重试。
+保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色不再是 Gemini 预设的配置项：host 每轮读取 DSH 当前 Agent 预设（`agent-preset-registry` 的 `selectedDefault`，缺失时用 `default`）的 persona prefix；工作台卡片只显示只读跟随状态、当前预设名与人设摘要，无 persona 时说明「当前预设未配置人设，使用默认行为」。记忆与三个只读工具固定开启，只显示一行不可关闭的状态。配置作用于当前壳的默认 DSH 实例及其配置中的 profile；壳设置只保留启用开关、CLI / 内核 / 登录 / 授权摘要、刷新、选择 CLI，以及禁用态下的损坏预设恢复入口。工作台卡片在 `enabled=false` 时只读并提示已在壳设置中关闭；读取失败时显示错误与重试。
 
 - 保存时原子写入实例 DSH home 下的 `profiles/<profile>/xlink-gemini-preset.json`。兼容内核下次启动时把偏好写入该实例的 Gemini 插件接线，普通预设继续使用各自的设置。
-- 预设启用位与配置分开保存（`enabled`）：新装默认关闭，关闭时不写 Gemini 接线；旧版本写入的空接线行会在下次刷新时摘除。旧预设文件没有该字段时的迁移沿用历史规则（角色非空或旧记忆 / 工具为 true 视为开启，其余视为关闭）；启用位先按旧原值迁移，再把四项工具强制为 true，避免固定开启把新装误判成已启用。关闭前必须确认模型菜单项消失、运行中的工作台需重启回到默认模型、配置保留、未保存改动丢弃；关闭只摘接线并保留配置，重开不提交面板草稿。
+- 预设启用位与配置分开保存（`enabled`）：新装默认关闭，关闭时不写 Gemini 接线；旧版本写入的空接线行会在下次刷新时摘除。旧预设文件没有该字段时的迁移沿用历史规则（旧角色非空或旧记忆 / 工具为 true 视为开启，其余视为关闭）；启用位先按旧原值迁移，再把四项工具强制为 true，避免固定开启把新装误判成已启用。关闭前必须确认模型菜单项消失、运行中的工作台需重启回到默认模型、配置保留、未保存改动丢弃；关闭只摘接线并保留配置，重开不提交面板草稿。
 - 新 DSH profile 使用空的 `[]` 补丁时，首次接线会写成块列表，保留注释和文件权限。
-- 首次读取时沿用旧的 `cordis.patch.yml` 中 Gemini 插件行已有的角色、记忆和工具开关。切换到不兼容内核时，先把有配置的 Gemini 行保存在同 profile 的 `xlink-gemini-preset-detached.yml` 再摘除。切回兼容内核时恢复配置，包括额外插件键。摘线副本写不进去时，日志指出无法安全保存的文件。
+- 首次读取时沿用旧的 `cordis.patch.yml` 中 Gemini 插件行已有的记忆和工具开关；旧行的 `role` 只搬进偏好文件一次作为历史记录，不再参与发送，接线行里的 `role` 在下次接线时摘掉。切换到不兼容内核时，先把有配置的 Gemini 行保存在同 profile 的 `xlink-gemini-preset-detached.yml` 再摘除。切回兼容内核时恢复配置，包括额外插件键。摘线副本写不进去时，日志指出无法安全保存的文件。
 - 旧偏好 JSON 缺项时优先沿用存量插件配置，显式关闭值优先。损坏或迁移写入失败时，兼容的工作台仍可使用有效值。工作台卡片或壳设置都可显式保留损坏原件并保存表单，原始字节备份到同目录；启用开关在损坏时先完成恢复再写启用位，避免禁用态没有工作台卡片时无法恢复。重复或无法安全识别的 Gemini 接线会提示检查具体文件。
 - 工作台卡片根据当前 DSH 实例和 profile 成功加载的偏好显示应用状态；预设已在壳设置中关闭时卡片只读并提示重新开启、重启工作台后再改。工作台会有限重试暂时失败的应用状态回报。保存后由用户自行重启工作台。
 
 在隔离开发目录准备 DSH 测试副本后，可通过 `DSH_E2E_GEMINI_KERNEL` 指定副本目录，运行 `npm run e2e -- --spec e2e/specs/gemini-preset.spec.mjs` 复验保存、异常配置和重启生效。该测试不调用模型。
-- 角色去除首尾空白，留空恢复默认行为。旧偏好和旧接线里的记忆 / 工具 `false` 在读取时强制为 `true`，保存与接线写回固定 `true`；新装默认关闭只由 `enabled` 决定，不受四项固定值影响。开发壳与正式壳的默认实例分开保存。
+- 角色跟随 DSH 当前 Agent 预设，不写入 Gemini 偏好；切换 DSH 默认预设后，host 下一轮发送即读取新值，工作台卡片重新读取时显示新预设名与人设摘要。旧偏好和旧接线里的记忆 / 工具 `false` 在读取时强制为 `true`，保存与接线写回固定 `true`；新装默认关闭只由 `enabled` 决定，不受四项固定值影响。旧 `xlink-gemini-preset.json` 的 `role` 保留原值，卡片明确显示「旧自定义角色已停用」，只有用户点击一次性停用才移除该键并写入 `legacyRoleRetired`。开发壳与正式壳的默认实例分开保存。
 
-### 4.5 预设角色来源调研（2026-12-05）
+### 4.5 角色跟随 DSH 当前预设（2026-12-05 已实现）
 
-用户问「预设角色为什么不是默认使用 DSH 的设置，或记忆插件导入的记忆」。本轮只调研、不硬改角色字段，结论如下。
+所有者选择「运行时跟随」：Gemini 不再保存独立角色真值，host 在每轮发送前读取 DSH 当前 Agent 预设的 persona prefix。语义范围明确为 `agent-preset-registry` 的 `selectedDefault`，缺失时用 `default`；预设本体由 `@deepseek-ai/dsh-web-app/presets/*.patch.yml` 声明，每个预设内部挂一行 `@deepseek-ai/dsh-persona`，角色文本是它的 `config.prefix`。profile 用同 id 的 `preset-*` 行覆盖时，跟随覆盖后的值。
 
-- **DSH 没有单一的「角色」文本设置。** 「Agent 预设」是 `agent-preset-registry` 的预设选择：profile 的 `cordis.patch.yml` 里 `default` / `selectedDefault` 指向 `standard`、`ptc` 等预设 ID；预设本体由 `@deepseek-ai/dsh-web-app/presets/*.patch.yml` 声明，每个预设内部挂一行 `@deepseek-ai/dsh-persona`，角色文本是它的 `config.prefix`。profile 可以用同 id 的 `preset-*` 行整体覆盖预设配置。
-- **DSH 设置页不提供角色编辑框。** `@deepseek-ai/dsh-client-ui-agent-preset` 只列出预设、默认项和只读组合 YAML；修改要走创造模式生成的 bundle 覆盖。因此没有现成的「跳到 DSH 角色设置」页面可接，只能跳到 Agent 预设设置页或说明编辑路径。
-- **记忆插件没有「导入记忆」产物。** 本地记忆是 `memory.json` 里的已审核记录 / 候选，以及按当前输入检索的召回结果；没有可稳定代表「角色」的导入文件或字段。把某条记忆正文当角色会混淆记忆与预设语义，也会绕过审核与作用域。
-- **截图里的「测试」是自由文本输入。** 代码没有该默认值，仓库历史也搜不到；当前默认实例的偏好文件里 `role` 为空。旧版本空行、旧接线和本卡都只提供空字符串默认，所以「测试」只能是用户手填（或更早的手工配置），不是表单默认。
-- **暂不默认跟随的原因。** 跟随会跨预设读取另一个 Agent 预设的 persona，且当前只读视图无法可靠区分「内置默认人设」与用户自定义覆盖；把值复制进 Gemini 的 `role` 会制造第二份真值，DSH 之后改预设不会同步，静默覆盖又会丢用户已填内容。记忆也没有可回退的导入产物。
+- **宿主运行时**：`host/index.js` 的发送路径每轮调用 `currentPersona(ctx.agentPresets, model)`，直接读注册表当前默认预设的插件配置；不缓存上一轮 prefix，不读 Gemini 插件行里的旧 `role`。`{{model}}` 用本轮模型 id 替换；没有 persona 或读不到注册表时按默认行为发送，不阻塞对话。
+- **工作台卡片**：`acp_get_preset` 按 DSH 的组合顺序读取 profile 与 home patch 的 `selectedDefault`，再读内核预设文件（含 profile / home 的 `preset-*` 覆盖），解析当前预设名与 persona 摘要。摘要最多 160 字并折叠空白；无 persona 时显示「当前预设未配置人设，使用默认行为」。卡片不再渲染角色输入框，只显示跟随状态。
+- **切换时机**：host 下一轮发送直接跟随新默认预设；工作台卡片重新读取（重新打开设置或重启工作台）后显示新预设名与摘要。该路径不把角色写回 `xlink-gemini-preset.json`，因此不存在第二份需要同步的文本。
+- **旧自定义角色**：旧文件里的 `role` 原样保留；卡片显示「旧自定义角色已停用」和旧值，用户必须显式点击一次性停用，才会删除该键并写 `legacyRoleRetired: true`。旧接线行里的 `role` 在下次接线时摘除，并在迁移时搬进偏好文件供提示一次。
+- **记忆不是角色来源**：本地记忆是已审核记录和按输入检索的召回结果，没有可稳定代表「角色」的导入产物；把记忆正文当角色仍会混淆语义并绕过审核。
 
-可行方案（均不在本轮硬改）：
-
-1. **运行时跟随（推荐给后续版本）**：偏好里存 `roleSource: "dsh"`，host 在每轮发送前读取当前 `selectedDefault` 对应预设的 persona prefix；卡片显示「跟随 DSH 角色」。取舍：自动同步、无第二份文本；但需要 host 跨预设读取注册表 / profile 覆盖，跨预设语义要单独定义，内置默认人设只是通用的 “coding agent” 文本，价值有限。
-2. **空值一次性代入**：`role` 为空时读取当前 DSH persona 填入文本框，标注「来自 DSH，编辑后变自定义」。取舍：实现简单、不破坏 ACP 字段；但不会自动同步，用户可能误以为仍在跟随，需要清楚标注。
-3. **保持独立 + 手动插入**（本轮现状）：角色继续属于 Gemini 预设，增加「插入 DSH 角色」显式动作，不改空值、不自动覆盖。取舍：最稳、不丢数据；但用户仍需手动一步，不是「默认跟随」。
-
-记忆导入在三种方案里都没有可用来源；若将来记忆模块提供明确的「人设 / 偏好导出」产物，才适合作为空值回退，并同样需要显式确认。
+已知边界：DSH 设置页没有角色编辑框，修改仍走 Agent 预设的组合覆盖；内置预设的默认人设只是通用的 coding agent 文本，价值取决于用户是否覆盖 persona。
 
 ## 5. 数据流（P0）
 
@@ -159,7 +153,8 @@ DSH agent loop（预设插件注入 system/context，当前被适配器忽略）
   ↓
 antigravity-native stream()
   ├── 读取 cwd/AGENTS.md（有界、缓存）
-  ├── 读取时间/角色说明
+  ├── 读取时间
+  ├── 每轮读取 DSH 当前预设 persona（不缓存）
   └── 组装前缀 + 用户文本
   ↓
 回环桥 → agy acp（prompt）
@@ -181,10 +176,11 @@ P1：
 - 隔离工作台内核通过 `skills/list` 返回菜单候选，`session/prompt` 发送技能正文标记和本轮记忆标记到模拟 ACP 桥，下一轮不重放。
 - 真实 agy 验收还需使用隔离项目和合成内容，分别检查引用、未引用、记忆召回不可用和 ACP 命令。
 
-预设持久化：
+预设持久化与角色跟随：
 
 - `npm run e2e -- --keep --spec e2e/specs/gemini-preset.spec.mjs` 验证 Windows 桌面设置读取、真实 IPC 保存、重新进入页面和清空恢复默认。
-- `cargo test --locked --lib antigravity` 覆盖旧接线迁移、内核版本和兼容性切换、重建接线，以及实例、profile 和壳模式的数据隔离。
+- `cargo test --locked --lib antigravity` 覆盖旧接线迁移、内核版本和兼容性切换、重建接线，以及实例、profile 和壳模式的数据隔离；角色跟随另覆盖当前预设、切换预设、无 persona 和旧自定义值。
+- `node --test plugins/antigravity-native/test/model-selection.test.mjs plugins/antigravity-native/test/client.test.mjs` 覆盖每轮读取、切换预设、无 persona 不注入，以及卡片只读跟随状态与旧角色一次性停用。
 
 P2：
 

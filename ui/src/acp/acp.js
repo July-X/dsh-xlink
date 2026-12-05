@@ -76,7 +76,6 @@ export function recoverPreset() {
   const preset = acpStore.preset;
   if (!preset) return Promise.resolve(false);
   const preferences = {
-    role: typeof preset.role === 'string' ? preset.role : '',
     recallMemory: preset.recallMemory === true,
     goalTool: preset.goalTool === true,
     workspaceRead: preset.workspaceRead === true,

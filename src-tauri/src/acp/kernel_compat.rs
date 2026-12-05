@@ -164,7 +164,11 @@ const CAPABILITIES: &[Capability] = &[
         "dsh-agent-preset-registry",
         ".",
         &[],
-        &["agentPresets", "presetForSession"],
+        // `defaultId` is the public getter the persona follow path reads. The
+        // private `definitions` map is best-effort only: the host catches a
+        // missing/changed shape and sends no role block instead of failing the
+        // turn, so it is deliberately not a hard capability here.
+        &["agentPresets", "defaultId", "presetForSession"],
     ),
     (
         "dsh-skill-filesystem",
@@ -309,6 +313,19 @@ mod tests {
         assert_eq!(
             check_version("nightly").unwrap_err().code(),
             "invalid_version"
+        );
+    }
+
+    #[test]
+    fn agent_preset_probe_requires_public_default_id_but_not_private_definitions() {
+        let (_, _, _, markers) = CAPABILITIES
+            .iter()
+            .find(|(package, ..)| *package == "dsh-agent-preset-registry")
+            .expect("agent preset registry capability");
+        assert!(markers.contains(&"defaultId"));
+        assert!(
+            !markers.contains(&"definitions"),
+            "definitions 是私有形状，host 已容错；不要把它升级成硬门禁"
         );
     }
 

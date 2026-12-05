@@ -63,7 +63,7 @@ test('Gemini 预设损坏时用 recover 动作保留原件并回填，读取失�
     if (command === 'acp_save_preset') {
       assert.deepEqual(args, {
         preferences: {
-          role: '旧角色', recallMemory: true, goalTool: false, workspaceRead: true, workspaceSearch: false,
+          recallMemory: true, goalTool: false, workspaceRead: true, workspaceSearch: false,
         },
         recover: true,
       });

@@ -67,7 +67,7 @@ async function expectShellOnlyPresetForm() {
   expect(shell.roleInput).toBe(false);
   expect(shell.collapse).toBe(false);
   expect(shell.removedButtons).toEqual([]);
-  expect(shell.hint).toContain('角色与工具在工作台');
+  expect(shell.hint).toContain('角色跟随 DSH 当前预设');
 }
 
 async function waitStatusSummary() {
@@ -135,7 +135,7 @@ describe('Gemini 预设设置', function () {
 
     await togglePreset();
     await waitPresetSwitch(true);
-    expect((await ipc('acp_get_preset')).role).toBe('恢复角色');
+    expect((await ipc('acp_get_preset')).legacyRole).toBe('恢复角色');
     await expectShellOnlyPresetForm();
   });
 
@@ -150,7 +150,8 @@ describe('Gemini 预设设置', function () {
     rmSync(preferences, { force: true });
 
     const before = await ipc('acp_get_preset');
-    expect(before.role).toBe('旧角色');
+    expect(before.legacyRole).toBe('旧角色');
+    expect(before.role).toBeUndefined();
     expect(before.recallMemory).toBe(true);
     expect(before.enabled).toBe(true);
     // 记忆与只读工具固定开启：旧接线里缺省 / false 的项也读成 true。
@@ -165,27 +166,30 @@ describe('Gemini 预设设置', function () {
     await expectShellOnlyPresetForm();
 
     const saved = await ipc('acp_save_preset', {
-      preferences: { role: '  新角色  ', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
+      preferences: { recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
     });
-    expect(saved.role).toBe('新角色');
+    expect(saved.legacyRole).toBe('旧角色');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '新角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
+      role: '旧角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
     });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
     const reloaded = await ipc('acp_get_preset');
-    expect(reloaded.role).toBe('新角色');
+    expect(reloaded.legacyRole).toBe('旧角色');
     expect(reloaded.recallMemory).toBe(true);
     expect(reloaded.goalTool).toBe(true);
     expect(reloaded.workspaceRead).toBe(true);
     expect(reloaded.workspaceSearch).toBe(true);
 
-    await ipc('acp_save_preset', {
-      preferences: { role: ' ', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
+    // 旧角色不会静默覆盖；只有显式停用才移除该键并记录一次性标记。
+    const retired = await ipc('acp_save_preset', {
+      preferences: { recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
+      retireLegacyRole: true,
     });
-    expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
-    });
+    expect(retired.legacyRole).toBeUndefined();
+    const retiredFile = JSON.parse(readFileSync(preferences, 'utf8'));
+    expect(retiredFile.role).toBeUndefined();
+    expect(retiredFile.legacyRoleRetired).toBe(true);
   });
 
   it('损坏预设且没有旧接线时，壳设置可保留原件并直接启用', async () => {
@@ -202,7 +206,7 @@ describe('Gemini 预设设置', function () {
     await browser.waitUntil(async () => await browser.execute((hintSelector) => {
       const warning = document.querySelector('.gemini-preset__status');
       return !!warning && warning.textContent.includes('xlink-gemini-preset.json')
-        && document.querySelector(hintSelector)?.textContent.includes('角色与工具在工作台');
+        && document.querySelector(hintSelector)?.textContent.includes('角色跟随 DSH 当前预设');
     }, hint));
     expect(await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
       .some((button) => button.textContent.trim() === '保留损坏原件并保存'))).toBe(true);
@@ -284,20 +288,21 @@ describe('Gemini 预设设置', function () {
       await start();
       await awaitApplied();
       const fallback = await ipc('acp_get_preset');
-      assert.equal(fallback.role, '保留角色');
+      assert.equal(fallback.legacyRole, '保留角色');
       assert.equal(fallback.goalTool, true);
       assert.match(fallback.warning, /xlink-gemini-preset\.json/);
       assert.equal(readFileSync(preferences, 'utf8'), '{broken');
       assert.equal(fallback.recoverable, true);
       const recovered = await ipc('acp_save_preset', {
         preferences: {
-          role: fallback.role, recallMemory: fallback.recallMemory, goalTool: fallback.goalTool,
+          recallMemory: fallback.recallMemory, goalTool: fallback.goalTool,
           workspaceRead: fallback.workspaceRead, workspaceSearch: fallback.workspaceSearch,
         },
         recover: true,
       });
       assert.notEqual(recovered.recoverable, true);
       assert.match(recovered.warning, /损坏的原预设已保留/);
+      assert.equal(recovered.legacyRole, '保留角色');
       const backups = readdirSync(profile).filter(file => file.startsWith('xlink-gemini-preset.json.corrupt-'));
       assert.equal(backups.length, 1);
       assert.equal(readFileSync(join(profile, backups[0]), 'utf8'), '{broken');
@@ -307,22 +312,23 @@ describe('Gemini 预设设置', function () {
       await start();
       await awaitApplied();
       const before = await ipc('acp_get_preset');
-      assert.equal(before.role, '启动角色');
+      assert.equal(before.legacyRole, '启动角色');
+      assert.equal(before.role, undefined);
       assert.equal(before.recallMemory, true);
       assert.equal(before.goalTool, true);
       const saved = await ipc('acp_save_preset', {
-        preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
+        preferences: { recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
       });
-      assert.equal(saved.applyState, 'pendingRestart');
-      // 卡片尚未重启时读同一份后端状态：应用状态必须是「待重启」，角色已更新。
+      assert.equal(saved.legacyRole, '启动角色');
+      // 保存固定工具不改角色真值；应用状态只由固定工具摘要决定。
       const pending = await ipc('acp_get_preset');
-      assert.equal(pending.applyState, 'pendingRestart');
-      assert.equal(pending.role, '重启角色');
+      assert.equal(pending.applyState, 'applied');
+      assert.equal(pending.legacyRole, '启动角色');
       await ipc('stop_kernel');
       await start();
       await awaitApplied();
       const after = await ipc('acp_get_preset');
-      assert.equal(after.role, '重启角色');
+      assert.equal(after.legacyRole, '启动角色');
       assert.equal(after.recallMemory, true);
       assert.equal(after.goalTool, true);
       assert.equal(after.workspaceRead, true);
@@ -333,7 +339,7 @@ describe('Gemini 预设设置', function () {
       assert.ok(existing);
       const duplicate = valid + '\n' + existing[0];
       writeFileSync(patch, duplicate);
-      const rejected = await invoke('acp_save_preset', { preferences: { role: '应拒绝保存' } });
+      const rejected = await invoke('acp_save_preset', { preferences: { recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true } });
       assert.match(rejected.failure, /cordis\.patch\.yml/u);
       await start();
       assert.equal(readFileSync(patch, 'utf8'), duplicate);

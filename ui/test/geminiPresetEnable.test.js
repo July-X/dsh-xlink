@@ -1,5 +1,6 @@
 // Gemini · Antigravity 的壳设置只保留启用开关、环境摘要与 CLI 管理；
-// 角色 / 记忆 / 工具配置迁到工作台插件自带的「设置 → 模型」卡片。
+// 角色跟随 DSH 当前预设，跟随状态、记忆 / 工具迁到工作台插件自带的
+// 「设置 → 模型」卡片。
 //
 // 判据按模板 AST 写：只看字符串会漏掉「配置表单又被搬回模板」，
 // 只跑逻辑又验不到关闭态没有第二份控件。
@@ -79,7 +80,7 @@ test('开关始终可见，warning 与 recoverable 恢复入口在开启态之�
   const recover = findAll(ast, (node) => node.tag === 'el-button' && textOf(node).includes('保留损坏原件并保存'));
   assert.equal(recover.length, 1, 'recoverable 时必须有保留损坏原件的入口');
   assert.ok(!recover[0].ancestors.includes(enabledBranch), '禁用态没有工作台卡片时仍要能恢复');
-  assert.match(script, /角色与工具在工作台「设置 → 模型」里配置/);
+  assert.match(script, /角色跟随 DSH 当前预设；跟随状态与工具在工作台「设置 → 模型」里查看/);
   const hints = findAll(ast, (node) => (node.props || []).some((prop) => prop.name === 'class'
     && prop.value?.content === 'gemini-preset__hint'));
   assert.equal(hints.length, 1, '工作台入口提示只有一句');
@@ -112,7 +113,7 @@ test('关闭先确认，正文包含四条后果；取消不调用保存命令',
   for (const consequence of [
     '模型菜单里的 Gemini 项会消失。',
     '正在使用 Gemini 的工作台窗口需要重启工作台后才回到默认模型。',
-    '已保存的角色与工具配置会保留，重新开启即恢复。',
+    '已保存的工具配置会保留，重新开启即恢复；角色继续跟随 DSH 当前预设。',
     '未保存的改动会丢弃。',
   ]) {
     assert.ok(script.includes(consequence), `关闭确认缺少后果：${consequence}`);
@@ -144,7 +145,7 @@ test('启用位仍走独立命令，壳组件不提交角色 / 工具草稿', ()
 
 test('设置页 ACP 卡片保留入口与说明，状态只由组件渲染一份', () => {
   assert.match(panel, /const ACP_NOTE = '调用你本机已安装的官方 Antigravity CLI，不读取或保存账号凭据。开启后 Gemini 才会出现在工作台模型菜单/);
-  assert.match(panel, /角色、记忆与工具在工作台的「设置 → 模型」页尾配置/);
+  assert.match(panel, /角色跟随 DSH 当前预设，记忆与固定工具在工作台的「设置 → 模型」页尾查看/);
   assert.doesNotMatch(panel, /无需在此启用/);
   assert.match(panel, /<fieldset class="settings-port-group settings-acp-group">[\s\S]*?<GeminiPresetSettings \/>/);
   assert.doesNotMatch(panel, /acpStore\.status/, 'CLI / 登录 / 授权项目状态只能由预设卡片渲染，避免两套状态行');
