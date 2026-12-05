@@ -119,6 +119,9 @@ fn refresh_with_sources(
     )?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
+    // 即使预设默认关闭也要走 `ensure_wired`：`antigravity_preset::wire` 负责读取
+    // 旧插件行 / 旧偏好并迁移，再把关闭时的接线摘掉；物化只是同一路径上的幂等
+    // 副产物。若在这里按 enabled 短路，旧版本配置迁移与旧行摘除都会被跳过。
     let native_wiring = crate::acp::kernel_compat::probe(kernel)
         .map_err(|reason| format!("当前 DSH 内核不兼容：{reason}"))
         .and_then(|()| {
@@ -307,7 +310,7 @@ mod tests {
         assert!(!patch.contains(spec.row_id));
     }
 
-    /// 正式入口依赖能力预检，不依赖设置页开关，也不出现在用户插件列表。
+    /// 正式入口依赖能力预检与预设启用位，也不出现在用户插件列表。
     #[test]
     fn antigravity_native_wires_newer_compatible_kernels_and_unwires_on_capability_loss() {
         let root = std::env::temp_dir().join(format!(
@@ -340,17 +343,14 @@ mod tests {
         refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
         let patch = fs::read_to_string(&patch_path).unwrap();
         assert!(patch.starts_with(header), "{patch}");
-        assert_eq!(patch.matches(spec.row_id).count(), 1);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&patch_path).unwrap().permissions().mode() & 0o777,
-                0o640
-            );
-        }
-        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
-        assert_eq!(fs::read_to_string(&patch_path).unwrap(), patch);
+        assert!(
+            !patch.contains(spec.row_id),
+            "新装默认关闭，兼容内核也不应接线"
+        );
+
+        // 显式启用后的接线与旧配置迁移：旧行里的角色 / 记忆迁进预设文件，
+        // 同时按新内核指纹重写入口路径。
+        let preferences = patch_path.with_file_name("xlink-gemini-preset.json");
         let has_migrated_config = |text: &str| {
             let patches: Vec<serde_yaml::Value> = serde_yaml::from_str(text).unwrap();
             patches
@@ -363,6 +363,30 @@ mod tests {
                         && row["config"]["recallMemory"].as_bool() == Some(true)
                 })
         };
+        let legacy = format!(
+            "{header}- insert:\n    - id: {}\n      name: old.js\n      config:\n        role: |\n          旧角色\n          第二行\n        recallMemory: true\n",
+            spec.row_id
+        );
+        fs::write(&patch_path, &legacy).unwrap();
+        fs::write(&dsh, r#"{"version":"1.0.0-alpha.1"}"#).unwrap();
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        let patch = fs::read_to_string(&patch_path).unwrap();
+        assert_eq!(patch.matches(spec.row_id).count(), 1);
+        assert!(patch.contains("dsh-1.0.0-alpha.1"));
+        assert!(has_migrated_config(&patch));
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&preferences).unwrap()).unwrap();
+        assert_eq!(saved["enabled"], serde_json::Value::Bool(true));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&patch_path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+        }
+        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
+        assert_eq!(fs::read_to_string(&patch_path).unwrap(), patch);
         assert!(patch.contains(spec.row_id));
         assert!(
             !builtins::BUILTINS.iter().any(|item| item.id == spec.id),
@@ -382,18 +406,7 @@ mod tests {
                 "{file}"
             );
         }
-        fs::write(
-            &patch_path,
-            format!("{patch}      config:\n        role: |\n          旧角色\n          第二行\n        recallMemory: true\n"),
-        )
-        .unwrap();
-        fs::write(&dsh, r#"{"version":"1.0.0-alpha.1"}"#).unwrap();
-        refresh_with_sources(Some(&sources), &home, "web", &kernel).unwrap();
-        let patch = fs::read_to_string(&patch_path).unwrap();
-        assert!(patch.contains("dsh-1.0.0-alpha.1"));
-        assert!(has_migrated_config(&patch));
 
-        let preferences = patch_path.with_file_name("xlink-gemini-preset.json");
         let corrupt = b"{damaged";
         fs::write(&preferences, corrupt).unwrap();
         let deps = kernel.join("node_modules/@deepseek-ai");

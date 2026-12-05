@@ -695,6 +695,7 @@ pub fn run() {
             acp::cmd::acp_status,
             acp::cmd::acp_get_preset,
             acp::cmd::acp_save_preset,
+            acp::cmd::acp_set_preset_enabled,
             acp::cmd::acp_workbench_confirmation,
             acp::cmd::acp_check,
             acp::cmd::acp_set_enabled,

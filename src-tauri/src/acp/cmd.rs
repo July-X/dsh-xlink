@@ -50,6 +50,13 @@ pub async fn acp_save_preset(
     blocking(move || antigravity_preset::save_default(preferences, recover == Some(true))).await
 }
 
+/// 只改写 Gemini 预设的启用位。独立于 `acp_save_preset`，所以关闭开关不会
+/// 顺带提交面板里尚未保存的角色 / 工具草稿。
+#[tauri::command]
+pub async fn acp_set_preset_enabled(enabled: bool) -> Result<PresetView, String> {
+    blocking(move || antigravity_preset::set_enabled_default(enabled)).await
+}
+
 /// 重新检测 CLI（路径 + 版本 + 真实 initialize）。与「打开会话」分开：
 /// 用户要先看见状态，再决定是否开一个会话。
 #[tauri::command]

@@ -351,6 +351,35 @@ test("Gemini 预设冷目录只有 DSH 模型时仍提供 Gemini 加载入口", 
   view.close();
 });
 
+test("模型菜单只在当前会话目录没有 Gemini 模型时提供加载入口", () => {
+  const { react, mount } = hooks();
+  const opened = [];
+  const lookups = [];
+  let loads = 0;
+  let value = { status: "ready", groups: [{ id: "deepseek", models: [{ id: "local" }] }] };
+  const directory = { load() { loads++; }, store: { subscribe() {}, getSnapshot: () => value } };
+  const slots = client({
+    react, conversation: {},
+    modelDirectories: { directoryFor: (sessionId) => { lookups.push(sessionId); return directory; } },
+  });
+  const slot = slots.get("conversation.input.model.options:" + preset);
+  const view = mount(() => slot({ sessionId: "menu", locked: true, openPane: (pane) => opened.push(pane) }));
+  const entry = view.render();
+  assert.deepEqual(entry.children, ["加载 Gemini 模型"]);
+  assert.equal(entry.props.disabled, true);
+  entry.props.onClick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].key, preset);
+  assert.equal(opened[0].title, "Gemini · Antigravity");
+  assert.deepEqual(lookups, ["menu"]);
+  assert.equal(loads, 1);
+  value = { status: "ready", groups: [...value.groups, { id: preset, models: [{ id: "gemini-3-pro" }] }] };
+  assert.equal(view.render(), null);
+  value = { status: "ready", groups: [{ id: preset, models: [] }] };
+  assert.deepEqual(view.render().children, ["加载 Gemini 模型"]);
+  view.close();
+});
+
 for (const [label, activePreset] of [["普通", "standard"], ["Gemini 预设", preset]]) {
   test(`${label}会话冷目录在输入栏挂载时自动发现，无需点加载菜单`, async () => {
     const { react, mount } = hooks();

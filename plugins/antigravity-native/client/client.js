@@ -682,9 +682,16 @@ window.__ModuleLoader__.load({
         register("xlink.side-chat.gemini-setup", {}, SetupFallback);
         if (ctx.modelDirectories) {
           const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);
-          register("conversation.input.model.options", { id: preset }, ({ locked, openPane }) =>
-            e(Button, { type: "button", role: "menuitem", size: "sm", variant: "ghost", disabled: locked,
-              "data-model-menu-pane": preset, onClick: () => openPane(setupPane) }, "加载 Gemini 模型"));
+          function ModelOptionsFallback({ sessionId, locked, openPane }) {
+            const directory = directoryFor(sessionId);
+            const snapshot = useSyncExternalStore(directory.store.subscribe, directory.store.getSnapshot);
+            useEffect(() => { void directory.load?.(); }, [directory]);
+            const hasGemini = (snapshot?.groups ?? []).some(({ id, models }) => id === preset && models.length > 0);
+            if (hasGemini) return null;
+            return e(Button, { type: "button", role: "menuitem", size: "sm", variant: "ghost", disabled: locked,
+              "data-model-menu-pane": preset, onClick: () => openPane(setupPane) }, "加载 Gemini 模型");
+          }
+          register("conversation.input.model.options", { id: preset }, ModelOptionsFallback);
           register("conversation.input.model.pane", { key: preset }, (props) =>
             e(SetupPane, { ...props, key: props.sessionId, directory: directoryFor(props.sessionId), blocks }));
           register("conversation.input.left", { id: preset }, ({ sessionId, useProjection }) =>
