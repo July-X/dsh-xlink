@@ -101,6 +101,9 @@ pub(crate) fn warm_node_cache(app: &tauri::AppHandle) {
 
 /// 应用入口；由 `main.rs` 调用。
 pub fn run() {
+    if acp::mcp::run_stdio_if_requested() {
+        return;
+    }
     // 单实例守卫必须排在**一切**之前：Windows 上点系统通知横幅会让系统再
     // 拉起一个本 exe（未打包应用的默认激活行为）。第二个进程绝不能走到
     // `setup()`——那里会 `reap_orphans` 回收内核，等于用户点一下通知就把
@@ -690,6 +693,9 @@ pub fn run() {
             // Gemini · Antigravity（ACP，实验、默认关）。命令面在
             // acp/cmd.rs；连接与进程回收在 acp/broker.rs。
             acp::cmd::acp_status,
+            acp::cmd::acp_get_preset,
+            acp::cmd::acp_save_preset,
+            acp::cmd::acp_set_preset_enabled,
             acp::cmd::acp_workbench_confirmation,
             acp::cmd::acp_check,
             acp::cmd::acp_set_enabled,

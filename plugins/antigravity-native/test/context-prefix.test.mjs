@@ -14,7 +14,7 @@ async function fixture(t) {
   return {
     cwd, warnings,
     write: (file, text) => writeFile(join(cwd, file), text),
-    prefix: (budget = 65536, role) => contextPrefix(cwd, role, budget, cache, logger),
+    prefix: async (budget = 65536, role, extra) => (await contextPrefix(cwd, role, budget, cache, logger, extra)).text,
   };
 }
 
@@ -32,6 +32,36 @@ test("项目规则遵从优先级，分隔块含角色和当前时区", async (t
   assert.ok(result.includes(`(${Intl.DateTimeFormat().resolvedOptions().timeZone})`));
   assert.ok(result.endsWith("[Gemini 上下文结束]\n\n"));
   assert.doesNotMatch(result, /FALLBACK|LAST/u);
+});
+
+test("统一预算逐块优先保留规则、角色、技能和记忆，只有规则可截断且保留尾部", async (t) => {
+  const { cwd, write, prefix } = await fixture(t);
+  const blocks = { skill: "/review\n" + "技能".repeat(17), memory: "记忆".repeat(18) };
+  const role = "角色".repeat(12);
+  await write("AGENTS.md", "规则".repeat(28));
+  const full = await prefix(65536, role, blocks);
+  const parts = full.match(/\[Gemini 上下文 · [\s\S]*?\n\[Gemini 上下文结束\]\n\n/gu);
+  const size = Buffer.byteLength(full);
+  const noteSize = Buffer.byteLength(`[已截断，共 ${size} 字节]\n`);
+  const budgets = [size, ...[4, 3, 2, 1].map((count) => Buffer.byteLength(parts.slice(0, count).join("")) + noteSize)];
+  const delivered = [];
+  for (const budget of budgets) {
+    const { text, memoryIncluded } = await contextPrefix(cwd, role, budget, new Map(), null, blocks);
+    assert.ok(Buffer.byteLength(text) <= budget);
+    delivered.push([...text.matchAll(/\[Gemini 上下文 · ([^\]]+)\]/gu)].map((match) => match[1]));
+    assert.equal(memoryIncluded, text.includes("[Gemini 上下文 · 工作台记忆]"));
+  }
+  assert.deepEqual(delivered, [
+    ["项目规则", "角色", "技能", "工作台记忆", "时间"],
+    ["项目规则", "角色", "技能", "工作台记忆"],
+    ["项目规则", "角色", "技能"],
+    ["项目规则", "角色"],
+    ["项目规则"],
+  ]);
+  for (const extra of [{ skill: "/review\n" + "大".repeat(1000) }, { memory: "旧".repeat(1000) }]) {
+    assert.deepEqual(await contextPrefix(undefined, undefined, 250, new Map(), null, extra),
+      { text: "", memoryIncluded: false });
+  }
 });
 
 test("缺失、非法 UTF-8、非普通文件和过大文件让位给可用上下文", async (t) => {

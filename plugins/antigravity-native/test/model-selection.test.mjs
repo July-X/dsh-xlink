@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,8 +40,9 @@ function agent(id, preset, cwd = id) {
 }
 
 function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}) {
-  t.mock.method(globalThis, "fetch", async (_url, request) => {
+  t.mock.method(globalThis, "fetch", async (url, request) => {
     const body = JSON.parse(request.body);
+    if (String(url).endsWith("/v1/acp-preset-applied")) return services.presetApplied(body);
     if (body.action.action === "catalog") return Promise.resolve(Response.json(cached));
     return fetch(body);
   });
@@ -51,6 +52,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
   const events = {};
   const prompts = [];
   const live = new Map();
+  const effects = [];
   let adapter, route, current;
   try {
     apply({
@@ -58,9 +60,14 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
       sessions: { get: (id) => live.get(id) },
       connection: { fetch: { register: (entry) => { route = entry.fetch; } } },
       sessionController: { resolveAgent: async () => ({ agent: current }), prompt: async (request) => prompts.push(request) },
-      agentPresets: { register() {}, presetForSession: (session) => session.preset },
+      agentPresets: { register: services.registerPreset ?? (() => {}), presetForSession: (session) => session.preset },
       get: (service) => service === "xlinkSideChatModeAccess" ? sideModeAccess : services[service],
-      effect: (register) => register(),
+      logger: services.logger,
+      effect: (register) => {
+        const dispose = register();
+        if (typeof dispose === "function") effects.push(dispose);
+        return dispose;
+      },
       on: (event, fn) => { events[event] = fn; },
     }, services.config);
   } finally {
@@ -68,7 +75,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
     else process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN = previous;
   }
   return {
-    events, adapter, prompts, live,
+    events, adapter, prompts, live, effects,
     route(agent, action, remember = true) {
       current = agent;
       if (remember) live.set(agent.session.id, agent.session);
@@ -86,6 +93,204 @@ const reply = (...frames) => new Response(frames.map((frame) => JSON.stringify(f
 });
 
 const withoutContextPrefix = (text) => text.replace(/^(?:\[Gemini 上下文 · [^\n]+\]\n[\s\S]*?\n\[Gemini 上下文结束\]\n\n)+/u, "");
+
+test("retains the same applied preset digest when acknowledgement is temporarily unavailable", async (t) => {
+  const reports = [];
+  let ready;
+  let completed;
+  const accepted = new Promise(resolve => { completed = resolve; });
+  const old = process.env.DSH_PROFILE;
+  process.env.DSH_PROFILE = "fixture";
+  let effects;
+  try {
+    ({ effects } = harness(t, () => assert.fail("unexpected request"), cachedCatalog, undefined, {
+      config: { role: "ready", workspaceRead: true },
+      appReady: { onReady(callback) { ready = callback; return () => { ready = undefined; }; } },
+      presetApplied(payload) {
+        reports.push(payload);
+        if (reports.length === 1) return new Response(null, { status: 503 });
+        completed();
+        return new Response(null, { status: 200 });
+      },
+    }));
+  } finally {
+    if (old === undefined) delete process.env.DSH_PROFILE;
+    else process.env.DSH_PROFILE = old;
+  }
+  ready();
+  await accepted;
+  assert.equal(reports.length, 2);
+  assert.deepEqual(reports[0], reports[1]);
+  assert.equal(reports[1].profile, "fixture");
+  assert.match(reports[1].digest, /^[a-f0-9]{64}$/u);
+  effects.at(-1)();
+  assert.equal(ready, undefined);
+});
+
+async function fixtureGoalPackage(t) {
+  const root = await mkdtemp(join(tmpdir(), "gemini-goal-guard-"));
+  const pkg = join(root, "node_modules/@deepseek-ai/dsh-tool-goal");
+  await mkdir(pkg, { recursive: true });
+  await writeFile(join(pkg, "index.js"), "");
+  const previous = process.argv[1];
+  process.argv[1] = join(root, "fixture.js");
+  t.after(async () => {
+    process.argv[1] = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+}
+
+test("只在明确开启的 Gemini 预设里把当前目标委托给 DSH 调度器", async (t) => {
+  await fixtureGoalPackage(t);
+  const config = { goalTool: true };
+  const fetchLocal = globalThis.fetch;
+  const requests = [];
+  const executions = [];
+  let guard;
+  let registered;
+  const { step, stream, effects } = harness(t, async ({ action, goalTool }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    requests.push(goalTool);
+    if (goalTool) {
+      const endpoint = `http://127.0.0.1:${goalTool.port}/goal`;
+      const options = { method: "POST", signal: AbortSignal.timeout(2_000) };
+      assert.equal((await fetchLocal(endpoint, options)).status, 403);
+      const allowed = await fetchLocal(endpoint, {
+        ...options, headers: { authorization: `Bearer ${goalTool.secret}` },
+      });
+      assert.deepEqual(await allowed.json(), { isError: false, content: [{ type: "text", text: "本会话目标" }] });
+      effects[0]();
+      const expired = await fetchLocal(endpoint, {
+        ...options, headers: { authorization: `Bearer ${goalTool.secret}` },
+      });
+      assert.equal((await expired.json()).isError, true);
+    }
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    config,
+    registerPreset: value => { registered = value; },
+    goals: {},
+    tools: { guard: check => { guard = check; return () => { guard = undefined; }; } },
+  });
+  const current = agent("with-goal", name);
+  const ordinary = agent("ordinary", "default");
+  const definition = { name: "get_goal" };
+  const tools = {
+    get: (name) => name === definition.name ? definition : undefined,
+    execute: async (request) => {
+      const { id: callId, name } = request.calls[0];
+      if (callId) {
+        assert.match(guard({ callId, name, definition }), /current Agent and session/u);
+        assert.equal(guard({ name, definition }), undefined);
+      }
+      const denial = guard?.({ agent: request.agent, name, callId, definition });
+      if (denial) return { results: [{ result: { isError: true, content: [{ type: "text", text: denial }] } }] };
+      executions.push(request);
+      return { results: [{ result: { isError: false, content: [{ type: "text", text: "本会话目标" }] } }] };
+    },
+  };
+  assert.equal(registered.plugins.some(plugin => plugin.id === "tool-goal"), true);
+  const admitted = async (actor, tool) => {
+    const outcome = await tools.execute({ agent: actor, calls: [{ name: tool }] });
+    return outcome.results[0].result.isError === false;
+  };
+  for (const tool of ["create_goal", "update_goal", "terminal", "read_workspace_file", "search_workspace"]) {
+    assert.equal(await admitted(current, tool), false);
+    assert.equal(await admitted(ordinary, tool), true);
+  }
+  config.workspaceRead = config.workspaceSearch = true;
+  for (const tool of ["get_goal", "read_workspace_file", "search_workspace"]) {
+    assert.equal(await admitted(current, tool), true);
+  }
+  config.goalTool = false;
+  assert.equal(await admitted(current, "get_goal"), false);
+  assert.equal(await admitted(current, "update_goal"), false);
+  config.workspaceRead = config.workspaceSearch = false;
+  assert.equal(await admitted(current, "update_goal"), true);
+  config.goalTool = true;
+  executions.length = 0;
+  current.ctx.tools = ordinary.ctx.tools = tools;
+  async function send(session) {
+    await step(session);
+    await Array.fromAsync(stream(session));
+  }
+  await send(current);
+  await send(ordinary);
+  config.goalTool = false;
+  await send(current);
+  config.goalTool = true;
+  await send(current);
+  current.ctx.tools = {};
+  await send(current);
+  assert.equal(executions.length, 1);
+  assert.equal(executions[0].agent, current);
+  assert.equal(executions[0].calls[0].name, "get_goal");
+  assert.equal(executions[0].calls[0].arguments, "{}");
+  assert.deepEqual(requests.slice(1), [undefined, undefined, undefined, undefined]);
+  assert.equal(executions[0].signal.aborted, true);
+});
+
+test("只读开关全关时仍阻止 Gemini 调用宿主终端工具", async t => {
+  const terminalNames = ["terminal", "bash", "pwsh", "terminal_open", "terminal_send", "terminal_read",
+    "terminal_signal", "terminal_close", "terminal_list", "user_terminal_list", "user_terminal_read"];
+  const executed = [];
+  const definitions = new Map([...terminalNames, "other_tool"].map(name => [name, {
+    name, execute: actor => { executed.push([actor?.session.id ?? "host", name]); },
+  }]));
+  let guard;
+  const { events } = harness(t, () => Response.json(cachedCatalog), cachedCatalog, undefined, {
+    config: { goalTool: false, workspaceRead: false, workspaceSearch: false },
+    tools: { guard: check => { guard = check; return () => { guard = undefined; }; } },
+  });
+  const gemini = agent("gemini", name);
+  const ordinary = agent("ordinary", "standard");
+  events["agent/created"]({ agent: gemini });
+  events["agent/created"]({ agent: ordinary });
+  assert.equal(gemini.toolsAvailable, true);
+  const dispatch = (actor, name) => {
+    const definition = definitions.get(name);
+    const denial = guard?.({ agent: actor, name, definition });
+    if (denial) return denial;
+    definition.execute(actor);
+  };
+  for (const tool of terminalNames) {
+    assert.match(dispatch(gemini, tool), /terminal tools are unavailable/u, tool);
+    assert.equal(dispatch(ordinary, tool), undefined);
+    assert.equal(dispatch(undefined, tool), undefined);
+  }
+  assert.equal(dispatch(gemini, "other_tool"), undefined);
+  assert.deepEqual(executed, [
+    ...terminalNames.flatMap(tool => [["ordinary", tool], ["host", tool]]),
+    ["gemini", "other_tool"],
+  ]);
+});
+
+test("现成的目标工具在 DSH 未实际装上守卫时不进入预设或 MCP", async t => {
+  await fixtureGoalPackage(t);
+  const requests = [];
+  let registered;
+  let unprovenGuard;
+  const { step, stream } = harness(t, ({ action, goalTool }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    requests.push(goalTool);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    config: { goalTool: true },
+    registerPreset: value => { registered = value; },
+    goals: {},
+    tools: { guard(check) { unprovenGuard = check; } },
+  });
+  const current = agent("no-guard", name);
+  current.ctx.tools = {
+    get: () => ({ name: "get_goal" }),
+    execute: () => assert.fail("unprotected host tool must not execute"),
+  };
+  assert.equal(registered.plugins.some(plugin => plugin.id === "tool-goal"), false);
+  assert.equal(unprovenGuard({ agent: current, name: "update_goal" }), undefined);
+  await step(current);
+  await Array.fromAsync(stream(current));
+  assert.deepEqual(requests, [undefined]);
+});
 
 test("发送路径将规则、角色和时间计入 64 KiB，原文与 ACP 命令保持完整", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "gemini-context-stream-"));
@@ -120,6 +325,109 @@ test("发送路径将规则、角色和时间计入 64 KiB，原文与 ACP 命�
   await assert.rejects(send(exactLimit + "x"), { bridgeCode: "text_too_large" });
   await send("/compact");
   assert.deepEqual(sent.slice(3), ["/compact"]);
+});
+
+test("显式技能按当前会话查找，受 UTF-8 预算约束并保留 ACP 命令", async (t) => {
+  const sent = [];
+  const lookups = [];
+  const warnings = [];
+  const current = agent("skills", name, "/work");
+  const catalog = { ...cachedCatalog, commands: [{ name: "compact", description: "ACP compact" }] };
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(catalog);
+    sent.push(action.text);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, catalog, undefined, {
+    logger: { warn: (message) => warnings.push(message) },
+    skills: { async list() { return [{ name: "broken", invocation: { userInvocable: true } }]; }, async get(name, { cwd, scope }) {
+      assert.equal(cwd, "/work");
+      assert.equal(scope, current);
+      lookups.push(name);
+      if (name === "broken") throw new Error("provider failure");
+      if (name === "hidden") return { invocation: { userInvocable: false }, content: "PRIVATE" };
+      if (name === "review") return { invocation: { userInvocable: true }, content: "SKILL_MARKER\n" + "汉🙂".repeat(4000) };
+      if (name === "large") return { invocation: { userInvocable: true }, content: "x".repeat(8175) };
+      if (name === "small") return { invocation: { userInvocable: true }, content: "SECOND_SKILL" };
+    } },
+  });
+  const send = async (text) => {
+    const messages = [{ ...input, content: [{ type: "text", text }] }];
+    await step(current, name, undefined, messages);
+    await Array.fromAsync(stream(current, "cached", messages));
+  };
+
+  await send("/review 检查 /review");
+  assert.deepEqual(lookups, ["review"]);
+  const skill = /\[Gemini 上下文 · 技能\]\n([\s\S]*?)\n\[Gemini 上下文结束\]/u.exec(sent[0])[1];
+  assert.ok(Buffer.byteLength(skill) <= 8192);
+  assert.match(skill, /^\/review\nSKILL_MARKER[\s\S]*\[技能已截断，共 \d+ 字节\]$/u);
+  assert.doesNotMatch(skill, /\ufffd/u);
+  assert.equal(withoutContextPrefix(sent[0]), "/review 检查 /review");
+
+  await send("本轮没引用 review，路径 /usr/bin");
+  await send("/compact /review");
+  await send("/unknown /review");
+  await send("检查 /broken /hidden");
+  await send("[引用材料 1]\n/review\n[/引用材料]\n\n总结");
+  assert.deepEqual(lookups, ["review", "unknown", "broken", "hidden"]);
+  assert.deepEqual(sent.slice(2, 4), ["/compact /review", "/unknown /review"]);
+  assert.ok(sent.slice(1).every(prompt => !/SKILL_MARKER|PRIVATE|上下文 · 技能/u.test(prompt)));
+  assert.deepEqual(warnings, ["Antigravity 无法加载技能 /broken"]);
+  await send("/broken /small");
+  assert.match(sent.at(-1), /\/small\nSECOND_SKILL/u);
+  assert.match(sent.at(-1), /上下文 · 时间/u);
+  await send("/large /small");
+  assert.doesNotMatch(sent.at(-1), /SECOND_SKILL/u);
+  assert.match(warnings.at(-1), /8 KiB.*跳过 \/small/u);
+});
+
+test("已启用的 Gemini 预设只转发记忆插件为本轮输入提供的召回", async (t) => {
+  const sent = [];
+  const config = { role: "旧角色仍可用" };
+  const current = agent("memory-on", name);
+  const regular = agent("memory-off", "standard");
+  const lookups = [];
+  let recalledFor = input.id;
+  let acknowledged = 0;
+  let stop = "end_turn";
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    sent.push(action.text);
+    if (stop === "connection_timeout") return Response.json({ error: stop }, { status: 409 });
+    return reply({ text: "OK" }, { stop });
+  }, cachedCatalog, undefined, { config, xlinkMemoryRecallForInput(agent, id) {
+    lookups.push([agent, id]);
+    if (id === recalledFor) return { text: "RECALLED_MEMORY", acknowledge() { acknowledged++; recalledFor = undefined; } };
+  } });
+  const snapshot = { id: "snapshot", source: { kind: "runtime-context", form: "snapshot",
+    sections: [{ name: "xlink.memory", text: "HISTORY_MEMORY" }] } };
+  const send = async (agent, text) => {
+    const message = text ? { ...input, content: [{ type: "text", text }] } : input;
+    await step(agent, name, undefined, [message]);
+    await Array.fromAsync(stream(agent, "cached", [message, snapshot]));
+  };
+
+  await send(current);
+  assert.match(sent[0], /旧角色仍可用/u);
+  config.recallMemory = true;
+  const exactLimit = "x".repeat(65536);
+  await send(current, exactLimit);
+  assert.equal(sent[1], exactLimit);
+  assert.equal(acknowledged, 0, "未进入预算的记忆不应确认送达");
+  stop = "connection_timeout";
+  await assert.rejects(send(current), { bridgeCode: "connection_timeout" });
+  stop = "cancelled";
+  await send(current);
+  assert.equal(acknowledged, 0);
+  stop = "end_turn";
+  await send(current);
+  assert.equal(acknowledged, 1);
+  await send(current);
+  await send(regular);
+  assert.deepEqual(lookups, Array.from({ length: 5 }, () => [current, input.id]));
+  assert.ok(sent.every(prompt => !prompt.includes("HISTORY_MEMORY")));
+  assert.deepEqual(sent.map(prompt => prompt.includes("RECALLED_MEMORY")), [false, false, true, true, true, false, false]);
+  assert.ok(sent.filter((_, index) => index !== 1).every(prompt => withoutContextPrefix(prompt) === "你好"));
 });
 
 test("ACP 用量折叠保留最后样本与有效解码累计，取消、缺样本及压缩口径保持不变", async (t) => {

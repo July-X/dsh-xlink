@@ -409,8 +409,10 @@ impl KernelAdapter for DshAdapter {
             &paths::skills_active_root(),
         ) {
             Ok(next) if next != existing => {
-                if let Err(error) = crate::shell::process::atomic_write(&patch_yml, next.as_bytes())
-                {
+                if let Err(error) = crate::shell::atomic_write::atomic_write_preserving_permissions(
+                    &patch_yml,
+                    next.as_bytes(),
+                ) {
                     let line = format!(
                         "技能接线写入失败（{}）：{error}；工作台看不到壳管理的技能",
                         patch_yml.display()

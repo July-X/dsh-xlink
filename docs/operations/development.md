@@ -58,7 +58,7 @@ Windows 的 `app_local_data_dir` 走 `SHGetKnownFolderPath`，改 `LOCALAPPDATA`
 
 ### E2E 启动器（OPT-08）
 
-`npm run e2e` 走 `e2e/launcher.mjs`，不要直接 `wdio run e2e/wdio.conf.mjs`——后者会因为缺少隔离变量直接报错，这是刻意的：裸跑会把真实家目录和浏览器档案交给测试壳。
+`npm run e2e` 走 `e2e/launcher.mjs`，不要直接 `wdio run e2e/wdio.conf.mjs`——后者会因为缺少隔离变量直接报错，这是刻意的：裸跑会把真实家目录和浏览器档案交给测试壳。Windows 启动器在隔离设置中预先声明测试无 Defender 排除授权，避免写入宿主安全设置。
 
 launcher 每轮创建一个独占运行根（`$TMPDIR/dsh-xlink-e2e-<runId>/`）。运行前在 `home/shell/dev/settings.json` 写入本轮空闲端口，`shell.spec.mjs` 断言 `status.kernel.port` 等于该端口且 `running=false`。运行根包含：`home/`（`DSH_XLINK_HOME`）、`appdata/`（编译期 `app.appDirectoriesOverride` 的根，覆盖 config/data/localData，cache 与 log 落在其子目录）、`evidence/`（launcher / wdio 日志与 `result.json`）、`decoy-home/`（`HOME` / `USERPROFILE` / `DSH_HOME`，macOS 另设 `CFFIXED_USER_HOME`，内放哨兵文件）、`temp/` 与 `appdata-roaming/` / `appdata-local/`（`TEMP` / `TMP` / `APPDATA` / `LOCALAPPDATA` 重定向），以及本轮独占的 `target/`。**运行时环境按白名单重建**（`e2e/launcher.mjs` 的 `INHERITED_ENV`，2026-11 FIX-06）：`DSH_DESKTOP_DATA_DIR` / `DSH_HOME` / `DSH_XLINK_HOME` / `CODEX_HOME` / `DSH_NPM_*` / `*_PROXY` / `NODE_OPTIONS` / `TAURI_CONFIG` 等覆盖变量一律不继承；`HOME` / `USERPROFILE` / `TEMP` / `APPDATA` 等目录变量显式重定向到本轮运行根。macOS 的 WKWebView 档案不认 `HOME` 与 `appDirectoriesOverride`，会落在 `decoy-home/Library/WebKit/<bundle>/WebsiteData`；Windows 的 WebView2 档案由 `appDirectoriesOverride` 覆盖。构建使用 `CARGO_TARGET_DIR=<run>/target` + 注入本轮 `TAURI_CONFIG`，不复用旧的 debug 二进制；Windows 解析 `dsh-xlink.exe`，macOS 解析 `dsh-xlink`，构建后的存在性检查与 wdio 启动共用同一路径。
 

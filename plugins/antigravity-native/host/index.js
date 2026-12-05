@@ -1,9 +1,13 @@
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
 import { appendPluginRecord } from "@deepseek-ai/dsh-session";
+import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { contextPrefix } from "./context-prefix.js";
+import { explicitSkillContext } from "./skill-context.js";
+import { openGoalBridge, presetToolGuard } from "./goal-bridge.js";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
@@ -71,6 +75,8 @@ export function apply(ctx, config) {
   const token = process.env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN;
   if (!url || url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || !token) return;
   const agents = new Map();
+  const ownsPreset = (session) => ctx.agentPresets.presetForSession(session) === name;
+  const toolGuard = presetToolGuard(ctx, ownsPreset, config);
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
@@ -82,7 +88,9 @@ export function apply(ctx, config) {
   const adapter = new AntigravityAdapter(url, token, agents,
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
-    (session) => ctx.agentPresets.presetForSession(session) === name ? config?.role : undefined);
+    (session) => ownsPreset(session) ? config : undefined,
+    { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id),
+      guardIsReady: toolGuard?.active, goalIsReady: toolGuard?.goalReady });
   const forSession = (session) => {
     const cwd = session.header.cwd;
     const previous = agents.get(session.id);
@@ -156,10 +164,15 @@ export function apply(ctx, config) {
     fetch: (request) => handleMode(request, ctx, adapter, forSession, bind, refresh),
   }));
   ctx.effect(() => ctx.agentPresets.register({
-    id: name, name: label, description: "使用已确认的官方 Antigravity CLI 和个人登录；仅支持文本。", plugins: [],
+    id: name, name: label, description: "使用官方 Antigravity CLI 和个人登录，支持文本、图片和显式引用的技能。",
+    plugins: [
+      { id: "skill-filesystem", name: "@deepseek-ai/dsh-skill-filesystem" },
+      ...(toolGuard?.goalReady() ? [toolGuard.plugin] : []),
+    ],
   }));
   ctx.on("agent/created", ({ agent, source }) => {
     if (ctx.agentPresets.presetForSession(agent.session) !== name) return;
+    if (toolGuard?.active()) agent.ctx.tools?.restrict?.({ deny: ["create_goal", "update_goal"] });
     const binding = bind(agent);
     const initial = selectionEvent(agent.session);
     const chooseModel = (catalog) => {
@@ -234,9 +247,47 @@ export function apply(ctx, config) {
       throw new LlmError("所选 Gemini 模型已失效，请从模型菜单重新选择", "INVALID_REQUEST");
     }
     binding.input = step === 1 ? userText(messages) : undefined;
+    if (binding.input) {
+      binding.input.nativeCommand = messages.some(({ source }) => source?.rpcId?.startsWith(commandRequestPrefix));
+    }
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
     return next();
   });
+  const ready = ctx.get?.("appReady");
+  const profile = process.env.DSH_PROFILE;
+  if (profile && ready?.onReady) {
+    ctx.effect(() => {
+      const active = new AbortController();
+      const remove = ready.onReady(() => {
+        const role = typeof config?.role === "string" ? config.role.trim() : "";
+        const flags = [config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true,
+          config?.workspaceSearch === true];
+        const digest = createHash("sha256").update(role).update(Buffer.from(flags)).digest("hex");
+        void reportAppliedPreset(url, token, { profile, digest }, active.signal).catch(() => {
+          if (!active.signal.aborted) ctx.logger?.warn?.(`${name}: 无法确认 Gemini 预设应用状态`);
+        });
+      });
+      return () => {
+        active.abort();
+        remove?.();
+      };
+    });
+  }
+}
+
+async function reportAppliedPreset(url, token, payload, signal) {
+  for (const wait of [0, 250, 1000]) {
+    await delay(wait, undefined, { signal });
+    const response = await fetch(new URL("/v1/acp-preset-applied", url), {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(payload), signal: AbortSignal.any([signal, AbortSignal.timeout(3_000)]), redirect: "error",
+    }).catch(() => null);
+    if (!response) continue;
+    await response.body?.cancel();
+    if (response.ok) return;
+    if (response.status < 500) break;
+  }
+  throw new Error("Preset application acknowledgement unavailable");
 }
 
 const errors = {
@@ -418,7 +469,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetRole) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetContext, contextServices) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
@@ -429,7 +480,8 @@ class AntigravityAdapter extends LlmAdapter {
     this.logger = logger;
     this.meterAvailable = meterAvailable;
     this.catalog = emptyCatalog;
-    this.presetRole = presetRole;
+    this.presetContext = presetContext;
+    this.contextServices = contextServices;
     this.ruleCache = new Map();
   }
 
@@ -493,12 +545,12 @@ class AntigravityAdapter extends LlmAdapter {
     return { mode: "normal", maxRetries: 0, retryableCodes: [], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0 };
   }
 
-  request(session, action, payload, signal, resume = hasGeminiHistory(session)) {
+  request(session, action, payload, signal, resume = hasGeminiHistory(session), goalTool) {
     const promotionSource = resume && session?.header.isSeeded ? this.promotionSource?.(session) : undefined;
     return fetch(this.url, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
       body: JSON.stringify({ sessionId: session?.id ?? "catalog", cwd: session?.header.cwd ?? "",
-        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined,
+        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined, goalTool,
         action: { action, ...payload } }),
       signal, redirect: "error",
     });
@@ -515,7 +567,7 @@ class AntigravityAdapter extends LlmAdapter {
     if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length) {
       throw new LlmError("Antigravity 不支持 DSH 生成参数；模型和思考等级请在会话的模型菜单里选择", "INVALID_REQUEST");
     }
-    const { text, images: imageBlocks } = binding.input;
+    const { id, text, images: imageBlocks, nativeCommand } = binding.input;
     const { agent, mode, coordinates } = binding;
     binding.input = undefined;
     const images = [];
@@ -541,29 +593,62 @@ class AntigravityAdapter extends LlmAdapter {
       ? this.parentContext?.(agent.session, contextBudget) : null;
     const withParent = sideContext && Buffer.byteLength(sideContext) <= contextBudget
       ? `${sideContext}\n\n${text}` : text;
-    // ACP slash commands must remain the very first text. Image-only turns have no user text to prefix.
-    const prefix = text && !/^\/[a-z][\w-]*(?:\s|$)/iu.test(text)
-      ? await contextPrefix(agent.session.header.cwd, this.presetRole(agent.session),
-        maxPromptBytes - Buffer.byteLength(withParent), this.ruleCache, this.logger) : "";
+    // ACP commands keep their leading slash. Quoted Side Chat material is not a skill gesture.
+    const budget = maxPromptBytes - Buffer.byteLength(withParent);
+    const slash = /^\/([a-z][\w-]*)(?:\s|$)/iu.exec(text)?.[1];
+    const command = nativeCommand || binding.catalog?.commands?.some(({ name }) => name === slash);
+    const skills = budget > 0 && !command && !quoted
+      ? await explicitSkillContext(this.contextServices.skills(), agent, text, slash, options.signal, this.logger)
+      : { text: "", passThrough: Boolean(slash) };
+    const context = text && !command && !skills.passThrough;
+    const preset = context ? this.presetContext(agent.session) : undefined;
+    const recall = preset?.recallMemory === true ? this.contextServices.memory(agent, id) : undefined;
+    const prefix = context
+      ? await contextPrefix(agent.session.header.cwd, preset?.role,
+        budget, this.ruleCache, this.logger, { skill: skills.text, memory: recall?.text })
+      : { text: "", memoryIncluded: false };
     options.signal?.throwIfAborted();
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
-    const prompt = prefix + withParent;
+    const prompt = prefix.text + withParent;
     if (Buffer.byteLength(prompt) > maxPromptBytes) throw bridgeFailure("text_too_large");
     if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
-    const response = await this.request(agent.session, "prompt",
-      { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images }, options.signal, resume);
-    if (!response.ok || !response.body) {
-      try { await checkedJson(response); } catch (error) {
-        if (binding.agent === agent) recordAccessFailure(binding, error);
-        throw error;
+    const goalIsReady = () => preset?.goalTool === true && this.contextServices.goalIsReady?.() === true;
+    const guardIsReady = () => this.contextServices.guardIsReady?.() === true;
+    const goal = guardIsReady() && (goalIsReady() || preset?.workspaceRead === true || preset?.workspaceSearch === true)
+      ? await openGoalBridge(agent, () => this.agents.get(agent.session.id) === binding && binding.agent === agent
+          && this.presetContext(agent.session) === preset, options.signal, { ...preset, guardIsReady, goalIsReady },
+        process.platform === "win32" ? async (ticket, signal) => {
+          const response = await fetch(new URL("/v1/acp-workspace-read", this.url), {
+            method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+            body: JSON.stringify(ticket), signal, redirect: "error",
+          });
+          if (!response.ok) throw new Error("Workspace tool denied");
+          return (await response.json()).text;
+        } : undefined).catch(() => { this.logger?.warn?.(`${name}: 当前会话无法接入预设只读工具`); })
+      : undefined;
+    try {
+      const response = await this.request(agent.session, "prompt",
+        { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images },
+        options.signal, resume, goal?.target);
+      if (!response.ok || !response.body) {
+        try { await checkedJson(response); } catch (error) {
+          if (binding.agent === agent) recordAccessFailure(binding, error);
+          throw error;
+        }
       }
+      if (response.headers.get("content-type") !== "application/x-ndjson") {
+        await response.body.cancel();
+        throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
+      }
+      yield* this.readPrompt(response, { agent, binding, coordinates, options, prefix, recall });
+    } finally {
+      goal?.close();
     }
-    if (response.headers.get("content-type") !== "application/x-ndjson") {
-      await response.body.cancel();
-      throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
-    }
+  }
+
+  async *readPrompt(response, { agent, binding, coordinates, options, prefix, recall }) {
     const input = Readable.fromWeb(response.body);
     const lines = createInterface({ input, crlfDelay: Infinity });
     let block;
@@ -621,7 +706,8 @@ class AntigravityAdapter extends LlmAdapter {
           type = "text";
           text = `\n> ${tool.result?.text ? "结果" : "工具"}：${fallback}\n`;
         }
-        if (stop === "permission_rejected") {
+        const permissionRejected = stop === "permission_rejected";
+        if (permissionRejected) {
           text = (hasText ? "\n\n" : "") + "已拒绝工具操作，Antigravity 未返回后续回复。";
           stop = "end_turn";
         }
@@ -648,6 +734,9 @@ class AntigravityAdapter extends LlmAdapter {
           if (sample) {
             const decodeMs = firstTokenAt === undefined ? 0 : Math.max(0, settledAt - firstTokenAt);
             this.recordMeter(agent.session, { ...sample, decodeMs });
+          }
+          if (prefix.memoryIncluded && !permissionRejected && !options.signal?.aborted && binding.agent === agent) {
+            recall.acknowledge();
           }
           yield { type: "finish", reason: { kind: stop === "end_turn" ? "stop" : "max-tokens" } };
           return;

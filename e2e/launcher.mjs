@@ -214,6 +214,7 @@ const INHERITED_ENV = [
   'USERDOMAIN',
   'COMPUTERNAME',
   'CI',
+  'DSH_E2E_GEMINI_KERNEL',
 ];
 
 // Windows 的环境变量名大小写不敏感，`Path` 与 `PATH` 是同一个变量。
@@ -461,6 +462,10 @@ async function main() {
   const settingsFile = join(paths.homeDir, 'shell', 'dev', 'settings.json');
   mkdirSync(dirname(settingsFile), { recursive: true });
   writeFileSync(settingsFile, JSON.stringify({ port: paths.port }) + '\n');
+  if (process.platform === 'win32') {
+    // The test profile has no consent to change the host's Defender preferences.
+    writeFileSync(join(dirname(settingsFile), 'defender-exclusions.json'), '{"outcome":"declined","detail":"Desktop E2E fixture"}\n');
+  }
   log('隔离内核端口：' + paths.port + '（settings: ' + settingsFile + '）');
 
   const problems = isolationProblems(runRoot, marker, runId, {

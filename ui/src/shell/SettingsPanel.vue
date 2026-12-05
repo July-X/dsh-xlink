@@ -14,7 +14,8 @@
 import PageHeadIcon from './PageHeadIcon.vue';
 import { mcode, refreshMcodeStatus, saveMcodePorts } from '../kernel/mcode.js';
 import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
-import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, forgetProjects, refreshAcpSettings } from '../acp/acp.js';
+import { refreshAcpSettings } from '../acp/acp.js';
+import GeminiPresetSettings from '../acp/GeminiPresetSettings.vue';
 import { invoke } from './bridge.js';
 import { confirmDialog } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
@@ -126,48 +127,7 @@ function onSavePorts() {
 
 // 开关的语义只写在 ⓘ 里，面板上常驻的只有名称、状态词与开关。
 const EXPERIENCE_NOTE = '开启后显示 MiniMax 相关入口，不会自动安装或启停服务。';
-const ACP_NOTE = '调用你本机已安装的官方 Antigravity CLI，不读取或保存账号凭据。工作台里直接选用 Gemini 模型，无需在此启用。';
-const acpStateWord = computed(() => {
-  if (acpStore.statusError) return '状态未知';
-  if (!acpStore.status) return '读取中…';
-  if (isLoading('acpCheck')) return '检测中…';
-  return acpStateLabel(acpStore.status.state);
-});
-
-const acpLoginLabel = computed(() => {
-  const state = acpStore.status?.loginState;
-  return state === 'signed_in' ? '已登录' : state === 'needs_login' ? '需登录' : '待验证';
-});
-const acpKernelLabel = computed(() => {
-  const { kernelVersion, kernelCompatible, kernelCompatibilityCode } = acpStore.status ?? {};
-  if (kernelCompatible) return `内核 ${kernelVersion} 支持 Gemini`;
-  if (kernelCompatibilityCode === 'version_too_old') return 'DSH 内核版本过旧，升级后可使用 Gemini';
-  if (kernelCompatibilityCode === 'capability_missing') return '内核改动过大，Gemini 功能暂不可用，等待开发者适配';
-  return '暂无法确认 DSH 内核支持 Gemini';
-});
-
-async function forgetApprovedProjects() {
-  const confirmed = await confirmDialog(
-    '清除已记住的项目授权？',
-    '清除后，下次打开各项目时需要重新确认授权。',
-    '清除',
-  );
-  if (!confirmed) return;
-  await forgetProjects();
-}
-
-async function checkSettingsCli() {
-  const path = acpStore.status?.candidatePath;
-  if (path) {
-    const confirmed = await confirmDialog(
-      '确认 Antigravity CLI 路径',
-      `请确认这是你从 Google 官方渠道安装的 CLI。\n${path}`,
-      '确认并检测',
-    );
-    if (!confirmed) return;
-  }
-  await checkAcp(path);
-}
+const ACP_NOTE = '调用你本机已安装的官方 Antigravity CLI，不读取或保存账号凭据。开启后 Gemini 才会出现在工作台模型菜单，并按保存的角色、记忆与工具设置运行；关闭后模型菜单不再显示 Gemini。';
 
 // 关闭入口本身没有副作用，但「什么都不会发生」只在工作台没跑、也没有共享授权时
 // 成立：任一项读出来为真就说明仍可能生效；读不出来时按同一方向提示「无法确认」，
@@ -397,50 +357,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
               <el-icon class="card-info-icon" tabindex="0" :aria-label="ACP_NOTE"><QuestionFilled /></el-icon>
             </el-tooltip>
           </legend>
-          <div class="settings-acp-row">
-            <span class="settings-acp-state" aria-live="polite" :title="acpStore.statusError || acpStore.status?.detail">{{ acpStateWord }}</span>
-            <span class="settings-experience__action">
-              <el-button
-                v-if="acpStore.statusError"
-                text
-                size="small"
-                :loading="isLoading('acpStatus')"
-                @click="refreshAcpSettings"
-              >重试</el-button>
-              <el-button
-                v-else-if="acpStore.status?.candidatePath"
-                text
-                size="small"
-                :loading="isLoading('acpCheck')"
-                @click="checkSettingsCli"
-              >确认路径</el-button>
-              <el-button
-                v-else-if="acpStore.status"
-                text
-                size="small"
-                :loading="isLoading('acpCheck')"
-                @click="checkSettingsCli"
-              >重新检测</el-button>
-              <el-button
-                v-if="acpStore.status"
-                text
-                size="small"
-                :loading="isLoading('acpChooseCli')"
-                @click="chooseCliPath"
-              >选择 CLI</el-button>
-            </span>
-          </div>
-          <div v-if="acpStore.status" class="settings-acp-approved">
-            <span>{{ acpKernelLabel }}</span>
-            <span>账号{{ acpLoginLabel }}</span>
-          </div>
-          <div v-if="acpStore.status?.kernelCompatibilityReason" class="settings-acp-approved">
-            {{ acpStore.status.kernelCompatibilityReason }}
-          </div>
-          <div v-if="acpStore.status?.approvedProjects?.length" class="settings-acp-approved">
-            <span>已记住 {{ acpStore.status.approvedProjects.length }} 个项目的 Antigravity 授权</span>
-            <el-button text size="small" :loading="isLoading('acpForget')" @click="forgetApprovedProjects">清除</el-button>
-          </div>
+          <GeminiPresetSettings />
         </fieldset>
         <fieldset class="settings-port-group">
           <legend><span class="deepseek-wordmark">DeepSeek</span> <span class="settings-port-kind">稳定内核</span></legend>
@@ -803,14 +720,10 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
    表单的 12px 行距，不另起一张卡。 */
 .settings-experience { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-experience__name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-5); }
-.settings-acp-approved { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; color: var(--text-secondary); font-size: var(--fs-3); }
 .settings-experience__action { display: inline-flex; align-items: center; gap: 8px; }
-/* Gemini 分组与端口分组同款边框，颜色用 Gemini 品牌蓝，不沿用实验粉；
-   状态行在分组内左状态右动作。 */
+/* Gemini 分组与端口分组同款边框，颜色用 Gemini 品牌蓝，不沿用实验粉。 */
 .settings-acp-group { border-color: var(--brand-gemini); }
 .settings-acp-group legend { display: inline-flex; align-items: center; gap: 8px; }
-.settings-acp-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.settings-acp-state { color: var(--text-secondary); font-size: var(--fs-5); }
 /* 「实验」chip 复用来源 chip 的形状，颜色换成实验档（与端口分组的粉色同一语义）。 */
 .settings-experience-chip {
   padding: 1px 6px;

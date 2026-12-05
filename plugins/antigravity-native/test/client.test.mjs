@@ -281,7 +281,7 @@ test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认"
   view.render();
   await setImmediate();
   const menu = () => component(view.render(), "ToolbarMenu");
-  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/自动审查/完全访问");
+  assert.equal(Array.from(menu().props.items, ({ label }) => label).join("/"), "请求批准/接受编辑/自动审查/计划/完全访问");
   const risk = () => component(view.render(), "RiskConfirmation");
   await menu().props.onSelect("full-access");
   assert.equal(risk().props.acknowledged, false);
@@ -298,6 +298,42 @@ test("Gemini 预设使用单一权限菜单，完全访问须勾选风险确认"
   assert.equal(menu().props.selectedId, "full-access");
   assert.equal(blocks.storeFor(props.sessionId).getSnapshot(), undefined);
   view.close();
+});
+
+test("计划只在 ACP 模式目录提供时可选，用现有流程保存并遵守忙碌状态", async () => {
+  for (const supportsPlan of [false, true]) {
+    const { react, mount } = hooks();
+    const saved = [];
+    let running = false;
+    const modes = supportsPlan ? [{ id: "default" }, { id: "plan" }] : [{ id: "default" }];
+    const slots = client({
+      react, conversation: { blocks: sendBlocks() },
+      fetch: async (_url, { body }) => {
+        const request = JSON.parse(body);
+        if (request.action === "set") saved.push(request.mode);
+        return Response.json({ modes, currentMode: "default", mode: saved.at(-1) ?? (supportsPlan ? "" : "plan") });
+      },
+    });
+    const entry = slots.get("conversation.input.right:" + preset)({
+      ...props, useSession: (select) => select({ running, pendingSubmissions: [] }),
+    });
+    const picker = entry.type(entry.props);
+    const view = mount(() => picker.type(picker.props));
+    view.render();
+    await setImmediate();
+    const menu = () => component(view.render(), "ToolbarMenu").props;
+    assert.equal(menu().items.some(({ id }) => id === "plan"), supportsPlan);
+    assert.equal(menu().selectedId, "default");
+    if (supportsPlan) {
+      await menu().onSelect("plan");
+      assert.deepEqual(saved, ["plan"]);
+      assert.equal(menu().selectedId, "plan");
+      assert.equal(menu().label, "计划");
+      running = true;
+      assert.equal(menu().disabled, true);
+    }
+    view.close();
+  }
 });
 
 test("工具轮后权限刷新被中止，保留可用目录并解除发送锁", async () => {
@@ -406,6 +442,35 @@ test("Gemini 预设冷目录只有 DSH 模型时仍提供 Gemini 加载入口", 
   value = { status: "ready", groups: dshGroups };
   activePreset = "standard";
   assert.equal(view.render().props.needed, false);
+  view.close();
+});
+
+test("模型菜单只在当前会话目录没有 Gemini 模型时提供加载入口", () => {
+  const { react, mount } = hooks();
+  const opened = [];
+  const lookups = [];
+  let loads = 0;
+  let value = { status: "ready", groups: [{ id: "deepseek", models: [{ id: "local" }] }] };
+  const directory = { load() { loads++; }, store: { subscribe() {}, getSnapshot: () => value } };
+  const slots = client({
+    react, conversation: {},
+    modelDirectories: { directoryFor: (sessionId) => { lookups.push(sessionId); return directory; } },
+  });
+  const slot = slots.get("conversation.input.model.options:" + preset);
+  const view = mount(() => slot({ sessionId: "menu", locked: true, openPane: (pane) => opened.push(pane) }));
+  const entry = view.render();
+  assert.deepEqual(entry.children, ["加载 Gemini 模型"]);
+  assert.equal(entry.props.disabled, true);
+  entry.props.onClick();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].key, preset);
+  assert.equal(opened[0].title, "Gemini · Antigravity");
+  assert.deepEqual(lookups, ["menu"]);
+  assert.equal(loads, 1);
+  value = { status: "ready", groups: [...value.groups, { id: preset, models: [{ id: "gemini-3-pro" }] }] };
+  assert.equal(view.render(), null);
+  value = { status: "ready", groups: [{ id: preset, models: [] }] };
+  assert.deepEqual(view.render().children, ["加载 Gemini 模型"]);
   view.close();
 });
 

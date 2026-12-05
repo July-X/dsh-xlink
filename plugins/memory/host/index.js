@@ -158,6 +158,11 @@ function apply(ctx) {
   // 每个会话一份注入状态。**为什么按会话存而不是留在 pre-step 的闭包里**：压缩事件是
   // 插件级收到的，要按会话路由回对应那份状态（见下面的订阅）。
   const agentStates = new Map();
+  const recalls = new WeakMap();
+  ctx.provide?.('xlinkMemoryRecallForInput', (agent, inputId) => {
+    const recall = recalls.get(agent);
+    return recall?.id === inputId ? recall : undefined;
+  });
   const MAX_TRACKED_SESSIONS = 64;
   /**
    * 「静默期到点再叫醒一次提取」的定时器账本（按会话一份）。
@@ -771,6 +776,8 @@ function apply(ctx) {
       });
 
       agent.ctx.on('agent/pre-step', async ({ agent: subject, messages, turn, step }, next) => {
+        const currentAgent = subject ?? agent;
+        recalls.delete(currentAgent);
         // 先拿到别的插件的决定，再检索，最后原样返回——排序与拒绝不归这里管。
         const decision = await next();
         try {
@@ -896,6 +903,8 @@ function apply(ctx) {
               workspace: scope.workspace,
             },
           });
+          const memoryText = [result.value?.text, result.value?.experience_text].filter(Boolean).join('');
+          const handoffText = result.value?.handoff_text ?? '';
           // 「取回来的结果怎么用」整条判断在 `applyStep` 里（纯函数、有测试）：
           // 回合内取到什么用什么；探测那条路只在数据代次变了时才换正文。
           const applied = memoryDue ? applyStep(
@@ -906,7 +915,7 @@ function apply(ctx) {
               ? {
                   ok: true,
                   enabled: !!result.value?.enabled,
-                  text: [result.value?.text, result.value?.experience_text].filter(Boolean).join(''),
+                  text: memoryText,
                   generation: result.value?.generation,
                 }
               : { ok: false },
@@ -914,10 +923,28 @@ function apply(ctx) {
           box.state = applied.state;
           if (handoffDue) {
             box.handoff = applyStep(box.handoff, turn, handoffStep.refresh ? 'turn' : 'probe',
-              result.ok ? { ok: true, enabled: !!result.value?.enabled, text: result.value?.handoff_text, generation: result.value?.generation } : { ok: false }).state;
+              result.ok ? { ok: true, enabled: !!result.value?.enabled, text: handoffText, generation: result.value?.generation } : { ok: false }).state;
           }
           const delta = contextDelta(previousMemory, previousHandoff, box.state.text, box.handoff.text);
           if (delta !== null) box.contextText = delta;
+          if (result.ok && result.value?.enabled && decision.kind !== 'reject') {
+            const input = messages.find(({ source }) => source?.kind === 'user' && source.rpcId && !source.principal);
+            const sent = box.deliveredRecall?.workspace === scope.workspace ? box.deliveredRecall : {};
+            // A retry may see the same recall that DSH already staged for a failed ACP turn.
+            const memory = box.state.text === memoryText && memoryText !== sent.memory ? memoryText : '';
+            const handoff = box.handoff.text === handoffText && handoffText !== sent.handoff ? handoffText : '';
+            if (input && (memory || handoff)) {
+              const recall = {
+                id: input.id,
+                text: [handoff, memory].filter(Boolean).join('\n\n'),
+                acknowledge() {
+                  if (recalls.get(currentAgent) !== recall) return;
+                  box.deliveredRecall = { workspace: scope.workspace, memory: memory || sent.memory, handoff: handoff || sent.handoff };
+                },
+              };
+              recalls.set(currentAgent, recall);
+            }
+          }
           if (!result.ok) {
             ctx.logger?.warn?.(`${name}: 本次检索失败，本回合不注入记忆：${result.reason}`);
           }

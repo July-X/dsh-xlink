@@ -5,7 +5,7 @@ import { reactive } from 'vue';
 import { invoke } from '../shell/bridge.js';
 import { singleFlight } from '../shell/async.js';
 import { withLoading } from '../shell/loading.js';
-import { formatActionError, toastActionError } from '../shell/notify.js';
+import { formatActionError, toastActionError, toastSuccess } from '../shell/notify.js';
 
 const STATE_LABELS = {
   missing: '未检测到 CLI',
@@ -23,6 +23,8 @@ export function acpStateLabel(state) {
 export const acpStore = reactive({
   status: null,
   statusError: '',
+  preset: null,
+  presetError: '',
 });
 
 function describe(prefix, error, nextStep) {
@@ -53,6 +55,48 @@ export const loadAcpStatus = singleFlight(() => {
 export async function refreshAcpSettings() {
   const status = await loadAcpStatus();
   if (status?.cliPath && status.state === 'unchecked') await check();
+}
+
+export function loadPreset() {
+  return withLoading('geminiPreset', async () => {
+    try {
+      acpStore.preset = await invoke('acp_get_preset');
+      acpStore.presetError = '';
+    } catch (error) {
+      acpStore.preset = null;
+      acpStore.presetError = describe('读取 Gemini 预设失败', error);
+    }
+  });
+}
+
+export function savePreset(preferences, recover = false) {
+  return withLoading('geminiPreset', async () => {
+    try {
+      acpStore.preset = await invoke('acp_save_preset', { preferences, ...(recover ? { recover } : {}) });
+      toastSuccess('Gemini 预设已保存');
+    } catch (error) {
+      toastActionError('保存 Gemini 预设失败', error, '请检查配置目录后重试');
+    }
+  });
+}
+
+// 启用开关是独立写动作：值只来自用户拨动，不携带面板里未保存的草稿。
+export function setPresetEnabled(enabled) {
+  return withLoading('geminiPreset', async () => {
+    try {
+      acpStore.preset = await invoke('acp_set_preset_enabled', { enabled });
+      acpStore.presetError = '';
+      toastSuccess(enabled ? 'Gemini 已启用' : 'Gemini 已关闭');
+      return true;
+    } catch (error) {
+      toastActionError(
+        enabled ? '启用 Gemini 失败' : '关闭 Gemini 失败',
+        error,
+        '请检查配置目录权限后重试',
+      );
+      return false;
+    }
+  });
 }
 
 export function forgetProjects() {

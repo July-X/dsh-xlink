@@ -67,9 +67,11 @@ async function loadAssembly({ withManifest = true } = {}) {
   const lookups = [];
   const resolved = [];
   const pluginHandlers = new Map();
+  const services = new Map();
   const ctx = {
     logger: { warn() {}, info() {}, error() {} },
     on(event, cb) { pluginHandlers.set(event, cb); },
+    provide(name, value) { services.set(name, value); },
     inject(names, cb) {
       // 内核的 `ctx.inject` 在服务就绪时把**子上下文**交给回调（pre-step 靠
       // `workspaceRegistry` 解析工作区 id）。桩里也要真的调一次，否则 pre-step 永远拿不到
@@ -102,6 +104,7 @@ async function loadAssembly({ withManifest = true } = {}) {
     lookups,
     resolved,
     pluginHandlers,
+    services,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
 }
@@ -241,6 +244,47 @@ test('五个工具真的跑得起来，用的是用时现取的工作区注册�
       cleanup();
     }
   });
+});
+
+test('ACP 记忆在召回有效时可交给重试输入，成功确认后去重', async () => {
+  let enabled = true;
+  let text = '可重试的记忆';
+  await withStubBridge(async () => {
+    const { apply, ctx, pluginHandlers, services, cleanup } = await loadAssembly();
+    try {
+      apply(ctx);
+      let preStep;
+      const agent = {
+        session: { id: 'memory-retry', header: { cwd: '/repo/x' } },
+        ctx: {
+          systemPrompt: { context() {} },
+          on(event, callback) { if (event === 'agent/pre-step') preStep = callback; },
+        },
+      };
+      pluginHandlers.get('agent/created')({ agent });
+      const recallFor = services.get('xlinkMemoryRecallForInput');
+      async function recall(turn, kind = 'enter') {
+        const id = `input-${turn}`;
+        await preStep({ agent, turn, step: 1, messages: [{ id, source: { kind: 'user', rpcId: id },
+          content: [{ type: 'text', text: '继续' }] }] }, async () => ({ kind }));
+        return recallFor(agent, id);
+      }
+
+      assert.equal(await recall(1, 'reject'), undefined);
+      assert.equal((await recall(2)).text, text);
+      const retry = await recall(3);
+      assert.equal(retry.text, text);
+      assert.equal(recallFor(agent, 'input-2'), undefined);
+      retry.acknowledge();
+      assert.equal(await recall(4), undefined);
+      text = '还没送达的新记忆';
+      assert.equal((await recall(5)).text, text);
+      enabled = false;
+      assert.equal(await recall(6), undefined);
+    } finally {
+      cleanup();
+    }
+  }, () => ({ enabled, text, generation: 1 }));
 });
 
 test('三处标签同一套词：面板 / 注入块（Rust） / 工具输出（插件）', async () => {

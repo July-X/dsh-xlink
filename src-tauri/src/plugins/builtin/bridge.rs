@@ -61,6 +61,24 @@ struct Bridge {
     token: String,
     /// 本代写过的凭据文件路径。`Drop` 只删除内容仍属于本代令牌的那些。
     credentials: Vec<PathBuf>,
+    applied_preset: Mutex<Option<AppliedPreset>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppliedPreset {
+    profile: String,
+    digest: String,
+}
+
+pub(super) fn applied_preset(scope: &str, profile: &str) -> Option<String> {
+    let bridges = crate::lock(bridges());
+    let bridge = bridges.get(scope)?;
+    let applied = crate::lock(&bridge.applied_preset);
+    applied
+        .as_ref()
+        .filter(|applied| applied.profile == profile)
+        .map(|applied| applied.digest.clone())
 }
 
 /// 凭据文件是否仍由 `token` 这一代持有。读不出来 / JSON 坏 / 字段缺失一律
@@ -138,6 +156,7 @@ pub(crate) fn launch(dsh_home: &Path, scope_key: &str) -> Option<(String, String
         addr,
         shutdown: Arc::clone(&shutdown),
         token: token.clone(),
+        applied_preset: Mutex::new(None),
         credentials: if is_mcode {
             Vec::new()
         } else {
@@ -237,6 +256,10 @@ fn serve(
     let Ok(request) = crate::openai::http::read_request(stream) else {
         return;
     };
+    if request.method == "POST" && request.path == crate::acp::mcp::ROUTE {
+        crate::acp::native::serve_goal_call(stream, &request, scope_key, shutdown);
+        return;
+    }
     let authorized = request
         .headers
         .get("authorization")
@@ -338,6 +361,36 @@ fn serve(
             "application/json",
             &payload.to_string(),
         );
+        return;
+    }
+    if request.method == "POST" && request.path == "/v1/acp-preset-applied" {
+        let accepted = (|| {
+            let bytes = crate::openai::http::read_body(stream, &request, 1024).ok()?;
+            let applied: AppliedPreset = serde_json::from_slice(&bytes).ok()?;
+            crate::shell::paths::validate_id_component(&applied.profile).ok()?;
+            if applied.digest.len() != 64
+                || !applied.digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            let bridges = crate::lock(bridges());
+            let bridge = bridges
+                .get(scope_key)
+                .filter(|bridge| bridge.token == token)?;
+            *crate::lock(&bridge.applied_preset) = Some(applied);
+            Some(())
+        })()
+        .is_some();
+        let (status, body) = if accepted {
+            (200, r#"{"ok":true}"#)
+        } else {
+            (400, r#"{"error":"invalid_request"}"#)
+        };
+        let _ = crate::openai::http::write_response(stream, status, "application/json", body);
+        return;
+    }
+    if request.method == "POST" && request.path == crate::acp::mcp::READ_ROUTE {
+        crate::acp::native::serve_workspace_read(stream, &request, scope_key, shutdown);
         return;
     }
     if request.method == "POST" && request.path == crate::acp::native::ROUTE {
@@ -2609,6 +2662,7 @@ mod tests {
                 shutdown: Arc::new(AtomicBool::new(false)),
                 token: "t".into(),
                 credentials: vec![path.clone()],
+                applied_preset: Mutex::new(None),
             };
             drop(bridge);
         }
@@ -2628,6 +2682,7 @@ mod tests {
             shutdown: Arc::new(AtomicBool::new(false)),
             token: "old".into(),
             credentials: vec![path.clone()],
+            applied_preset: Mutex::new(None),
         };
         drop(bridge);
         assert!(path.exists(), "旧代把下一代凭据删了");
@@ -2645,5 +2700,83 @@ mod tests {
         assert!(shutdown(scope), "第一次撤销应命中");
         assert!(!credential.exists(), "撤销后凭据仍存在");
         assert!(!shutdown(scope), "重复撤销必须幂等返回 false");
+    }
+
+    #[test]
+    fn gemini_applied_state_is_bound_to_the_profile_instance_and_bridge_generation() {
+        let home = temp_dir("gemini-applied");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let scope = "dsh:gemini-applied-test";
+        let other = "dsh:gemini-other-test";
+        let (url, token) = launch(&home, scope).unwrap();
+        let other_home = home.join("other");
+        let (other_url, other_token) = launch(&other_home, other).unwrap();
+        let client: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
+        let report = |url: &str, token: &str, profile: &str, digest: &str| {
+            client
+                .post(format!("{url}/v1/acp-preset-applied"))
+                .header("Authorization", &format!("Bearer {token}"))
+                .send_json(serde_json::json!({"profile":profile,"digest":digest}))
+        };
+        let current = "a".repeat(64);
+        let alternate = "b".repeat(64);
+        assert!(report(&other_url, &token, "web", &current).is_err());
+        assert!(report(&url, &token, "web", &current).is_ok());
+        assert!(report(&other_url, &other_token, "custom", &alternate).is_ok());
+        assert_eq!(
+            applied_preset(scope, "web").as_deref(),
+            Some(current.as_str())
+        );
+        assert_eq!(
+            applied_preset(other, "custom").as_deref(),
+            Some(alternate.as_str())
+        );
+        assert_eq!(applied_preset(other, "web"), None);
+        let (next, _) = launch(&home, scope).unwrap();
+        assert!(report(&next, &token, "web", &current).is_err());
+        assert_eq!(applied_preset(scope, "web"), None);
+        assert!(shutdown(scope));
+        assert!(shutdown(other));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn mcp_routes_keep_the_builtin_bearer_and_worker_credentials_separate() {
+        use serde_json::Value;
+        let home = temp_dir("gemini-mcp-bearers");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let scope = "dsh:gemini-mcp-http-test";
+        let (url, token) = launch(&home, scope).unwrap();
+        let worker = "0123456789abcdef0123456789abcdef";
+        let client: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(3)))
+            .build()
+            .into();
+        let post = |route, bearer: Option<&str>| {
+            let request = client.post(format!("{url}{route}"));
+            let request = match bearer {
+                Some(value) => request.header("Authorization", &format!("Bearer {value}")),
+                None => request,
+            };
+            let mut response = request.send_empty().unwrap();
+            (
+                response.status().as_u16(),
+                response.body_mut().read_json::<Value>().unwrap(),
+            )
+        };
+        use crate::acp::mcp::{READ_ROUTE, ROUTE};
+        for bearer in [None, Some(worker), Some(token.as_str())] {
+            let (status, response) = post(ROUTE, bearer);
+            assert_eq!(status, 200);
+            assert_eq!(response["isError"], true);
+        }
+        for bearer in [None, Some(worker)] {
+            assert_eq!(post(READ_ROUTE, bearer).0, 401);
+        }
+        assert_eq!(post(READ_ROUTE, Some(&token)).0, 403);
+        assert!(shutdown(scope));
+        fs::remove_dir_all(home).unwrap();
     }
 }

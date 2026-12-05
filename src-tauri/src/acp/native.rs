@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
-use super::broker;
+use super::{broker, mcp};
 use crate::openai::http::{self, RequestHead};
 
 pub(crate) const ROUTE: &str = "/v1/acp/native-turn";
@@ -170,6 +170,7 @@ struct Turn {
     promotion_source: Option<String>,
     resume: bool,
     protocol: Option<u8>,
+    goal_tool: Option<mcp::GoalTarget>,
     action: Action,
 }
 
@@ -521,6 +522,13 @@ pub(crate) fn serve(
     if let Err(error) = validate_prompt(&turn.action) {
         return reply(stream, 400, json!({"error":error}));
     }
+    if turn.goal_tool.as_ref().is_some_and(|target| {
+        turn.protocol != Some(2)
+            || !matches!(turn.action, Action::Prompt { .. })
+            || !target.is_valid()
+    }) {
+        return reply(stream, 400, json!({"error":"invalid_request"}));
+    }
     if stream
         .set_read_timeout(Some(Duration::from_millis(40)))
         .is_err()
@@ -606,6 +614,28 @@ pub(crate) fn serve(
         let bound = broker::native_resume_binding(&state, &binding, &project_path, turn.resume)
             .map_err(open_failure)?;
         prepare(app, &binding, &project)?;
+        let goal_tool = turn.goal_tool.and_then(|target| {
+            let port = stream.local_addr().ok()?.port();
+            use super::workspace_read::Workspace;
+            let searchable = target
+                .workspace_search
+                .then(|| Workspace::pin_for_search(&project, &turn.cwd))
+                .flatten()
+                .filter(Workspace::supports_search);
+            let search_available = searchable.is_some();
+            let workspace = searchable
+                .or_else(|| {
+                    target
+                        .workspace_read
+                        .then(|| Workspace::pin(&project, &turn.cwd))
+                        .flatten()
+                })
+                .map(std::sync::Arc::new);
+            let mut bridge = mcp::GoalBridge::new(scope, port, target);
+            bridge.workspace = workspace;
+            bridge.search_available = search_available;
+            (!bridge.is_empty()).then_some(bridge)
+        });
         let identity = broker::cli_identity(app);
         broker::open_native(
             app,
@@ -613,6 +643,7 @@ pub(crate) fn serve(
             project_path.into_owned(),
             bound,
             replace_binding,
+            goal_tool,
         )
         .map_err(open_failure)?;
         let outcome = match &turn.action {
@@ -672,6 +703,68 @@ pub(crate) fn serve(
         Ok(None) => {}
         Err(data) => reply(stream, 409, data),
     }
+}
+
+/// Only the fixed MCP child credential is accepted here. The regular bridge
+/// bearer does not grant access to a pending DSH tool invocation.
+pub(crate) fn serve_goal_call(
+    stream: &mut TcpStream,
+    request: &RequestHead,
+    scope: &str,
+    shutdown: &AtomicBool,
+) {
+    let state = APP
+        .get()
+        .filter(|_| !shutdown.load(Ordering::SeqCst))
+        .map(broker::state_of);
+    serve_tool_call(stream, request, scope, state.as_ref());
+}
+
+pub(super) fn serve_tool_call(
+    stream: &mut TcpStream,
+    request: &RequestHead,
+    scope: &str,
+    state: Option<&broker::AcpState>,
+) {
+    let result = (|| {
+        let state = state?;
+        let secret = request
+            .headers
+            .get("authorization")?
+            .strip_prefix("Bearer ")?;
+        let body = http::read_body(stream, request, mcp::MAX_CALL).ok()?;
+        let call = mcp::parse_call(&serde_json::from_slice::<Value>(&body).ok()?)?;
+        let (target, ticket) = broker::take_tool_access(state, scope, secret, &call)?;
+        let result = target.invoke(&call, ticket.as_deref());
+        if let Some(ticket) = ticket {
+            broker::discard_workspace_read(state, scope, &ticket);
+        }
+        Some(result)
+    })()
+    .unwrap_or_else(mcp::failure);
+    let _ = http::write_response(stream, 200, "application/json", &result.to_string());
+}
+
+pub(crate) fn serve_workspace_read(
+    stream: &mut TcpStream,
+    request: &RequestHead,
+    scope: &str,
+    shutdown: &AtomicBool,
+) {
+    let result = (|| {
+        let app = APP.get().filter(|_| !shutdown.load(Ordering::SeqCst))?;
+        let body = http::read_body(stream, request, 128).ok()?;
+        let ticket = serde_json::from_slice::<String>(&body).ok()?;
+        let (workspace, call) =
+            broker::take_workspace_read(&broker::state_of(app), scope, &ticket)?;
+        call.run_workspace(&workspace)
+    })();
+    let status = if result.is_some() { 200 } else { 403 };
+    let body = result.map_or_else(
+        || json!({"error":"workspace_read_denied"}),
+        |text| json!({"text":text}),
+    );
+    let _ = http::write_response(stream, status, "application/json", &body.to_string());
 }
 
 fn cached_catalog(app: &AppHandle, scope: &str) -> Value {

@@ -22,6 +22,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod antigravity_preset;
 pub(crate) mod bridge;
 pub(crate) mod bridge_credential;
 pub(crate) mod builtins;
@@ -164,7 +165,9 @@ pub(crate) fn ensure_wired(
     let _patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
     let existing = read_patch(dsh_home, profile)?;
     // 已在（id + 当前路径）→ 完全不动；路径变了（指纹切换）才先摘旧行再落新行。
-    let next = if wiring::row_present(&existing, spec.row_id, &entry_rel) {
+    let next = if spec.id == builtins::ANTIGRAVITY_NATIVE.id {
+        antigravity_preset::wire(&existing, dsh_home, profile, &entry_rel)?
+    } else if wiring::row_present(&existing, spec.row_id, &entry_rel) {
         None
     } else {
         let text = wiring::remove_row(&existing, spec.row_id)?.unwrap_or(existing);
@@ -177,12 +180,13 @@ pub(crate) fn ensure_wired(
             fs::create_dir_all(parent)
                 .map_err(|e| format!("创建 profile 目录失败（{}）：{e}", parent.display()))?;
         }
-        crate::shell::process::atomic_write(&path, next.as_bytes()).map_err(|e| {
-            format!(
-                "写入插件配置文件失败（{}）：{e}；当前设置未生效，可安全重试",
-                path.display()
-            )
-        })?;
+        crate::shell::atomic_write::atomic_write_preserving_permissions(&path, next.as_bytes())
+            .map_err(|e| {
+                format!(
+                    "写入插件配置文件失败（{}）：{e}；当前设置未生效，可安全重试",
+                    path.display()
+                )
+            })?;
     }
     Ok(Wired {
         fingerprint,
@@ -200,16 +204,22 @@ pub(crate) fn ensure_unwired(
 ) -> Result<bool, String> {
     let _patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
     let existing = read_patch(dsh_home, profile)?;
-    let Some(next) = wiring::remove_row(&existing, spec.row_id)? else {
+    let next = if spec.id == builtins::ANTIGRAVITY_NATIVE.id {
+        antigravity_preset::unwire(&existing, dsh_home, profile)?
+    } else {
+        wiring::remove_row(&existing, spec.row_id)?
+    };
+    let Some(next) = next else {
         return Ok(false);
     };
     let path = patch_path(dsh_home, profile);
-    crate::shell::process::atomic_write(&path, next.as_bytes()).map_err(|e| {
-        format!(
-            "写入插件配置文件失败（{}）：{e}；配置未变化，可安全重试",
-            path.display()
-        )
-    })?;
+    crate::shell::atomic_write::atomic_write_preserving_permissions(&path, next.as_bytes())
+        .map_err(|e| {
+            format!(
+                "写入插件配置文件失败（{}）：{e}；配置未变化，可安全重试",
+                path.display()
+            )
+        })?;
     Ok(true)
 }
 

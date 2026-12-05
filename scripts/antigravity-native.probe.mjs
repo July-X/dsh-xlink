@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -17,6 +17,7 @@ const plugin = join(home, "plugin");
 const preset = "xlink-antigravity-native";
 const token = randomUUID();
 const requests = [];
+const applied = [];
 const models = [{ id: "gemini-fast", name: "Gemini Fast" }, { id: "gemini-pro", name: "Gemini Pro" }];
 const thoughts = [{ id: "low", name: "Low" }, { id: "high", name: "High" }, { id: "xhigh", name: "Extra" }];
 const modes = [{ id: "default", name: "Default" }, { id: "accept-edits", name: "Accept edits" }, { id: "plan", name: "Plan" }];
@@ -26,10 +27,22 @@ let kernel, cancelled = false;
 let otherSession, needsLoginSession, presetSession;
 const overrides = new Map();
 const bridge = createServer(async (req, res) => {
-  if (req.url !== "/v1/acp/native-turn" || req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
+  if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname.startsWith("/v1/memory/")) {
+    const hit = url.pathname.endsWith("/context") && url.searchParams.get("q")?.includes("/gemini-probe first only")
+      && !url.searchParams.get("q").includes("second only");
+    return res.writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify(hit ? { enabled: true, text: "PROBE_MEMORY", generation: 1 } : { enabled: false }));
+  }
+  if (req.url !== "/v1/acp/native-turn" && req.url !== "/v1/acp-preset-applied") return res.writeHead(403).end();
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const turn = JSON.parse(Buffer.concat(chunks));
+  if (req.url === "/v1/acp-preset-applied") {
+    applied.push(turn);
+    return res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  }
   if (turn.action.action === "catalog") {
     return res.writeHead(200, { "content-type": "application/json" })
       .end(JSON.stringify({ models: requests.length ? models : [], thoughts }));
@@ -40,13 +53,19 @@ const bridge = createServer(async (req, res) => {
   }
   if (turn.action.action === "prompt" && turn.action.text && !turn.action.text.startsWith("/")) {
     const text = turn.action.text;
-    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(\[Gemini 上下文 · 角色\]\nPROBE_ROLE\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
+    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(\[Gemini 上下文 · 角色\]\nPROBE_ROLE\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 技能\]\n\/gemini-probe\nPROBE_SKILL\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 工作台记忆\]\nPROBE_MEMORY\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
     const match = prefix.exec(text);
     assert.ok(match, "桥未收到项目规则和时间分隔块");
     assert.equal(Boolean(match[1]), turn.sessionId === presetSession, "角色只注入 Gemini 预设会话");
     turn.action.text = text.slice(match[0].length);
+    assert.equal(Boolean(match[2]), turn.action.text === "/gemini-probe first only", "仅把本轮引用的技能发送到桥");
+    assert.equal(Boolean(match[3]), turn.action.text === "/gemini-probe first only", "仅把本轮新召回的工作台记忆发送到桥");
   }
   requests.push(turn);
+  if (turn.action.text === "/gemini-probe first only"
+      && requests.filter(({ action }) => action.text === turn.action.text).length === 1) {
+    return res.writeHead(409, { "content-type": "application/json" }).end('{"error":"connection_timeout"}');
+  }
   if (turn.action.action !== "prompt") {
     assert.equal(turn.action.action, "models");
     await firstCatalog.promise;
@@ -125,22 +144,29 @@ async function waitForFlush(sessionId, before) {
 try {
   await mkdir(workspace);
   await writeFile(join(workspace, "AGENTS.md"), "PROBE_RULE\n");
+  const skillDir = join(workspace, ".dsh/skills/gemini-probe");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"), "---\nname: gemini-probe\ndescription: Probe explicit Gemini skills\n---\nPROBE_SKILL\n");
   await mkdir(profile, { recursive: true });
   await cp(new URL("../plugins/antigravity-native/", import.meta.url), plugin, { recursive: true });
-  for (const id of ["side-chat-preset", "side-chat"]) {
+  const extraPlugins = ["side-chat-preset", "side-chat", "memory"];
+  for (const id of extraPlugins) {
     await cp(new URL(`../plugins/${id}/`, import.meta.url), join(home, id), { recursive: true });
   }
-  await mkdir(join(plugin, "node_modules/@deepseek-ai"), { recursive: true });
-  for (const dependency of ["dsh-llm", "dsh-session"]) {
-    await symlink(join(kernelDir, "node_modules/@deepseek-ai", dependency), join(plugin, "node_modules/@deepseek-ai", dependency), "junction");
+  for (const [dir, peers] of [[plugin, ["dsh-llm", "dsh-session"]], [join(home, "memory"), ["dsh-llm", "dsh-tools"]]]) {
+    const peerDir = join(dir, "node_modules/@deepseek-ai");
+    await mkdir(peerDir, { recursive: true });
+    for (const dependency of peers) {
+      await symlink(join(kernelDir, "node_modules/@deepseek-ai", dependency), join(peerDir, dependency), "junction");
+    }
   }
   await writeFile(join(profile, "package.json"), JSON.stringify({
     private: true, dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
   }));
   await writeFile(join(profile, "cordis.patch.yml"), [
     "- insert:", `    - id: ${preset}`, `      name: ${JSON.stringify(join(plugin, "host/index.js"))}`,
-    "      config:", "        role: PROBE_ROLE",
-    ...["side-chat-preset", "side-chat"].flatMap(id => [
+    "      config:", "        role: PROBE_ROLE", "        recallMemory: true",
+    ...extraPlugins.flatMap(id => [
       `    - id: xlink-${id}`, `      name: ${JSON.stringify(join(home, id, "host/index.js"))}`,
     ]), "",
   ].join(String.fromCharCode(10)));
@@ -149,14 +175,21 @@ try {
   async function start() {
     kernel = await startKernel({ kernelDir, home, workspace, port: await freePort(),
       bridge: { token, url: `http://127.0.0.1:${bridge.address().port}` },
-      extraEnv: { CFFIXED_USER_HOME: home },
+      extraEnv: { CFFIXED_USER_HOME: home, DSH_PROFILE: "web" },
     });
     return connect(kernel.url, kernel.output);
   }
   let api = await start();
+  const fingerprint = createHash("sha256").update("PROBE_ROLE").update(Buffer.from([1, 0, 0, 0])).digest("hex");
+  await until(() => applied.length === 1, "未收到真实 DSH 的预设加载确认");
+  assert.deepEqual(applied[0], { profile: "web", digest: fingerprint });
+  const declaration = await api.call("agentPresets/read", { agentPreset: preset });
+  assert.match(declaration.content, /@deepseek-ai\/dsh-skill-filesystem/u, "预设查看器读取技能提供器行");
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
   presetSession = sessionId;
+  const skills = await api.call("skills/list", { request: { sessionId } });
+  assert.ok(skills.skills.some(({ name }) => name === "gemini-probe"), "工作台的 / 技能菜单可发现预设技能");
   const options = async (payload) => {
     const response = await api.postJson("/api/xlink-antigravity-mode", JSON.stringify({ sessionId, ...payload }));
     assert.equal(response.status, 200, response.text);
@@ -189,12 +222,22 @@ try {
     return replies.length === count && JSON.stringify(replies.at(-1)).includes("原生回复");
   }, `第 ${count} 条回复未写入 DSH 会话`);
   const persisted = await sessionLogSize(sessionId);
-  await send("first only");
+  await send("/gemini-probe first only");
+  await until(async () => {
+    const page = await api.call("session/events", { request: { address: { kind: "session", sessionId } } });
+    return (page.records ?? page.events ?? page.items).some(entry => {
+      const event = entry.event ?? entry;
+      return event.type === "turn/end" && event.data?.reason?.kind === "error";
+    });
+  }, "首轮连接失败未正常结束，不能验证记忆重试");
+  await send("/gemini-probe first only");
   await completed(1);
   assert.equal((await options({ action: "set", mode: "default" })).mode, "default");
   await waitForFlush(sessionId, persisted);
   await kernel.stop();
   api = await start();
+  await until(() => applied.length === 2, "新内核未再次确认实际加载的预设");
+  assert.deepEqual(applied[1], applied[0]);
   // 重启先从壳读取模型提示，再按恢复的会话核对 CLI 目录。
   const resumedCatalog = await api.call("session/modelCatalog", {});
   assert.ok(resumedCatalog.groups.some(group => group.id === preset), "重启后模型目录丢失");
@@ -207,10 +250,11 @@ try {
   assert.deepEqual(requests.filter(({ action }) => action.action === "models").map(({ resume }) => resume),
     [false, true], "重启后核对原 ACP 会话");
   assert.deepEqual(requests.filter(({ action }) => action.action === "prompt"), [
-    { action: "prompt", text: "first only", model: "gemini-pro", thought: "xhigh", images: [] },
+    { action: "prompt", text: "/gemini-probe first only", model: "gemini-pro", thought: "xhigh", images: [] },
+    { action: "prompt", text: "/gemini-probe first only", model: "gemini-pro", thought: "xhigh", images: [] },
     { action: "prompt", text: "second only", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
     { action: "prompt", text: "cancel this turn", model: "gemini-pro", thought: "xhigh", mode: "default", images: [] },
-  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 0, protocol: 2 })));
+  ].map((action, i) => ({ sessionId, cwd: requests[0].cwd, action, resume: i > 1, protocol: 2 })));
   assert.equal(await realpath(requests[0].cwd), await realpath(workspace));
   // 普通会话没有专属预置，靠本轮选中的 Gemini 模型补绑；这条路径不能依赖 agent/created。
   const { sessionId: plain } = await api.call("session/create", { request: { workspaceId } });
@@ -319,7 +363,7 @@ try {
   assert.equal(overrides.get(sideSessionId), "accept-edits");
   assert.equal(overrides.get(plain), undefined);
   assert.equal(requests.filter(({ action }) => action.action === "prompt").length, beforeSide);
-  console.log("通过：普通会话模式和命令、原生选模、重启续聊、取消、纯图片、无正文报错、跨会话选模、登录恢复不重发、侧聊首问前设置独立 Gemini 权限。");
+  console.log("通过：预设组合和技能菜单、显式技能和当轮记忆、失败重试与不重放旧前缀、原生选模和命令、重启续聊、取消、纯图片、无正文报错、跨会话选模、登录恢复、侧聊独立权限。");
 } finally {
   firstCatalog.resolve();
   await kernel?.stop();

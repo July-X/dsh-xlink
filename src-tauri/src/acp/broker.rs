@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
+use super::mcp::{self, GoalBridge, GoalTarget, ToolCall};
 use super::rpc::{AgentChild, Frame, Handler, Reply, RpcError};
 use super::store::{self, Entry, SessionRecord, ToolEntry};
 use super::verify;
@@ -86,6 +87,7 @@ struct Live {
     pending: HashMap<String, PendingPermission>,
     pending_order: Vec<String>,
     native_approval: Option<NativeApproval>,
+    goal_tool: Option<GoalBridge>,
     native_has_text: bool,
     native_output: Option<NativeOutput>,
     native_permission_rejected: bool,
@@ -994,6 +996,7 @@ fn prepare_open(
                 pending: HashMap::new(),
                 pending_order: Vec::new(),
                 native_approval: None,
+                goal_tool: None,
                 native_has_text: false,
                 native_output: None,
                 native_permission_rejected: false,
@@ -1030,7 +1033,7 @@ pub(crate) fn open(
     if session_id.as_deref().is_some_and(is_native) {
         return Err("此会话只由 DSH 工作台管理".into());
     }
-    start_open(app, project, session_id, None, false).map_err(OpenError::into_message)
+    start_open(app, project, session_id, None, false, None).map_err(OpenError::into_message)
 }
 
 pub(super) fn open_native(
@@ -1039,6 +1042,7 @@ pub(super) fn open_native(
     project: String,
     bound: bool,
     replace_binding: bool,
+    goal_tool: Option<GoalBridge>,
 ) -> Result<(), OpenError> {
     start_open(
         app,
@@ -1046,6 +1050,7 @@ pub(super) fn open_native(
         bound.then(|| id.to_string()),
         Some(id),
         replace_binding,
+        goal_tool,
     )
     .map(|_| ())
 }
@@ -1150,6 +1155,7 @@ fn start_open(
     session_id: Option<String>,
     native_id: Option<&str>,
     replace_binding: bool,
+    goal_tool: Option<GoalBridge>,
 ) -> Result<SessionView, OpenError> {
     let state = state_of(app);
     let outcome = prepare_open(&state, project, session_id, native_id)?;
@@ -1159,8 +1165,11 @@ fn start_open(
     };
     let id = opened.id.clone();
     let generation = opened.generation;
-    let view = with_inner(&state, |inner| view_of(inner, &id))
-        .ok_or_else(|| "会话视图不可用".to_string())?;
+    let view = with_inner(&state, |inner| {
+        inner.live.get_mut(&id)?.goal_tool = goal_tool;
+        view_of(inner, &id)
+    })
+    .ok_or_else(|| "会话视图不可用".to_string())?;
     emit_session_view(app, &id, generation, &view);
     persist(&state);
     let app_for_thread = app.clone();
@@ -1241,53 +1250,47 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         );
         return;
     }
-    let attached = with_inner(&state, |inner| match inner.live.get_mut(&id) {
+    let servers = with_inner(&state, |inner| match inner.live.get_mut(&id) {
         Some(live) if live.generation == generation => {
             live.agent = Some(agent.clone());
             live.handshake = Some(handshake.clone());
-            true
+            live.goal_tool = live
+                .goal_tool
+                .take()
+                .and_then(|bridge| bridge.for_launch(full_access));
+            Some(live.goal_tool.as_ref().map(GoalBridge::server).transpose())
         }
-        _ => false,
+        _ => None,
     });
-    if !attached {
-        agent.close();
-        return;
-    }
-
-    let outcome: Result<Value, RpcError> = match resume_id {
-        Some(acp_session_id) if handshake.resume => agent.request(
-            "session/resume",
-            json!({ "sessionId": acp_session_id, "cwd": project, "mcpServers": [] }),
-            Some(OPEN_TIMEOUT),
-        ),
-        Some(acp_session_id) if handshake.load_session && !is_native(&id) => {
-            with_inner(&state, |inner| {
-                if let Some(live) = inner.live.get_mut(&id) {
-                    live.replay = Some(Vec::new());
-                }
-            });
-            let result = agent.request(
-                "session/load",
-                json!({ "sessionId": acp_session_id, "cwd": project, "mcpServers": [] }),
-                Some(OPEN_TIMEOUT),
-            );
-            if result.is_err() {
-                with_inner(&state, |inner| {
-                    if let Some(live) = inner.live.get_mut(&id) {
-                        live.replay = None;
-                    }
-                });
-            }
-            result
+    let outcome = match servers {
+        None => {
+            agent.close();
+            return;
         }
-        Some(_) => Err(RpcError::transport(
-            "当前 CLI 不支持恢复会话；只显示本地记录，可新建会话".to_string(),
-        )),
-        None => agent.request(
-            "session/new",
-            json!({ "cwd": project, "mcpServers": [] }),
-            Some(OPEN_TIMEOUT),
-        ),
+        Some(Err(error)) => Err(RpcError::transport(error)),
+        Some(Ok(servers)) => {
+            session_request(&handshake, &project, resume_id, is_native(&id), servers).and_then(
+                |(method, params)| {
+                    let replay = method == "session/load" && !is_native(&id);
+                    if replay {
+                        with_inner(&state, |inner| {
+                            if let Some(live) = inner.live.get_mut(&id) {
+                                live.replay = Some(Vec::new());
+                            }
+                        });
+                    }
+                    let result = agent.request(method, params, Some(OPEN_TIMEOUT));
+                    if replay && result.is_err() {
+                        with_inner(&state, |inner| {
+                            if let Some(live) = inner.live.get_mut(&id) {
+                                live.replay = None;
+                            }
+                        });
+                    }
+                    result
+                },
+            )
+        }
     };
 
     match outcome {
@@ -1422,6 +1425,30 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
             }
         }
     }
+}
+
+fn session_request(
+    handshake: &verify::AgentHandshake,
+    project: &Path,
+    resume_id: Option<&str>,
+    native: bool,
+    servers: Option<Value>,
+) -> Result<(&'static str, Value), RpcError> {
+    let method = match resume_id {
+        None => "session/new",
+        Some(_) if handshake.resume => "session/resume",
+        Some(_) if handshake.load_session && (!native || servers.is_some()) => "session/load",
+        Some(_) => {
+            return Err(RpcError::transport(
+                "当前 CLI 不支持恢复会话，只显示本地记录，可新建会话".to_owned(),
+            ))
+        }
+    };
+    let mut request = json!({"cwd":project, "mcpServers":servers.unwrap_or_else(|| json!([]))});
+    if let Some(session) = resume_id {
+        request["sessionId"] = json!(session);
+    }
+    Ok((method, request))
 }
 
 fn is_current(state: &AcpState, id: &str, generation: u64) -> bool {
@@ -1963,7 +1990,30 @@ fn native_permission(
         return cancelled();
     };
     let tool = params.get("toolCall").filter(|tool| tool.is_object());
-    let permission = native_tool_permission(tool);
+    let preset_tool = match tool.and_then(ToolCall::permission) {
+        Some(Some(call))
+            if with_inner(state, |inner| {
+                inner
+                    .live
+                    .get_mut(id)
+                    .filter(|live| active_native_request(live, generation, &params["sessionId"]))
+                    .and_then(|live| live.goal_tool.as_mut())
+                    .is_some_and(|bridge| {
+                        bridge.approved = None;
+                        bridge.allows(&call)
+                    })
+            }) =>
+        {
+            Some(call)
+        }
+        Some(_) => return cancelled(),
+        None => None,
+    };
+    let permission = if preset_tool.is_some() {
+        NativeToolPermission::Ask
+    } else {
+        native_tool_permission(tool)
+    };
     if permission == NativeToolPermission::Deny {
         return cancelled();
     }
@@ -2006,6 +2056,7 @@ fn native_permission(
         return cancelled();
     }
     let (allow, reject) = (allow.to_owned(), reject.to_owned());
+    let goal_grant = preset_tool.map(|call| (state.clone(), id.to_owned(), call));
     ask_native(
         state,
         (id, generation),
@@ -2013,8 +2064,98 @@ fn native_permission(
         request_id.clone(),
         Ok(cancelled_outcome()),
         json!({"title":"允许 Antigravity 运行工具？","target":title,"detail":detail}),
-        move |_, approved| Ok(selected(if approved { &allow } else { &reject })),
+        move |_, approved| {
+            if approved {
+                if let Some((state, id, call)) = goal_grant {
+                    with_inner(&state, |inner| {
+                        if let Some(goal) = inner
+                            .live
+                            .get_mut(&id)
+                            .filter(|live| {
+                                live.generation == generation
+                                    && live.status == "prompting"
+                                    && live.turn.is_some()
+                            })
+                            .and_then(|live| live.goal_tool.as_mut())
+                        {
+                            goal.approved = Some(call);
+                        }
+                    });
+                }
+            }
+            Ok(selected(if approved { &allow } else { &reject }))
+        },
     )
+}
+
+pub(super) fn take_tool_access(
+    state: &AcpState,
+    scope: &str,
+    secret: &str,
+    call: &ToolCall,
+) -> Option<(GoalTarget, Option<String>)> {
+    with_inner(state, |inner| {
+        inner.live.values_mut().find_map(|live| {
+            let goal = live.goal_tool.as_mut()?;
+            if goal.scope != scope
+                || goal.secret != secret
+                || live.status != "prompting"
+                || live.turn.is_none()
+                || !goal.allows(call)
+            {
+                return None;
+            }
+            if goal.approved.as_ref() != Some(call)
+                && !(live.full_access && matches!(call, ToolCall::Goal))
+            {
+                return None;
+            }
+            let ticket = match call {
+                ToolCall::Goal => None,
+                ToolCall::Read(_) | ToolCall::Search(_) => {
+                    if goal.reader.is_some() {
+                        return None;
+                    }
+                    let ticket = mcp::new_secret();
+                    goal.reader = Some((ticket.clone(), call.clone()));
+                    Some(ticket)
+                }
+            };
+            goal.approved = None;
+            Some((goal.target.clone(), ticket))
+        })
+    })
+}
+
+pub(super) fn take_workspace_read(
+    state: &AcpState,
+    scope: &str,
+    ticket: &str,
+) -> Option<(std::sync::Arc<super::workspace_read::Workspace>, ToolCall)> {
+    with_inner(state, |inner| {
+        inner.live.values_mut().find_map(|live| {
+            let bridge = live.goal_tool.as_mut()?;
+            if bridge.scope != scope || live.status != "prompting" || live.turn.is_none() {
+                return None;
+            }
+            let (_, call) = bridge.reader.take_if(|(key, _)| key == ticket)?;
+            Some((bridge.workspace.as_ref()?.clone(), call))
+        })
+    })
+}
+
+pub(super) fn discard_workspace_read(state: &AcpState, scope: &str, ticket: &str) {
+    with_inner(state, |inner| {
+        for live in inner.live.values_mut() {
+            if let Some(bridge) = live
+                .goal_tool
+                .as_mut()
+                .filter(|bridge| bridge.scope == scope)
+            {
+                bridge.reader.take_if(|(key, _)| key == ticket);
+            }
+        }
+    });
 }
 
 fn take_native_approval(
@@ -2641,6 +2782,7 @@ pub(crate) fn prompt_with_images(
                     return;
                 }
                 live.turn = None;
+                live.goal_tool = None;
                 if live.agent.is_some() {
                     cancelled = take_cancelled_pending(live);
                 }
@@ -2729,6 +2871,7 @@ fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
         Some("停止请求未在限期内完成，已回收连接；停止前已经发生的写入不会自动撤销".to_string());
     live.agent = None;
     live.turn = None;
+    live.goal_tool = None;
     live.read_only = true;
     live.pending.clear();
     live.pending_order.clear();
@@ -3290,6 +3433,357 @@ fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goal_mcp_is_fixed_for_new_resume_and_load_only_when_enabled() {
+        let target = serde_json::from_value(
+            json!({"port":35011, "secret":"11111111111111111111111111111111"}),
+        )
+        .unwrap();
+        let goal = GoalBridge::new("dsh:test", 35012, target);
+        let definition = goal.server().unwrap();
+        assert_eq!(definition[0]["name"], "xlink-dsh");
+        assert_eq!(definition[0]["env"], json!([]));
+        assert_eq!(definition[0]["args"][1], "35012");
+        assert!(!definition
+            .to_string()
+            .contains("11111111111111111111111111111111"));
+        let mut handshake = verify::AgentHandshake {
+            compatible: true,
+            protocol_version: 1,
+            agent_name: None,
+            agent_version: None,
+            load_session: true,
+            resume: true,
+            close: true,
+        };
+        let project = Path::new("isolated-project");
+        for (id, method, resume) in [
+            (None, "session/new", true),
+            (Some("remote"), "session/resume", true),
+            (Some("remote"), "session/load", false),
+        ] {
+            handshake.resume = resume;
+            let (actual, request) =
+                session_request(&handshake, project, id, true, Some(definition.clone())).unwrap();
+            assert_eq!(actual, method);
+            assert_eq!(request["mcpServers"], definition);
+            assert_eq!(request["sessionId"].as_str(), id);
+        }
+        assert!(session_request(&handshake, project, Some("remote"), true, None).is_err());
+        for (id, native) in [(None, true), (None, false), (Some("remote"), false)] {
+            let (_, request) = session_request(&handshake, project, id, native, None).unwrap();
+            assert_eq!(request["mcpServers"], json!([]));
+        }
+    }
+
+    #[test]
+    fn mcp_http_checks_the_turn_bearer_and_denies_stale_or_stopped_calls() {
+        use crate::openai::http;
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        let root =
+            std::env::temp_dir().join(format!("acp-mcp-http-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&root);
+        let state = restored_connection(Vec::new());
+        let host = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = serde_json::from_value(json!({
+            "port":host.local_addr().unwrap().port(), "secret":"11111111111111111111111111111111"
+        }))
+        .unwrap();
+        let scope = "dsh:auth-test";
+        let bridge = GoalBridge::new(scope, 35012, target);
+        let credential = |secret: &str| format!("Bearer {secret}");
+        let original = credential(&bridge.secret);
+        with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            append_user_prompt(live, "s1", "fixture".into());
+            live.status = "prompting".into();
+            live.full_access = true;
+            live.goal_tool = Some(bridge);
+        });
+        let post = |bearer: Option<&str>, scope: &'static str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let state = state.clone();
+            let responder = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = http::read_request(&mut stream).unwrap();
+                assert_eq!(request.path, mcp::ROUTE);
+                super::super::native::serve_tool_call(&mut stream, &request, scope, Some(&state));
+            });
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let authorization =
+                bearer.map_or_else(String::new, |value| format!("Authorization: {value}\r\n"));
+            let body = r#"{"name":"get_goal","arguments":{}}"#;
+            let request = format!(
+                "POST {} HTTP/1.1\r\nHost: {address}\r\n{authorization}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                mcp::ROUTE, body.len(),
+            );
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            responder.join().unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        for invalid in [
+            None,
+            Some("Basic wrong"),
+            Some("Bearer builtin-example"),
+            Some("Bearer wrong"),
+        ] {
+            assert_eq!(post(invalid, scope)["isError"], true);
+        }
+        assert_eq!(post(Some(&original), "dsh:other-scope")["isError"], true);
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = host.accept().unwrap();
+            let request = http::read_request(&mut stream).unwrap();
+            assert_eq!(request.path, "/goal");
+            assert_eq!(
+                request.headers["authorization"],
+                "Bearer 11111111111111111111111111111111"
+            );
+            http::write_response(
+                &mut stream,
+                200,
+                "application/json",
+                r#"{"content":[{"type":"text","text":"fixture goal"}]}"#,
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            post(Some(&original), scope)["content"][0]["text"],
+            "fixture goal"
+        );
+        responder.join().unwrap();
+        let current = with_inner(&state, |inner| {
+            let bridge = inner
+                .live
+                .get_mut("s1")
+                .unwrap()
+                .goal_tool
+                .as_mut()
+                .unwrap();
+            bridge.secret = mcp::new_secret();
+            credential(&bridge.secret)
+        });
+        assert_eq!(post(Some(&original), scope)["isError"], true);
+        with_inner(&state, |inner| {
+            inner.live.get_mut("s1").unwrap().status = "stopping".into()
+        });
+        assert_eq!(post(Some(&current), scope)["isError"], true);
+        with_inner(&state, |inner| inner.live.remove("s1"));
+        assert_eq!(post(Some(&current), scope)["isError"], true);
+    }
+
+    #[test]
+    fn goal_mcp_needs_a_single_current_approval_or_confirmed_full_access() {
+        use crate::acp::stub_tests::{node_available, stub_script};
+
+        if !node_available() {
+            return;
+        }
+        let project = std::env::temp_dir().join(format!("acp-goal-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&project);
+        std::fs::create_dir(&project).unwrap();
+        let state = restored_connection(Vec::new());
+        let stub = stub_script();
+        let agent = AgentChild::spawn(
+            Path::new("node"),
+            &[stub.to_str().unwrap(), "acp"],
+            &project,
+            Arc::new(|_| Reply::Later),
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+        let target = serde_json::from_value(
+            json!({"port":35011, "secret":"11111111111111111111111111111111"}),
+        )
+        .unwrap();
+        let goal = GoalBridge::new("dsh:test", 35012, target);
+        let token = goal.secret.clone();
+        let access = |scope, token| take_tool_access(&state, scope, token, &ToolCall::Goal);
+        let generation = with_inner(&state, |inner| {
+            let live = inner.live.get_mut("s1").unwrap();
+            live.agent = Some(agent.clone());
+            live.goal_tool = Some(goal);
+            live.full_access = false;
+            append_user_prompt(live, "s1", "test".into());
+            live.status = "prompting".into();
+            live.generation
+        });
+        assert!(access("dsh:test", &token).is_none());
+        let request = json!({
+            "sessionId":"acp-1",
+            "toolCall":{"kind":"other","title":mcp::APPROVAL_TITLE,"rawInput":{"toolSummary":"current goal"}},
+            "options":[{"kind":"allow_once","optionId":"allow"},{"kind":"reject_once","optionId":"deny"}]
+        });
+        for approved in [false, true] {
+            assert!(matches!(
+                native_permission(&state, ("s1", generation), &json!(1), &request),
+                Reply::Later
+            ));
+            assert!(access("dsh:test", &token).is_none());
+            let id = with_inner(&state, |inner| {
+                format!(
+                    "{:032x}",
+                    inner.live["s1"].native_approval.as_ref().unwrap().nonce
+                )
+            });
+            answer_native_approval(&state, "s1", &id, approved).unwrap();
+            assert!(access("dsh:other", &token).is_none());
+            assert!(access("dsh:test", "wrong-token").is_none());
+            assert_eq!(access("dsh:test", &token).is_some(), approved);
+            assert!(access("dsh:test", &token).is_none());
+        }
+        #[cfg(windows)]
+        {
+            let canonical = project.canonicalize().unwrap();
+            std::fs::create_dir_all(project.join(".git/objects")).unwrap();
+            std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/fixture").unwrap();
+            let workspace = super::super::workspace_read::Workspace::pin_for_search(
+                &canonical,
+                project.to_str().unwrap(),
+            )
+            .unwrap();
+            with_inner(&state, |inner| {
+                let bridge = inner
+                    .live
+                    .get_mut("s1")
+                    .unwrap()
+                    .goal_tool
+                    .as_mut()
+                    .unwrap();
+                bridge.target = serde_json::from_value(json!({
+                    "port":35011, "secret":"11111111111111111111111111111111",
+                    "workspaceRead":true,"workspaceSearch":true
+                }))
+                .unwrap();
+                bridge.search_available = workspace.supports_search();
+                bridge.workspace = Some(Arc::new(workspace));
+            });
+            std::fs::write(project.join("inside.txt"), "approved fixture").unwrap();
+            let read =
+                ToolCall::parse("read_workspace_file", &json!({"file_path":"inside.txt"})).unwrap();
+            let other =
+                ToolCall::parse("read_workspace_file", &json!({"file_path":"different.txt"}))
+                    .unwrap();
+            let mut request = request.clone();
+            request["toolCall"]["title"] = json!("Run mcp_xlink-dsh_read_workspace_file");
+            request["toolCall"]["rawInput"] =
+                json!({"file_path":"inside.txt","toolSummary":"read"});
+            for approved in [true, false, true] {
+                assert!(matches!(
+                    native_permission(&state, ("s1", generation), &json!(2), &request),
+                    Reply::Later
+                ));
+                let id = with_inner(&state, |inner| {
+                    format!(
+                        "{:032x}",
+                        inner.live["s1"].native_approval.as_ref().unwrap().nonce
+                    )
+                });
+                assert!(take_tool_access(&state, "dsh:test", &token, &read).is_none());
+                answer_native_approval(&state, "s1", &id, approved).unwrap();
+                assert!(take_tool_access(&state, "dsh:test", &token, &other).is_none());
+                let grant = take_tool_access(&state, "dsh:test", &token, &read);
+                assert_eq!(grant.is_some(), approved);
+                if let Some((_, Some(ticket))) = grant {
+                    assert!(take_workspace_read(&state, "dsh:other", &ticket).is_none());
+                    let (root, call) = take_workspace_read(&state, "dsh:test", &ticket).unwrap();
+                    assert_eq!(
+                        call.run_workspace(&root).as_deref(),
+                        Some("approved fixture")
+                    );
+                    assert!(take_workspace_read(&state, "dsh:test", &ticket).is_none());
+                }
+            }
+            let search = |literal| {
+                ToolCall::parse(
+                    "search_workspace",
+                    &json!({"directory":".","query":literal}),
+                )
+                .unwrap()
+            };
+            request["toolCall"]["title"] = json!("Run mcp_xlink-dsh_search_workspace");
+            request["toolCall"]["rawInput"] =
+                json!({"directory":".","query":"approved","toolSummary":"search"});
+            request["sessionId"] = json!("different-session");
+            assert!(matches!(
+                native_permission(&state, ("s1", generation), &json!(3), &request),
+                Reply::Now(_)
+            ));
+            assert!(take_tool_access(&state, "dsh:test", &token, &search("approved")).is_none());
+            request["sessionId"] = json!("acp-1");
+            for approved in [false, true] {
+                assert!(matches!(
+                    native_permission(&state, ("s1", generation), &json!(3), &request),
+                    Reply::Later
+                ));
+                let id = with_inner(&state, |inner| {
+                    format!(
+                        "{:032x}",
+                        inner.live["s1"].native_approval.as_ref().unwrap().nonce
+                    )
+                });
+                answer_native_approval(&state, "s1", &id, approved).unwrap();
+                assert!(
+                    take_tool_access(&state, "dsh:test", &token, &search("different")).is_none()
+                );
+                let access = take_tool_access(&state, "dsh:test", &token, &search("approved"));
+                assert_eq!(access.is_some(), approved);
+                if let Some((_, Some(ticket))) = access {
+                    assert!(take_workspace_read(&state, "dsh:other", &ticket).is_none());
+                    let (root, operation) =
+                        take_workspace_read(&state, "dsh:test", &ticket).unwrap();
+                    let result: Value =
+                        serde_json::from_str(&operation.run_workspace(&root).unwrap()).unwrap();
+                    assert_eq!(result["matches"][0]["snippet"], "approved fixture");
+                    assert!(take_workspace_read(&state, "dsh:test", &ticket).is_none());
+                }
+            }
+            with_inner(&state, |inner| {
+                let live = inner.live.get_mut("s1").unwrap();
+                let bridge = live.goal_tool.take().unwrap();
+                assert_eq!(bridge.server().unwrap()[0]["args"][3], "7");
+                let mut workspace_only = GoalBridge::new(
+                    "dsh:test",
+                    35012,
+                    serde_json::from_value(json!({
+                        "port":35011, "secret":"11111111111111111111111111111111",
+                        "goal":false, "workspaceRead":true, "workspaceSearch":true
+                    }))
+                    .unwrap(),
+                );
+                workspace_only.workspace = bridge.workspace.clone();
+                workspace_only.search_available = true;
+                assert!(workspace_only.for_launch(true).is_none());
+                let goal_only = bridge.for_launch(true).unwrap();
+                assert_eq!(goal_only.server().unwrap()[0]["args"][3], "1");
+                live.goal_tool = Some(goal_only);
+                live.full_access = true;
+            });
+            assert!(take_tool_access(&state, "dsh:test", &token, &read).is_none());
+            assert!(take_tool_access(&state, "dsh:test", &token, &search("approved")).is_none());
+        }
+        with_inner(&state, |inner| {
+            inner.live.get_mut("s1").unwrap().full_access = true
+        });
+        assert!(access("dsh:test", &token).is_some());
+        with_inner(&state, |inner| {
+            inner.live.get_mut("s1").unwrap().status = "stopping".into()
+        });
+        assert!(access("dsh:test", &token).is_none());
+        drop(state);
+        agent.close();
+        std::fs::remove_dir_all(&project).unwrap();
+    }
 
     #[test]
     fn native_promotion_moves_the_binding_and_permissions_once() {
@@ -4477,6 +4971,7 @@ mod tests {
                     pending: HashMap::new(),
                     pending_order: Vec::new(),
                     native_approval: None,
+                    goal_tool: None,
                     native_has_text: false,
                     native_output: None,
                     native_permission_rejected: false,
