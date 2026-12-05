@@ -47,9 +47,11 @@ function change(enabled) {
 </template>
 <style scoped>
 /* 目标格固定为一整行：复选框 + 品牌词 + 状态词，放不下时状态词用省略号收尾
-   （完整文案在行上的 tooltip 与 title 里），不再把「已装入」折成竖排。 */
-.minimax-target { display: inline-flex; align-items: center; min-width: 0; }
-.target-control { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: nowrap; }
+   （完整文案在行上的 tooltip 与 title 里），不再把「已装入」折成竖排。
+   `max-width: 100%` 与复选框 `flex: none` 一起保证品牌词不会被长状态挤没。 */
+.minimax-target { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
+.target-control { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; flex-wrap: nowrap; }
+.minimax-target :deep(.el-checkbox) { flex: none; }
 .target-label { color: var(--text-secondary); font-size: var(--fs-4); }
 .target-state {
   min-width: 0;
