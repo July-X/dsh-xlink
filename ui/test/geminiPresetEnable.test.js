@@ -54,30 +54,31 @@ const enabledBranch = findAll(ast, (node) => node.tag === 'template' && expOf(no
   .map(({ node }) => node)[0];
 assert.ok(enabledBranch, '开启态内容必须包在 v-if="enabled" 里');
 
-test('壳设置不再渲染角色 / 工具配置组，也没有保存与 recoverable 按钮', () => {
+test('壳设置不再渲染角色 / 工具配置组，但保留损坏预设的恢复入口', () => {
   for (const tag of ['el-input', 'el-collapse', 'el-collapse-item', 'textarea']) {
     assert.equal(findAll(ast, (node) => node.tag === tag).length, 0, `壳设置不应再渲染 ${tag}`);
   }
   assert.doesNotMatch(source, /保存预设/);
-  assert.doesNotMatch(source, /保留损坏原件并保存/);
   assert.doesNotMatch(script, /savePreset|const dirty/);
   assert.doesNotMatch(source, /acp_save_preset/);
+  assert.match(script, /recoverPreset/);
   const lead = findAll(ast, (node) => node.tag === 'p'
     && (node.props || []).some((prop) => prop.name === 'class' && prop.value?.content === 'gemini-preset__lead'));
   assert.equal(lead.length, 1, '关闭态要有一行说明');
   assert.match(script, /const DISABLED_NOTE = '开启后，Gemini 才会出现在工作台模型菜单/);
 });
 
-test('开关始终可见，warning 在开启态之外也能看到，并指向工作台卡片', () => {
+test('开关始终可见，warning 与 recoverable 恢复入口在开启态之外也能看到，并指向工作台卡片', () => {
   const enabledSwitch = findAll(ast, (node) => node.tag === 'el-switch'
     && (node.props || []).some((prop) => prop.name === 'aria-label' && prop.value?.content === '启用 Gemini · Antigravity 预设'));
   assert.equal(enabledSwitch.length, 1, '启用开关只有一枚');
   assert.ok(!enabledSwitch[0].ancestors.includes(enabledBranch), '启用开关在关闭态也要可见');
-  assert.match(
-    source,
-    /<p v-if="acpStore\.preset\.warning"[\s\S]*?<\/p>\s*<template v-if="enabled">/,
-    '通用 warning 必须在 enabled 之外，关闭态也能看到',
-  );
+  const warnings = findAll(ast, (node) => node.tag === 'p' && expOf(node, 'if') === 'acpStore.preset.warning');
+  assert.equal(warnings.length, 1, '通用 warning 只有一处');
+  assert.ok(!warnings[0].ancestors.includes(enabledBranch), '通用 warning 必须在 enabled 之外，关闭态也能看到');
+  const recover = findAll(ast, (node) => node.tag === 'el-button' && textOf(node).includes('保留损坏原件并保存'));
+  assert.equal(recover.length, 1, 'recoverable 时必须有保留损坏原件的入口');
+  assert.ok(!recover[0].ancestors.includes(enabledBranch), '禁用态没有工作台卡片时仍要能恢复');
   assert.match(script, /角色与工具在工作台「设置 → 模型」里配置/);
   const hints = findAll(ast, (node) => (node.props || []).some((prop) => prop.name === 'class'
     && prop.value?.content === 'gemini-preset__hint'));
@@ -91,6 +92,11 @@ test('开启态保留 CLI / 内核 / 登录 / 授权摘要与刷新、选择 CLI
   for (const label of ['CLI', '内核', '登录', '授权项目']) {
     assert.ok(summary[0].node.loc.source.includes(label), `状态摘要缺少「${label}」`);
   }
+  const kernelReason = findAll(enabledBranch, (node) => node.tag === 'p'
+    && (node.props || []).some((prop) => prop.name === 'class'
+      && String(prop.value?.content ?? '').includes('gemini-preset__kernel-reason')));
+  assert.equal(kernelReason.length, 1, '内核能力缺失的具体原因必须回到状态摘要');
+  assert.match(kernelReason[0].node.loc.source, /kernelCompatibilityReason/);
   const actions = findAll(ast, (node) => (node.props || []).some((prop) => prop.name === 'class'
     && prop.value?.content === 'gemini-preset__actions'));
   const actionText = actions.map(({ node }) => node.loc.source).join('\n');
@@ -115,8 +121,11 @@ test('关闭先确认，正文包含四条后果；取消不调用保存命令',
   assert.match(toggle, /if \(!next\) \{[\s\S]*?await confirmDialog\(DISABLE_TITLE, DISABLE_DETAIL, '关闭 Gemini'\)/);
   assert.match(toggle, /if \(!confirmed\) return;/, '取消必须直接返回，开关保持开启');
   const confirmAt = toggle.indexOf('confirmDialog');
+  const recoverAt = toggle.indexOf('recoverPreset');
   const saveAt = toggle.indexOf('setPresetEnabled');
   assert.ok(confirmAt > -1 && saveAt > confirmAt, '确认在写盘之前');
+  assert.ok(recoverAt > -1 && recoverAt < saveAt, '损坏预设先恢复成可读文件，再拨启用位');
+  assert.match(toggle, /if \(!recovered\) return;/, '恢复失败必须中止启用，不能假装开关已变');
   assert.match(toggle, /if \(next\) await refreshAcpSettings\(\)/, '开启成功后刷新一次环境状态');
 
   const noCancel = toggle.replace('if (!confirmed) return;', '');

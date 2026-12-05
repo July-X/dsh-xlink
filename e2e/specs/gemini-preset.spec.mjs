@@ -1,5 +1,6 @@
 // 覆盖范围（2026-12-05 阶段 1 收尾）：
-// - 壳设置页仍有页面级 E2E：启用开关、关闭确认的取消 / 确认、状态摘要与工作台入口提示。
+// - 壳设置页仍有页面级 E2E：启用开关、关闭确认的取消 / 确认、状态摘要、工作台入口提示，
+//   以及损坏预设的恢复入口。
 // - 工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片没有页面级 E2E：open_harness
 //   之后内嵌 WebDriver 的窗口表会变空（No window could be found），无法稳定切到 harness
 //   操作插件卡片（见 docs/operations/development.md 与 docs/features/side-chat/acceptance-2026-12-01.md）。
@@ -60,7 +61,7 @@ async function expectShellOnlyPresetForm() {
     collapse: !!document.querySelector('.gemini-preset .el-collapse'),
     removedButtons: [...document.querySelectorAll('.gemini-preset button')]
       .map((button) => button.textContent.trim())
-      .filter((label) => label === '保存预设' || label === '保留损坏原件并保存'),
+      .filter((label) => label === '保存预设'),
     hint: document.querySelector(hintSelector)?.textContent ?? '',
   }), hint);
   expect(shell.roleInput).toBe(false);
@@ -184,6 +185,35 @@ describe('Gemini 预设设置', function () {
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
       role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false, enabled: true,
     });
+  });
+
+  it('损坏预设且没有旧接线时，壳设置可保留原件并直接启用', async () => {
+    const profile = join(process.env.DSH_E2E_EXPECTED_HOME, 'kernels', 'dsh', 'instances', 'default-dev', 'home', 'profiles', 'web');
+    mkdirSync(profile, { recursive: true });
+    const patch = join(profile, 'cordis.patch.yml');
+    const preferences = join(profile, 'xlink-gemini-preset.json');
+    writeFileSync(patch, '[]\n');
+    writeFileSync(preferences, '{broken');
+
+    await navigate('概览');
+    await navigate('设置');
+    await waitPresetSwitch(false);
+    await browser.waitUntil(async () => await browser.execute((hintSelector) => {
+      const warning = document.querySelector('.gemini-preset__status');
+      return !!warning && warning.textContent.includes('xlink-gemini-preset.json')
+        && document.querySelector(hintSelector)?.textContent.includes('角色与工具在工作台');
+    }, hint));
+    expect(await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
+      .some((button) => button.textContent.trim() === '保留损坏原件并保存'))).toBe(true);
+
+    // 直接拨开关：启用动作必须先恢复损坏文件，不能被 load() 失败挡住。
+    await togglePreset();
+    await waitPresetSwitch(true);
+    expect(JSON.parse(readFileSync(preferences, 'utf8')).enabled).toBe(true);
+    const backups = readdirSync(profile).filter(file => file.startsWith('xlink-gemini-preset.json.corrupt-'));
+    expect(backups.length).toBe(1);
+    expect(readFileSync(join(profile, backups[0]), 'utf8')).toBe('{broken');
+    expect(readFileSync(patch, 'utf8')).toBe('[]\n');
   });
 
   // 旧用例在壳设置页操作角色、记忆与工具开关并点「保存预设」；这些元素已移除。

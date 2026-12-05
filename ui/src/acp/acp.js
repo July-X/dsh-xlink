@@ -69,13 +69,28 @@ export function loadPreset() {
   });
 }
 
-export function savePreset(preferences, recover = false) {
+// 损坏的偏好文件不能走普通保存（load 会失败，也没有旧接线可编辑）。这条动作
+// 用工作台卡片同一份 recover 语义：先把原始字节备份到同目录，再写入表单值。
+// 壳设置只在禁用态或卡片不可用时需要它，所以不保留通用 savePreset。
+export function recoverPreset() {
+  const preset = acpStore.preset;
+  if (!preset) return Promise.resolve(false);
+  const preferences = {
+    role: typeof preset.role === 'string' ? preset.role : '',
+    recallMemory: preset.recallMemory === true,
+    goalTool: preset.goalTool === true,
+    workspaceRead: preset.workspaceRead === true,
+    workspaceSearch: preset.workspaceSearch === true,
+  };
   return withLoading('geminiPreset', async () => {
     try {
-      acpStore.preset = await invoke('acp_save_preset', { preferences, ...(recover ? { recover } : {}) });
-      toastSuccess('Gemini 预设已保存');
+      acpStore.preset = await invoke('acp_save_preset', { preferences, recover: true });
+      acpStore.presetError = '';
+      toastSuccess('Gemini 预设已恢复并保存');
+      return true;
     } catch (error) {
-      toastActionError('保存 Gemini 预设失败', error, '请检查配置目录后重试');
+      toastActionError('恢复 Gemini 预设失败', error, '请检查配置目录后重试');
+      return false;
     }
   });
 }
@@ -94,19 +109,6 @@ export function setPresetEnabled(enabled) {
         error,
         '请检查配置目录权限后重试',
       );
-      return false;
-    }
-  });
-}
-
-export function forgetProjects() {
-  return withLoading('acpForget', async () => {
-    try {
-      applyStatus(await invoke('acp_forget_projects'));
-      acpStore.statusError = '';
-      return true;
-    } catch (error) {
-      toastActionError('清除已记住的项目失败', error, '可稍后重试；已记住的项目不会被改动');
       return false;
     }
   });

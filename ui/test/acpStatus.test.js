@@ -17,7 +17,7 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
 });
 
-const { acpStore, loadAcpStatus, refreshAcpSettings, loadPreset, savePreset, setPresetEnabled } = await import('../src/acp/acp.js');
+const { acpStore, loadAcpStatus, refreshAcpSettings, loadPreset, recoverPreset, setPresetEnabled } = await import('../src/acp/acp.js');
 
 test('冷启动只读取状态，进入设置只为已确认的路径补做握手', async (t) => {
   let status = { state: 'unchecked', cliPath: '/installed/agy', cliVersion: '1.5.21' };
@@ -52,28 +52,35 @@ test('没确认过 CLI 时进入设置不检测，也不运行 agy', async (t) =
   assert.equal(acpStore.status.candidatePath, '/installed/agy');
 });
 
-test('Gemini 预设使用后端保存值，读取失败时清除旧快照', async (t) => {
+test('Gemini 预设损坏时用 recover 动作保留原件并回填，读取失败时清除旧快照', async (t) => {
   const calls = [];
-  let preferences = { role: '旧角色', recallMemory: true };
+  let preferences = {
+    role: '旧角色', recallMemory: true, goalTool: false, workspaceRead: true, workspaceSearch: false, enabled: true,
+  };
   let readError = false;
   t.mock.method(window.__TAURI__.core, 'invoke', async (command, args) => {
-    calls.push(command);
+    calls.push([command, args]);
     if (command === 'acp_save_preset') {
-      assert.deepEqual(args, { preferences: { role: '  ', recallMemory: false } });
-      preferences = { role: '', recallMemory: false };
+      assert.deepEqual(args, {
+        preferences: {
+          role: '旧角色', recallMemory: true, goalTool: false, workspaceRead: true, workspaceSearch: false,
+        },
+        recover: true,
+      });
+      preferences = { ...preferences, ...args.preferences, warning: '损坏的原预设已保留在 /tmp/backup' };
     }
     if (readError) throw new Error('测试读取失败');
     return preferences;
   });
   await loadPreset();
   assert.deepEqual(acpStore.preset, preferences);
-  await savePreset({ role: '  ', recallMemory: false });
-  assert.deepEqual(acpStore.preset, { role: '', recallMemory: false });
+  assert.equal(await recoverPreset(), true);
+  assert.equal(acpStore.preset.warning, '损坏的原预设已保留在 /tmp/backup');
   readError = true;
   await loadPreset();
   assert.equal(acpStore.preset, null);
   assert.match(acpStore.presetError, /测试读取失败/);
-  assert.deepEqual(calls, ['acp_get_preset', 'acp_save_preset', 'acp_get_preset']);
+  assert.deepEqual(calls.map(([command]) => command), ['acp_get_preset', 'acp_save_preset', 'acp_get_preset']);
 });
 
 test('启用开关只提交 enabled，失败时保持原状态供开关回滚', async (t) => {
