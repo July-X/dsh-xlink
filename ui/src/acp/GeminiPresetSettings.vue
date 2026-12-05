@@ -3,7 +3,7 @@
 // 角色、记忆与工具属于工作台插件自带的设置卡（「设置 → 模型」页尾），
 // 壳设置不再维护第二份表单与保存按钮。
 import { computed, onMounted } from 'vue';
-import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, loadPreset, refreshAcpSettings, setPresetEnabled } from './acp.js';
+import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, loadPreset, recoverPreset, refreshAcpSettings, setPresetEnabled } from './acp.js';
 import { confirmDialog } from '../shell/notify.js';
 import { isLoading } from '../shell/loading.js';
 
@@ -37,6 +37,8 @@ const acpKernelLabel = computed(() => {
   if (kernelCompatibilityCode === 'capability_missing') return '内核改动过大，Gemini 功能暂不可用，等待开发者适配';
   return '暂无法确认 DSH 内核支持 Gemini';
 });
+// 设计稿 §10：设置页要显示内核能力缺失的具体原因，不能只剩「未就绪」。
+const kernelCompatibilityReason = computed(() => (acpStore.status?.kernelCompatibilityReason ?? '').trim());
 const approvedProjectCount = computed(() => acpStore.status?.approvedProjects?.length ?? 0);
 // 环境未就绪不阻止开关；这里只给一行原因，让用户知道为什么开启后还不能用。
 const environmentReason = computed(() => {
@@ -60,6 +62,12 @@ async function onToggleEnabled(next) {
   if (!next) {
     const confirmed = await confirmDialog(DISABLE_TITLE, DISABLE_DETAIL, '关闭 Gemini');
     if (!confirmed) return;
+  }
+  // 损坏的预设不能直接 load() 写启用位；先保留原件恢复成可读 JSON，再拨开关。
+  // 这样禁用态没有工作台卡片时，用户仍能靠壳设置自己解开死锁。
+  if (acpStore.preset?.recoverable) {
+    const recovered = await recoverPreset();
+    if (!recovered) return;
   }
   const changed = await setPresetEnabled(next);
   if (!changed) return;
@@ -96,6 +104,9 @@ onMounted(loadPreset);
         />
       </div>
       <p v-if="acpStore.preset.warning" class="gemini-preset__status" role="status">{{ acpStore.preset.warning }}</p>
+      <div v-if="acpStore.preset.recoverable" class="gemini-preset__actions">
+        <el-button size="small" :loading="busy" @click="recoverPreset">保留损坏原件并保存</el-button>
+      </div>
       <template v-if="enabled">
         <div class="gemini-preset__summary" role="status">
           <span>CLI <strong>{{ acpStateWord }}</strong></span>
@@ -103,6 +114,9 @@ onMounted(loadPreset);
           <span>登录 <strong>{{ acpLoginLabel }}</strong></span>
           <span>授权项目 <strong>{{ approvedProjectCount ? `${approvedProjectCount} 个` : '无' }}</strong></span>
         </div>
+        <p v-if="kernelCompatibilityReason" class="gemini-preset__status gemini-preset__kernel-reason" role="status">
+          内核不兼容原因：{{ kernelCompatibilityReason }}
+        </p>
         <p v-if="environmentReason" class="gemini-preset__status" role="status">{{ environmentReason }}</p>
       </template>
       <p class="gemini-preset__hint">{{ WORKBENCH_HINT }}</p>

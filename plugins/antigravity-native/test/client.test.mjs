@@ -1123,15 +1123,162 @@ test("损坏的预设只提供保留原件后保存", async () => {
   view.close();
 });
 
-test("读取预设失败时工作台不渲染空卡片", async () => {
+test("读取预设失败时显示错误与重试，恢复后渲染卡片", async () => {
   const { react, mount } = hooks();
+  let fail = true;
   const slots = client({
     react, conversation: {},
-    invoke: async () => { throw new Error("读取失败"); },
+    invoke: async () => {
+      if (fail) throw new Error("读取失败");
+      return cardPreset({ role: "恢复角色" });
+    },
   });
   const view = mount(() => slots.get("settings.models.footer:" + preset)());
   assert.equal(view.render(), null);
   await setImmediate();
-  assert.equal(view.render(), null, "壳设置负责说明失败原因，页尾不画空卡");
+  const failed = view.render();
+  assert.equal(failed.props["data-antigravity-settings"], "error");
+  assert.match(
+    deepFind(failed, (node) => node.props?.className === "xlink-antigravity-error").children[0],
+    /读取失败/,
+  );
+  const retry = deepFind(failed, (node) => node.props?.["data-antigravity-retry"]);
+  assert.ok(retry, "读取失败必须提供重试入口");
+  fail = false;
+  retry.props.onClick();
+  view.render();
+  await setImmediate();
+  const recovered = view.render();
+  assert.equal(recovered.props["data-antigravity-settings"], "card");
+  assert.equal(deepFind(recovered, (node) => node.type === "textarea").props.value, "恢复角色");
   view.close();
+});
+
+test("Gemini 在壳设置中关闭时卡片只读并给出提示", async () => {
+  const { react, mount } = hooks();
+  const slots = client({
+    react, conversation: {},
+    invoke: async () => cardPreset({ role: "旧角色", recallMemory: true, enabled: false, recoverable: true, warning: "损坏" }),
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  view.render();
+  await setImmediate();
+  const rendered = view.render();
+  const closed = deepFind(rendered, (node) => node.props?.["data-antigravity-closed"]);
+  assert.ok(closed, "关闭态必须说明已在壳设置中关闭");
+  assert.match(closed.children[0], /已在壳设置中关闭/);
+  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.disabled, true);
+  assert.ok(deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox")
+    .every(({ props }) => props.disabled === true), "工具开关必须只读");
+  for (const label of ["全部关闭", "只读", "全部开启"]) {
+    assert.equal(findButton(rendered, label).props.disabled, true, `${label} 也必须禁用`);
+  }
+  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined);
+  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-recover"]), undefined,
+    "禁用态的恢复入口在壳设置，卡片不提供可写动作");
+  assert.equal(deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-status"
+    && node.children?.[0] === "已保存，重启工作台后生效"), undefined, "关闭态不能显示保存成功状态");
+  view.close();
+});
+
+test("卡片保存前复核启用位：壳设置关闭后拒绝写入", async () => {
+  const { react, mount } = hooks();
+  let enabled = true;
+  let saves = 0;
+  const slots = client({
+    react, conversation: {},
+    invoke: async (command) => {
+      if (command === "acp_get_preset") return cardPreset({ enabled, role: "旧角色" });
+      if (command === "acp_save_preset") { saves += 1; return cardPreset(); }
+      throw new Error("unexpected " + command);
+    },
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  view.render();
+  await setImmediate();
+  deepFind(view.render(), (node) => node.type === "textarea")
+    .props.onChange({ target: { value: "新角色" } });
+  enabled = false;
+  findButton(view.render(), "保存").props.onClick();
+  await setImmediate();
+  assert.equal(saves, 0, "壳设置已关闭时不许写盘");
+  const rendered = view.render();
+  assert.ok(deepFind(rendered, (node) => node.props?.["data-antigravity-closed"]));
+  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.disabled, true);
+  assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined);
+  assert.match(
+    deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-error").children[0],
+    /已在壳设置中关闭/,
+  );
+  view.close();
+});
+
+test("卡片保存失败时保留草稿并显示错误，可再次保存", async () => {
+  const { react, mount } = hooks();
+  let saves = 0;
+  const slots = client({
+    react, conversation: {},
+    invoke: async (command) => {
+      if (command === "acp_get_preset") return cardPreset({ role: "旧角色" });
+      if (command === "acp_save_preset") {
+        saves += 1;
+        throw new Error("磁盘只读");
+      }
+      throw new Error("unexpected " + command);
+    },
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  view.render();
+  await setImmediate();
+  deepFind(view.render(), (node) => node.type === "textarea")
+    .props.onChange({ target: { value: "新角色" } });
+  findButton(view.render(), "保存").props.onClick();
+  await setImmediate();
+  assert.equal(saves, 1);
+  const rendered = view.render();
+  assert.equal(
+    deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-error").children[0],
+    "磁盘只读",
+  );
+  assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.value, "新角色", "失败后草稿不能丢");
+  assert.ok(findButton(rendered, "保存"), "失败后仍可重试保存");
+  view.close();
+});
+
+test("快捷按钮只改草稿：全部关闭 / 只读 / 全部开启", async () => {
+  const { react, mount } = hooks();
+  let saves = 0;
+  const slots = client({
+    react, conversation: {},
+    invoke: async (command) => {
+      if (command === "acp_get_preset") {
+        return cardPreset({ role: "", recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true });
+      }
+      if (command === "acp_save_preset") { saves += 1; return cardPreset(); }
+      throw new Error("unexpected " + command);
+    },
+  });
+  const view = mount(() => slots.get("settings.models.footer:" + preset)());
+  view.render();
+  await setImmediate();
+  const tools = () => deepFindAll(view.render(), (node) => node.type === "input" && node.props?.type === "checkbox")
+    .slice(1).map(({ props }) => props.checked);
+  findButton(view.render(), "全部关闭").props.onClick();
+  assert.deepEqual(tools(), [false, false, false]);
+  findButton(view.render(), "只读").props.onClick();
+  assert.deepEqual(tools(), [false, true, true]);
+  findButton(view.render(), "全部开启").props.onClick();
+  assert.deepEqual(tools(), [true, true, true]);
+  assert.equal(saves, 0, "快捷按钮不许直接落盘");
+  view.close();
+});
+
+test("工作台 capability 只放行预设读取与保存，说明覆盖确认与 recover 备份", () => {
+  const capability = JSON.parse(readFileSync(new URL("../../../src-tauri/capabilities/harness-remote.json", import.meta.url), "utf8"));
+  assert.ok(capability.permissions.includes("allow-acp-preset"));
+  const permission = JSON.parse(readFileSync(new URL("../../../src-tauri/permissions/app-commands.json", import.meta.url), "utf8"))
+    .permission.find((entry) => entry.identifier === "allow-acp-preset");
+  assert.deepEqual(permission.commands.allow, ["acp_get_preset", "acp_save_preset"]);
+  assert.match(permission.description, /acp_workbench_confirmation/);
+  assert.match(permission.description, /corrupt-/);
 });

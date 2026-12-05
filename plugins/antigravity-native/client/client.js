@@ -296,20 +296,39 @@ window.__ModuleLoader__.load({
       const [loaded, setLoaded] = useState(null);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState("");
+      const [readError, setReadError] = useState("");
+      const [reloadKey, setReloadKey] = useState(0);
       useEffect(() => {
         let active = true;
+        setReadError("");
         const invoke = window.__TAURI_INTERNALS__?.invoke;
-        if (typeof invoke !== "function") return undefined;
+        if (typeof invoke !== "function") {
+          setReadError("桌面壳连接不可用，请在工作台重新打开设置后重试。");
+          return undefined;
+        }
         invoke("acp_get_preset").then((view) => {
           if (!active || !view) return;
           setLoaded({ view, draft: presetDraft(view) });
-        }).catch(() => {
-          // 读取失败时不渲染空卡：壳设置仍负责说明失败原因。
+          setReadError("");
+        }).catch((reason) => {
+          if (active) setReadError(String(reason?.message ?? reason ?? "读取 Gemini 预设失败"));
         });
         return () => { active = false; };
-      }, []);
-      if (!loaded) return null;
+      }, [reloadKey]);
+      const retry = () => setReloadKey((value) => value + 1);
+      if (!loaded) {
+        if (!readError) return null;
+        return e("div", { className: "xlink-antigravity-card", "data-antigravity-settings": "error" },
+          e("span", { className: "xlink-antigravity-title" }, "Gemini · Antigravity"),
+          e("p", { className: "xlink-antigravity-error", role: "alert" }, readError),
+          e("div", { className: "xlink-antigravity-button-row" },
+            e("button", {
+              type: "button", className: "xlink-antigravity-btn", "data-antigravity-retry": true,
+              onClick: retry,
+            }, "重试读取")));
+      }
       const { view, draft } = loaded;
+      const active = view.enabled === true;
       const dirty = draft.role !== (typeof view.role === "string" ? view.role : "")
         || draft.recallMemory !== (view.recallMemory === true)
         || draft.goalTool !== (view.goalTool === true)
@@ -318,6 +337,10 @@ window.__ModuleLoader__.load({
       const update = (patch) => setLoaded((current) => (
         current ? { ...current, draft: { ...current.draft, ...patch } } : current));
       const save = async (recover) => {
+        if (!active) {
+          setError("Gemini 已在壳设置中关闭；重新开启并重启工作台后才能保存。");
+          return;
+        }
         const invoke = window.__TAURI_INTERNALS__?.invoke;
         if (typeof invoke !== "function") {
           setError("桌面壳连接不可用，请在工作台重新打开设置后重试。");
@@ -326,11 +349,21 @@ window.__ModuleLoader__.load({
         setBusy(true);
         setError("");
         try {
+          // 壳设置可能在工作台卡片打开期间关闭 Gemini；保存前复核一次启用位，
+          // 避免拿旧视图继续写配置并显示「已保存，重启后生效」。
+          const current = await invoke("acp_get_preset");
+          if (!current) throw new Error("读取 Gemini 预设失败");
+          if (current.enabled !== true) {
+            setLoaded({ view: current, draft: presetDraft(current) });
+            setError("Gemini 已在壳设置中关闭；重新开启并重启工作台后才能保存。");
+            return;
+          }
           const next = await invoke("acp_save_preset", recover
             ? { preferences: draft, recover: true }
             : { preferences: draft });
           if (!next) throw new Error("保存后没有返回预设状态");
           setLoaded({ view: next, draft: presetDraft(next) });
+          setReadError("");
         } catch (reason) {
           setError(String(reason?.message ?? reason ?? "保存 Gemini 预设失败"));
         } finally {
@@ -339,25 +372,29 @@ window.__ModuleLoader__.load({
       };
       const tool = (key, label) => e("label", { className: "xlink-antigravity-check" },
         e("input", {
-          type: "checkbox", checked: draft[key], disabled: busy,
+          type: "checkbox", checked: draft[key], disabled: busy || !active,
           "data-antigravity-tool": key,
           onChange: (event) => update({ [key]: event.target.checked }),
         }),
         label);
       const quick = (label, patch, title) => e("button", {
-        type: "button", className: "xlink-antigravity-btn", title, disabled: busy,
+        type: "button", className: "xlink-antigravity-btn", title, disabled: busy || !active,
         onClick: () => update(patch),
       }, label);
-      const applyText = applyStates[view.applyState] ?? "";
+      const applyText = active ? (applyStates[view.applyState] ?? "") : "";
       return e("div", { className: "xlink-antigravity-card", "data-antigravity-settings": "card" },
         e("span", { className: "xlink-antigravity-title" }, "Gemini · Antigravity"),
-        e("p", { className: "xlink-antigravity-hint" },
-          "角色、记忆与工具开关只作用于 Gemini 预设；保存后按「应用状态」提示生效时机。"),
+        active
+          ? e("p", { className: "xlink-antigravity-hint" },
+            "角色、记忆与工具开关只作用于 Gemini 预设；保存后按「应用状态」提示生效时机。")
+          : e("p", { className: "xlink-antigravity-status", "data-antigravity-closed": true },
+            "Gemini 已在壳设置中关闭；重新开启并重启工作台后才能修改。"),
         view.warning && e("p", { className: "xlink-antigravity-warning", role: "status" }, view.warning),
+        readError && e("p", { className: "xlink-antigravity-error", role: "alert" }, readError),
         e("label", { className: "xlink-antigravity-field" },
           e("span", null, "预设角色"),
           e("textarea", {
-            rows: 3, value: draft.role, disabled: busy, "data-antigravity-role": true,
+            rows: 3, value: draft.role, disabled: busy || !active, "data-antigravity-role": true,
             onChange: (event) => update({ role: event.target.value }),
           })),
         e("div", { className: "xlink-antigravity-tools" }, tool("recallMemory", "召回工作台记忆")),
@@ -371,18 +408,23 @@ window.__ModuleLoader__.load({
           quick("全部开启", { goalTool: true, workspaceRead: true, workspaceSearch: true }, "开启全部三个只读工具")),
         applyText && e("p", { className: "xlink-antigravity-status", role: "status" }, applyText),
         error && e("p", { className: "xlink-antigravity-error", role: "alert" }, error),
-        dirty && !view.recoverable && e("div", { className: "xlink-antigravity-button-row" },
+        dirty && active && !view.recoverable && e("div", { className: "xlink-antigravity-button-row" },
           e("button", {
             type: "button", className: "xlink-antigravity-btn", disabled: busy,
             "data-antigravity-save": true, onClick: () => void save(false),
           }, busy ? "保存中…" : "保存")),
-        view.recoverable && e("div", { className: "xlink-antigravity-recover" },
+        view.recoverable && active && e("div", { className: "xlink-antigravity-recover" },
           e("p", { className: "xlink-antigravity-status" }, "预设文件损坏；保存会先把损坏的原件留在同目录。"),
           e("div", { className: "xlink-antigravity-button-row" },
             e("button", {
               type: "button", className: "xlink-antigravity-btn", disabled: busy,
               "data-antigravity-recover": true, onClick: () => void save(true),
-            }, busy ? "保存中…" : "保留损坏原件并保存"))));
+            }, busy ? "保存中…" : "保留损坏原件并保存"))),
+        readError && e("div", { className: "xlink-antigravity-button-row" },
+          e("button", {
+            type: "button", className: "xlink-antigravity-btn", "data-antigravity-retry": true,
+            onClick: retry,
+          }, "重试读取")));
     }
 
     function SetupPane({ sessionId, parentSessionId, directory, dismiss, locked, blocks, onSelect }) {
