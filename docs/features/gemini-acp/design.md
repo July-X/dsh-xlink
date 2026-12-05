@@ -34,7 +34,8 @@
   状态摘要：CLI / 内核 / 登录 / 授权项目；内核能力缺失时显示具体原因
   [重试 或 确认路径 / 重新检测]  [选择 CLI]
   [保留损坏原件并保存]（recoverable 时，禁用态也可见）
-  角色与工具：在工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片里配置
+  角色：在工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片里配置；
+        记忆与三个只读工具固定开启，只读显示
 ```
 
 - 「重新检测」优先复用已确认且仍有效的 CLI 路径。首次使用或原路径失效时，依次查官方默认安装目录（Windows 的 `%LOCALAPPDATA%\agy\bin\agy.exe` 或 macOS 的 `~/.local/bin/agy`）、壳合并后的 PATH，以及常见安装目录（用户目录下的 `bin`，Windows 另查用户目录下的 `.local/bin`，macOS 另查 `/usr/local/bin` 和 `/opt/homebrew/bin`）。扫描仅检查绝对路径。找到后显示完整路径，用户点「确认并检测」才运行版本探测和 ACP 握手并保存路径。自定义安装可手动选择。

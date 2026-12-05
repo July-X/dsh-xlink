@@ -247,22 +247,22 @@ window.__ModuleLoader__.load({
     // 明暗主题由工作台跟随。
     const settingsCardStyleId = "xlink-antigravity-settings-style";
     const settingsCardCss = `
-.xlink-antigravity-card{border:.5px solid var(--dsw-alias-settings-card-stroke);background:var(--dsw-alias-settings-card-fill);border-radius:var(--dsw-radius-lg);padding:12px 14px;display:grid;gap:8px}
-.xlink-antigravity-title{font-weight:600}
-.xlink-antigravity-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.xlink-antigravity-card{border:.5px solid var(--dsw-alias-settings-card-stroke);background:var(--dsw-alias-settings-card-fill);border-radius:var(--dsw-radius-lg);padding:10px 12px;display:grid;gap:6px}
+.xlink-antigravity-title{font-weight:600;line-height:1.35}
+.xlink-antigravity-hint{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary)}
 .xlink-antigravity-warning{margin:0;font-size:12px;color:var(--dsw-alias-state-warning-primary,#b45309);white-space:pre-line;overflow-wrap:anywhere}
 .xlink-antigravity-error{margin:0;font-size:12px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
 .xlink-antigravity-field{display:grid;gap:4px;font-size:13px}
-.xlink-antigravity-field textarea{box-sizing:border-box;width:100%;min-height:64px;resize:vertical;padding:6px 8px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit}
-.xlink-antigravity-tools{display:flex;flex-wrap:wrap;gap:4px 14px}
-.xlink-antigravity-check{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
-.xlink-antigravity-check input{flex:none;margin:0}
-.xlink-antigravity-actions{display:flex;flex-wrap:wrap;gap:6px}
-.xlink-antigravity-btn{box-sizing:border-box;height:28px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.xlink-antigravity-field textarea{box-sizing:border-box;width:100%;min-height:42px;resize:vertical;padding:5px 8px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;line-height:1.45}
+.xlink-antigravity-fixed{margin:0 -4px;padding:2px 4px;border-radius:var(--dsw-radius-sm,6px);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);cursor:help;overflow-wrap:anywhere}
+.xlink-antigravity-fixed:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
+.xlink-antigravity-btn{box-sizing:border-box;height:28px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:none}
 .xlink-antigravity-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .xlink-antigravity-btn:disabled{opacity:.45;cursor:default}
 .xlink-antigravity-button-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.xlink-antigravity-status{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.xlink-antigravity-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:28px}
+.xlink-antigravity-footer .xlink-antigravity-status{flex:1;min-width:0}
+.xlink-antigravity-status{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary)}
 .xlink-antigravity-recover{display:grid;gap:6px;border-top:.5px solid var(--dsw-alias-settings-card-stroke);padding-top:8px}
 .xlink-antigravity-recover p{margin:0}
 `;
@@ -271,12 +271,19 @@ window.__ModuleLoader__.load({
       pendingRestart: "已保存，重启工作台后生效",
       awaitingWorkbench: "等待兼容的工作台应用",
     };
+    // 记忆与三个只读工具恒为开启：界面不再提供关闭入口，旧视图里的 false 也不
+    // 带进草稿，保存时按固定值写回。
+    const fixedTools = {
+      recallMemory: true,
+      goalTool: true,
+      workspaceRead: true,
+      workspaceSearch: true,
+    };
+    const fixedToolsText = "记忆与工具：工作台记忆 · 会话目标 · 工作区文件 · 工作区文本（固定开启）";
+    const fixedToolsTip = "这四项由 Gemini 预设固定开启，不能关闭；保存后随预设写入，重启工作台生效。";
     const presetDraft = (view) => ({
       role: typeof view?.role === "string" ? view.role : "",
-      recallMemory: view?.recallMemory === true,
-      goalTool: view?.goalTool === true,
-      workspaceRead: view?.workspaceRead === true,
-      workspaceSearch: view?.workspaceSearch === true,
+      ...fixedTools,
     });
 
     function ensureSettingsCardStyle() {
@@ -329,11 +336,7 @@ window.__ModuleLoader__.load({
       }
       const { view, draft } = loaded;
       const active = view.enabled === true;
-      const dirty = draft.role !== (typeof view.role === "string" ? view.role : "")
-        || draft.recallMemory !== (view.recallMemory === true)
-        || draft.goalTool !== (view.goalTool === true)
-        || draft.workspaceRead !== (view.workspaceRead === true)
-        || draft.workspaceSearch !== (view.workspaceSearch === true);
+      const dirty = draft.role !== (typeof view.role === "string" ? view.role : "");
       const update = (patch) => setLoaded((current) => (
         current ? { ...current, draft: { ...current.draft, ...patch } } : current));
       const save = async (recover) => {
@@ -359,8 +362,8 @@ window.__ModuleLoader__.load({
             return;
           }
           const next = await invoke("acp_save_preset", recover
-            ? { preferences: draft, recover: true }
-            : { preferences: draft });
+            ? { preferences: { ...draft, ...fixedTools }, recover: true }
+            : { preferences: { ...draft, ...fixedTools } });
           if (!next) throw new Error("保存后没有返回预设状态");
           setLoaded({ view: next, draft: presetDraft(next) });
           setReadError("");
@@ -370,23 +373,12 @@ window.__ModuleLoader__.load({
           setBusy(false);
         }
       };
-      const tool = (key, label) => e("label", { className: "xlink-antigravity-check" },
-        e("input", {
-          type: "checkbox", checked: draft[key], disabled: busy || !active,
-          "data-antigravity-tool": key,
-          onChange: (event) => update({ [key]: event.target.checked }),
-        }),
-        label);
-      const quick = (label, patch, title) => e("button", {
-        type: "button", className: "xlink-antigravity-btn", title, disabled: busy || !active,
-        onClick: () => update(patch),
-      }, label);
       const applyText = active ? (applyStates[view.applyState] ?? "") : "";
+      const canSave = dirty && active && !view.recoverable;
       return e("div", { className: "xlink-antigravity-card", "data-antigravity-settings": "card" },
         e("span", { className: "xlink-antigravity-title" }, "Gemini · Antigravity"),
         active
-          ? e("p", { className: "xlink-antigravity-hint" },
-            "角色、记忆与工具开关只作用于 Gemini 预设；保存后按「应用状态」提示生效时机。")
+          ? e("p", { className: "xlink-antigravity-hint" }, "角色只作用于 Gemini 预设。")
           : e("p", { className: "xlink-antigravity-status", "data-antigravity-closed": true },
             "Gemini 已在壳设置中关闭；重新开启并重启工作台后才能修改。"),
         view.warning && e("p", { className: "xlink-antigravity-warning", role: "status" }, view.warning),
@@ -394,22 +386,19 @@ window.__ModuleLoader__.load({
         e("label", { className: "xlink-antigravity-field" },
           e("span", null, "预设角色"),
           e("textarea", {
-            rows: 3, value: draft.role, disabled: busy || !active, "data-antigravity-role": true,
+            rows: 2, value: draft.role, disabled: busy || !active, "data-antigravity-role": true,
+            placeholder: "留空使用 Gemini 默认角色",
             onChange: (event) => update({ role: event.target.value }),
           })),
-        e("div", { className: "xlink-antigravity-tools" }, tool("recallMemory", "召回工作台记忆")),
-        e("div", { className: "xlink-antigravity-tools" },
-          tool("goalTool", "读取会话目标"),
-          tool("workspaceRead", "读取工作区文件"),
-          tool("workspaceSearch", "搜索工作区文本")),
-        e("div", { className: "xlink-antigravity-actions" },
-          quick("全部关闭", { goalTool: false, workspaceRead: false, workspaceSearch: false }, "关闭全部三个只读工具"),
-          quick("只读", { goalTool: false, workspaceRead: true, workspaceSearch: true }, "只开启工作区读取与搜索，不读取会话目标"),
-          quick("全部开启", { goalTool: true, workspaceRead: true, workspaceSearch: true }, "开启全部三个只读工具")),
-        applyText && e("p", { className: "xlink-antigravity-status", role: "status" }, applyText),
+        e("div", {
+          className: "xlink-antigravity-fixed", role: "note", tabIndex: 0,
+          "data-antigravity-fixed-tools": true,
+          "aria-label": fixedToolsText + "。" + fixedToolsTip, title: fixedToolsTip,
+        }, fixedToolsText),
         error && e("p", { className: "xlink-antigravity-error", role: "alert" }, error),
-        dirty && active && !view.recoverable && e("div", { className: "xlink-antigravity-button-row" },
-          e("button", {
+        (applyText || canSave) && e("div", { className: "xlink-antigravity-footer" },
+          applyText && e("p", { className: "xlink-antigravity-status", role: "status" }, applyText),
+          canSave && e("button", {
             type: "button", className: "xlink-antigravity-btn", disabled: busy,
             "data-antigravity-save": true, onClick: () => void save(false),
           }, busy ? "保存中…" : "保存")),

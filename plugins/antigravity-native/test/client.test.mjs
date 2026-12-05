@@ -1007,13 +1007,14 @@ const cardPreset = (overrides = {}) => ({
   enabled: true, applyState: "applied", ...overrides,
 });
 
-test("工作台模型设置页注册 Gemini 卡片，读取成功后才渲染", async () => {
+test("工作台模型设置页注册 Gemini 卡片，四个工具恒为固定开启", async () => {
   const { react, mount } = hooks();
   const calls = [];
   const slots = client({
     react, conversation: {},
     invoke: async (command) => {
       calls.push(command);
+      // 旧视图里的 false 也必须渲染成固定开启，不能再出现可取消的复选框。
       return cardPreset({ role: "保持简洁", workspaceRead: true });
     },
   });
@@ -1026,13 +1027,16 @@ test("工作台模型设置页注册 Gemini 卡片，读取成功后才渲染", 
   assert.equal(rendered.props["data-antigravity-settings"], "card");
   assert.deepEqual(calls, ["acp_get_preset"]);
   assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.value, "保持简洁");
-  const boxes = deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox");
-  assert.deepEqual(boxes.map(({ props }) => [props["data-antigravity-tool"], props.checked]), [
-    ["recallMemory", false],
-    ["goalTool", false],
-    ["workspaceRead", true],
-    ["workspaceSearch", false],
-  ]);
+  assert.equal(deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox").length, 0,
+    "不再渲染可取消的工具复选框");
+  const fixed = deepFind(rendered, (node) => node.props?.["data-antigravity-fixed-tools"]);
+  assert.ok(fixed, "固定开启状态必须常驻");
+  assert.match(fixed.children[0], /固定开启/u);
+  assert.match(fixed.props["aria-label"], /固定开启/u);
+  assert.equal(fixed.props.tabIndex, 0, "说明必须可聚焦");
+  for (const label of ["全部关闭", "只读", "全部开启"]) {
+    assert.equal(findButton(rendered, label), undefined, `${label} 快捷按钮必须删除`);
+  }
   assert.equal(findButton(rendered, "保存"), undefined, "与服务端一致时不显示保存");
   view.close();
 });
@@ -1058,21 +1062,14 @@ test("卡片只在 dirty 时显示保存，保存提交完整偏好并回填应�
   deepFind(view.render(), (node) => node.type === "textarea")
     .props.onChange({ target: { value: "新角色" } });
   assert.ok(findButton(view.render(), "保存"), "修改角色后出现保存");
-  findButton(view.render(), "全部开启").props.onClick();
-  assert.deepEqual(
-    deepFindAll(view.render(), (node) => node.type === "input" && node.props?.type === "checkbox")
-      .slice(1).map(({ props }) => props.checked),
-    [true, true, true],
-    "快捷「全部开启」只改草稿",
-  );
   findButton(view.render(), "保存").props.onClick();
   await setImmediate();
   assert.equal(invokes.at(-1)[0], "acp_save_preset");
   assert.deepEqual(invokes.at(-1)[1], {
     preferences: {
-      role: "新角色", recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true,
+      role: "新角色", recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true,
     },
-  });
+  }, "保存时四项固定写入 true，不受旧视图 false 影响");
   const rendered = view.render();
   assert.equal(findButton(rendered, "保存"), undefined, "保存成功后 dirty 清空");
   const status = deepFind(rendered, (node) => node.props?.className === "xlink-antigravity-status");
@@ -1116,7 +1113,7 @@ test("损坏的预设只提供保留原件后保存", async () => {
   await setImmediate();
   assert.deepEqual(saved, {
     preferences: {
-      role: "旧角色", recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false,
+      role: "旧角色", recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true,
     },
     recover: true,
   });
@@ -1168,10 +1165,12 @@ test("Gemini 在壳设置中关闭时卡片只读并给出提示", async () => {
   assert.ok(closed, "关闭态必须说明已在壳设置中关闭");
   assert.match(closed.children[0], /已在壳设置中关闭/);
   assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.disabled, true);
-  assert.ok(deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox")
-    .every(({ props }) => props.disabled === true), "工具开关必须只读");
+  assert.equal(deepFindAll(rendered, (node) => node.type === "input" && node.props?.type === "checkbox").length, 0,
+    "关闭态也不再出现工具复选框");
+  const fixed = deepFind(rendered, (node) => node.props?.["data-antigravity-fixed-tools"]);
+  assert.ok(fixed, "关闭态同样显示固定开启状态");
   for (const label of ["全部关闭", "只读", "全部开启"]) {
-    assert.equal(findButton(rendered, label).props.disabled, true, `${label} 也必须禁用`);
+    assert.equal(findButton(rendered, label), undefined, `${label} 快捷按钮必须删除`);
   }
   assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-save"]), undefined);
   assert.equal(deepFind(rendered, (node) => node.props?.["data-antigravity-recover"]), undefined,
@@ -1242,34 +1241,6 @@ test("卡片保存失败时保留草稿并显示错误，可再次保存", async
   );
   assert.equal(deepFind(rendered, (node) => node.type === "textarea").props.value, "新角色", "失败后草稿不能丢");
   assert.ok(findButton(rendered, "保存"), "失败后仍可重试保存");
-  view.close();
-});
-
-test("快捷按钮只改草稿：全部关闭 / 只读 / 全部开启", async () => {
-  const { react, mount } = hooks();
-  let saves = 0;
-  const slots = client({
-    react, conversation: {},
-    invoke: async (command) => {
-      if (command === "acp_get_preset") {
-        return cardPreset({ role: "", recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true });
-      }
-      if (command === "acp_save_preset") { saves += 1; return cardPreset(); }
-      throw new Error("unexpected " + command);
-    },
-  });
-  const view = mount(() => slots.get("settings.models.footer:" + preset)());
-  view.render();
-  await setImmediate();
-  const tools = () => deepFindAll(view.render(), (node) => node.type === "input" && node.props?.type === "checkbox")
-    .slice(1).map(({ props }) => props.checked);
-  findButton(view.render(), "全部关闭").props.onClick();
-  assert.deepEqual(tools(), [false, false, false]);
-  findButton(view.render(), "只读").props.onClick();
-  assert.deepEqual(tools(), [false, true, true]);
-  findButton(view.render(), "全部开启").props.onClick();
-  assert.deepEqual(tools(), [true, true, true]);
-  assert.equal(saves, 0, "快捷按钮不许直接落盘");
   view.close();
 });
 

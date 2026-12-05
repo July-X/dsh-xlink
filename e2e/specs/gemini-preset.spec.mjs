@@ -153,9 +153,10 @@ describe('Gemini 预设设置', function () {
     expect(before.role).toBe('旧角色');
     expect(before.recallMemory).toBe(true);
     expect(before.enabled).toBe(true);
-    expect(before.goalTool).toBe(false);
-    expect(before.workspaceRead).toBe(false);
-    expect(before.workspaceSearch).toBe(false);
+    // 记忆与只读工具固定开启：旧接线里缺省 / false 的项也读成 true。
+    expect(before.goalTool).toBe(true);
+    expect(before.workspaceRead).toBe(true);
+    expect(before.workspaceSearch).toBe(true);
 
     await navigate('概览');
     await navigate('设置');
@@ -164,17 +165,17 @@ describe('Gemini 预设设置', function () {
     await expectShellOnlyPresetForm();
 
     const saved = await ipc('acp_save_preset', {
-      preferences: { role: '  新角色  ', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true },
+      preferences: { role: '  新角色  ', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
     });
     expect(saved.role).toBe('新角色');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
+      role: '新角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
     });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
     const reloaded = await ipc('acp_get_preset');
     expect(reloaded.role).toBe('新角色');
-    expect(reloaded.recallMemory).toBe(false);
+    expect(reloaded.recallMemory).toBe(true);
     expect(reloaded.goalTool).toBe(true);
     expect(reloaded.workspaceRead).toBe(true);
     expect(reloaded.workspaceSearch).toBe(true);
@@ -183,7 +184,7 @@ describe('Gemini 预设设置', function () {
       preferences: { role: ' ', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
     });
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
-      role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false, enabled: true,
+      role: '', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
     });
   });
 
@@ -218,8 +219,8 @@ describe('Gemini 预设设置', function () {
 
   // 旧用例在壳设置页操作角色、记忆与工具开关并点「保存预设」；这些元素已移除。
   // WebDriver 目前无法寻址 harness（见文件头），先显式跳过，等驱动能稳定切到工作台后补：
-  // 输入角色、切换三个开关、点保存，并断言卡片的 .xlink-antigravity-status 应用状态。
-  it.skip('工作台「设置 → 模型」页尾卡片：角色、三个开关、保存与应用状态（待补）', function () {});
+  // 输入角色、断言四项固定开启状态、点保存，并断言 .xlink-antigravity-status 应用状态。
+  it.skip('工作台「设置 → 模型」页尾卡片：角色、固定开关、保存与应用状态（待补）', function () {});
 
   const isolatedKernel = process.env.DSH_E2E_GEMINI_KERNEL;
   (isolatedKernel ? it : it.skip)('隔离 DSH 继续启动并确认重启后实际生效的预设', async function () {
@@ -307,7 +308,7 @@ describe('Gemini 预设设置', function () {
       await awaitApplied();
       const before = await ipc('acp_get_preset');
       assert.equal(before.role, '启动角色');
-      assert.equal(before.recallMemory, false);
+      assert.equal(before.recallMemory, true);
       assert.equal(before.goalTool, true);
       const saved = await ipc('acp_save_preset', {
         preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
