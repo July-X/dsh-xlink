@@ -289,7 +289,7 @@ fn legacy_row(text: &str, path: &Path) -> Result<Value, String> {
             error = reason
         )
     };
-    let patches: Vec<Value> = serde_yaml::from_str(text).map_err(|error| invalid(&error))?;
+    let mut patches: Vec<Value> = serde_yaml::from_str(text).map_err(|error| invalid(&error))?;
     let mut rows = patches
         .iter()
         .filter_map(|patch| patch["insert"].as_sequence())
@@ -301,6 +301,26 @@ fn legacy_row(text: &str, path: &Path) -> Result<Value, String> {
     }
     if !row["config"].is_null() && !row["config"].is_mapping() {
         return Err(invalid(&"Gemini 插件行的 config 不是映射"));
+    }
+    if row.is_null() && crate::kernel::patch_file::looks_like_patch_list(text) {
+        // DSH writes this provider reference when the user selects a default model.
+        // Inspect a copy of the YAML so wiring still operates on the original bytes.
+        let mut default_model_reference = false;
+        for patch in &mut patches {
+            if patch["id"].as_str() == Some("agent-default-model")
+                && patch["config"]["provider"].as_str() == Some(row_id)
+            {
+                patch["config"]["provider"] = Value::Null;
+                default_model_reference = true;
+            }
+        }
+        if default_model_reference
+            && !serde_yaml::to_string(&patches)
+                .map_err(|error| invalid(&error))?
+                .contains(row_id)
+        {
+            return Ok(Value::Null);
+        }
     }
     wiring::remove_row(text, row_id).map_err(|error| invalid(&error))?;
     Ok(row)
@@ -372,7 +392,11 @@ fn write_row(
         return Ok(None);
     }
     let id = ANTIGRAVITY_NATIVE.row_id;
-    let removed = wiring::remove_row(text, id)?;
+    let removed = if active.is_null() {
+        None
+    } else {
+        wiring::remove_row(text, id)?
+    };
     let text = removed.as_deref().unwrap_or(text);
     let Some(mut next) = wiring::ensure_row(text, id, entry)? else {
         return Err("无法定位 Gemini 接线；请检查 cordis.patch.yml 中是否有重复的插件行".into());
@@ -408,9 +432,13 @@ fn write_row(
     Ok(Some(next))
 }
 
-/// Capture old values before the compatibility path removes the only copy.
-pub(super) fn preserve_before_unwire(text: &str, home: &Path, profile: &str) -> Result<(), String> {
+/// Capture old values before returning the patch with the Gemini row removed.
+pub(super) fn unwire(text: &str, home: &Path, profile: &str) -> Result<Option<String>, String> {
     let row = legacy_row(text, &patch_path(home, profile))?;
+    if row.is_null() {
+        return Ok(None);
+    }
+    let next = wiring::remove_row(text, ANTIGRAVITY_NATIVE.row_id)?;
     let path = detached_path(home, profile);
     if row.as_mapping().is_some_and(|fields| {
         path.exists()
@@ -428,7 +456,7 @@ pub(super) fn preserve_before_unwire(text: &str, home: &Path, profile: &str) -> 
             },
         )?;
     }
-    Ok(())
+    Ok(next)
 }
 
 #[cfg(test)]
@@ -440,6 +468,27 @@ mod tests {
         load(home, profile, &PresetPreferences::default())
             .unwrap()
             .map(|data| data.effective)
+    }
+
+    #[test]
+    fn model_reference_does_not_hide_unsafe_gemini_rows() {
+        let model = "- id: agent-default-model\n  config: {provider: xlink-antigravity-native}\n";
+        let id = ANTIGRAVITY_NATIVE.row_id;
+        let path = Path::new("cordis.patch.yml");
+        assert!(legacy_row(&model.replace(id, "deepseek-official"), path)
+            .unwrap()
+            .is_null());
+        let canonical = format!("- insert:\n    - id: {id}\n      name: old.js\n");
+        for suffix in [
+            format!("- id: {id}\n  name: old.js\n"),
+            format!("- insert: [{{id: '{id}', name: old.js}}]\n"),
+            format!("{canonical}{canonical}"),
+            format!("---\n{canonical}"),
+            "- insert: [\n".into(),
+        ] {
+            let text = format!("{model}{suffix}");
+            assert!(legacy_row(&text, path).is_err(), "{text}");
+        }
     }
 
     #[test]
@@ -458,7 +507,15 @@ mod tests {
         );
         assert!(!preferences_path(&home, &profile).exists());
         let id = ANTIGRAVITY_NATIVE.row_id;
-        let other = "- insert:\r\n    - id: ordinary-preset\r\n      config: {role: leave me, recallMemory: true}\r\n";
+        let other = concat!(
+            "# 用户模型和预设\r\n",
+            "- id: agent-default-model\r\n",
+            "  name: \"@deepseek-ai/dsh-agent-default-model\"\r\n",
+            "  config:\r\n",
+            "    provider: xlink-antigravity-native # 用户选择\r\n",
+            "    model: fixture-model\r\n",
+            "- insert:\r\n    - id: ordinary-preset\r\n      config: {role: leave me, recallMemory: true}\r\n",
+        );
         let legacy = format!(
             "{other}\r\n- insert:\r\n    - id: {id}\r\n      name: old.js\r\n      config: {{role: \"旧角色：#\\n第二行\", recallMemory: true}}\r\n"
         );
@@ -471,8 +528,11 @@ mod tests {
         super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap();
         let unwired = fs::read_to_string(&path).unwrap();
         assert_eq!(unwired, other);
+        assert!(legacy_row(&unwired, &path).unwrap().is_null());
+        assert!(!super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap());
         assert_eq!(get_default().unwrap().preferences, old);
         let reconnected = wire(&unwired, &home, &profile, "new.js").unwrap().unwrap();
+        assert!(reconnected.starts_with(other));
         let row = legacy_row(&reconnected, &path).unwrap();
         assert_eq!(row["name"].as_str(), Some("new.js"));
         assert_eq!(from_legacy(&row), old);
