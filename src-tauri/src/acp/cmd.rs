@@ -46,8 +46,16 @@ pub async fn acp_get_preset() -> Result<PresetView, String> {
 pub async fn acp_save_preset(
     preferences: PresetPreferences,
     recover: Option<bool>,
+    retire_legacy_role: Option<bool>,
 ) -> Result<PresetView, String> {
-    blocking(move || antigravity_preset::save_default(preferences, recover == Some(true))).await
+    blocking(move || {
+        antigravity_preset::save_default(
+            preferences,
+            recover == Some(true),
+            retire_legacy_role == Some(true),
+        )
+    })
+    .await
 }
 
 /// 只改写 Gemini 预设的启用位。独立于 `acp_save_preset`，所以关闭开关不会

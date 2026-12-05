@@ -252,8 +252,12 @@ window.__ModuleLoader__.load({
 .xlink-antigravity-hint{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary)}
 .xlink-antigravity-warning{margin:0;font-size:12px;color:var(--dsw-alias-state-warning-primary,#b45309);white-space:pre-line;overflow-wrap:anywhere}
 .xlink-antigravity-error{margin:0;font-size:12px;color:var(--dsw-alias-state-error-primary);overflow-wrap:anywhere}
-.xlink-antigravity-field{display:grid;gap:4px;font-size:13px}
-.xlink-antigravity-field textarea{box-sizing:border-box;width:100%;min-height:42px;resize:vertical;padding:5px 8px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;line-height:1.45}
+
+.xlink-antigravity-follow{display:grid;gap:2px;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
+ .xlink-antigravity-follow-name{color:var(--dsw-alias-label-primary);font-weight:600}
+ .xlink-antigravity-legacy{display:grid;gap:6px;border-top:.5px solid var(--dsw-alias-settings-card-stroke);padding-top:8px}
+ .xlink-antigravity-legacy p{margin:0}
+
 .xlink-antigravity-fixed{margin:0 -4px;padding:2px 4px;border-radius:var(--dsw-radius-sm,6px);font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary);cursor:help;overflow-wrap:anywhere}
 .xlink-antigravity-fixed:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 .xlink-antigravity-btn{box-sizing:border-box;height:28px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:none}
@@ -281,10 +285,6 @@ window.__ModuleLoader__.load({
     };
     const fixedToolsText = "记忆与工具：工作台记忆 · 会话目标 · 工作区文件 · 工作区文本（固定开启）";
     const fixedToolsTip = "这四项由 Gemini 预设固定开启，不能关闭；保存后随预设写入，重启工作台生效。";
-    const presetDraft = (view) => ({
-      role: typeof view?.role === "string" ? view.role : "",
-      ...fixedTools,
-    });
 
     function ensureSettingsCardStyle() {
       try {
@@ -315,7 +315,7 @@ window.__ModuleLoader__.load({
         }
         invoke("acp_get_preset").then((view) => {
           if (!active || !view) return;
-          setLoaded({ view, draft: presetDraft(view) });
+          setLoaded({ view });
           setReadError("");
         }).catch((reason) => {
           if (active) setReadError(String(reason?.message ?? reason ?? "读取 Gemini 预设失败"));
@@ -334,12 +334,9 @@ window.__ModuleLoader__.load({
               onClick: retry,
             }, "重试读取")));
       }
-      const { view, draft } = loaded;
+      const { view } = loaded;
       const active = view.enabled === true;
-      const dirty = draft.role !== (typeof view.role === "string" ? view.role : "");
-      const update = (patch) => setLoaded((current) => (
-        current ? { ...current, draft: { ...current.draft, ...patch } } : current));
-      const save = async (recover) => {
+      const save = async ({ recover = false } = {}) => {
         if (!active) {
           setError("Gemini 已在壳设置中关闭；重新开启并重启工作台后才能保存。");
           return;
@@ -357,15 +354,16 @@ window.__ModuleLoader__.load({
           const current = await invoke("acp_get_preset");
           if (!current) throw new Error("读取 Gemini 预设失败");
           if (current.enabled !== true) {
-            setLoaded({ view: current, draft: presetDraft(current) });
+            setLoaded({ view: current });
             setError("Gemini 已在壳设置中关闭；重新开启并重启工作台后才能保存。");
             return;
           }
-          const next = await invoke("acp_save_preset", recover
-            ? { preferences: { ...draft, ...fixedTools }, recover: true }
-            : { preferences: { ...draft, ...fixedTools } });
+          const next = await invoke("acp_save_preset", {
+            preferences: { ...fixedTools },
+            ...(recover ? { recover: true } : {}),
+          });
           if (!next) throw new Error("保存后没有返回预设状态");
-          setLoaded({ view: next, draft: presetDraft(next) });
+          setLoaded({ view: next });
           setReadError("");
         } catch (reason) {
           setError(String(reason?.message ?? reason ?? "保存 Gemini 预设失败"));
@@ -373,41 +371,80 @@ window.__ModuleLoader__.load({
           setBusy(false);
         }
       };
+      const retireLegacyRole = async () => {
+        if (!active) return;
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (typeof invoke !== "function") {
+          setError("桌面壳连接不可用，请在工作台重新打开设置后重试。");
+          return;
+        }
+        setBusy(true);
+        setError("");
+        try {
+          // 与恢复保存一样先复核启用位：壳设置可能在卡片打开期间关闭 Gemini。
+          const current = await invoke("acp_get_preset");
+          if (!current) throw new Error("读取 Gemini 预设失败");
+          if (current.enabled !== true) {
+            setLoaded({ view: current });
+            setError("Gemini 已在壳设置中关闭；重新开启并重启工作台后才能停用旧角色。");
+            return;
+          }
+          const next = await invoke("acp_save_preset", {
+            preferences: { ...fixedTools },
+            retireLegacyRole: true,
+          });
+          if (!next) throw new Error("停用旧角色后没有返回预设状态");
+          setLoaded({ view: next });
+          setReadError("");
+        } catch (reason) {
+          setError(String(reason?.message ?? reason ?? "停用旧自定义角色失败"));
+        } finally {
+          setBusy(false);
+        }
+      };
       const applyText = active ? (applyStates[view.applyState] ?? "") : "";
-      const canSave = dirty && active && !view.recoverable;
+      const follow = view.follow && typeof view.follow === "object" ? view.follow : {};
+      const followName = typeof follow.presetName === "string" && follow.presetName
+        ? follow.presetName
+        : typeof follow.presetId === "string" ? follow.presetId : "";
+      const personaSummary = typeof follow.personaSummary === "string" ? follow.personaSummary : "";
+      const legacyRole = typeof view.legacyRole === "string" ? view.legacyRole : "";
       return e("div", { className: "xlink-antigravity-card", "data-antigravity-settings": "card" },
         e("span", { className: "xlink-antigravity-title" }, "Gemini · Antigravity"),
         active
-          ? e("p", { className: "xlink-antigravity-hint" }, "角色只作用于 Gemini 预设。")
+          ? e("p", { className: "xlink-antigravity-hint" }, "角色跟随 DSH 当前预设；记忆与工具固定开启。")
           : e("p", { className: "xlink-antigravity-status", "data-antigravity-closed": true },
             "Gemini 已在壳设置中关闭；重新开启并重启工作台后才能修改。"),
         view.warning && e("p", { className: "xlink-antigravity-warning", role: "status" }, view.warning),
         readError && e("p", { className: "xlink-antigravity-error", role: "alert" }, readError),
-        e("label", { className: "xlink-antigravity-field" },
-          e("span", null, "预设角色"),
-          e("textarea", {
-            rows: 2, value: draft.role, disabled: busy || !active, "data-antigravity-role": true,
-            placeholder: "留空使用 Gemini 默认角色",
-            onChange: (event) => update({ role: event.target.value }),
-          })),
+        e("div", { className: "xlink-antigravity-follow", "data-antigravity-follow": true, role: "status" },
+          e("span", { className: "xlink-antigravity-follow-name", "data-antigravity-follow-name": true },
+            followName ? `角色跟随 DSH 预设：${followName}` : "角色跟随 DSH 当前预设"),
+          e("span", { "data-antigravity-persona": true },
+            follow.personaConfigured === true && personaSummary
+              ? `人设摘要：${personaSummary}`
+              : "当前预设未配置人设，使用默认行为")),
+        legacyRole && e("div", { className: "xlink-antigravity-legacy", "data-antigravity-legacy-role": true },
+          e("p", { className: "xlink-antigravity-warning", role: "status" },
+            `旧自定义角色已停用，不再发送给 Gemini：${legacyRole}`),
+          active && !view.recoverable && e("button", {
+            type: "button", className: "xlink-antigravity-btn", disabled: busy,
+            "data-antigravity-retire-role": true, onClick: () => void retireLegacyRole(),
+          }, busy ? "处理中…" : "停用旧角色")),
         e("div", {
           className: "xlink-antigravity-fixed", role: "note", tabIndex: 0,
           "data-antigravity-fixed-tools": true,
           "aria-label": fixedToolsText + "。" + fixedToolsTip, title: fixedToolsTip,
         }, fixedToolsText),
         error && e("p", { className: "xlink-antigravity-error", role: "alert" }, error),
-        (applyText || canSave) && e("div", { className: "xlink-antigravity-footer" },
-          applyText && e("p", { className: "xlink-antigravity-status", role: "status" }, applyText),
-          canSave && e("button", {
-            type: "button", className: "xlink-antigravity-btn", disabled: busy,
-            "data-antigravity-save": true, onClick: () => void save(false),
-          }, busy ? "保存中…" : "保存")),
+        applyText && e("div", { className: "xlink-antigravity-footer" },
+          e("p", { className: "xlink-antigravity-status", role: "status" }, applyText)),
         view.recoverable && active && e("div", { className: "xlink-antigravity-recover" },
           e("p", { className: "xlink-antigravity-status" }, "预设文件损坏；保存会先把损坏的原件留在同目录。"),
           e("div", { className: "xlink-antigravity-button-row" },
             e("button", {
               type: "button", className: "xlink-antigravity-btn", disabled: busy,
-              "data-antigravity-recover": true, onClick: () => void save(true),
+              "data-antigravity-recover": true, onClick: () => void save({ recover: true }),
             }, busy ? "保存中…" : "保留损坏原件并保存"))),
         readError && e("div", { className: "xlink-antigravity-button-row" },
           e("button", {

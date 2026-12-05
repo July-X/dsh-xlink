@@ -14,7 +14,6 @@ use crate::shell::{instance, paths, settings};
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PresetPreferences {
-    role: String,
     recall_memory: bool,
     goal_tool: bool,
     workspace_read: bool,
@@ -24,11 +23,31 @@ pub struct PresetPreferences {
     enabled: bool,
 }
 
+/// 卡片显示的角色跟随状态。`source` 当前恒为 `dsh`：角色不再是 Gemini
+/// 预设的独立配置，而是每轮从 DSH 当前 Agent 预设的 persona 读取。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleFollowView {
+    source: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preset_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preset_name: Option<String>,
+    persona_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    persona_summary: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetView {
     #[serde(flatten)]
     preferences: PresetPreferences,
+    follow: RoleFollowView,
+    /// 旧版本写入 `xlink-gemini-preset.json` 的手填角色。文件保留、值不再发送；
+    /// 卡片必须主动告诉用户它已停用，并允许一次性移除。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    legacy_role: Option<String>,
     apply_state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -37,8 +56,18 @@ pub struct PresetView {
 }
 
 type PreferenceFields = JsonMap<String, Json>;
-/// 预设文件里的键（含 `enabled`）。
-const PREFERENCE_KEYS: [&str; 6] = [
+/// 预设文件里由当前版本维护的键（含 `enabled`）。旧 `role` 不在其中：它只作为
+/// 历史数据保留，保存时不做任何改写。
+const PREFERENCE_KEYS: [&str; 5] = [
+    "recallMemory",
+    "goalTool",
+    "workspaceRead",
+    "workspaceSearch",
+    "enabled",
+];
+/// 接线行里需要摘掉的旧键：`role` 只在这里出现，不会再写回。`enabled` 只决定
+/// 接线与否，不是内核侧配置。
+const ROW_CONFIG_KEYS: [&str; 6] = [
     "role",
     "recallMemory",
     "goalTool",
@@ -46,19 +75,36 @@ const PREFERENCE_KEYS: [&str; 6] = [
     "workspaceSearch",
     "enabled",
 ];
-/// 写进插件行 `config` 的键：`enabled` 只决定接线与否，不是内核侧配置。
-const ROW_CONFIG_KEYS: [&str; 5] = [
-    "role",
-    "recallMemory",
-    "goalTool",
-    "workspaceRead",
-    "workspaceSearch",
-];
+const LEGACY_ROLE_KEY: &str = "role";
+const LEGACY_ROLE_RETIRED_KEY: &str = "legacyRoleRetired";
 
 #[derive(Debug)]
 struct SavedPreferences {
     fields: PreferenceFields,
     effective: PresetPreferences,
+    legacy_role: Option<String>,
+    legacy_role_retired: bool,
+}
+
+/// 旧接线行或旧偏好里读出的角色。`preferences` 不含角色，`role` 只用于识别
+/// 历史自定义值并提示迁移。
+#[derive(Debug, Default)]
+struct LegacyPreferences {
+    preferences: PresetPreferences,
+    role: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FollowedPersona {
+    preset_id: Option<String>,
+    preset_name: Option<String>,
+    persona: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PresetDefinition {
+    name: Option<String>,
+    plugins: Value,
 }
 
 #[derive(Debug)]
@@ -80,11 +126,9 @@ impl PresetPreferences {
 
     fn fingerprint(&self) -> String {
         let mut digest = Sha256::new();
-        let role = self.role.trim_matches(|ch: char| {
-            // Match the DSH host's JavaScript String.trim() when comparing applied values.
-            ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{85}')
-        });
-        digest.update(role.as_bytes());
+        // 角色跟随 DSH 后不再进入预设指纹；显式版本串让旧主机算出的
+        // 「角色 + 工具」摘要必然落到待重启，提醒用户重启工作台加载新主机。
+        digest.update(b"dsh-role-follow-v1");
         // 四项固定开启；旧接线里的 false 不能让应用状态永远停在「待重启」。
         digest.update([1u8; 4]);
         crate::shell::digest::hex(digest.finalize())
@@ -93,18 +137,17 @@ impl PresetPreferences {
     /// 旧版本没有 `enabled` 字段：只要用户保存过角色、记忆或任一工具，就视为
     /// 他们此前确实在使用 Gemini，迁移为开启。空行（旧版本无条件写入的接线）
     /// 迁移为关闭，由 `wire` 摘除。
-    fn has_config(&self) -> bool {
-        !self.role.trim().is_empty()
+    fn has_config(&self, legacy_role: &str) -> bool {
+        !legacy_role.trim().is_empty()
             || self.recall_memory
             || self.goal_tool
             || self.workspace_read
             || self.workspace_search
     }
 
-    /// 接线行只携带角色与工具配置；`enabled` 由接线本身表达。
+    /// 接线行只携带工具配置；`enabled` 由接线本身表达，角色不再写入。
     fn row_config_matches(&self, other: &Self) -> bool {
-        self.role == other.role
-            && self.recall_memory == other.recall_memory
+        self.recall_memory == other.recall_memory
             && self.goal_tool == other.goal_tool
             && self.workspace_read == other.workspace_read
             && self.workspace_search == other.workspace_search
@@ -129,11 +172,15 @@ pub(crate) fn get_default() -> Result<PresetView, String> {
     let legacy = read_patch(&home, &profile)
         .and_then(|patch| preference_row(&patch, &home, &profile))
         .map(|row| from_legacy(&row));
-    let saved = load(
-        &home,
-        &profile,
-        legacy.as_ref().unwrap_or(&PresetPreferences::default()),
-    );
+    let fallback = legacy
+        .as_ref()
+        .map(|legacy| legacy.preferences.clone())
+        .unwrap_or_default();
+    let fallback_role = legacy
+        .as_ref()
+        .map(|legacy| legacy.role.as_str())
+        .unwrap_or_default();
+    let saved = load(&home, &profile, &fallback, fallback_role);
     let recoverable = legacy.is_ok()
         && saved
             .as_ref()
@@ -147,16 +194,32 @@ pub(crate) fn get_default() -> Result<PresetView, String> {
     .cloned()
     .collect::<Vec<_>>()
     .join("\n");
+    let saved = saved.as_ref().ok().and_then(|saved| saved.as_ref());
     let preferences = saved
-        .ok()
-        .flatten()
-        .map(|saved| saved.effective)
-        .unwrap_or_else(|| legacy.unwrap_or_default())
+        .map(|saved| saved.effective.clone())
+        .unwrap_or_else(|| {
+            legacy
+                .as_ref()
+                .map(|legacy| legacy.preferences.clone())
+                .unwrap_or_default()
+        })
         .fixed_tools();
+    let legacy_role = match saved {
+        Some(saved) if saved.legacy_role_retired => None,
+        Some(saved) => saved.legacy_role.clone(),
+        None => legacy
+            .as_ref()
+            .ok()
+            .map(|legacy| legacy.role.clone())
+            .filter(|role| !role.is_empty()),
+    };
+    let follow = followed_persona_default(&home, &profile);
     Ok(view(
         &scope,
         &profile,
         preferences,
+        legacy_role,
+        follow,
         (!warning.is_empty()).then_some(warning),
         recoverable,
     ))
@@ -165,72 +228,130 @@ pub(crate) fn get_default() -> Result<PresetView, String> {
 pub(crate) fn save_default(
     mut preferences: PresetPreferences,
     recover: bool,
+    retire_legacy_role: bool,
 ) -> Result<PresetView, String> {
     let _guard = crate::lock(&PATCH_MUTATION);
     let (scope, home, profile) = default_target()?;
     let patch = read_patch(&home, &profile)?;
     let legacy = from_legacy(&preference_row(&patch, &home, &profile)?);
-    let (fields, warning, enabled) = match load(&home, &profile, &legacy) {
-        Ok(_) if recover => return Err("预设文件已变化，请重新读取后保存".into()),
-        Ok(saved) => {
-            let enabled = saved
-                .as_ref()
-                .map(|saved| saved.effective.enabled)
-                .unwrap_or(legacy.enabled);
-            (
-                saved.map(|saved| saved.fields).unwrap_or_default(),
-                None,
-                enabled,
-            )
-        }
-        Err(ReadFailure {
-            invalid_bytes: Some(bytes),
-            ..
-        }) if recover => {
-            let path = preferences_path(&home, &profile);
-            let backup =
-                path.with_extension(format!("json.corrupt-{:032x}", rand::random::<u128>()));
-            crate::shell::atomic_write::atomic_write_private(&backup, &bytes).map_err(|error| {
-                format!(
-                    "保留损坏的 Gemini 预设失败（{}）：{error}；原文件未替换",
-                    backup.display()
+    let (mut fields, warning, enabled, retired_before) =
+        match load(&home, &profile, &legacy.preferences, &legacy.role) {
+            Ok(_) if recover => return Err("预设文件已变化，请重新读取后保存".into()),
+            Ok(saved) => {
+                let enabled = saved
+                    .as_ref()
+                    .map(|saved| saved.effective.enabled)
+                    .unwrap_or(legacy.preferences.enabled);
+                let retired = saved
+                    .as_ref()
+                    .is_some_and(|saved| saved.legacy_role_retired);
+                (
+                    saved.map(|saved| saved.fields).unwrap_or_default(),
+                    None,
+                    enabled,
+                    retired,
                 )
-            })?;
-            (
-                PreferenceFields::new(),
-                Some(format!("损坏的原预设已保留在 {}", backup.display())),
-                legacy.enabled,
-            )
-        }
-        Err(failure) => return Err(failure.message),
-    };
+            }
+            Err(ReadFailure {
+                invalid_bytes: Some(bytes),
+                ..
+            }) if recover => {
+                let path = preferences_path(&home, &profile);
+                let backup =
+                    path.with_extension(format!("json.corrupt-{:032x}", rand::random::<u128>()));
+                crate::shell::atomic_write::atomic_write_private(&backup, &bytes).map_err(
+                    |error| {
+                        format!(
+                            "保留损坏的 Gemini 预设失败（{}）：{error}；原文件未替换",
+                            backup.display()
+                        )
+                    },
+                )?;
+                (
+                    PreferenceFields::new(),
+                    Some(format!("损坏的原预设已保留在 {}", backup.display())),
+                    legacy.preferences.enabled,
+                    false,
+                )
+            }
+            Err(failure) => return Err(failure.message),
+        };
     // 启用开关有独立命令；保存草稿不能顺带改写它。这样即使面板里拿着旧的
     // 草稿对象保存，也不会把用户刚拨的开关拨回去。
     preferences.enabled = enabled;
-    preferences.role = preferences.role.trim().to_owned();
     preferences = preferences.fixed_tools();
+    let retired = retire_legacy_role || retired_before;
+    if retired {
+        fields.remove(LEGACY_ROLE_KEY);
+        fields.insert(LEGACY_ROLE_RETIRED_KEY.into(), Json::Bool(true));
+    } else {
+        carry_legacy_role(&mut fields, &legacy.role);
+    }
+    let legacy_role = (!retired)
+        .then(|| {
+            fields
+                .get(LEGACY_ROLE_KEY)
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|role| !role.is_empty())
+                .map(str::to_owned)
+        })
+        .flatten();
+    let follow = followed_persona_default(&home, &profile);
     save(&home, &profile, fields, &preferences)?;
-    Ok(view(&scope, &profile, preferences, warning, false))
+    Ok(view(
+        &scope,
+        &profile,
+        preferences,
+        legacy_role,
+        follow,
+        warning,
+        false,
+    ))
 }
 
-/// 只改写启用位。未提交的角色与工具草稿留在面板里，不进入这条命令。
+/// 只改写启用位。历史角色与固定工具配置原样保留，不进入这条命令。
 pub(crate) fn set_enabled_default(enabled: bool) -> Result<PresetView, String> {
     let _guard = crate::lock(&PATCH_MUTATION);
     let (scope, home, profile) = default_target()?;
     let patch = read_patch(&home, &profile)?;
     let legacy = from_legacy(&preference_row(&patch, &home, &profile)?);
-    let (fields, mut preferences) = match load(&home, &profile, &legacy) {
-        Ok(saved) => {
-            let fields = saved
-                .as_ref()
-                .map(|saved| saved.fields.clone())
-                .unwrap_or_default();
-            (fields, saved.map(|saved| saved.effective).unwrap_or(legacy))
-        }
-        Err(failure) => return Err(failure.message),
-    };
+    let (mut fields, mut preferences, retired) =
+        match load(&home, &profile, &legacy.preferences, &legacy.role) {
+            Ok(saved) => {
+                let fields = saved
+                    .as_ref()
+                    .map(|saved| saved.fields.clone())
+                    .unwrap_or_default();
+                let retired = saved
+                    .as_ref()
+                    .is_some_and(|saved| saved.legacy_role_retired);
+                (
+                    fields,
+                    saved
+                        .map(|saved| saved.effective)
+                        .unwrap_or_else(|| legacy.preferences.clone()),
+                    retired,
+                )
+            }
+            Err(failure) => return Err(failure.message),
+        };
     preferences.enabled = enabled;
     preferences = preferences.fixed_tools();
+    if !retired {
+        carry_legacy_role(&mut fields, &legacy.role);
+    }
+    let legacy_role = (!retired)
+        .then(|| {
+            fields
+                .get(LEGACY_ROLE_KEY)
+                .and_then(Json::as_str)
+                .map(str::trim)
+                .filter(|role| !role.is_empty())
+                .map(str::to_owned)
+        })
+        .flatten();
+    let follow = followed_persona_default(&home, &profile);
     // 关闭必须立刻摘掉接线（旧版本写入的行也一样）；开启只落偏好，等下一次
     // 工作台启动由 `wire` 按内核兼容性决定是否接线。
     // 先摘接线再落偏好：接线写失败时磁盘上还不会有 enabled=false；若偏好
@@ -251,7 +372,15 @@ pub(crate) fn set_enabled_default(enabled: bool) -> Result<PresetView, String> {
         }
         return Err(error);
     }
-    Ok(view(&scope, &profile, preferences, None, false))
+    Ok(view(
+        &scope,
+        &profile,
+        preferences,
+        legacy_role,
+        follow,
+        None,
+        false,
+    ))
 }
 
 fn write_patch(home: &Path, profile: &str, next: &str) -> Result<(), String> {
@@ -270,6 +399,8 @@ fn view(
     scope: &str,
     profile: &str,
     preferences: PresetPreferences,
+    legacy_role: Option<String>,
+    follow: FollowedPersona,
     warning: Option<String>,
     recoverable: bool,
 ) -> PresetView {
@@ -279,8 +410,17 @@ fn view(
         Some(_) => "pendingRestart",
         None => "awaitingWorkbench",
     };
+    let persona = follow.persona.trim();
     PresetView {
         preferences,
+        follow: RoleFollowView {
+            source: "dsh",
+            preset_id: follow.preset_id,
+            preset_name: follow.preset_name,
+            persona_configured: !persona.is_empty(),
+            persona_summary: (!persona.is_empty()).then(|| persona_summary(persona)),
+        },
+        legacy_role,
         apply_state,
         warning,
         recoverable,
@@ -295,6 +435,7 @@ fn load(
     home: &Path,
     profile: &str,
     legacy: &PresetPreferences,
+    legacy_role: &str,
 ) -> Result<Option<SavedPreferences>, ReadFailure> {
     let path = preferences_path(home, profile);
     let error = |reason: &dyn std::fmt::Display| {
@@ -318,15 +459,32 @@ fn load(
         effective.extend(serde_json::to_value(legacy)?.as_object().unwrap().clone());
         effective.extend(fields.clone());
         let mut effective = serde_json::from_value::<PresetPreferences>(Json::Object(effective))?;
+        let file_role = fields
+            .get(LEGACY_ROLE_KEY)
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|role| !role.is_empty())
+            .map(str::to_owned);
+        let role = if fields.contains_key(LEGACY_ROLE_KEY) {
+            file_role
+        } else {
+            (!legacy_role.trim().is_empty()).then(|| legacy_role.trim().to_owned())
+        };
+        let retired = fields.get(LEGACY_ROLE_RETIRED_KEY).and_then(Json::as_bool) == Some(true);
         // 旧版本没有这个键。旧文件的迁移规则（2026-12）：已经有角色、记忆或
         // 任一工具偏好 → 开启；其余（含旧版本无条件写入的空行）→ 关闭。
         if !fields.contains_key("enabled") {
-            effective.enabled = effective.has_config();
+            effective.enabled = effective.has_config(role.as_deref().unwrap_or_default());
         }
         // 固定开启必须在启用位迁移之后执行：has_config() 读的是旧文件里的原值，
         // 不能被强制开启后的 true 反向影响「新装默认关闭」。
         effective = effective.fixed_tools();
-        Ok(SavedPreferences { fields, effective })
+        Ok(SavedPreferences {
+            fields,
+            effective,
+            legacy_role: role,
+            legacy_role_retired: retired,
+        })
     });
     decoded.map(Some).map_err(|err| ReadFailure {
         message: error(&err),
@@ -366,6 +524,234 @@ fn save(
 
 fn json(preferences: &PresetPreferences) -> Result<String, String> {
     serde_json::to_string(preferences).map_err(|error| format!("序列化 Gemini 预设失败：{error}"))
+}
+
+/// 旧接线行里的角色只搬进偏好文件一次，供卡片提示与用户显式移除；它不会
+/// 被任何发送路径读取，也不算 Gemini 预设的角色真值。
+fn carry_legacy_role(fields: &mut PreferenceFields, legacy_role: &str) {
+    let role = legacy_role.trim();
+    if role.is_empty()
+        || fields.contains_key(LEGACY_ROLE_KEY)
+        || fields.get(LEGACY_ROLE_RETIRED_KEY).and_then(Json::as_bool) == Some(true)
+    {
+        return;
+    }
+    fields.insert(LEGACY_ROLE_KEY.into(), Json::String(role.to_owned()));
+}
+
+fn followed_persona_default(home: &Path, profile: &str) -> FollowedPersona {
+    // DSH 的组合顺序是 bundle → profile → home → CLI overlay；卡片只读得到前
+    // 两层里的 profile 与 home，后者可能覆盖 selectedDefault / preset-*。
+    let mut patches = Vec::new();
+    for path in [patch_path(home, profile), home.join("cordis.patch.yml")] {
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return FollowedPersona::default(),
+        };
+        let Ok(mut parsed) = serde_yaml::from_str::<Vec<Value>>(&text) else {
+            return FollowedPersona::default();
+        };
+        patches.append(&mut parsed);
+    }
+    let preset_dir = default_kernel_root()
+        .map(|root| root.join("node_modules/@deepseek-ai/dsh-web-app/presets"));
+    resolve_followed_persona(&patches, preset_dir.as_deref())
+}
+
+/// 当前实例实际使用的内核安装根。读不到时退化为「无跟随信息」，不阻断预设
+/// 保存或启用；工作台卡片会显示未配置人设而不是报错。
+fn default_kernel_root() -> Option<PathBuf> {
+    let (family, id) = instance::resolve_default();
+    let record = crate::shell::instance::load_record_from_disk(family, id)?;
+    let legacy = crate::kernel::lifecycle::data_dir(&record.kernel_family);
+    crate::kernel::kernel_adapter::resolve_install_root(&record, &legacy).ok()
+}
+
+fn resolve_followed_persona(patches: &[Value], preset_dir: Option<&Path>) -> FollowedPersona {
+    let Some(preset_id) = selected_preset_id(patches) else {
+        return FollowedPersona::default();
+    };
+    let definition =
+        preset_override(patches, &preset_id).or_else(|| builtin_preset(preset_dir, &preset_id));
+    let Some(definition) = definition else {
+        return FollowedPersona {
+            preset_id: Some(preset_id.clone()),
+            preset_name: Some(preset_id),
+            persona: String::new(),
+        };
+    };
+    let name = definition.name.clone().unwrap_or_else(|| preset_id.clone());
+    FollowedPersona {
+        preset_id: Some(preset_id),
+        preset_name: Some(name),
+        persona: find_persona_prefix(&definition.plugins).unwrap_or_default(),
+    }
+}
+
+/// DSH 的 `agent-preset-registry`：`selectedDefault` 优先，否则落到 `default`。
+fn selected_preset_id(patches: &[Value]) -> Option<String> {
+    let mut default = Some("standard".to_owned());
+    let mut selected: Option<String> = None;
+    for patch in patches {
+        for row in patch_rows(patch) {
+            if row["id"].as_str() != Some("agent-preset-registry") {
+                continue;
+            }
+            let Some(config) = row["config"].as_mapping() else {
+                continue;
+            };
+            if config.contains_key("default") {
+                default = config
+                    .get("default")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            if config.contains_key("selectedDefault") {
+                selected = config
+                    .get("selectedDefault")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+        }
+    }
+    selected
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            default
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+        })
+}
+
+/// 一行 patch 自己的 id，或它 `insert` 的子行。
+fn patch_rows(patch: &Value) -> Vec<&Value> {
+    let mut rows = Vec::new();
+    if let Some(inserted) = patch["insert"].as_sequence() {
+        rows.extend(inserted.iter());
+    }
+    if patch["id"].as_str().is_some() {
+        rows.push(patch);
+    }
+    rows
+}
+
+fn is_preset_row(row: &Value, preset_id: &str) -> bool {
+    let target = format!("preset-{preset_id}");
+    row["id"].as_str() == Some(target.as_str())
+        || row
+            .get("config")
+            .and_then(|config| config.get("id"))
+            .and_then(Value::as_str)
+            == Some(preset_id)
+}
+
+fn preset_from_config(config: &Mapping) -> PresetDefinition {
+    PresetDefinition {
+        name: config
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned),
+        plugins: config
+            .get("plugins")
+            .cloned()
+            .unwrap_or(Value::Sequence(Vec::new())),
+    }
+}
+
+/// profile patch 可以用同 id 的 `preset-*` 行整体覆盖预设配置；后写者赢。
+fn preset_override(patches: &[Value], preset_id: &str) -> Option<PresetDefinition> {
+    let mut found = None;
+    for patch in patches {
+        for row in patch_rows(patch) {
+            if !is_preset_row(row, preset_id) {
+                continue;
+            }
+            let Some(config) = row["config"].as_mapping() else {
+                continue;
+            };
+            found = Some(preset_from_config(config));
+        }
+    }
+    found
+}
+
+/// 内核自带预设按 `presets/*.patch.yml` 声明；profile 没有覆盖时从这里读。
+fn builtin_preset(preset_dir: Option<&Path>, preset_id: &str) -> Option<PresetDefinition> {
+    let dir = preset_dir?;
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "yml"))
+        .collect();
+    files.sort();
+    for path in files {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(patches) = serde_yaml::from_str::<Vec<Value>>(&text) else {
+            continue;
+        };
+        for patch in &patches {
+            for row in patch_rows(patch) {
+                if !is_preset_row(row, preset_id) {
+                    continue;
+                }
+                if let Some(config) = row["config"].as_mapping() {
+                    return Some(preset_from_config(config));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 在当前预设的插件树里找 `@deepseek-ai/dsh-persona` 的 `config.prefix`。
+/// 组合可以嵌套在 group 的 `config` 列表里，所以按数组递归；后出现的覆盖前面。
+fn find_persona_prefix(value: &Value) -> Option<String> {
+    let mut found = None;
+    if let Some(items) = value.as_sequence() {
+        for item in items {
+            if let Some(prefix) = find_persona_prefix(item) {
+                found = Some(prefix);
+            }
+        }
+        return found;
+    }
+    let row = value.as_mapping()?;
+    let is_persona = row.get("id").and_then(Value::as_str) == Some("persona")
+        || row.get("name").and_then(Value::as_str) == Some("@deepseek-ai/dsh-persona");
+    if is_persona {
+        if let Some(prefix) = row
+            .get("config")
+            .and_then(|config| config.get("prefix"))
+            .and_then(Value::as_str)
+        {
+            let prefix = prefix.trim();
+            if !prefix.is_empty() {
+                found = Some(prefix.to_owned());
+            }
+        }
+    }
+    if let Some(nested) = row.get("config").and_then(Value::as_sequence) {
+        if let Some(prefix) = find_persona_prefix(&Value::Sequence(nested.clone())) {
+            found = Some(prefix);
+        }
+    }
+    found
+}
+
+fn persona_summary(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut summary: String = collapsed.chars().take(160).collect();
+    if collapsed.chars().count() > 160 {
+        summary.push('…');
+    }
+    summary
 }
 
 fn detached_path(home: &Path, profile: &str) -> PathBuf {
@@ -445,22 +831,22 @@ fn legacy_row(text: &str, path: &Path) -> Result<Value, String> {
     Ok(row)
 }
 
-fn from_legacy(row: &Value) -> PresetPreferences {
+fn from_legacy(row: &Value) -> LegacyPreferences {
     let config = &row["config"];
+    let role = config["role"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
     let mut preferences = PresetPreferences {
-        role: config["role"]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
         recall_memory: config["recallMemory"].as_bool() == Some(true),
         goal_tool: config["goalTool"].as_bool() == Some(true),
         workspace_read: config["workspaceRead"].as_bool() == Some(true),
         workspace_search: config["workspaceSearch"].as_bool() == Some(true),
         enabled: false,
     };
-    preferences.enabled = preferences.has_config();
-    preferences
+    preferences.enabled = preferences.has_config(&role);
+    LegacyPreferences { preferences, role }
 }
 
 /// Runs under PATCH_MUTATION with the caller's atomic patch write.
@@ -477,29 +863,39 @@ pub(super) fn wire(
         active.clone()
     };
     let legacy = from_legacy(&row);
-    let saved = match load(home, profile, &legacy) {
+    let saved = match load(home, profile, &legacy.preferences, &legacy.role) {
         Ok(saved) => saved,
         Err(failure) => {
             crate::shell::shell_events::record("gemini-preset", &failure.message);
             // Fall back in memory and keep the preference file byte for byte.
-            if !legacy.enabled {
+            if !legacy.preferences.enabled {
                 return unwire(text, home, profile);
             }
-            // 偏好文件损坏时仍按旧接线的角色继续启动；四项能力照样固定开启。
-            return write_row(text, entry, &active, row, &legacy.clone().fixed_tools());
+            // 偏好文件损坏时仍按旧接线的工具配置继续启动；角色不再从这里读取。
+            return write_row(
+                text,
+                entry,
+                &active,
+                row,
+                &legacy.preferences.clone().fixed_tools(),
+            );
         }
     };
     let desired = saved
         .as_ref()
-        .map_or(&legacy, |saved| &saved.effective)
+        .map_or(&legacy.preferences, |saved| &saved.effective)
         .clone()
         .fixed_tools();
-    if saved.is_some() || legacy.has_config() {
-        let fields = saved
+    if saved.is_some() || legacy.preferences.has_config(&legacy.role) {
+        let mut fields = saved
             .as_ref()
             .map(|saved| saved.fields.clone())
             .unwrap_or_default();
+        let retired = saved
+            .as_ref()
+            .is_some_and(|saved| saved.legacy_role_retired);
         // 缺失键或旧文件里的 false 都重写一次；这样磁盘上的偏好也迁移为固定开启。
+        // 旧接线里的角色只搬一次到偏好文件供提示，之后不再参与发送或接线。
         let migrate = PREFERENCE_KEYS
             .into_iter()
             .any(|key| !fields.contains_key(key))
@@ -510,8 +906,15 @@ pub(super) fn wire(
                 "workspaceSearch",
             ]
             .into_iter()
-            .any(|key| fields.get(key) != Some(&Json::Bool(true)));
+            .any(|key| fields.get(key) != Some(&Json::Bool(true)))
+            || (!retired && !fields.contains_key(LEGACY_ROLE_KEY) && !legacy.role.is_empty())
+            || (retired && fields.contains_key(LEGACY_ROLE_KEY));
         if migrate {
+            if retired {
+                fields.remove(LEGACY_ROLE_KEY);
+            } else {
+                carry_legacy_role(&mut fields, &legacy.role);
+            }
             if let Err(error) = save(home, profile, fields, &desired) {
                 crate::shell::shell_events::record("gemini-preset", &error);
             }
@@ -530,7 +933,9 @@ fn write_row(
     row: Value,
     desired: &PresetPreferences,
 ) -> Result<Option<String>, String> {
-    if active["name"].as_str() == Some(entry) && from_legacy(active).row_config_matches(desired) {
+    if active["name"].as_str() == Some(entry)
+        && from_legacy(active).preferences.row_config_matches(desired)
+    {
         return Ok(None);
     }
     let id = ANTIGRAVITY_NATIVE.row_id;
@@ -553,7 +958,7 @@ fn write_row(
     for key in ROW_CONFIG_KEYS {
         config.remove(key);
     }
-    if desired.has_config() {
+    if desired.has_config("") {
         let mut known: Mapping =
             serde_yaml::from_str(&json(desired)?).map_err(|error| error.to_string())?;
         known.remove("enabled");
@@ -608,9 +1013,23 @@ mod tests {
     use crate::shell::paths::ShellMode;
 
     fn saved(home: &Path, profile: &str) -> Option<PresetPreferences> {
-        load(home, profile, &PresetPreferences::default())
+        load(home, profile, &PresetPreferences::default(), "")
             .unwrap()
             .map(|data| data.effective)
+    }
+
+    fn preset_fixture(root: &Path, files: &[(&str, &str)]) -> PathBuf {
+        let dir = root.join("presets");
+        fs::create_dir_all(&dir).unwrap();
+        for (name, text) in files {
+            fs::write(dir.join(name), text).unwrap();
+        }
+        dir
+    }
+
+    fn personas(patch: &str, dir: &Path) -> FollowedPersona {
+        let patches: Vec<Value> = serde_yaml::from_str(patch).unwrap();
+        resolve_followed_persona(&patches, Some(dir))
     }
 
     #[test]
@@ -665,8 +1084,9 @@ mod tests {
         let path = patch_path(&home, &profile);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, &legacy).unwrap();
-        let old = get_default().unwrap().preferences;
-        assert_eq!(old.role, "旧角色：#\n第二行");
+        let old_view = get_default().unwrap();
+        let old = old_view.preferences.clone();
+        assert_eq!(old_view.legacy_role.as_deref(), Some("旧角色：#\n第二行"));
         assert!(old.recall_memory);
         super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap();
         let unwired = fs::read_to_string(&path).unwrap();
@@ -678,14 +1098,18 @@ mod tests {
         assert!(reconnected.starts_with(other));
         let row = legacy_row(&reconnected, &path).unwrap();
         assert_eq!(row["name"].as_str(), Some("new.js"));
-        let row_prefs = from_legacy(&row);
-        assert_eq!(row_prefs.role, old.role);
+        assert!(row["config"]["role"].is_null(), "接线行不再保存角色");
+        let row_prefs = from_legacy(&row).preferences;
         assert!(row_prefs.recall_memory && row_prefs.goal_tool);
         assert!(row_prefs.workspace_read && row_prefs.workspace_search);
+        // 旧角色只搬进偏好文件一次，供卡片提示；发送路径不再读它。
+        let migrated: Json =
+            serde_json::from_str(&fs::read_to_string(preferences_path(&home, &profile)).unwrap())
+                .unwrap();
+        assert_eq!(migrated["role"], Json::String("旧角色：#\n第二行".into()));
 
         let reset = save_default(
             PresetPreferences {
-                role: " \n\t ".into(),
                 recall_memory: false,
                 goal_tool: false,
                 workspace_read: false,
@@ -694,20 +1118,32 @@ mod tests {
                 enabled: false,
             },
             false,
+            false,
         )
         .unwrap()
         .preferences;
         assert!(reset.enabled);
-        assert_eq!(reset.role, "");
         assert!(reset.recall_memory);
         assert!(reset.goal_tool);
         assert!(reset.workspace_read);
         assert!(reset.workspace_search);
         assert_eq!(get_default().unwrap().preferences, reset);
-        let reconnected = wire(&reconnected, &home, &profile, "new.js")
-            .unwrap()
-            .unwrap();
-        assert!(from_legacy(&legacy_row(&reconnected, &path).unwrap()).row_config_matches(&reset));
+        assert_eq!(
+            get_default().unwrap().legacy_role.as_deref(),
+            Some("旧角色：#\n第二行"),
+            "普通保存不能静默覆盖旧角色"
+        );
+        let retired = save_default(reset.clone(), false, true).unwrap();
+        assert_eq!(retired.legacy_role, None, "用户显式停用后才移除旧角色");
+        let retired_file: Json =
+            serde_json::from_str(&fs::read_to_string(preferences_path(&home, &profile)).unwrap())
+                .unwrap();
+        assert!(retired_file.get("role").is_none());
+        assert_eq!(retired_file["legacyRoleRetired"], Json::Bool(true));
+        // 旧角色已停用；接线行本身没有角色，`wire` 可以判定无需重写。
+        assert!(from_legacy(&legacy_row(&reconnected, &path).unwrap())
+            .preferences
+            .row_config_matches(&reset));
         assert_eq!(saved(&home, "other-profile"), None);
         let other_instance = paths::instance_dsh_home(family, "another-instance");
         assert_eq!(saved(&other_instance, &profile), None);
@@ -719,7 +1155,6 @@ mod tests {
             paths::instance_dsh_home(family, instance::default_instance_id_for(other_mode));
         assert_eq!(saved(&other_home, &profile), None);
         let isolated = PresetPreferences {
-            role: "仅另一个实例".into(),
             workspace_read: true,
             recall_memory: true,
             goal_tool: true,
@@ -762,7 +1197,7 @@ mod tests {
         )
         .unwrap();
         let partial = get_default().unwrap();
-        assert_eq!(partial.preferences.role, "partial");
+        assert_eq!(partial.legacy_role.as_deref(), Some("partial"));
         assert!(partial.preferences.recall_memory);
         assert!(partial.preferences.goal_tool);
         assert!(partial.preferences.workspace_read);
@@ -772,16 +1207,18 @@ mod tests {
         let actual = legacy_row(&wired, &patch_path).unwrap();
         assert_eq!(actual["filter"], Value::Bool(true));
         assert_eq!(actual["config"]["future"][0].as_str(), Some("a"));
-        assert!(from_legacy(&actual).workspace_read);
-        assert!(from_legacy(&actual).goal_tool);
-        let updated = load(&home, &profile, &PresetPreferences::default())
+        let actual_prefs = from_legacy(&actual).preferences;
+        assert!(actual_prefs.workspace_read);
+        assert!(actual_prefs.goal_tool);
+        assert!(actual["config"]["role"].is_null(), "接线行不再保存角色");
+        let updated = load(&home, &profile, &PresetPreferences::default(), "")
             .unwrap()
             .unwrap();
         assert_eq!(updated.fields["future"]["keep"], true);
         assert_eq!(updated.fields["workspaceRead"], true);
         assert_eq!(updated.fields["workspaceSearch"], true);
-        save_default(PresetPreferences::default(), false).unwrap();
-        let updated = load(&home, &profile, &PresetPreferences::default())
+        save_default(PresetPreferences::default(), false, false).unwrap();
+        let updated = load(&home, &profile, &PresetPreferences::default(), "")
             .unwrap()
             .unwrap();
         assert_eq!(updated.fields["future"]["keep"], true);
@@ -797,7 +1234,7 @@ mod tests {
             .unwrap()
             .contains("xlink-gemini-preset.json"));
         let refreshed = wire(row, &home, &profile, "fresh.js").unwrap().unwrap();
-        let refreshed_row = from_legacy(&legacy_row(&refreshed, &patch_path).unwrap());
+        let refreshed_row = from_legacy(&legacy_row(&refreshed, &patch_path).unwrap()).preferences;
         assert!(refreshed_row.workspace_read);
         assert!(
             refreshed_row.recall_memory
@@ -805,7 +1242,7 @@ mod tests {
                 && refreshed_row.workspace_search
         );
         assert!(fallback.recoverable);
-        assert!(save_default(PresetPreferences::default(), false).is_err());
+        assert!(save_default(PresetPreferences::default(), false, false).is_err());
         assert_eq!(fs::read(&preferences).unwrap(), corrupt);
         assert!(super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap());
         assert!(!fs::read_to_string(&patch_path)
@@ -816,7 +1253,7 @@ mod tests {
         assert_eq!(active["config"]["future"][0].as_str(), Some("a"));
         assert_eq!(active["filter"], Value::Bool(true));
         assert_eq!(fs::read(&preferences).unwrap(), corrupt);
-        let recovered = save_default(get_default().unwrap().preferences, true).unwrap();
+        let recovered = save_default(get_default().unwrap().preferences, true, false).unwrap();
         assert!(!recovered.recoverable);
         assert!(recovered.preferences.goal_tool);
         let backups: Vec<_> = fs::read_dir(preferences.parent().unwrap())
@@ -831,7 +1268,7 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read(backups[0].path()).unwrap(), corrupt);
-        assert!(save_default(PresetPreferences::default(), true).is_err());
+        assert!(save_default(PresetPreferences::default(), true, false).is_err());
 
         for malformed in [
             format!("{row}{row}"),
@@ -844,7 +1281,7 @@ mod tests {
                 .warning
                 .unwrap()
                 .contains("cordis.patch.yml"));
-            assert!(save_default(PresetPreferences::default(), false)
+            assert!(save_default(PresetPreferences::default(), false, false)
                 .unwrap_err()
                 .contains("cordis.patch.yml"));
             assert_eq!(fs::read_to_string(&patch_path).unwrap(), malformed);
@@ -897,15 +1334,19 @@ mod tests {
         fs::write(&path, &legacy).unwrap();
 
         // 旧版本写了配置但还没有 enabled 字段：迁移为开启。
-        let migrated = get_default().unwrap().preferences;
-        assert!(migrated.enabled);
-        assert_eq!(migrated.role, "旧角色");
-        assert!(migrated.workspace_read);
+        let migrated = get_default().unwrap();
+        assert!(migrated.preferences.enabled);
+        assert_eq!(migrated.legacy_role.as_deref(), Some("旧角色"));
+        assert!(migrated.preferences.workspace_read);
 
-        let disabled = set_enabled_default(false).unwrap().preferences;
-        assert!(!disabled.enabled);
-        assert_eq!(disabled.role, "旧角色", "关闭只改启用位，角色必须保留");
-        assert!(disabled.workspace_read);
+        let disabled = set_enabled_default(false).unwrap();
+        assert!(!disabled.preferences.enabled);
+        assert_eq!(
+            disabled.legacy_role.as_deref(),
+            Some("旧角色"),
+            "关闭只改启用位，旧角色必须保留"
+        );
+        assert!(disabled.preferences.workspace_read);
         assert!(!fs::read_to_string(&path).unwrap().contains(id));
         let saved: Json =
             serde_json::from_str(&fs::read_to_string(preferences_path(&home, &profile)).unwrap())
@@ -913,14 +1354,14 @@ mod tests {
         assert_eq!(saved["enabled"], Json::Bool(false));
         assert_eq!(saved["role"], Json::String("旧角色".into()));
 
-        let reopened = get_default().unwrap().preferences;
-        assert!(!reopened.enabled);
-        assert_eq!(reopened.role, "旧角色");
-        assert!(reopened.workspace_read);
+        let reopened = get_default().unwrap();
+        assert!(!reopened.preferences.enabled);
+        assert_eq!(reopened.legacy_role.as_deref(), Some("旧角色"));
+        assert!(reopened.preferences.workspace_read);
 
-        let enabled = set_enabled_default(true).unwrap().preferences;
-        assert!(enabled.enabled);
-        assert_eq!(enabled.role, "旧角色");
+        let enabled = set_enabled_default(true).unwrap();
+        assert!(enabled.preferences.enabled);
+        assert_eq!(enabled.legacy_role.as_deref(), Some("旧角色"));
         assert!(
             !fs::read_to_string(&path).unwrap().contains(id),
             "开启只落偏好，接线交给下一次工作台启动"
@@ -935,7 +1376,7 @@ mod tests {
         .unwrap();
         let row = legacy_row(&wired, &path).unwrap();
         assert_eq!(row["name"].as_str(), Some("new.js"));
-        assert_eq!(row["config"]["role"].as_str(), Some("旧角色"));
+        assert!(row["config"]["role"].is_null(), "接线行不再保存角色");
         assert_eq!(row["config"]["workspaceRead"].as_bool(), Some(true));
         assert!(
             row["config"]["enabled"].is_null(),
@@ -956,12 +1397,14 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
 
         fs::write(&path, r#"{"role":"迁移角色","goalTool":true}"#).unwrap();
-        let configured = get_default().unwrap().preferences;
-        assert!(configured.enabled);
-        assert_eq!(configured.role, "迁移角色");
-        assert!(configured.goal_tool);
+        let configured = get_default().unwrap();
+        assert!(configured.preferences.enabled);
+        assert_eq!(configured.legacy_role.as_deref(), Some("迁移角色"));
+        assert!(configured.preferences.goal_tool);
         assert!(
-            configured.recall_memory && configured.workspace_read && configured.workspace_search
+            configured.preferences.recall_memory
+                && configured.preferences.workspace_read
+                && configured.preferences.workspace_search
         );
 
         fs::write(
@@ -979,14 +1422,17 @@ mod tests {
         );
 
         fs::write(&path, r#"{"role":"显式关闭","enabled":false}"#).unwrap();
-        let explicit = get_default().unwrap().preferences;
-        assert!(!explicit.enabled, "显式关闭优先于角色非空的迁移规则");
-        assert_eq!(explicit.role, "显式关闭");
+        let explicit = get_default().unwrap();
         assert!(
-            explicit.recall_memory
-                && explicit.goal_tool
-                && explicit.workspace_read
-                && explicit.workspace_search
+            !explicit.preferences.enabled,
+            "显式关闭优先于角色非空的迁移规则"
+        );
+        assert_eq!(explicit.legacy_role.as_deref(), Some("显式关闭"));
+        assert!(
+            explicit.preferences.recall_memory
+                && explicit.preferences.goal_tool
+                && explicit.preferences.workspace_read
+                && explicit.preferences.workspace_search
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -1007,10 +1453,10 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = get_default().unwrap().preferences;
-        assert!(loaded.recall_memory && loaded.goal_tool);
-        assert!(loaded.workspace_read && loaded.workspace_search);
-        assert_eq!(loaded.role, "自定义角色");
+        let loaded = get_default().unwrap();
+        assert!(loaded.preferences.recall_memory && loaded.preferences.goal_tool);
+        assert!(loaded.preferences.workspace_read && loaded.preferences.workspace_search);
+        assert_eq!(loaded.legacy_role.as_deref(), Some("自定义角色"));
 
         let wired = wire("", &home, &profile, "new.js").unwrap().unwrap();
         let row = legacy_row(&wired, &patch_path(&home, &profile)).unwrap();
@@ -1034,13 +1480,13 @@ mod tests {
 
         let saved = save_default(
             PresetPreferences {
-                role: "自定义角色".into(),
                 recall_memory: false,
                 goal_tool: false,
                 workspace_read: false,
                 workspace_search: false,
                 enabled: false,
             },
+            false,
             false,
         )
         .unwrap()
@@ -1058,6 +1504,128 @@ mod tests {
             assert_eq!(persisted[key], Json::Bool(true), "{key}");
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn role_follows_the_selected_dsh_preset_and_switches_with_it() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-persona-switch-{:016x}",
+            rand::random::<u64>()
+        ));
+        let dir = preset_fixture(
+            &root,
+            &[
+                (
+                    "standard.patch.yml",
+                    "- insert:\n    - id: preset-standard\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: standard\n        name: STANDARD\n        plugins:\n          - id: persona\n            name: '@deepseek-ai/dsh-persona'\n            config: {prefix: STANDARD_PERSONA}\n",
+                ),
+                (
+                    "ptc.patch.yml",
+                    "- insert:\n    - id: preset-ptc\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: ptc\n        name: PTC\n        plugins:\n          - id: time-context\n          - id: persona\n            name: '@deepseek-ai/dsh-persona'\n            config:\n              prefix: >-\n                PTC_PERSONA\n                第二行\n",
+                ),
+            ],
+        );
+        let standard = "- id: agent-preset-registry\n  config:\n    default: standard\n    selectedDefault: standard\n";
+        let followed = personas(standard, &dir);
+        assert_eq!(followed.preset_id.as_deref(), Some("standard"));
+        assert_eq!(followed.preset_name.as_deref(), Some("STANDARD"));
+        assert_eq!(followed.persona, "STANDARD_PERSONA");
+
+        let ptc = standard.replace("selectedDefault: standard", "selectedDefault: ptc");
+        let followed = personas(&ptc, &dir);
+        assert_eq!(followed.preset_id.as_deref(), Some("ptc"));
+        assert_eq!(followed.preset_name.as_deref(), Some("PTC"));
+        assert_eq!(followed.persona, "PTC_PERSONA 第二行");
+
+        // home 层在 profile 之后应用：同一 id 的后写覆盖必须生效。
+        let home_override =
+            "- id: agent-preset-registry\n  config:\n    selectedDefault: standard\n";
+        let followed = personas(&format!("{ptc}{home_override}"), &dir);
+        assert_eq!(followed.preset_id.as_deref(), Some("standard"));
+        assert_eq!(followed.persona, "STANDARD_PERSONA");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn follow_info_reads_the_active_kernel_and_profile_patch() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-persona-active-{:016x}",
+            rand::random::<u64>()
+        ));
+        let _scope = crate::tests::scoped_xlink_home(&root);
+        let (family, id) = instance::resolve_default();
+        let version = "9.9.9";
+        let mut record = crate::shell::instance::InstanceRecord::new(id, family, 3090, 1);
+        record.kernel_version = Some(version.into());
+        crate::shell::instance::save_record_to_disk(&record).unwrap();
+        let kernel = paths::kernel_version_dir(family, version);
+        let bin = kernel.join("node_modules/@deepseek-ai/dsh/lib/bin.js");
+        fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        fs::write(&bin, "").unwrap();
+        let preset_dir = kernel.join("node_modules/@deepseek-ai/dsh-web-app/presets");
+        fs::create_dir_all(&preset_dir).unwrap();
+        fs::write(
+            preset_dir.join("ptc.patch.yml"),
+            "- insert:\n    - id: preset-ptc\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: ptc\n        name: PTC\n        plugins:\n          - id: persona\n            name: '@deepseek-ai/dsh-persona'\n            config: {prefix: PERSONA_FROM_KERNEL}\n",
+        )
+        .unwrap();
+        let (_, home, profile) = default_target().unwrap();
+        let patch = patch_path(&home, &profile);
+        fs::create_dir_all(patch.parent().unwrap()).unwrap();
+        fs::write(
+            &patch,
+            "- id: agent-preset-registry\n  config:\n    selectedDefault: ptc\n",
+        )
+        .unwrap();
+
+        let view = get_default().unwrap();
+        assert_eq!(view.follow.source, "dsh");
+        assert_eq!(view.follow.preset_id.as_deref(), Some("ptc"));
+        assert_eq!(view.follow.preset_name.as_deref(), Some("PTC"));
+        assert!(view.follow.persona_configured);
+        assert_eq!(
+            view.follow.persona_summary.as_deref(),
+            Some("PERSONA_FROM_KERNEL")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_persona_means_default_behavior_and_profile_override_wins() {
+        let root = std::env::temp_dir().join(format!(
+            "gemini-persona-empty-{:016x}",
+            rand::random::<u64>()
+        ));
+        let dir = preset_fixture(
+            &root,
+            &[(
+                "minimal.patch.yml",
+                "- insert:\n    - id: preset-minimal\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: minimal\n        name: MINIMAL\n        plugins:\n          - id: time-context\n",
+            )],
+        );
+        let patch = "- id: agent-preset-registry\n  config:\n    selectedDefault: minimal\n";
+        let followed = personas(patch, &dir);
+        assert_eq!(followed.preset_id.as_deref(), Some("minimal"));
+        assert_eq!(followed.preset_name.as_deref(), Some("MINIMAL"));
+        assert!(followed.persona.is_empty());
+
+        // profile 用同 id 的 preset-* 行整体覆盖时，跟随覆盖后的人设。
+        let overridden = format!(
+            "{patch}- id: preset-minimal\n  config:\n    id: minimal\n    name: 覆盖后的预设\n    plugins:\n      - id: persona\n        name: '@deepseek-ai/dsh-persona'\n        config:\n          prefix: OVERRIDE_PERSONA\n"
+        );
+        let followed = personas(&overridden, &dir);
+        assert_eq!(followed.preset_name.as_deref(), Some("覆盖后的预设"));
+        assert_eq!(followed.persona, "OVERRIDE_PERSONA");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn persona_summary_is_single_line_and_bounded() {
+        let summary = persona_summary(&format!("{}\n{}", "角".repeat(200), "色".repeat(20)));
+        assert!(summary.starts_with('角'));
+        assert!(summary.ends_with('…'));
+        assert!(!summary.contains('\n'));
+        assert_eq!(summary.chars().count(), 161);
     }
 
     #[cfg(windows)]
@@ -1088,12 +1656,13 @@ mod tests {
             &home,
             &profile,
             PreferenceFields::new(),
-            &from_legacy(&legacy_row(row, &patch).unwrap())
+            &from_legacy(&legacy_row(row, &patch).unwrap()).preferences
         )
         .is_err());
         let next = wire(row, &home, &profile, "fresh.js").unwrap().unwrap();
-        let prefs = from_legacy(&legacy_row(&next, &patch).unwrap());
-        assert_eq!(prefs.role, "preserved");
+        let wired_row = legacy_row(&next, &patch).unwrap();
+        assert!(wired_row["config"]["role"].is_null());
+        let prefs = from_legacy(&wired_row).preferences;
         assert!(prefs.workspace_read);
         assert!(!store.exists());
         assert!(super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).is_err());
@@ -1102,7 +1671,13 @@ mod tests {
         fs::create_dir(&store).unwrap();
         assert!(super::super::ensure_unwired(&ANTIGRAVITY_NATIVE, &home, &profile).unwrap());
         assert!(store.is_dir());
-        assert_eq!(get_default().unwrap().preferences, prefs);
+        let final_view = get_default().unwrap();
+        assert_eq!(final_view.preferences, prefs);
+        assert_eq!(
+            final_view.legacy_role.as_deref(),
+            Some("preserved"),
+            "偏好文件不可读时仍提示旧角色已停用，不静默丢失"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

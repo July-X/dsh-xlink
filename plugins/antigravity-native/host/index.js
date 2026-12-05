@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { contextPrefix } from "./context-prefix.js";
 import { explicitSkillContext } from "./skill-context.js";
 import { openGoalBridge, presetToolGuard } from "./goal-bridge.js";
+import { currentPersona } from "./persona.js";
 import { userText } from "./user-text.js";
 
 export const name = "xlink-antigravity-native";
@@ -89,6 +90,8 @@ export function apply(ctx, config) {
     (session, maxBytes) => ctx.get?.("xlinkSideChatParentContext")?.(session, maxBytes),
     (session) => ctx.get?.("xlinkSideChatPromotionSource")?.(session), ctx.attachments, ctx.logger, Boolean(projections),
     (session) => ownsPreset(session) ? config : undefined,
+    // 每轮直接读当前 DSH 预设的人设，不缓存旧值；切换默认预设后下一轮即跟随。
+    (session, model) => ownsPreset(session) ? currentPersona(ctx.agentPresets, model).persona : "",
     { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id),
       guardIsReady: toolGuard?.active, goalIsReady: toolGuard?.goalReady });
   const forSession = (session) => {
@@ -259,10 +262,10 @@ export function apply(ctx, config) {
     ctx.effect(() => {
       const active = new AbortController();
       const remove = ready.onReady(() => {
-        const role = typeof config?.role === "string" ? config.role.trim() : "";
+        // 角色跟随 DSH 后不再进入预设摘要；与壳侧 `fingerprint()` 保持同一份算法。
         const flags = [config?.recallMemory === true, config?.goalTool === true, config?.workspaceRead === true,
           config?.workspaceSearch === true];
-        const digest = createHash("sha256").update(role).update(Buffer.from(flags)).digest("hex");
+        const digest = createHash("sha256").update("dsh-role-follow-v1").update(Buffer.from(flags)).digest("hex");
         void reportAppliedPreset(url, token, { profile, digest }, active.signal).catch(() => {
           if (!active.signal.aborted) ctx.logger?.warn?.(`${name}: 无法确认 Gemini 预设应用状态`);
         });
@@ -469,7 +472,7 @@ async function handleMode(request, ctx, adapter, forSession, bind, refresh) {
 }
 
 class AntigravityAdapter extends LlmAdapter {
-  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetContext, contextServices) {
+  constructor(url, token, agents, parentContext, promotionSource, attachments, logger, meterAvailable, presetContext, roleFollow, contextServices) {
     super();
     this.url = new URL("/v1/acp/native-turn", url);
     this.token = token;
@@ -481,6 +484,7 @@ class AntigravityAdapter extends LlmAdapter {
     this.meterAvailable = meterAvailable;
     this.catalog = emptyCatalog;
     this.presetContext = presetContext;
+    this.roleFollow = roleFollow;
     this.contextServices = contextServices;
     this.ruleCache = new Map();
   }
@@ -602,9 +606,11 @@ class AntigravityAdapter extends LlmAdapter {
       : { text: "", passThrough: Boolean(slash) };
     const context = text && !command && !skills.passThrough;
     const preset = context ? this.presetContext(agent.session) : undefined;
+    // 角色跟随当前 DSH 预设；只在真正组装前缀时读取，命令与纯图片输入不受影响。
+    const persona = context ? this.roleFollow(agent.session, options.model) : "";
     const recall = preset?.recallMemory === true ? this.contextServices.memory(agent, id) : undefined;
     const prefix = context
-      ? await contextPrefix(agent.session.header.cwd, preset?.role,
+      ? await contextPrefix(agent.session.header.cwd, persona,
         budget, this.ruleCache, this.logger, { skill: skills.text, memory: recall?.text })
       : { text: "", memoryIncluded: false };
     options.signal?.throwIfAborted();

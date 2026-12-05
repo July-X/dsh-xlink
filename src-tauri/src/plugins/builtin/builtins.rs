@@ -110,10 +110,10 @@ pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     ],
     entry: "host/index.js",
     display_name: "Gemini · Antigravity",
-    summary: "把本机 Antigravity CLI 的 Gemini 模型接进工作台，并配置角色、记忆与只读工具",
+    summary: "把本机 Antigravity CLI 的 Gemini 模型接进工作台；角色跟随 DSH 当前预设，记忆与只读工具固定开启",
     note: "实验性内置插件：依赖本机安装的 Google Antigravity CLI 与你的账号登录，壳不读取或保存账号凭据。\
-           角色、记忆与工具开关在工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片里编辑；\
-           壳设置只负责启用开关与环境状态。",
+           角色跟随 DSH 当前 Agent 预设，记忆与只读工具固定开启；工作台「设置 → 模型」页尾的卡片只显示跟随状态；\
+           壳设置只负责启用开关与环境状态。旧版手填角色会保留在预设文件中并明确标记为已停用。",
     has_account_card: false,
     upstream: None,
 };
