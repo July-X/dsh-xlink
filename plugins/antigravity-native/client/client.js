@@ -571,14 +571,15 @@ window.__ModuleLoader__.load({
     }
 
     function formatTokens(value, t) {
-      const scaled = (number) => String(number >= 100 ? Math.round(number) : Math.round(number * 10) / 10);
-      if (value < 1_000) return String(value);
-      if (value < 1_000_000) return t("number.thousand", { value: scaled(value / 1_000) });
-      return t("number.million", { value: scaled(value / 1_000_000) });
-    }
-
-    function formatExactTokens(value, t) {
-      return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, () => t("number.groupSeparator"));
+      const amount = Number(value) || 0;
+      const scaled = (number) => {
+        const rounded = Math.round(number * 10) / 10;
+        return rounded >= 100 ? String(Math.round(rounded)) : rounded.toFixed(1);
+      };
+      if (amount < 1_000) return String(amount);
+      if (amount < 1_000_000) return t("number.thousand", { value: scaled(amount / 1_000) });
+      if (amount < 1_000_000_000) return t("number.million", { value: scaled(amount / 1_000_000) });
+      return t("number.billion", { value: scaled(amount / 1_000_000_000) });
     }
 
     function cacheHitPercent(read, prompt, places = 0) {
@@ -600,56 +601,107 @@ window.__ModuleLoader__.load({
       return String(units / scale) + (fraction ? "." + fraction : "");
     }
 
-    function StatPill({ kind, title, value, icon, label, accessible = label, rows, useDocumentPortal }) {
+    function formatDuration(ms, t) {
+      const seconds = ms / 1_000;
+      if (seconds < 60) return t("duration.compactSeconds", { seconds: Math.round(seconds * 10) / 10 });
+      const whole = Math.round(seconds);
+      return t("duration.compactMinutes", { minutes: Math.floor(whole / 60), seconds: whole % 60 });
+    }
+
+    function fallbackCounts(nodes) {
+      if (!Array.isArray(nodes)) return { turns: 0, steps: 0 };
+      const turns = new Set();
+      let steps = 0;
+      for (const node of nodes) {
+        if (node?.kind !== "assistant") continue;
+        turns.add(node.turn);
+        steps += 1;
+      }
+      return { turns: turns.size, steps };
+    }
+
+    function StatSection(section) {
+      const row = section.rows;
+      return e("section", { "data-antigravity-stats-section": section.key },
+        e("div", { style: { display: "flex", justifyContent: "space-between", gap: 16, marginBottom: 8,
+          color: "var(--dsw-alias-label-primary)", fontWeight: 500 } },
+        e("span", { style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 } },
+          section.icon, section.title),
+        section.value != null && e("span", { style: { fontVariantNumeric: "tabular-nums" } }, section.value)),
+        e("div", { "aria-hidden": true, style: { marginBottom: 10, borderTop: "0.5px solid var(--dsw-alias-border-l2)" } }),
+        row.length > 0 && e("dl", { style: { display: "grid", gridTemplateColumns: "minmax(76px, auto) minmax(0, 1fr)",
+          gap: "6px 16px", margin: 0, color: "var(--dsw-alias-label-tertiary)" } },
+        ...row.flatMap(([key, label, reading]) => [
+          e("dt", { key: key + "-label", style: { minWidth: 0, margin: 0 } }, label),
+          e("dd", { key, style: { minWidth: 0, margin: 0, color: "var(--dsw-alias-label-secondary)",
+            fontVariantNumeric: "tabular-nums", textAlign: "right" } }, reading),
+        ])));
+    }
+
+    function StatPill({ kind, accessible, label, sections, useDocumentPortal }) {
       const [open, setOpen] = useState(false);
       const root = useRef(null);
       const trigger = useRef(null);
       const panel = useRef(null);
       const id = "xlink-agy-stat-" + useId().replace(/[^\w-]/g, "");
-      const anchorName = "--" + id;
       const Portal = useDocumentPortal();
       useDismissOnOutsidePointer(root, open, setOpen, panel);
       useEffect(() => {
         if (!open) return;
         const element = root.current;
+        const button = trigger.current;
         const doc = element?.ownerDocument;
         if (!doc) return;
-        panel.current?.focus({ preventScroll: true });
-        const card = element.closest("[data-composer-dock]")?.previousElementSibling;
-        const placeAboveComposer = () => {
-          if (!panel.current) return;
-          const top = card.getBoundingClientRect().top;
-          const offset = element.getBoundingClientRect().top - top + 8;
-          panel.current.style.setProperty("--xlink-agy-panel-offset", Math.max(8, offset) + "px");
-          panel.current.style.maxHeight = "max(0px, calc(" + (top - 8) + "px - max(12px, var(--dsh-frame-overlay-top, 12px))))";
+        // 与 DSH 统计对话框同一套贴合约束：浮层底边距触发按钮顶部 8px，
+        // 左缘优先对齐，右侧放不下时改右缘，并始终夹在 12px 视口边距内。
+        const place = () => {
+          const view = button?.ownerDocument?.defaultView;
+          if (!panel.current || !button || !view) return;
+          const rect = button.getBoundingClientRect();
+          const margin = 12;
+          const gap = 8;
+          const width = Math.min(440, Math.max(0, view.innerWidth - margin * 2));
+          let left = rect.left;
+          if (left + width > view.innerWidth - margin) left = rect.right - width;
+          left = Math.max(margin, Math.min(left, Math.max(margin, view.innerWidth - width - margin)));
+          panel.current.style.width = width + "px";
+          panel.current.style.left = left + "px";
+          panel.current.style.bottom = Math.max(margin, view.innerHeight - rect.top + gap) + "px";
+          panel.current.style.maxHeight = Math.max(0, rect.top - gap - margin) + "px";
+          panel.current.style.visibility = "visible";
         };
-        const resize = card?.matches("[data-composer-card]") ? new ResizeObserver(placeAboveComposer) : null;
-        if (resize) {
-          placeAboveComposer();
-          resize.observe(card);
-        }
+        place();
+        panel.current?.focus({ preventScroll: true });
+        const view = button?.ownerDocument?.defaultView;
+        view?.addEventListener("resize", place);
+        const resize = typeof ResizeObserver === "function" && button ? new ResizeObserver(place) : null;
+        resize?.observe(button);
         const closeOutside = (event) => {
           if (!root.current?.contains(event.target) && !panel.current?.contains(event.target)) setOpen(false);
         };
         doc.addEventListener("click", closeOutside, true);
         return () => {
           resize?.disconnect();
+          view?.removeEventListener("resize", place);
           doc.removeEventListener("click", closeOutside, true);
         };
       }, [open]);
 
-      return e("span", { ref: root, style: { anchorName, display: "inline-flex", minWidth: 0 } },
-        e(Tooltip, { label: accessible, side: "top", portal: true, delayMs: 200, disabled: open },
+      return e("span", { ref: root, style: { display: "inline-flex", minWidth: 0, fontSize: 12, lineHeight: "20px" } },
+        e(Tooltip, { label: accessible, side: "top", portal: true, delayMs: 200, onlyWhenClipped: true, disabled: open },
           e("button", {
-            ref: trigger, type: "button", ["data-antigravity-" + kind]: true,
+            ref: trigger, type: "button", "data-antigravity-stats": kind,
             "aria-label": accessible, "aria-haspopup": "dialog", "aria-expanded": open,
             "aria-controls": open ? id : undefined, onClick: () => setOpen(!open),
-            style: { display: "inline-flex", alignItems: "center", gap: 6, padding: "1px 8px", minWidth: 0,
-              color: "var(--dsw-alias-label-tertiary)", font: "inherit", fontSize: 12, lineHeight: "20px",
-              fontVariantNumeric: "tabular-nums", border: 0, borderRadius: "var(--dsw-radius-sm)",
+            style: { display: "inline-flex", alignItems: "center", gap: 6, boxSizing: "border-box", maxWidth: "100%",
+              padding: "1px 8px", minWidth: 0,
+              color: open ? "var(--dsw-alias-label-secondary)" : "var(--dsw-alias-label-tertiary)",
+              font: "inherit", fontSize: 12, lineHeight: "20px", fontVariantNumeric: "tabular-nums",
+              border: 0, borderRadius: "var(--dsw-radius-sm)",
               background: open ? "var(--dsw-alias-interactive-bg-hover)" : "transparent", cursor: "pointer" },
-          }, e("span", { "aria-hidden": true, style: { display: "inline-flex", width: 14, height: 14, flex: "none" } }, icon),
-          e("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, label))),
+          }, e("span", { "aria-hidden": true, style: { display: "inline-flex", width: 14, height: 14, flex: "none" } },
+            e(IconGaugeOutlineRegular)),
+          e("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, label))),
         open && e(Portal, { onKeyDownCapture: (event) => {
           if (event.key !== "Escape") return;
           event.preventDefault();
@@ -658,81 +710,107 @@ window.__ModuleLoader__.load({
           trigger.current?.focus();
         } },
         e("div", {
-          id, ref: panel, role: "dialog", tabIndex: -1, "aria-label": title, "data-antigravity-stat-detail": kind,
+          id, ref: panel, role: "dialog", tabIndex: -1,
+          "aria-label": sections[0]?.title ?? accessible, "data-antigravity-stats-detail": kind,
           style: {
-            position: "fixed", zIndex: 1100, positionAnchor: anchorName,
-            left: "clamp(12px, anchor(left), max(12px, calc(100vw - 332px)))",
-            top: "max(12px, var(--dsh-frame-overlay-top, 12px))",
-            bottom: "calc(anchor(top) + var(--xlink-agy-panel-offset, 8px))",
-            alignSelf: "end", height: "fit-content", width: "min(320px, calc(100vw - 24px))",
+            position: "fixed", zIndex: 1100, visibility: "hidden",
+            left: 12, bottom: 8, height: "fit-content", width: "min(440px, calc(100vw - 24px))",
             maxHeight: "calc(100dvh - 24px)",
             boxSizing: "border-box", padding: 16, borderRadius: "var(--dsw-radius-lg)", overflow: "auto",
             background: "var(--dsw-specific-menu)", backdropFilter: "var(--dsw-menu-backdrop-filter)",
             boxShadow: "var(--dsw-elevation-prominent)", color: "var(--dsw-alias-label-secondary)",
-            fontSize: 12, lineHeight: "18px", fontVariantNumeric: "tabular-nums",
+            fontSize: 12, lineHeight: "18px", fontVariantNumeric: "tabular-nums", cursor: "default",
           },
         },
-        e("div", { style: { display: "flex", justifyContent: "space-between", gap: 12, paddingBottom: 8,
-          marginBottom: 10, borderBottom: "1px solid var(--dsw-alias-border-l2)",
-          color: "var(--dsw-alias-label-primary)", fontWeight: 500 } },
-        e("span", null, title), e("span", null, value)),
-        rows.length > 0 && e("dl", { style: { margin: 0, display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", gap: "6px 16px" } },
-          rows.flatMap(([key, name, reading]) => [
-            e("dt", { key: key + "-label", style: { color: "var(--dsw-alias-label-tertiary)" } }, name),
-            e("dd", { key, style: { margin: 0, textAlign: "right", overflowWrap: "anywhere" } }, reading),
-          ])))));
+        ...sections.map((section, index) => e("div", {
+          key: section.key, style: index === 0 ? undefined : { marginTop: 16 },
+        }, StatSection(section))))));
     }
 
-    function MeterPill({ kind, sessionId, useProjection, useDocumentPortal, t, conversationText }) {
+    const emptyChat = () => undefined;
+
+    function StatsPill(props) {
+      const { sessionId, useProjection, useChat = emptyChat, useDocumentPortal, t, conversationText, fallback } = props;
       const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
       const state = useProjection("antigravityUsage", (value) => value);
-      if (model?.provider !== preset || !state?.last || !useDocumentPortal) return null;
+      const projected = useProjection("sessionStats", (value) => value);
+      const nodes = useChat((snapshot) => snapshot?.legacy?.nodes);
+      if (model?.provider !== preset) {
+        const native = fallback?.();
+        return native ? e(native, props) : null;
+      }
+      if (!state?.last || !useDocumentPortal) return null;
       const { last, decodeTokens, decodeMs } = state;
-      const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, used, contextWindow } = last;
-      const exact = (number) => t("message.turnUsage.count", { count: formatExactTokens(number, t) });
-      const row = (key, value) => [key, t("message.turnUsage." + key), value];
-      const props = { key: sessionId + ":" + model.model, kind, useDocumentPortal };
-      if (kind === "speed") {
-        if (!(decodeMs > 0) || outputTokens === undefined) return null;
-        const tps = Math.max(0, decodeTokens / (decodeMs / 1000));
-        const label = t("message.tokensPerSecond", { tps: tps >= 10 ? Math.round(tps) : Math.round(tps * 10) / 10 });
-        return e(StatPill, { ...props, title: t("stats.dialog.speed"), label, value: label,
-          icon: e(IconGaugeOutlineRegular), rows: [row("output", exact(decodeTokens))] });
-      }
       if (last.model !== model.model) return null;
-      if (kind === "usage") {
-        const billed = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
-        const total = billed + (outputTokens ?? 0);
-        if (!total || !Number.isSafeInteger(total)) return null;
-        const cache = cacheHitPercent(cacheReadTokens, billed);
-        const count = t("message.turnUsage.count", { count: formatTokens(total, t) });
-        const cacheLabel = cache === null ? null : t("stats.cacheHit", { percent: cache });
-        const detailCache = cache === null ? null : cacheHitPercent(cacheReadTokens, billed, 1) + "%";
-        const rows = [row("model", preset + "/" + last.model)];
-        if (detailCache !== null) rows.push(row("cacheHit", detailCache));
-        for (const [key, number] of [["input", inputTokens], ["cacheRead", cacheReadTokens], ["cacheWrite", cacheWriteTokens]]) {
-          if (number !== undefined) rows.push(row(key, exact(number)));
-        }
-        if (outputTokens !== undefined) {
-          const reasoning = reasoningTokens !== undefined && reasoningTokens <= outputTokens
-            ? t("message.turnUsage.reasoning", { tokens: formatExactTokens(reasoningTokens, t) }) : "";
-          rows.push(row("output", exact(outputTokens) + reasoning));
-        }
-        return e(StatPill, { ...props, title: t("message.turnUsage.title"),
-          label: cacheLabel === null ? count : count + " · " + cacheLabel, value: exact(total),
-          icon: e(IconDatabaseOutlineRegular), rows });
+      const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, used, contextWindow } = last;
+      const token = (number) => t("message.turnUsage.count", { count: formatTokens(number, t) });
+      const row = (key, label, value) => [key, label, value];
+      const billed = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+      const total = billed + (outputTokens ?? 0);
+      const cache = cacheHitPercent(cacheReadTokens, billed);
+      const detailCache = cache === null ? null : cacheHitPercent(cacheReadTokens, billed, 1) + "%";
+      const speed = decodeMs > 0 && decodeTokens !== undefined
+        ? Math.max(0, decodeTokens / (decodeMs / 1_000)) : null;
+      const speedText = speed === null ? null
+        : t("message.tokensPerSecond", { tps: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 });
+      const cacheText = cache === null ? null : t("stats.cacheHit", { percent: cache });
+      const counts = projected?.steps > 0
+        ? t("stats.counts", { turns: projected.turns, steps: projected.steps })
+        : (() => {
+          const folded = fallbackCounts(nodes);
+          return folded.steps > 0 ? t("stats.counts", { turns: folded.turns, steps: folded.steps }) : null;
+        })();
+      const contextPercent = Number.isFinite(used) && Number.isFinite(contextWindow) && contextWindow > 0
+        ? Math.min(100, Math.round(used / contextWindow * 100)) : null;
+      if (total <= 0 && counts === null && speedText === null && contextPercent === null) return null;
+      const totalText = total > 0 ? token(total) : null;
+      const segments = [counts, speedText, totalText, cacheText,
+        contextPercent === null ? null : contextPercent + "%"].filter((value) => value != null);
+      const accessible = segments.join(" · ");
+      const label = segments.flatMap((text, index) => index === 0 ? [text] : [
+        e("span", { key: "sep-" + index, "aria-hidden": true,
+          style: { margin: "0 6px", color: "var(--dsw-alias-separator-primary)" } }, "·"),
+        text,
+      ]);
+      const statsRows = [];
+      const llmMs = Number(projected?.llmMs) || 0;
+      const toolMs = Number(projected?.toolMs) || 0;
+      const ttftSteps = Number(projected?.ttftSteps) || 0;
+      const ttftMs = Number(projected?.ttftMs) || 0;
+      if (llmMs > 0) statsRows.push(row("llmTime", t("stats.dialog.llmTime"), formatDuration(llmMs, t)));
+      if (toolMs > 0) statsRows.push(row("toolTime", t("stats.dialog.toolTime"), formatDuration(toolMs, t)));
+      if (ttftSteps > 0) statsRows.push(row("ttft", t("stats.dialog.ttft"), formatDuration(ttftMs / ttftSteps, t)));
+      if (speedText !== null) statsRows.push(row("speed", t("stats.dialog.speed"), speedText));
+      if (contextPercent !== null) {
+        statsRows.push(row("context", conversationText("context.used"),
+          contextPercent + "% · " + formatTokens(used, t) + " / " + formatTokens(contextWindow, t)));
       }
-      const percent = Math.min(100, Math.round(used / contextWindow * 100));
-      const reading = percent + "%";
-      const circumference = 2 * Math.PI * 5.5;
-      const circle = { cx: 7, cy: 7, r: 5.5, fill: "none", strokeWidth: 2 };
-      const icon = e("svg", { viewBox: "0 0 14 14", width: 14, height: 14 },
-        e("circle", { ...circle, stroke: "var(--dsw-alias-border-l2)" }),
-        e("circle", { ...circle, stroke: "currentColor", strokeDasharray: circumference * percent / 100 + " " + circumference,
-          transform: "rotate(-90 7 7)" }));
-      const title = conversationText("context.aria", { percent: reading });
-      return e(StatPill, { ...props, title, icon, accessible: title, label: reading,
-        value: formatTokens(used, t) + " / " + formatTokens(contextWindow, t), rows: [] });
+      const usageRows = [];
+      if (detailCache !== null) usageRows.push(row("cacheHit", t("message.turnUsage.cacheHit"), detailCache));
+      for (const [key, number] of [["input", inputTokens], ["cacheRead", cacheReadTokens], ["cacheWrite", cacheWriteTokens]]) {
+        if (number !== undefined) usageRows.push(row(key, t("message.turnUsage." + key), token(number)));
+      }
+      if (outputTokens !== undefined) {
+        const reasoning = reasoningTokens !== undefined && reasoningTokens <= outputTokens
+          ? t("message.turnUsage.reasoning", { tokens: formatTokens(reasoningTokens, t) }) : "";
+        usageRows.push(row("output", t("message.turnUsage.output"), token(outputTokens) + reasoning));
+      }
+      const sections = [
+        { key: "stats", icon: e(IconGaugeOutlineRegular), title: t("stats.dialog.title"), value: counts, rows: statsRows },
+        totalText !== null || usageRows.length > 0
+          ? { key: "usage", icon: e(IconDatabaseOutlineRegular), title: t("stats.dialog.usageTitle"),
+            value: totalText, rows: usageRows }
+          : null,
+      ].filter(Boolean);
+      return e(StatPill, { key: sessionId + ":" + model.model, kind: "stats", accessible, label,
+        useDocumentPortal, sections });
+    }
+
+    function StatsUsagePill({ useProjection, fallback, ...props }) {
+      const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
+      if (model?.provider === preset) return null;
+      const native = fallback?.();
+      return native ? e(native, { useProjection, ...props }) : null;
     }
 
     function ModeSelect({ sessionId, useSession, useProjection, blocks, locked, onAccessReady, sideComposer }) {
@@ -985,10 +1063,25 @@ window.__ModuleLoader__.load({
         });
         const statsText = ctx.locale.bind("chat");
         const contextText = ctx.locale.bind("conversation");
-        for (const [order, kind] of ["speed", "usage", "context"].entries()) {
-          register("conversation.composer.dock", { id: `${preset}-${kind}`, order: order + 1 }, (props) =>
-            e(MeterPill, { ...props, kind, t: statsText, conversationText: contextText }));
+        // 与 DSH 内核同 id / order 替换原生统计入口：activity 承载合并后的唯一入口，
+        // usage 在 Gemini 下返回 null；其他提供方原样交还原生组件。
+        const statEntries = () => ctx.slots.entries?.("conversation.composer.dock") ?? [];
+        const nativeStatEntry = (id) => statEntries().find((entry) =>
+          entry.options.id === id && entry.component !== StatsEntryActivity && entry.component !== StatsEntryUsage);
+        function StatsEntryActivity(props) {
+          return e(StatsPill, { ...props, t: statsText, conversationText: contextText,
+            fallback: () => nativeStatEntry("activity")?.component });
         }
+        function StatsEntryUsage(props) {
+          return e(StatsUsagePill, { ...props, t: statsText, fallback: () => nativeStatEntry("usage")?.component });
+        }
+        const statInject = (id) => (...args) => nativeStatEntry(id)?.inject?.(...args) ?? {};
+        register("conversation.composer.dock", {
+          id: "activity", order: 0, priority: -1, inject: statInject("activity"),
+        }, StatsEntryActivity);
+        register("conversation.composer.dock", {
+          id: "usage", order: 1, priority: -1, inject: statInject("usage"),
+        }, StatsEntryUsage);
         register("xlink.side-chat.gemini-setup", {}, SetupFallback);
         if (ctx.modelDirectories) {
           const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);
