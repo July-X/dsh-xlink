@@ -35,7 +35,7 @@ function change(enabled) {
             @click="change(false)">重试清理</el-button>
           <el-checkbox v-else size="small" :model-value="target.enabled" :disabled="target.disabled || globalBusy || isLoading(busyKey)"
             :aria-label="'MiniMax 接入 ' + name" @change="change"><span class="minimax-wordmark">{{ isLoading(busyKey) ? 'MiniMax · 处理中' : 'MiniMax' }}</span></el-checkbox>
-          <span class="target-state">{{ target.text }}</span>
+          <span class="target-state" :title="target.text">{{ target.text }}</span>
         </span>
       </el-tooltip>
     </template>
@@ -46,8 +46,18 @@ function change(enabled) {
   </div>
 </template>
 <style scoped>
-.minimax-target, .target-control { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* 目标格固定为一整行：复选框 + 品牌词 + 状态词，放不下时状态词用省略号收尾
+   （完整文案在行上的 tooltip 与 title 里），不再把「已装入」折成竖排。 */
+.minimax-target { display: inline-flex; align-items: center; min-width: 0; }
+.target-control { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: nowrap; }
 .target-label { color: var(--text-secondary); font-size: var(--fs-4); }
-.target-state { color: var(--text-muted); font-size: var(--fs-3); }
+.target-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+}
 .target-empty { color: var(--text-muted); font-size: var(--fs-3); }
 </style>

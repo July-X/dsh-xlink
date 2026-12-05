@@ -299,9 +299,9 @@ const installActionsTip =
         :loading="isLoading('pluginTargets')" :disabled="globalBusy" @click="reloadTargets">重新读取状态</el-button>
 
       <!-- 统一列表（2026-11-10 用户明确要求）：内置在前、自装在后，同一张表。
-           五列按内容宽分配（名称及用途 260 / 状态与版本 minmax(120,1fr) /
-           DeepSeek 104 / MiniMax 104 / 操作 180，列宽含左右各 8px 内边距）；
-           内容宽 ≤767 时改为两行，不隐藏任何一个内核列。
+           名称列吃掉余量，状态 / 版本与两个内核目标列、操作列按内容收窄并成组
+           靠右，不再用 1fr 把状态列撑成一大块空白（2026-12-05 所有者反馈）。
+           内容宽 ≤927 时改为两行，不隐藏任何一个内核列。
            自装为 0 时只剩内置行，不再画「暂无自装插件」空框。 -->
       <div class="plugin-table" :class="{ 'has-minimax': mcodeExperience }">
         <div class="plugin-table-head">
@@ -320,7 +320,7 @@ const installActionsTip =
             class="entity-row plugin-row builtin-row"
           >
             <div class="plugin-name-cell">
-              <span class="entity-name">{{ builtin.displayName }}</span>
+              <span class="entity-name" :title="builtin.displayName">{{ builtin.displayName }}</span>
               <el-tooltip placement="top" effect="dark" :content="builtin.note">
                 <el-icon class="head-tip-icon" :aria-label="builtin.note" tabindex="0"
                   ><InfoFilled /></el-icon>
@@ -403,7 +403,7 @@ const installActionsTip =
             :class="{ 'is-warn': !!row.quarantined }"
           >
             <div class="plugin-name-cell">
-              <span class="entity-name">{{ row.name }}</span>
+              <span class="entity-name" :title="row.name">{{ row.name }}</span>
               <el-tooltip v-if="row.description" placement="top" effect="dark" :content="row.description">
                 <el-icon class="head-tip-icon" :aria-label="row.description" tabindex="0"
                   ><InfoFilled /></el-icon>
@@ -420,8 +420,8 @@ const installActionsTip =
               <el-tooltip v-if="row.quarantined" placement="top" effect="dark" :content="quarantineNote(row)">
                 <span class="entity-warn"><el-icon><WarningFilled /></el-icon> 已停用</span>
               </el-tooltip>
-              <span class="plugin-version">{{ row.installed_version }}</span>
-              <span v-if="row.latest_version" class="meta-upgrade">→ {{ row.latest_version }}</span>
+              <span class="plugin-version" :title="row.installed_version">{{ row.installed_version }}</span>
+              <span v-if="row.latest_version" class="meta-upgrade" :title="'可更新到 ' + row.latest_version">→ {{ row.latest_version }}</span>
               <span v-if="row.pinned" class="meta-pinned">已锁定版本</span>
               <el-tag v-if="!view || !view.active_kernel" type="warning" size="small" effect="plain">无活动内核</el-tag>
               <el-tag v-else-if="row.synced && row.wired" type="success" size="small" effect="plain">已同步</el-tag>
@@ -436,7 +436,7 @@ const installActionsTip =
               <el-tooltip placement="top" effect="dark" content="已安装到 DeepSeek；暂不支持单独停用，移除请用本行右侧的卸载按钮并确认。">
                 <span class="target-control" tabindex="0" aria-label="已安装到 DeepSeek；移除需确认">
                   <el-checkbox size="small" :model-value="true" disabled aria-label="DeepSeek 已安装"><span class="deepseek-wordmark">DeepSeek</span></el-checkbox>
-                  <span class="target-state">已安装</span>
+                  <span class="target-state" title="已安装到 DeepSeek">已安装</span>
                 </span>
               </el-tooltip>
             </div>
@@ -574,27 +574,30 @@ const installActionsTip =
    压得过 theme.css 的全局基线 (0,1,0)。 */
 
 /* --- 五列表头与行 ---------------------------------------------------------
-   列宽按 Kami 合同 §7.1：名称及用途 260 / 状态与版本 minmax(120,1fr) /
-   DeepSeek 104 / MiniMax 104 / 操作 180，列宽含左右各 8px 内边距（border-box），
-   不再额外叠加 grid-gap；最小总宽 768。体验关着时不渲染 MiniMax 列。 */
+   2026-12-05 所有者反馈：状态列此前用 minmax(120px, 1fr) 吃掉所有余量，模型列与
+   操作列被推到右缘，中间空出一大块。现在让**名称列**吃余量，其余四列按内容收窄：
+   状态 / 版本 176、两个内核目标各 158、操作 216（均含左右各 8px 内边距）。
+   右侧三列（两个目标 + 操作）因此贴在一起；内容宽 ≤927 时改用两行，
+   不隐藏任何一个内核列。体验关着时不渲染 MiniMax 列。 */
 .plugin-table {
   container-type: inline-size;
+  min-width: 0;
 }
 
 .plugin-table-head,
 .plugin-row {
-  grid-template-columns: 260px minmax(120px, 1fr) 104px 180px;
+  grid-template-columns: minmax(220px, 1fr) 176px 158px 216px;
 }
 
 .plugin-table.has-minimax .plugin-table-head,
 .plugin-table.has-minimax .plugin-row {
-  grid-template-columns: 260px minmax(120px, 1fr) 104px 104px 180px;
+  grid-template-columns: minmax(220px, 1fr) 176px 158px 158px 216px;
 }
 
 .plugin-table-head {
   display: grid;
   align-items: center;
-  min-height: 32px;
+  min-height: 28px;
   border-bottom: 1px dotted var(--border);
   color: var(--text-muted);
   font-size: var(--fs-4);
@@ -603,27 +606,34 @@ const installActionsTip =
 .plugin-table-head > span {
   padding: 0 8px;
   min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plugin-table-head > span:last-child {
+  text-align: right;
 }
 
 /* 行：网格覆盖 .entity-row 的 flex 布局，hover 底板与行分隔线仍由它提供。
-   min-height 56 是合同下限，内容多时自然长高，不裁字。 */
+   行高从 56 收到 48；内容仍按内容自然长高，不裁字。 */
 .plugin-row {
   display: grid;
   align-items: center;
   gap: 0;
   padding: 0;
-  min-height: 56px;
+  min-height: 48px;
 }
 
 .plugin-row > * {
-  padding: 8px;
+  padding: 6px 8px;
   min-width: 0;
 }
 
 /* 首次读取的骨架不参与五列：整行一条灰条即可。 */
 .plugin-row--skeleton {
   display: block;
-  padding: 12px 8px;
+  padding: 10px 8px;
   min-height: 0;
 }
 
@@ -633,31 +643,57 @@ const installActionsTip =
 .plugin-name-cell {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .plugin-name-cell .entity-name {
-  flex-shrink: 1;
-  overflow-wrap: anywhere;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   /* Kami 合同 §3.1：数据行 14px。 */
   font-size: var(--fs-5);
+}
+
+/* 名称被省略号收尾时，后面的 ⓘ / 「内置」徽标 / 来源 chip 仍要保持完整。 */
+.plugin-name-cell > .head-tip-icon,
+.plugin-name-cell > .plugin-builtin-badge,
+.plugin-name-cell > .origin-chip {
+  flex: none;
 }
 
 .plugin-status-cell {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 8px;
+  gap: 2px 6px;
   color: var(--text-secondary);
   font-size: var(--fs-4);
+  line-height: 1.4;
+}
+
+.plugin-status-cell .el-tag {
+  flex: none;
 }
 
 .plugin-status-text {
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .plugin-version {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: var(--fs-4);
@@ -687,19 +723,28 @@ const installActionsTip =
 .plugin-target-cell .target-control {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 
 .plugin-target-cell .target-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
   font-size: var(--fs-3);
 }
 
+/* 操作列：同一行的多枚按钮横向排（gap 8），放不下时整齐换行；整组靠右，
+   与表头「操作」同一条右缘。 */
 .plugin-ops-cell {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 8px;
 }
 
 .plugin-none {
@@ -707,10 +752,10 @@ const installActionsTip =
   font-size: var(--fs-4);
 }
 
-/* --- 窄内容（≤767）：每行两排 --------------------------------------------
+/* --- 窄内容（≤927）：每行两排 --------------------------------------------
    第一排名称 + 状态 + 操作，第二排两个内核目标；不隐藏任何目标列。
-   生产窗口内容宽 835（≥768）走五列，这条只在窗口/侧栏收窄时生效。 */
-@container (max-width: 767px) {
+   五列至少需要 928px，低于它时改为两行，避免压缩列宽把文字挤成竖排。 */
+@container (max-width: 927px) {
   .plugin-table-head {
     display: none;
   }
@@ -722,7 +767,7 @@ const installActionsTip =
     grid-template-areas:
       'name status ops'
       'deepseek deepseek deepseek';
-    row-gap: 4px;
+    row-gap: 2px;
   }
 
   .plugin-table.has-minimax .plugin-row {
@@ -749,8 +794,29 @@ const installActionsTip =
 
   .plugin-ops-cell {
     grid-area: ops;
-    align-self: start;
+    align-self: center;
     min-width: 0;
+  }
+}
+
+/* 再窄一档：操作按钮组可能比名称还宽，给它独占第一行右侧会让中间列压扁；
+   操作保持右上，状态单独一行，两个内核目标各占一行。 */
+@container (max-width: 620px) {
+  .plugin-row,
+  .plugin-table.has-minimax .plugin-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'name ops'
+      'status status'
+      'deepseek deepseek';
+  }
+
+  .plugin-table.has-minimax .plugin-row {
+    grid-template-areas:
+      'name ops'
+      'status status'
+      'deepseek deepseek'
+      'minimax minimax';
   }
 }
 
