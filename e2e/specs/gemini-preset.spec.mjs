@@ -1,3 +1,10 @@
+// 覆盖范围（2026-12-05 阶段 1 收尾）：
+// - 壳设置页仍有页面级 E2E：启用开关、关闭确认的取消 / 确认、状态摘要与工作台入口提示。
+// - 工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片没有页面级 E2E：open_harness
+//   之后内嵌 WebDriver 的窗口表会变空（No window could be found），无法稳定切到 harness
+//   操作插件卡片（见 docs/operations/development.md 与 docs/features/side-chat/acceptance-2026-12-01.md）。
+//   卡片逻辑由 plugins/antigravity-native/test/client.test.mjs 覆盖，真实 UI 留给人工验收。
+// - 需要 DSH_E2E_GEMINI_KERNEL 的隔离用例继续覆盖后端保存、重启生效与损坏恢复。
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -5,21 +12,9 @@ import { browser, expect } from '@wdio/globals';
 import { inside } from '../launcher.mjs';
 import { connect, parseLaunchUrl } from '../../scripts/side-chat-p0-probe.mjs';
 
-const input = '#gemini-preset-role';
 const enabled = '[role="switch"][aria-label="启用 Gemini · Antigravity 预设"]';
-const memory = '[role="switch"][aria-label="Gemini 预设召回工作台记忆"]';
-const goal = '[role="switch"][aria-label="Gemini 预设读取会话目标"]';
-const workspace = '[role="switch"][aria-label="Gemini 预设读取工作区文件"]';
-const search = '[role="switch"][aria-label="Gemini 预设搜索工作区文本"]';
-
-async function openPresetGroups() {
-  await browser.waitUntil(async () => await browser.execute((selector) => {
-    for (const header of document.querySelectorAll('.gemini-preset .el-collapse-item__header')) {
-      if (header.getAttribute('aria-expanded') !== 'true') header.click();
-    }
-    return !!document.querySelector(selector);
-  }, input));
-}
+const summary = '.gemini-preset__summary';
+const hint = '.gemini-preset__hint';
 
 async function navigate(label) {
   await browser.execute((label) => {
@@ -30,14 +25,8 @@ async function navigate(label) {
   }, label);
 }
 
-function waitRole(role) {
-  return openPresetGroups().then(() => browser.waitUntil(async () =>
-    (await browser.execute((selector) => document.querySelector(selector)?.value, input)) === role
-  ));
-}
-
-function readSwitch(selector) {
-  return browser.execute((selector) => document.querySelector(selector)?.getAttribute('aria-checked'), selector);
+function readEnabled() {
+  return browser.execute((selector) => document.querySelector(selector)?.getAttribute('aria-checked'), enabled);
 }
 
 async function waitPresetSwitch(value) {
@@ -64,21 +53,27 @@ async function answerConfirm(label) {
   ));
 }
 
-async function editAndSave(role, switches) {
-  await openPresetGroups();
-  await browser.execute((input, role, switches) => {
-    const textarea = document.querySelector(input);
-    textarea.value = role;
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    for (const selector of switches) document.querySelector(selector).closest('.el-switch').click();
-  }, input, role, switches);
-  // 保存按钮只在 dirty 时出现；先等它真的出现再点。
-  await browser.waitUntil(async () => await browser.execute(() =>
-    [...document.querySelectorAll('.gemini-preset button')]
-      .some((button) => button.getClientRects().length > 0 && button.textContent.trim() === '保存预设')
-  ));
-  await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
-    .find((button) => button.textContent.trim() === '保存预设').click());
+/** 壳设置只留开关、状态摘要与入口提示；角色 / 工具表单已迁到工作台卡片。 */
+async function expectShellOnlyPresetForm() {
+  const shell = await browser.execute((hintSelector) => ({
+    roleInput: !!document.querySelector('#gemini-preset-role'),
+    collapse: !!document.querySelector('.gemini-preset .el-collapse'),
+    removedButtons: [...document.querySelectorAll('.gemini-preset button')]
+      .map((button) => button.textContent.trim())
+      .filter((label) => label === '保存预设' || label === '保留损坏原件并保存'),
+    hint: document.querySelector(hintSelector)?.textContent ?? '',
+  }), hint);
+  expect(shell.roleInput).toBe(false);
+  expect(shell.collapse).toBe(false);
+  expect(shell.removedButtons).toEqual([]);
+  expect(shell.hint).toContain('角色与工具在工作台');
+}
+
+async function waitStatusSummary() {
+  await browser.waitUntil(async () => await browser.execute((selector) => {
+    const node = document.querySelector(selector);
+    return !!node && ['CLI', '内核', '登录', '授权项目'].every((label) => node.textContent.includes(label));
+  }, summary));
 }
 
 function invoke(command, args = {}) {
@@ -89,14 +84,14 @@ function invoke(command, args = {}) {
   }, command, args);
 }
 
-async function ipc(command, args) {
+async function ipc(command, args = {}) {
   const response = await invoke(command, args);
   assert.equal(response.failure, undefined);
   return response.result;
 }
 
 describe('Gemini 预设设置', function () {
-  it('默认关闭；关闭确认取消不写盘，重新开启恢复保存配置', async () => {
+  it('默认关闭；关闭确认取消不写盘，重新开启保留保存配置', async () => {
     const profile = join(process.env.DSH_E2E_EXPECTED_HOME, 'kernels', 'dsh', 'instances', 'default-dev', 'home', 'profiles', 'web');
     mkdirSync(profile, { recursive: true });
     const patch = join(profile, 'cordis.patch.yml');
@@ -114,23 +109,24 @@ describe('Gemini 预设设置', function () {
     await navigate('概览');
     await navigate('设置');
     await waitPresetSwitch(false);
-    expect(await browser.execute((selector) => !!document.querySelector(selector), input)).toBe(false);
+    await expectShellOnlyPresetForm();
+    expect(await browser.execute((selector) => !!document.querySelector(selector), summary)).toBe(false);
 
     await togglePreset();
     await waitPresetSwitch(true);
-    await waitRole('恢复角色');
-    expect(await readSwitch(search)).toBe('true');
+    await waitStatusSummary();
+    await expectShellOnlyPresetForm();
     expect(JSON.parse(readFileSync(preferences, 'utf8')).enabled).toBe(true);
 
     await togglePreset();
     await answerConfirm('取消');
-    expect(await readSwitch(enabled)).toBe('true');
+    expect(await readEnabled()).toBe('true');
     expect(JSON.parse(readFileSync(preferences, 'utf8')).enabled).toBe(true);
 
     await togglePreset();
     await answerConfirm('关闭 Gemini');
     await waitPresetSwitch(false);
-    expect(await browser.execute((selector) => !!document.querySelector(selector), input)).toBe(false);
+    await expectShellOnlyPresetForm();
     const disabled = JSON.parse(readFileSync(preferences, 'utf8'));
     expect(disabled.enabled).toBe(false);
     expect(disabled.role).toBe('恢复角色');
@@ -138,11 +134,11 @@ describe('Gemini 预设设置', function () {
 
     await togglePreset();
     await waitPresetSwitch(true);
-    await waitRole('恢复角色');
-    expect(await readSwitch(search)).toBe('true');
+    expect((await ipc('acp_get_preset')).role).toBe('恢复角色');
+    await expectShellOnlyPresetForm();
   });
 
-  it('读取旧角色与记忆偏好，经真实 IPC 保存并重新载入默认值', async () => {
+  it('旧偏好经真实 IPC 保存并回读，壳只显示状态摘要', async () => {
     // Before this test the repository launcher has verified the runtime's data root.
     const profile = join(process.env.DSH_E2E_EXPECTED_HOME, 'kernels', 'dsh', 'instances', 'default-dev', 'home', 'profiles', 'web');
     mkdirSync(profile, { recursive: true });
@@ -152,37 +148,48 @@ describe('Gemini 预设设置', function () {
     writeFileSync(patch, legacy);
     rmSync(preferences, { force: true });
 
+    const before = await ipc('acp_get_preset');
+    expect(before.role).toBe('旧角色');
+    expect(before.recallMemory).toBe(true);
+    expect(before.enabled).toBe(true);
+    expect(before.goalTool).toBe(false);
+    expect(before.workspaceRead).toBe(false);
+    expect(before.workspaceSearch).toBe(false);
+
     await navigate('概览');
     await navigate('设置');
-    await waitRole('旧角色');
-    expect(await readSwitch(enabled)).toBe('true');
-    expect(await readSwitch(memory)).toBe('true');
-    expect(await readSwitch(goal)).toBe('false');
-    expect(await readSwitch(workspace)).toBe('false');
-    expect(await readSwitch(search)).toBe('false');
-    await editAndSave('  新角色  ', [memory, goal, workspace, search]);
-    await waitRole('新角色');
+    await waitPresetSwitch(true);
+    await waitStatusSummary();
+    await expectShellOnlyPresetForm();
+
+    const saved = await ipc('acp_save_preset', {
+      preferences: { role: '  新角色  ', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true },
+    });
+    expect(saved.role).toBe('新角色');
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
       role: '新角色', recallMemory: false, goalTool: true, workspaceRead: true, workspaceSearch: true, enabled: true,
     });
     expect(readFileSync(patch, 'utf8')).toBe(legacy);
 
-    await navigate('概览');
-    await browser.waitUntil(async () =>
-      !(await browser.execute((selector) => !!document.querySelector(selector), input))
-    );
-    await navigate('设置');
-    await waitRole('新角色');
-    expect(await readSwitch(memory)).toBe('false');
-    expect(await readSwitch(goal)).toBe('true');
-    expect(await readSwitch(workspace)).toBe('true');
-    expect(await readSwitch(search)).toBe('true');
-    await editAndSave(' ', [goal, workspace, search]);
-    await waitRole('');
+    const reloaded = await ipc('acp_get_preset');
+    expect(reloaded.role).toBe('新角色');
+    expect(reloaded.recallMemory).toBe(false);
+    expect(reloaded.goalTool).toBe(true);
+    expect(reloaded.workspaceRead).toBe(true);
+    expect(reloaded.workspaceSearch).toBe(true);
+
+    await ipc('acp_save_preset', {
+      preferences: { role: ' ', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false },
+    });
     expect(JSON.parse(readFileSync(preferences, 'utf8'))).toEqual({
       role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: false, enabled: true,
     });
   });
+
+  // 旧用例在壳设置页操作角色、记忆与工具开关并点「保存预设」；这些元素已移除。
+  // WebDriver 目前无法寻址 harness（见文件头），先显式跳过，等驱动能稳定切到工作台后补：
+  // 输入角色、切换三个开关、点保存，并断言卡片的 .xlink-antigravity-status 应用状态。
+  it.skip('工作台「设置 → 模型」页尾卡片：角色、三个开关、保存与应用状态（待补）', function () {});
 
   const isolatedKernel = process.env.DSH_E2E_GEMINI_KERNEL;
   (isolatedKernel ? it : it.skip)('隔离 DSH 继续启动并确认重启后实际生效的预设', async function () {
@@ -251,13 +258,15 @@ describe('Gemini 预设设置', function () {
       assert.match(fallback.warning, /xlink-gemini-preset\.json/);
       assert.equal(readFileSync(preferences, 'utf8'), '{broken');
       assert.equal(fallback.recoverable, true);
-      await navigate('概览');
-      await browser.waitUntil(async () => !(await browser.execute((selector) => !!document.querySelector(selector), input)));
-      await navigate('设置');
-      await waitRole('保留角色');
-      await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
-        .find(button => button.textContent.trim() === '保留损坏原件并保存').click());
-      await browser.waitUntil(async () => (await ipc('acp_get_preset')).recoverable !== true);
+      const recovered = await ipc('acp_save_preset', {
+        preferences: {
+          role: fallback.role, recallMemory: fallback.recallMemory, goalTool: fallback.goalTool,
+          workspaceRead: fallback.workspaceRead, workspaceSearch: fallback.workspaceSearch,
+        },
+        recover: true,
+      });
+      assert.notEqual(recovered.recoverable, true);
+      assert.match(recovered.warning, /损坏的原预设已保留/);
       const backups = readdirSync(profile).filter(file => file.startsWith('xlink-gemini-preset.json.corrupt-'));
       assert.equal(backups.length, 1);
       assert.equal(readFileSync(join(profile, backups[0]), 'utf8'), '{broken');
@@ -274,13 +283,10 @@ describe('Gemini 预设设置', function () {
         preferences: { role: '重启角色', recallMemory: true, goalTool: true, workspaceRead: true, workspaceSearch: true },
       });
       assert.equal(saved.applyState, 'pendingRestart');
-      await navigate('概览');
-      await browser.waitUntil(async () => !(await browser.execute((selector) => !!document.querySelector(selector), input)));
-      await navigate('设置');
-      await waitRole('重启角色');
-      await browser.waitUntil(async () => await browser.execute(() =>
-        [...document.querySelectorAll('.gemini-preset__status')].some((node) => node.textContent.includes('重启'))
-      ));
+      // 卡片尚未重启时读同一份后端状态：应用状态必须是「待重启」，角色已更新。
+      const pending = await ipc('acp_get_preset');
+      assert.equal(pending.applyState, 'pendingRestart');
+      assert.equal(pending.role, '重启角色');
       await ipc('stop_kernel');
       await start();
       await awaitApplied();
