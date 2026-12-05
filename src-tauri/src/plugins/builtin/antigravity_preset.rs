@@ -222,13 +222,25 @@ pub(crate) fn set_enabled_default(enabled: bool) -> Result<PresetView, String> {
         Err(failure) => return Err(failure.message),
     };
     preferences.enabled = enabled;
-    save(&home, &profile, fields, &preferences)?;
-    // 关闭必须立刻摘掉接线（旧版本写入的行也一样）。开启只落偏好，等下一次
-    // 工作台启动由 `wire` 按内核兼容性决定是否接线；环境未就绪不妨碍编辑。
-    if !enabled {
-        if let Some(next) = unwire(&patch, &home, &profile)? {
-            write_patch(&home, &profile, &next)?;
+    // 关闭必须立刻摘掉接线（旧版本写入的行也一样）；开启只落偏好，等下一次
+    // 工作台启动由 `wire` 按内核兼容性决定是否接线。
+    // 先摘接线再落偏好：接线写失败时磁盘上还不会有 enabled=false；若偏好
+    // 落盘失败，再把原接线写回去，让磁盘与 UI 都停在开启。
+    let removed = if enabled {
+        None
+    } else {
+        unwire(&patch, &home, &profile)?
+    };
+    if let Some(next) = removed.as_deref() {
+        write_patch(&home, &profile, next)?;
+    }
+    if let Err(error) = save(&home, &profile, fields, &preferences) {
+        if removed.is_some() {
+            if let Err(restore) = write_patch(&home, &profile, &patch) {
+                return Err(format!("{error}；同时恢复原 Gemini 接线失败：{restore}"));
+            }
         }
+        return Err(error);
     }
     Ok(view(&scope, &profile, preferences, None, false))
 }

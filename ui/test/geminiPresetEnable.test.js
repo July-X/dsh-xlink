@@ -68,6 +68,11 @@ test('关闭态只保留标题、一行说明与开关，配置控件全在 enab
     && (node.props || []).some((prop) => prop.name === 'class' && prop.value?.content === 'gemini-preset__lead'));
   assert.equal(lead.length, 1, '关闭态要有一行说明');
   assert.match(script, /const DISABLED_NOTE = '开启后，Gemini 才会出现在工作台模型菜单/);
+  assert.match(
+    source,
+    /<p v-if="acpStore\.preset\.warning"[\s\S]*?<\/p>\s*<template v-if="enabled">/,
+    '通用 warning 必须在 enabled 之外，关闭态也能看到',
+  );
   const enabledSwitch = findAll(ast, (node) => node.tag === 'el-switch'
     && (node.props || []).some((prop) => prop.name === 'aria-label' && prop.value?.content === '启用 Gemini · Antigravity 预设'));
   assert.equal(enabledSwitch.length, 1, '启用开关只有一枚');

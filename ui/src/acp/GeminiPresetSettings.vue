@@ -158,9 +158,9 @@ onMounted(loadPreset);
         />
       </div>
       <div v-if="!enabled && acpStore.preset.recoverable" class="gemini-preset__status" role="status">
-        <span>{{ acpStore.preset.warning }}</span>
         <el-button size="small" :loading="busy" @click="save(true)">保留损坏原件并保存</el-button>
       </div>
+      <p v-if="acpStore.preset.warning" class="gemini-preset__status" role="status">{{ acpStore.preset.warning }}</p>
       <template v-if="enabled">
         <div class="gemini-preset__summary" role="status">
           <span>CLI <strong>{{ acpStateWord }}</strong></span>
@@ -296,7 +296,6 @@ onMounted(loadPreset);
           <el-button size="small" :loading="busy" @click="save(true)">保留损坏原件并保存</el-button>
         </div>
         <p v-if="application" class="gemini-preset__status" role="status">{{ application }}</p>
-        <p v-if="acpStore.preset.warning" class="gemini-preset__status" role="status">{{ acpStore.preset.warning }}</p>
       </template>
     </template>
     <div v-else-if="acpStore.presetError" class="gemini-preset__actions" role="status">

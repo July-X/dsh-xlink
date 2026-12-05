@@ -143,6 +143,8 @@ describe('Gemini Windows 工作区搜索', function () {
       preferences: { role: '', recallMemory: false, goalTool: false, workspaceRead: false, workspaceSearch: true },
     });
     assert.equal(saved.workspaceSearch, true);
+    // 新装默认关闭；保存配置不再顺带启用，必须单独拨开才会接线。
+    assert.equal((await ipc('acp_set_preset_enabled', { enabled: true })).enabled, true);
 
     const earlyError = new Error('synthetic failure before harness becomes reachable');
     let earlyStop;

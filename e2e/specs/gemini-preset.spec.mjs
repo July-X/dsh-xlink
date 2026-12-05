@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { browser, expect } from '@wdio/globals';
 import { inside } from '../launcher.mjs';
@@ -40,6 +40,30 @@ function readSwitch(selector) {
   return browser.execute((selector) => document.querySelector(selector)?.getAttribute('aria-checked'), selector);
 }
 
+async function waitPresetSwitch(value) {
+  await browser.waitUntil(async () => await browser.execute((selector, value) => {
+    const element = document.querySelector(selector);
+    return element?.getAttribute('aria-checked') === String(value);
+  }, enabled, value));
+}
+
+async function togglePreset() {
+  await browser.execute((selector) => document.querySelector(selector).closest('.el-switch').click(), enabled);
+}
+
+async function answerConfirm(label) {
+  await browser.waitUntil(async () => await browser.execute((label) => {
+    const button = [...document.querySelectorAll('.el-message-box__btns button')]
+      .find((element) => element.getClientRects().length > 0 && element.textContent.trim() === label);
+    if (!button) return false;
+    button.click();
+    return true;
+  }, label));
+  await browser.waitUntil(async () => await browser.execute(() =>
+    ![...document.querySelectorAll('.el-message-box')].some((element) => element.getClientRects().length > 0)
+  ));
+}
+
 async function editAndSave(role, switches) {
   await openPresetGroups();
   await browser.execute((input, role, switches) => {
@@ -48,6 +72,11 @@ async function editAndSave(role, switches) {
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
     for (const selector of switches) document.querySelector(selector).closest('.el-switch').click();
   }, input, role, switches);
+  // 保存按钮只在 dirty 时出现；先等它真的出现再点。
+  await browser.waitUntil(async () => await browser.execute(() =>
+    [...document.querySelectorAll('.gemini-preset button')]
+      .some((button) => button.getClientRects().length > 0 && button.textContent.trim() === '保存预设')
+  ));
   await browser.execute(() => [...document.querySelectorAll('.gemini-preset button')]
     .find((button) => button.textContent.trim() === '保存预设').click());
 }
@@ -67,6 +96,52 @@ async function ipc(command, args) {
 }
 
 describe('Gemini 预设设置', function () {
+  it('默认关闭；关闭确认取消不写盘，重新开启恢复保存配置', async () => {
+    const profile = join(process.env.DSH_E2E_EXPECTED_HOME, 'kernels', 'dsh', 'instances', 'default-dev', 'home', 'profiles', 'web');
+    mkdirSync(profile, { recursive: true });
+    const patch = join(profile, 'cordis.patch.yml');
+    const preferences = join(profile, 'xlink-gemini-preset.json');
+    writeFileSync(patch, '[]\n');
+    writeFileSync(preferences, JSON.stringify({
+      enabled: false,
+      role: '恢复角色',
+      recallMemory: false,
+      goalTool: false,
+      workspaceRead: false,
+      workspaceSearch: true,
+    }));
+
+    await navigate('概览');
+    await navigate('设置');
+    await waitPresetSwitch(false);
+    expect(await browser.execute((selector) => !!document.querySelector(selector), input)).toBe(false);
+
+    await togglePreset();
+    await waitPresetSwitch(true);
+    await waitRole('恢复角色');
+    expect(await readSwitch(search)).toBe('true');
+    expect(JSON.parse(readFileSync(preferences, 'utf8')).enabled).toBe(true);
+
+    await togglePreset();
+    await answerConfirm('取消');
+    expect(await readSwitch(enabled)).toBe('true');
+    expect(JSON.parse(readFileSync(preferences, 'utf8')).enabled).toBe(true);
+
+    await togglePreset();
+    await answerConfirm('关闭 Gemini');
+    await waitPresetSwitch(false);
+    expect(await browser.execute((selector) => !!document.querySelector(selector), input)).toBe(false);
+    const disabled = JSON.parse(readFileSync(preferences, 'utf8'));
+    expect(disabled.enabled).toBe(false);
+    expect(disabled.role).toBe('恢复角色');
+    expect(readFileSync(patch, 'utf8')).toBe('[]\n');
+
+    await togglePreset();
+    await waitPresetSwitch(true);
+    await waitRole('恢复角色');
+    expect(await readSwitch(search)).toBe('true');
+  });
+
   it('读取旧角色与记忆偏好，经真实 IPC 保存并重新载入默认值', async () => {
     // Before this test the repository launcher has verified the runtime's data root.
     const profile = join(process.env.DSH_E2E_EXPECTED_HOME, 'kernels', 'dsh', 'instances', 'default-dev', 'home', 'profiles', 'web');
@@ -75,7 +150,9 @@ describe('Gemini 预设设置', function () {
     const patch = join(profile, 'cordis.patch.yml');
     const preferences = join(profile, 'xlink-gemini-preset.json');
     writeFileSync(patch, legacy);
+    rmSync(preferences, { force: true });
 
+    await navigate('概览');
     await navigate('设置');
     await waitRole('旧角色');
     expect(await readSwitch(enabled)).toBe('true');

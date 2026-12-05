@@ -119,6 +119,9 @@ fn refresh_with_sources(
     )?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
+    // 即使预设默认关闭也要走 `ensure_wired`：`antigravity_preset::wire` 负责读取
+    // 旧插件行 / 旧偏好并迁移，再把关闭时的接线摘掉；物化只是同一路径上的幂等
+    // 副产物。若在这里按 enabled 短路，旧版本配置迁移与旧行摘除都会被跳过。
     let native_wiring = crate::acp::kernel_compat::probe(kernel)
         .map_err(|reason| format!("当前 DSH 内核不兼容：{reason}"))
         .and_then(|()| {
@@ -307,7 +310,7 @@ mod tests {
         assert!(!patch.contains(spec.row_id));
     }
 
-    /// 正式入口依赖能力预检，不依赖设置页开关，也不出现在用户插件列表。
+    /// 正式入口依赖能力预检与预设启用位，也不出现在用户插件列表。
     #[test]
     fn antigravity_native_wires_newer_compatible_kernels_and_unwires_on_capability_loss() {
         let root = std::env::temp_dir().join(format!(
