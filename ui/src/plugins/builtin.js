@@ -62,7 +62,13 @@ export const loadBuiltinStatus = singleFlight(async () => {
 export function builtinStateText(view) {
   if (!view) return '';
   if (view.stateError) return '状态异常，悬停查看';
-  if (view.noteStatus) return view.noteStatus;
+  // `noteStatus` 是后端的完整指引（未选内核时是「实例尚未指定内核版本；
+  // 请在「内核版本」页安装并选择内核」）。行内只给短词，完整句子由
+  // `builtinStateTip` 进 tooltip / title；否则五条内置行会一起出现省略号，
+  // 用户首屏看不到该做什么。
+  if (view.noteStatus) {
+    return view.noteStatus.startsWith('实例尚未指定内核版本') ? '未选内核' : '需处理';
+  }
   // 行内只留状态词；「下次启动才生效」「重新启用」这类描述由悬停说明承担，
   // 内置插件有四行，重复的长句会把列表铺成一段段说明文。
   if (view.loadState === 'prepared') return '已启用';
@@ -143,6 +149,19 @@ export function builtinUpstreamText(view) {
   if (upstream.error) return `更新检查失败（当前 ${upstream.version || '本地版本'}）`;
   if (upstream.version) return upstream.version;
   return '未下载（启用时自动获取）';
+}
+
+/**
+ * 上游版本在行内的短文案。完整原因 / 获取方式仍由 `builtinUpstreamText`
+ * 承担（tooltip 与 title），行内只留「检查失败」「未下载」这类短词，
+ * 避免 176px 状态列里再出现一条被省略号吃掉一半的操作说明。
+ */
+export function builtinUpstreamShortText(view) {
+  const upstream = view && view.upstream;
+  if (!upstream) return '';
+  if (upstream.error) return '检查失败';
+  if (upstream.version) return upstream.version;
+  return '未下载';
 }
 
 /**

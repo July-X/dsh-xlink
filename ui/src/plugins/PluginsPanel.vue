@@ -38,6 +38,7 @@ import {
   builtinDegradedNote,
   builtinStateText,
   builtinStateTip,
+  builtinUpstreamShortText,
   builtinUpstreamText,
   checkBuiltinUpstream,
   loadBuiltinStatus,
@@ -329,7 +330,12 @@ const installActionsTip =
             </div>
             <div class="plugin-status-cell">
               <el-tooltip placement="top" effect="dark" :content="builtinStateTip(builtin)">
-                <span class="plugin-status-text">{{ builtinStateText(builtin) }}</span>
+                <span
+                  class="plugin-status-text"
+                  :title="builtinStateTip(builtin)"
+                  :aria-label="builtinStateTip(builtin)"
+                  tabindex="0"
+                >{{ builtinStateText(builtin) }}</span>
               </el-tooltip>
               <!-- 本内核版本不带某个**可选** peer 时多一枚 ⚠：插件装得上、技能照常
                    注册，只是少一项能力。文案由后端下发（`missingPeers[].note`），
@@ -351,7 +357,12 @@ const installActionsTip =
                    「我用的到底是哪一版」是这类插件最常被问的问题。 -->
               <el-tooltip v-if="builtin.upstream" placement="top" effect="dark"
                 :content="builtinUpstreamText(builtin)">
-                <span class="plugin-version">{{ builtinUpstreamText(builtin) }}</span>
+                <span
+                  class="plugin-version"
+                  :title="builtinUpstreamText(builtin)"
+                  :aria-label="builtinUpstreamText(builtin)"
+                  tabindex="0"
+                >{{ builtinUpstreamShortText(builtin) }}</span>
               </el-tooltip>
             </div>
             <div class="plugin-target-cell">
@@ -577,8 +588,8 @@ const installActionsTip =
    2026-12-05 所有者反馈：状态列此前用 minmax(120px, 1fr) 吃掉所有余量，模型列与
    操作列被推到右缘，中间空出一大块。现在让**名称列**吃余量，其余四列按内容收窄：
    状态 / 版本 176、两个内核目标各 158、操作 216（均含左右各 8px 内边距）。
-   右侧三列（两个目标 + 操作）因此贴在一起；内容宽 ≤927 时改用两行，
-   不隐藏任何一个内核列。体验关着时不渲染 MiniMax 列。 */
+   右侧三列（两个目标 + 操作）因此贴在一起。五列最小总宽 928（≤927 两行），
+   四列（MiniMax 关闭）最小总宽 770（≤769 两行）。体验关着时不渲染 MiniMax 列。 */
 .plugin-table {
   container-type: inline-size;
   min-width: 0;
@@ -752,28 +763,60 @@ const installActionsTip =
   font-size: var(--fs-4);
 }
 
-/* --- 窄内容（≤927）：每行两排 --------------------------------------------
-   第一排名称 + 状态 + 操作，第二排两个内核目标；不隐藏任何目标列。
-   五列至少需要 928px，低于它时改为两行，避免压缩列宽把文字挤成竖排。 */
+/* --- 窄内容：两行对齐 -----------------------------------------------------
+   五列（含 MiniMax）最小总宽 928：内容宽 ≥928 保持五列，≤927 改为两行；
+   四列（MiniMax 关闭）最小总宽 770：内容宽 ≥770 保持四列，≤769 改为两行。
+   两行模式第一排名称 + 状态 + 操作，第二排两个内核目标。第三列固定 216px，
+   前两列按 1.8fr / 1fr 分配——每行都是独立 Grid，若第三列用 auto，按钮宽度
+   不同会让状态列与 MiniMax 列逐行错位（2026-12-05 复审实测 82px）。 */
 @container (max-width: 927px) {
+  .plugin-table.has-minimax .plugin-table-head {
+    display: none;
+  }
+
+  .plugin-table.has-minimax .plugin-row {
+    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) 216px;
+    grid-template-areas:
+      'name status ops'
+      'deepseek minimax minimax';
+    row-gap: 2px;
+  }
+
+  .plugin-table.has-minimax .plugin-name-cell {
+    grid-area: name;
+  }
+
+  .plugin-table.has-minimax .plugin-status-cell {
+    grid-area: status;
+  }
+
+  .plugin-table.has-minimax .plugin-target-cell {
+    grid-area: deepseek;
+  }
+
+  .plugin-table.has-minimax .plugin-row > .minimax-target {
+    grid-area: minimax;
+  }
+
+  .plugin-table.has-minimax .plugin-ops-cell {
+    grid-area: ops;
+    align-self: center;
+    min-width: 0;
+  }
+}
+
+@container (max-width: 769px) {
   .plugin-table-head {
     display: none;
   }
 
-  /* 第一行名称 + 状态 + 操作，第二行两个内核目标；两个目标列都在，不隐藏。 */
-  .plugin-row,
-  .plugin-table.has-minimax .plugin-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  /* 四列模式：同一套固定第三列，名称与状态按比例分剩余宽度。 */
+  .plugin-row {
+    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) 216px;
     grid-template-areas:
       'name status ops'
       'deepseek deepseek deepseek';
     row-gap: 2px;
-  }
-
-  .plugin-table.has-minimax .plugin-row {
-    grid-template-areas:
-      'name status ops'
-      'deepseek minimax minimax';
   }
 
   .plugin-name-cell {
@@ -788,10 +831,6 @@ const installActionsTip =
     grid-area: deepseek;
   }
 
-  .plugin-row > .minimax-target {
-    grid-area: minimax;
-  }
-
   .plugin-ops-cell {
     grid-area: ops;
     align-self: center;
@@ -799,12 +838,11 @@ const installActionsTip =
   }
 }
 
-/* 再窄一档：操作按钮组可能比名称还宽，给它独占第一行右侧会让中间列压扁；
-   操作保持右上，状态单独一行，两个内核目标各占一行。 */
+/* 再窄一档：名称与操作左右排会让状态列压扁，状态与两个内核目标各占一整行；
+   操作列仍固定 216px，按钮组右缘在所有行保持同一条线。 */
 @container (max-width: 620px) {
-  .plugin-row,
-  .plugin-table.has-minimax .plugin-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+  .plugin-row {
+    grid-template-columns: minmax(0, 1fr) 216px;
     grid-template-areas:
       'name ops'
       'status status'
@@ -812,6 +850,7 @@ const installActionsTip =
   }
 
   .plugin-table.has-minimax .plugin-row {
+    grid-template-columns: minmax(0, 1fr) 216px;
     grid-template-areas:
       'name ops'
       'status status'

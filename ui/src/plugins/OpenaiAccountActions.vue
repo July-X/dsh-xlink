@@ -13,7 +13,16 @@ onUnmounted(() => dispose?.());
 
 <template>
   <div class="account-actions">
-    <span class="account-status" role="status" aria-live="polite" :title="accountText()">{{ accountText() }}</span>
+    <el-tooltip placement="top" effect="dark" :content="accountText()">
+      <span
+        class="account-status"
+        :class="{ 'is-authorizing': phase === 'authorizing' }"
+        role="status"
+        aria-live="polite"
+        :title="accountText()"
+        tabindex="0"
+      >{{ accountText() }}</span>
+    </el-tooltip>
     <span class="account-buttons">
       <el-button v-if="!accountStore.status || accountStore.readError" size="small" :loading="isLoading('openaiAccountRefresh')" :disabled="busy" @click="refreshAccount">刷新状态</el-button>
       <el-button v-if="phase === 'authorizing'" size="small" :loading="busy" @click="runAccountAction('openai_authorize_cancel')">取消登录</el-button>
@@ -39,6 +48,14 @@ onUnmounted(() => dispose?.());
   color: var(--text-secondary);
   font-size: var(--fs-5);
   line-height: 1.4;
+}
+
+/* 授权进行中是行动指引，不是可省略的账号信息：允许折到第二行，保证
+   「请在系统浏览器完成授权」在 200px 操作列内仍能读到；其余状态单行省略。 */
+.account-status.is-authorizing {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 .account-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .account-buttons :deep(.el-button + .el-button) { margin-left: 0; }
