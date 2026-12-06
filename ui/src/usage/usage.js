@@ -112,6 +112,56 @@ export function usageCoverageItems(data) {
   return normalizeCoverage(entry && entry.coverage);
 }
 
+// 本机已安装来源的原始名册：从第一份非空 `coverage` 里原样取四态，不按可见性
+// 过滤。页签显隐与覆盖 chip 是两套口径——前者要区分「无数据」与「未安装」。
+export function externalCoverageRoster(data) {
+  const list = Array.isArray(data && data.external) ? data.external : [];
+  const entry = list.find(
+    (item) => item && Array.isArray(item.coverage) && item.coverage.length
+  );
+  if (!entry) return [];
+  return entry.coverage
+    .filter((item) => item && item.source)
+    .map((item) => ({
+      source: String(item.source),
+      label: String(item.label || ''),
+      status: String(item.status || ''),
+    }));
+}
+
+// 按安装情况决定显示哪些外部来源页签：状态不是 `not_installed` 即视为已安装，
+// `no_data`（有目录但还没读到用量）也要显示空态。没有 coverage 时 fail open
+// 返回全部页签——加载中或一次扫描失败不该把页签藏光。
+export function installedExternalTabs(data) {
+  const roster = externalCoverageRoster(data);
+  // 副本：调用方 / 组件不得误改共享的页签常量。
+  if (!roster.length) return [...EXTERNAL_SOURCE_TABS];
+  const installed = new Set(
+    roster.filter((item) => item.status !== 'not_installed').map((item) => item.source)
+  );
+  return EXTERNAL_SOURCE_TABS.filter((tab) => installed.has(tab.source));
+}
+
+// 自动重选的下一步动作。`attempted` 是本次挂载里已经自动尝试过的不可用来源：
+// 落盘失败会把 activeSource 回滚回原值，若不再设防，watch 会被这次回滚再次
+// 触发，形成无限重试与连续 toast。
+//
+// 返回 `{ action: 'none' | 'reselect', source?, attempted }`，调用方只把
+// `attempted` 写回，并在 `action === 'reselect'` 时切换。规则：
+// 无可用页签保持现状；切换在途保持现状（activeSource 会先乐观指向目标，
+// 此时不能当作已成功，否则失败回滚会丢掉守卫）；选中来源稳定可用后清空
+// attempted；同一不可用来源已试过则不再重试；其余情况选第一个可用页签。
+export function nextAutoReselectSource({ tabs, selected, loading, attempted = null } = {}) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  if (!list.length) return { action: 'none', attempted };
+  if (loading) return { action: 'none', attempted };
+  if (list.some((tab) => tab && tab.source === selected)) {
+    return { action: 'none', attempted: null };
+  }
+  if (!selected || attempted === selected) return { action: 'none', attempted };
+  return { action: 'reselect', source: list[0].source, attempted: selected };
+}
+
 // 公共 chip 摘要：只统计可见来源（精确 / 仅额度），如 `3 精确 · 1 仅额度`。
 export function coverageSummary(rows) {
   const counts = new Map();
