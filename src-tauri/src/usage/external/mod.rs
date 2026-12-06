@@ -1361,19 +1361,21 @@ fn antigravity_evidence(home: &Path) -> Option<String> {
             return Some(format!("已确认 agy CLI：{program}"));
         }
     }
-    let mut candidates = vec![
+    let candidates = vec![
         home.join(".gemini").join("antigravity"),
         home.join(".antigravity"),
     ];
     #[cfg(target_os = "windows")]
-    {
+    let candidates = {
+        let mut candidates = candidates;
         if let Some(app_data) = std::env::var_os("APPDATA") {
             candidates.push(PathBuf::from(app_data).join("Antigravity"));
         }
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
             candidates.push(PathBuf::from(local_app_data).join("Antigravity"));
         }
-    }
+        candidates
+    };
     candidates
         .into_iter()
         .find(|path| path.is_dir())
