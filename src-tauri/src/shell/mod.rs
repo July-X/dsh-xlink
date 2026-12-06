@@ -35,4 +35,5 @@ pub(crate) mod stream;
 #[cfg(target_os = "windows")]
 pub(crate) mod tray;
 pub(crate) mod version;
+pub(crate) mod webview_rendering;
 pub(crate) mod window;
