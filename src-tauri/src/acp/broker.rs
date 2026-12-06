@@ -683,7 +683,7 @@ pub(super) fn sanitize_failure_message(message: &str) -> String {
         let has_digit = token.chars().any(|ch| ch.is_ascii_digit());
         let hex = token.len() >= 32 && token.chars().all(|ch| ch.is_ascii_hexdigit());
         let mixed_secret = token.chars().count() >= 32 && has_lower && has_upper && has_digit;
-        if !path_like && (known_prefix || hex || mixed_secret) {
+        if known_prefix || (!path_like && (hex || mixed_secret)) {
             tokens.push("<已隐藏>".to_string());
             continue;
         }
@@ -5016,6 +5016,10 @@ mod tests {
         assert_eq!(sanitize_failure_message(unix_path), unix_path);
         assert_eq!(
             sanitize_failure_message("sk-1234567890abcdefghijklmnopqrstuv"),
+            "<已隐藏>"
+        );
+        assert_eq!(
+            sanitize_failure_message("1//0gAbCdEf0123456789AbCdEf0123456789"),
             "<已隐藏>"
         );
         assert_eq!(

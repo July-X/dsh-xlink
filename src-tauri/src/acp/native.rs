@@ -854,6 +854,15 @@ fn timeout_stop(timed_out: bool) -> Value {
     }
 }
 
+/// 超时收尾的唯一出口：测试用它断言「返回 connection_timeout」和
+/// 「同时触发 note_turn_failure」是同一段接线，而不是两份独立判断。
+fn timeout_exit(timed_out: bool, note: impl FnOnce(&'static str)) -> Value {
+    if timed_out {
+        note("connection_timeout");
+    }
+    timeout_stop(timed_out)
+}
+
 fn run_turn(
     stream: &mut TcpStream,
     app: &AppHandle,
@@ -930,10 +939,9 @@ fn run_turn(
             std::thread::sleep(Duration::from_millis(40));
         }
     }
-    if timed_out {
-        broker::note_turn_failure(app, id, "connection_timeout");
-    }
-    Some(timeout_stop(timed_out))
+    Some(timeout_exit(timed_out, |code| {
+        broker::note_turn_failure(app, id, code);
+    }))
 }
 
 #[cfg(test)]
@@ -953,8 +961,15 @@ mod tests {
 
     #[test]
     fn bridge_timeout_is_reported_as_connection_timeout() {
-        assert_eq!(timeout_stop(true)["stop"], "connection_timeout");
-        assert_eq!(timeout_stop(false)["stop"], "error");
+        let mut noted = None;
+        let value = timeout_exit(true, |code| noted = Some(code));
+        assert_eq!(value["stop"], "connection_timeout");
+        assert_eq!(noted, Some("connection_timeout"));
+
+        let mut noted = None;
+        let value = timeout_exit(false, |code| noted = Some(code));
+        assert_eq!(value["stop"], "error");
+        assert_eq!(noted, None);
     }
 
     #[test]
