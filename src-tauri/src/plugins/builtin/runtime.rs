@@ -255,18 +255,16 @@ mod tests {
     }
 
     /// 按**全部内置插件**的 peer 摆内核包：夹具不该因为登记表多了一个插件
-    /// 就失败——那会让「加第二个内置插件」先撞上一个无关的红。Gemini 不走
-    /// `BUILTINS` 开关列表，但它的物化同样按 peers 建链接，所以一起摆。
+    /// 就失败——那会让「加第二个内置插件」先撞上一个无关的红。**不含
+    /// `ANTIGRAVITY_NATIVE`**：它的 `dsh-session-store` 是 alpha.4 才有的本地
+    /// 可选 peer，默认夹具要保持 alpha.3 的真实形状（树里没有这个包）。
     fn write_kernel(kernel: &Path) {
         for package in ["dsh", "cordis"] {
             let dir = kernel.join("node_modules/@deepseek-ai").join(package);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
         }
-        for builtin in builtins::BUILTINS
-            .iter()
-            .chain(std::iter::once(&builtins::ANTIGRAVITY_NATIVE))
-        {
+        for builtin in builtins::BUILTINS {
             for peer in builtin.peers {
                 let dir = kernel.join("node_modules/@deepseek-ai").join(peer.package);
                 fs::create_dir_all(&dir).unwrap();
@@ -459,6 +457,55 @@ mod tests {
             .to_string()
             .contains("dsh-client-ui-model-selection 的入口导出 ./client 不可读取"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// alpha.3 的真实形状：树里没有 `dsh-session-store`。走生产同一条
+    /// `ensure_wired` 时不能联网补包（不落 `.attempt-*` 标记），不能报缺能力，
+    /// 物化仍要把旧的 `dsh-session` 链上。刻意**不**在夹具里补 store 目录，
+    /// 否则这条会重演上一版被掩盖的行为。
+    #[test]
+    fn antigravity_alpha3_wiring_neither_supplies_nor_reports_the_store_peer() {
+        let root = std::env::temp_dir().join(format!(
+            "builtin-native-alpha3-{}-{}",
+            std::process::id(),
+            crate::shell::process::epoch_millis()
+        ));
+        let home = root.join("home");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let kernel = root.join("kernel");
+        write_kernel(&kernel);
+        let dsh = kernel.join("node_modules/@deepseek-ai/dsh/package.json");
+        fs::write(&dsh, r#"{"version":"0.2.3-alpha.3"}"#).unwrap();
+        crate::acp::kernel_compat::write_capability_fixture(&kernel);
+        let spec = &builtins::ANTIGRAVITY_NATIVE;
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("plugins/antigravity-native");
+        let wired =
+            crate::plugins::builtin::ensure_wired(spec, &source, &home, "web", &kernel).unwrap();
+
+        let mut peers: Vec<String> = fs::read_dir(wired.dir.join("node_modules/@deepseek-ai"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        peers.sort();
+        assert_eq!(
+            peers,
+            vec!["dsh-llm", "dsh-session"],
+            "缺的可选 peer 跳过、旧的 dsh-session 照链"
+        );
+        assert!(
+            !home
+                .join("plugins/builtin/antigravity-native/peers")
+                .exists(),
+            "local_optional 不该发起 npm 供货：失败会落 attempt 标记并拖慢启动"
+        );
+        assert!(
+            crate::plugins::builtin::peers::missing_optional_peers(spec, &kernel, &home).is_empty(),
+            "旧内核把接口留在 dsh-session，缺的是包不是能力"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

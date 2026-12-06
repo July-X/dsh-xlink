@@ -495,6 +495,9 @@ mod tests {
     /// 手动驱动：对本机真实内核树跑一遍**生产同一份** probe，确认旧布局与新
     /// 布局都通过。`#[ignore]`：路径是本机的，CI 不该跑。
     ///
+    /// 未设置环境变量时跳过；设置了却没有任何根（空串、只有分隔符）必须报错
+    /// ——否则一次写错的命令会「零次探测、静默通过」。
+    ///
     /// 用法（PowerShell，多个根用 `;` 分隔）：
     /// ```powershell
     /// $env:DSH_XLINK_PROBE_KERNEL_ROOTS = "C:\...\0.2.3-alpha.3;C:\...\0.2.3-alpha.4"
@@ -503,14 +506,21 @@ mod tests {
     #[test]
     #[ignore = "手动驱动：读取本机真实内核树，CI 不跑"]
     fn probes_real_kernel_roots() {
-        let roots = std::env::var("DSH_XLINK_PROBE_KERNEL_ROOTS")
-            .expect("必须给 DSH_XLINK_PROBE_KERNEL_ROOTS（多个内核根用 ; 分隔）");
-        let mut failures = Vec::new();
-        for root in roots
+        let Ok(roots) = std::env::var("DSH_XLINK_PROBE_KERNEL_ROOTS") else {
+            eprintln!("KERNEL-PROBE skip：未设置 DSH_XLINK_PROBE_KERNEL_ROOTS");
+            return;
+        };
+        let roots: Vec<&str> = roots
             .split(';')
             .map(str::trim)
             .filter(|root| !root.is_empty())
-        {
+            .collect();
+        assert!(
+            !roots.is_empty(),
+            "DSH_XLINK_PROBE_KERNEL_ROOTS 已设置但没有内核根（空串或只有分隔符）"
+        );
+        let mut failures = Vec::new();
+        for root in roots {
             let root = Path::new(root);
             let version = package_version(root, "dsh").unwrap_or_else(|_| "unknown".into());
             match probe(root) {

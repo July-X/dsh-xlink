@@ -109,14 +109,10 @@ pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
         PeerSpec::required("dsh-session"),
         // `0.2.3-alpha.4` 把 appendPluginRecord 从 `dsh-session` 迁到
         // `dsh-session-store`。旧内核没有这个包，host 动态 import 失败后回退
-        // `dsh-session`，能力不降级——所以它是可选 peer，不能写成必需（否则
-        // alpha.3 上整个 Gemini 插件都装不进去）。现有可选 peer 机制会在物化
-        // 前尝试从 npm 补它；alpha.3 没有同版本发布，补不到只记一行日志并
-        // 节流 30 分钟，不阻断接线。
-        PeerSpec::optional(
-            "dsh-session-store",
-            "当前内核把会话记录写入接口留在 dsh-session；缺少 dsh-session-store 是旧布局，Gemini 照常启用。",
-        ),
+        // `dsh-session`，能力不降级——所以它是本地可选 peer：内核树里有就链，
+        // 没有就跳过；**不走 npm 供货**（alpha.3 没有同版本发布，补包只会白付
+        // 一次联网）也**不向面板报缺能力**（缺的是包，不是能力）。
+        PeerSpec::local_optional("dsh-session-store"),
     ],
     entry: "host/index.js",
     display_name: "Gemini · Antigravity",
@@ -411,10 +407,11 @@ mod tests {
     }
 
     /// `appendPluginRecord` 在 `0.2.3-alpha.4` 迁到 `dsh-session-store`；alpha.3
-    /// 没有这个包。**它必须是可选 peer**：写成必需后旧内核上物化直接失败，
-    /// 整个 Gemini 插件（含角色跟随、记忆与工具）都装不进去。
+    /// 没有这个包。**它必须是 `local_optional`**：写成必需会让旧内核上整个
+    /// Gemini 插件都装不进去；写成会走 npm 供货的 `optional` 会让 alpha.3 每次
+    /// 启动都发起注定 404 的补包请求，还会误报缺能力。
     #[test]
-    fn antigravity_session_store_peer_stays_optional_for_old_kernels() {
+    fn antigravity_session_store_peer_is_local_only_for_old_kernels() {
         let spec = &ANTIGRAVITY_NATIVE;
         let store = spec
             .peers
@@ -426,8 +423,12 @@ mod tests {
             "alpha.3 没有 dsh-session-store；必需 peer 缺失会让物化失败"
         );
         assert!(
-            store.missing_note.len() > 20,
-            "可选 peer 的缺失说明要给用户看，且要说清旧布局不影响启用"
+            !store.supply_from_npm,
+            "旧内核只是把接口留在 dsh-session；不该联网补 dsh-session-store"
+        );
+        assert!(
+            store.missing_note.is_empty(),
+            "缺的是包不是能力，面板不该报 missing_optional_peers"
         );
         let session = spec
             .peers

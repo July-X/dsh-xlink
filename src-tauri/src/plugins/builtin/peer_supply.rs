@@ -1,5 +1,10 @@
 //! 可选 peer 在内核树里缺失时，壳从 npm 补一份（版本与内核**严格一致**）。
 //!
+//! **只补 `PeerSpec::optional`，不补 `local_optional`**：后者是同一能力的新旧
+//! 落点（如 `appendPluginRecord` 在 0.2.3-alpha.4 从 `dsh-session` 迁到
+//! `dsh-session-store`），旧内核本来就由另一个包提供能力，补包请求只会白付一次
+//! 注定 404 的联网与一条误导性的「缺能力」日志。
+//!
 //! 起因是上游自己的打包决定：`@deepseek-ai/dsh-hooks-claude-code` 在
 //! `0.2.1-alpha.1` 是运行时依赖、在 `0.2.1-alpha.2` 被降级成开发依赖。2026-10-13
 //! 用户点 Ponytail 的开关，看到的就是这条。补一份比「让用户换内核版本」正确：
@@ -118,6 +123,11 @@ pub(crate) fn plan(spec: &BuiltinSpec, dsh_home: &Path, kernel_root: &Path) -> V
         if !seen.insert(peer.package.to_string()) {
             continue;
         }
+        // 本地可选 peer 只链内核树里已有的那份：它代表同一能力的新旧落点，
+        // 不参与 npm 供货（进程内没有网络，也没有「缺能力」可补）。
+        if !peer.supply_from_npm && !peers::package_path(kernel_root, peer.package).is_dir() {
+            continue;
+        }
         if let Some(source) = resolve(dsh_home, spec, peer.package, kernel_root) {
             if matches!(source, PeerSource::Supplied(_)) {
                 worklist.push(peer.package.to_string());
@@ -233,6 +243,7 @@ fn ensure_with(
     let mut queue: Vec<String> = spec
         .peers
         .iter()
+        .filter(|peer| peer.supply_from_npm)
         .filter(|peer| !peers::package_path(kernel_root, peer.package).is_dir())
         .map(|peer| peer.package.to_string())
         .collect();
@@ -498,6 +509,62 @@ mod tests {
         supplied.sort();
         assert_eq!(supplied.len(), 2);
         assert!(dir(&home, spec, "dsh-hooks-claude-code", "0.2.1-alpha.2").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `local_optional` 代表同一能力的新旧落点：内核树里没有它时**一次网络都
+    /// 不该发**，也不该进供货计划。用真实登记表（Gemini 的 dsh-session-store）
+    /// 验，避免以后有人为了省事又把它写回 `optional`。
+    #[test]
+    fn a_local_optional_peer_is_never_fetched_or_planned() {
+        let root = std::env::temp_dir().join(format!(
+            "builtin-supply-local-{}-{}",
+            std::process::id(),
+            crate::shell::process::epoch_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let kernel = root.join("kernel");
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        write_package(&kernel, "dsh", "0.2.3-alpha.3", &[]);
+        write_package(&kernel, "dsh-llm", "0.2.3-alpha.3", &[]);
+        write_package(&kernel, "dsh-session", "0.2.3-alpha.3", &[]);
+        let spec = &crate::plugins::builtin::builtins::ANTIGRAVITY_NATIVE;
+        let fetched = std::cell::RefCell::new(Vec::new());
+        let supplied = ensure_with(&home, spec, &kernel, &|package, version, _dest| {
+            fetched.borrow_mut().push(format!("{package}@{version}"));
+            Err("local_optional 不该触发供货".into())
+        })
+        .unwrap();
+        assert!(supplied.is_empty());
+        assert!(
+            fetched.borrow().is_empty(),
+            "alpha.3 没有 dsh-session-store：不许发网络请求，实际 {:?}",
+            fetched.borrow()
+        );
+        let planned: Vec<String> = plan(spec, &home, &kernel)
+            .into_iter()
+            .map(|entry| entry.package)
+            .collect();
+        assert!(
+            !planned.contains(&"dsh-session-store".to_string()),
+            "缺的本地可选 peer 不进物化计划：{planned:?}"
+        );
+        // 树里有它（alpha.4）时照常进计划、建链接，但仍然不发网络。
+        write_package(&kernel, "dsh-session-store", "0.2.3-alpha.4", &[]);
+        let planned: Vec<String> = plan(spec, &home, &kernel)
+            .into_iter()
+            .map(|entry| entry.package)
+            .collect();
+        assert!(
+            planned.contains(&"dsh-session-store".to_string()),
+            "新内核带的本地可选 peer 必须进物化计划：{planned:?}"
+        );
+        assert!(
+            fetched.borrow().is_empty(),
+            "树里有就不该供货，实际 {:?}",
+            fetched.borrow()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
