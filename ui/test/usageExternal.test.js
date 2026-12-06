@@ -60,7 +60,7 @@ const {
   usageCoverageItems,
   externalCoverageRoster,
   installedExternalTabs,
-  shouldAutoReselectSource,
+  nextAutoReselectSource,
   formatExternalNote,
 } = usageModule;
 
@@ -209,6 +209,14 @@ test('来源页签按安装情况显示：未安装隐藏，无数据保留，�
     );
   }
 
+  const failOpen = installedExternalTabs({ external: [] });
+  assert.notEqual(
+    failOpen,
+    EXTERNAL_SOURCE_TABS,
+    '无 coverage 时返回页签列表的副本，避免调用方误改共享常量'
+  );
+  assert.deepEqual(failOpen, EXTERNAL_SOURCE_TABS);
+
   // 名册取第一份非空 coverage，原样保留四态（包括未安装），供页签与提示共用。
   const rosterData = {
     external: [
@@ -232,58 +240,86 @@ test('来源页签按安装情况显示：未安装隐藏，无数据保留，�
   assert.deepEqual(externalCoverageRoster({ external: [] }), []);
 });
 
-// 自动重选只允许在同一不可用来源上试一次：切换失败回滚 activeSource 时
-// watch 会再次触发，没有这个判据就会无限重试并连续 toast。
-test('自动重选：有可用页签且选中不可用才触发，同一来源只自动尝试一次', () => {
+// 自动重选状态机：切换失败回滚时同一来源只自动试一次；成功切到可用页签后
+// 守卫必须清空，否则之后同一来源再次不可用会被错误跳过。
+test('自动重选状态机：记录尝试、加载中保留、可用后清空、换来源可重试', () => {
   const tabs = [{ source: 'minimax' }, { source: 'orca' }];
-  assert.equal(
-    shouldAutoReselectSource(tabs, 'codex', null),
-    true,
-    '有可用页签且选中来源不可用时要自动重选'
+  const first = nextAutoReselectSource({
+    tabs,
+    selected: 'codex',
+    loading: false,
+    attempted: null,
+  });
+  assert.deepEqual(
+    first,
+    { action: 'reselect', source: 'minimax', attempted: 'codex' },
+    '有可用页签且选中来源不可用时要重选并记录尝试'
   );
-  assert.equal(
-    shouldAutoReselectSource(tabs, 'codex', 'codex'),
-    false,
-    '同一个不可用来源已经自动尝试过，不再重复'
+  assert.deepEqual(
+    nextAutoReselectSource({
+      tabs,
+      selected: 'codex',
+      loading: false,
+      attempted: first.attempted,
+    }),
+    { action: 'none', attempted: 'codex' },
+    '同一个不可用来源已经自动尝试过，失败回滚后不再重复'
   );
-  assert.equal(
-    shouldAutoReselectSource(tabs, 'minimax', 'codex'),
-    false,
-    '选中来源已可用时不需要自动重选'
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'minimax', loading: false, attempted: 'codex' }),
+    { action: 'none', attempted: null },
+    '选中来源已可用时清空 attempted'
   );
-  assert.equal(
-    shouldAutoReselectSource([], 'codex', null),
-    false,
-    '没有可用页签时不自动重选'
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'minimax', loading: true, attempted: 'codex' }),
+    { action: 'none', attempted: 'codex' },
+    '切换在途时 activeSource 只是乐观值，不能据此清守卫'
   );
-  assert.equal(
-    shouldAutoReselectSource(null, 'codex', null),
-    false,
-    '页签列表缺失时同样不自动重选'
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'codex', loading: true, attempted: 'codex' }),
+    { action: 'none', attempted: 'codex' },
+    '切换在途时不重复排队，并保留 attempted'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs: [], selected: 'codex', loading: false, attempted: 'codex' }),
+    { action: 'none', attempted: 'codex' },
+    '没有可用页签时保持现状'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs: null, selected: 'codex', loading: false, attempted: null }),
+    { action: 'none', attempted: null },
+    '页签列表缺失时保持现状'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'codex', loading: false, attempted: 'orca' }),
+    { action: 'reselect', source: 'minimax', attempted: 'codex' },
+    '用户换过选择（attempted 是另一来源）时允许重新自动重选'
   );
 });
 
-test('组件里的自动重选带一次性守卫：失败回滚后不再自动重试，手动刷新可复位', () => {
+test('自动重选只在外部正文实例注册，loading 变化会触发守卫复位，手动刷新可复位', () => {
   const script = windowSource.slice(
     windowSource.indexOf('<script setup>'),
     windowSource.indexOf('</script>')
   );
-  assert.match(script, /let autoReselectFor = null;/, '守卫要记录已自动尝试过的来源');
+  assert.match(script, /if \(!showExternal\.value\) return;/, 'workbench 实例不注册自动重选');
   assert.match(
     script,
-    /shouldAutoReselectSource\(tabs, selected, autoReselectFor\)/,
-    'watch 必须走可单测的一次性判断'
+    /watch\(\s*\[availableSourceTabs, activeSource, \(\) => isLoading\('usageExternal'\)\]/,
+    'watch 依赖要包含 loading，成功切换结束才能再跑一次清理守卫'
   );
   assert.match(
     script,
-    /autoReselectFor = selected;\s*onTabSelect\(tabs\[0\]\.source\);/,
-    '调用前先记下这个不可用来源，失败回滚时不再重复'
+    /nextAutoReselectSource\(\{[\s\S]{0,200}attempted: autoReselectFor/,
+    'watch 必须走可单测的状态机'
   );
+  assert.match(script, /autoReselectFor = next\.attempted;/, 'attempted 要写回守卫');
   assert.match(
     script,
-    /if \(isLoading\('usageExternal'\)\) return;/,
-    '切换在途时不重复排队'
+    /if \(next\.action === 'reselect'\) onTabSelect\(next\.source\);/,
+    '只有 reselect 才调用切换'
   );
+  assert.match(script, /\{ immediate: true \}/, '数据已就绪后才挂载的实例也要校正');
   assert.match(
     script,
     /function onRefresh\(\) \{\s*autoReselectFor = null;/,
