@@ -545,6 +545,15 @@ test('用量分析页 tooltip 图标与核心术语全页一致，解释性长�
     for (const [block] of tooltips) {
       assert.match(block, /placement="bottom-start"/, `${rel} 的 tooltip 方向须统一为 bottom-start`);
       assert.match(block, /:show-after="80"/, `${rel} 的 tooltip show-after 须统一为 80`);
+      if (block.includes('class="usage-updated"')) {
+        // 页头更新时间是文本触发，不是 ⓘ；但仍须与 ⓘ 共用同一套定位与完整 aria-label。
+        assert.match(
+          block,
+          /:content="updatedTitle"[\s\S]*?class="usage-updated"[\s\S]*?:aria-label="updatedTitle"/,
+          `${rel} 的更新时间 tooltip 须与文本共用 updatedTitle`,
+        );
+        continue;
+      }
       assert.match(
         block,
         /<el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="[^"]+"><InfoFilled \/><\/el-icon>/,

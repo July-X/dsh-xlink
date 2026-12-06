@@ -1,7 +1,7 @@
-// 真实渲染 UsageWindow（Vite SSR + 真实 SFC + 真实 usage store），钉住页脚的
-// 来源归属：`data.tracked_files` 是**本地工作台**的会话文件数，不能挂在
-// 「三方工具」页签下。源码正则只能证明「模板里出现过 v-if」，拦不住字段串用
-// 或分支写反；这里按 part 渲染后直接读 DOM 文本。
+// 真实渲染 UsageWindow（Vite SSR + 真实 SFC + 真实 usage store），钉住页头的
+// 更新时间与来源归属：`data.tracked_files` 是**本地工作台**的会话文件数，不能
+// 挂在「三方工具」页签下。源码正则只能证明「模板里出现过 v-if」，拦不住字段
+// 串用或分支写反；这里按 part 渲染后直接读 DOM 文本。
 //
 // 同时覆盖 external 下只保留一个标题 / 一个刷新入口：外层页头已有「三方工具」
 // 与刷新，内部「外部工具」标题与第二颗刷新按钮必须收起。
@@ -28,6 +28,7 @@ let UsageAnalysisPanel;
 let UsageWindow;
 let ExternalCoverage;
 let usage;
+let usageModule;
 
 before(async () => {
   server = await createServer({
@@ -38,7 +39,8 @@ before(async () => {
     appType: 'custom',
     logLevel: 'error',
   });
-  usage = (await server.ssrLoadModule('/src/usage/usage.js')).usage;
+  usageModule = await server.ssrLoadModule('/src/usage/usage.js');
+  usage = usageModule.usage;
   UsageAnalysisPanel = (await server.ssrLoadModule('/src/usage/UsageAnalysisPanel.vue')).default;
   UsageWindow = (await server.ssrLoadModule('/src/usage/UsageWindow.vue')).default;
   ExternalCoverage = (await server.ssrLoadModule('/src/usage/ExternalCoverage.vue')).default;
@@ -154,7 +156,7 @@ function stub() {
 }
 
 async function renderComponent(Component, props = {}, dataOverrides = {}) {
-  usage.data = usageData(dataOverrides);
+  usage.data = dataOverrides === null ? null : usageData(dataOverrides);
   const app = createSSRApp(Component, props);
   app.config.warnHandler = () => {};
   app.directive('loading', { getSSRProps: () => ({}) });
@@ -166,30 +168,126 @@ async function render(part, dataOverrides = {}) {
   return renderComponent(UsageWindow, { inline: true, part, autoRefresh: false }, dataOverrides);
 }
 
-function footerOf(html) {
-  const match = html.match(/<footer[\s\S]*?<\/footer>/);
-  assert.ok(match, '渲染结果里必须有页脚');
+/** `<header class="usagewin-head">…</header>`；页头断言只看这一段，避开正文的同名文本。 */
+function headerOf(html) {
+  const match = html.match(/<header[^>]*class="usagewin-head"[^>]*>[\s\S]*?<\/header>/);
+  assert.ok(match, '渲染结果里必须有页头');
   return match[0];
 }
 
-test('三方工具页脚不显示本地工作台会话数，范围与保留期收进 ⓘ tooltip', async () => {
-  const html = await render('external');
-  const footer = footerOf(html);
-  assert.match(footer, /上次更新：/);
-  assert.doesNotMatch(footer, /统计范围：|仅保留最近 90 天/, '范围与保留期说明应收敛到 ⓘ tooltip');
-  assert.doesNotMatch(footer, /已统计/, 'external 页脚不许再带「已统计」那句');
-  assert.doesNotMatch(footer, /42 个会话/, '本地 tracked_files=42 串进了三方工具页脚');
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+/** 本地时区的「今天 + offset 天」指定时刻，避免用例依赖固定运行日期。 */
+function dayAt(offsetDays, hour, minute, second = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  date.setHours(hour, minute, second, 0);
+  return date;
+}
+
+/** 与页头 tooltip 相同的完整本地时间形状：`2026/12/6 18:15:06`。 */
+function fullStamp(date) {
+  return (
+    `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ` +
+    `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+  );
+}
+
+test('页头显示精简更新时间；external 的完整信息不带会话数', async () => {
+  const scanned = dayAt(0, 18, 15, 6);
+  const html = await render('external', { last_scanned_at_ms: scanned.getTime() });
+  assert.doesNotMatch(html, /<footer\b|class="usage-footer"/, '底部状态条必须删除');
+  const head = headerOf(html);
+  assert.match(head, /class="usage-updated"[^>]*>18:15 更新</, '当天扫描只显示时刻');
+  assert.ok(
+    head.includes(`content="上次更新：${fullStamp(scanned)}"`),
+    'tooltip 必须是完整时间'
+  );
+  assert.ok(
+    head.includes(`aria-label="上次更新：${fullStamp(scanned)}"`),
+    '文本本身要有与 tooltip 一致的 aria-label'
+  );
+  assert.doesNotMatch(head, /已统计|42 个会话/, 'external 不带本地工作台会话数');
   assert.match(html, /按启动入口统计，每条会话只计一次/, '归因口径必须在 ⓘ tooltip 中保留');
   assert.match(html, /最多保留最近 90 天/, '90 天保留期必须在 ⓘ tooltip 中保留');
 });
 
-test('工作台页脚仍显示本地工作台会话数', async () => {
-  const html = await render('workbench');
-  const footer = footerOf(html);
-  assert.match(footer, /上次更新：/);
-  assert.match(footer, /已统计 42 个会话/, '工作台页脚被误删或换了字段');
-  assert.doesNotMatch(footer, /统计范围：|仅保留最近 90 天/, '范围与保留期说明应收敛到 ⓘ tooltip');
+test('跨天更新补月日，工作台 tooltip 保留本地会话数', async () => {
+  const scanned = dayAt(-1, 18, 15, 6);
+  const html = await render('workbench', { last_scanned_at_ms: scanned.getTime() });
+  const head = headerOf(html);
+  assert.match(
+    head,
+    new RegExp(`>${scanned.getMonth() + 1}月${scanned.getDate()}日 18:15 更新<`),
+    '不是当天时要补「月日」'
+  );
+  assert.ok(
+    head.includes(`content="上次更新：${fullStamp(scanned)} · 已统计 42 个会话"`),
+    '工作台 tooltip 必须带本地工作台会话数'
+  );
+  assert.doesNotMatch(html, /<footer\b|class="usage-footer"/, '底部状态条必须删除');
   assert.match(html, /最多保留最近 90 天/, '工作台 ⓘ tooltip 必须保留 90 天保留期说明');
+});
+
+test('独立窗口与非 external 页签一样带本地会话数', async () => {
+  const scanned = dayAt(0, 9, 5, 0);
+  const html = await renderComponent(
+    UsageWindow,
+    { inline: false, part: 'all', autoRefresh: false },
+    { last_scanned_at_ms: scanned.getTime(), external: [externalCodexFixture()] }
+  );
+  const head = headerOf(html);
+  assert.match(head, /class="usage-updated"[^>]*>09:05 更新</);
+  assert.ok(head.includes(' · 已统计 42 个会话'), '独立窗口（all）仍显示本地会话数');
+  assert.doesNotMatch(html, /<footer\b|class="usage-footer"/);
+});
+
+test('扫描中和无时间戳两种状态', async () => {
+  const scanning = await render('workbench', null);
+  const scanningHead = headerOf(scanning);
+  assert.match(scanningHead, /class="usage-updated"[^>]*>扫描中…</, '无数据时显示扫描中');
+  assert.match(scanningHead, /aria-label="正在扫描会话记录…"/);
+  assert.doesNotMatch(scanning, /<footer\b|class="usage-footer"/, '扫描中也没有底部状态条');
+
+  const untimestamped = await render('workbench', { last_scanned_at_ms: 0 });
+  const untimestampedHead = headerOf(untimestamped);
+  assert.match(untimestampedHead, /class="usage-updated"[^>]*>尚未更新</, '有数据无时间戳时显示尚未更新');
+  assert.match(
+    untimestampedHead,
+    /aria-label="尚未更新 · 已统计 42 个会话"/,
+    '无时间戳时 tooltip 也要有可读文案，并保留工作台会话数'
+  );
+  assert.match(untimestampedHead, /title="重新扫描会话记录"/, '刷新按钮仍在同一行');
+});
+
+test('更新时间纯函数：同日、跨天、跨年与完整时间', () => {
+  const { formatUsageUpdatedAt, formatUsageScannedAt } = usageModule;
+  const scanned = new Date(2026, 11, 6, 18, 15, 6).getTime();
+  assert.equal(
+    formatUsageUpdatedAt(scanned, new Date(2026, 11, 6, 23, 59).getTime()),
+    '18:15 更新',
+    '同一天只给时刻'
+  );
+  assert.equal(
+    formatUsageUpdatedAt(scanned, new Date(2026, 11, 7, 0, 1).getTime()),
+    '12月6日 18:15 更新',
+    '跨天补月日'
+  );
+  assert.equal(
+    formatUsageUpdatedAt(
+      new Date(2027, 0, 1, 0, 5, 3).getTime(),
+      new Date(2027, 0, 2, 9, 0).getTime()
+    ),
+    '1月1日 00:05 更新',
+    '跨年也按本地日历日补月日'
+  );
+  assert.equal(formatUsageUpdatedAt(0), '尚未更新');
+  assert.equal(formatUsageUpdatedAt(null), '尚未更新');
+  assert.equal(formatUsageScannedAt(scanned), '2026/12/6 18:15:06', '完整时间不补前导零');
+  assert.equal(formatUsageScannedAt(scanned + 1000), '2026/12/6 18:15:07', '秒也要逐秒推进');
+  assert.equal(formatUsageScannedAt(undefined), '');
 });
 
 test('三方工具页签只有一个标题和一个刷新入口', async () => {
