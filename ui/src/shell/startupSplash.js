@@ -47,6 +47,25 @@ export function claimStartupSplash(storage) {
 }
 
 /**
+ * 启动遮罩的素材层级：
+ * - `animated`：正常动效，当前主题的动画 WebP；
+ * - `poster`：减少动效或动画图加载失败时的静态帧；
+ * - `css`：WebP / poster 都不可用时的 CSS / SVG 兜底。
+ */
+/**
+ * 初始层级：减少动效直接停在 poster，不做动画。
+ */
+export function initialStartupSplashLayer(reduced) {
+  return reduced ? 'poster' : 'animated';
+}
+
+/** 加载失败时逐级回退；css 是最后一层，失败也只能留在 css。 */
+export function fallbackStartupSplashLayer(layer) {
+  if (layer === 'animated') return 'poster';
+  return 'css';
+}
+
+/**
  * 当前应使用的阶段时间线。
  * @param {boolean} reduced 是否要求减少动效
  */

@@ -1,15 +1,22 @@
 // 启动动画的边界判据：只播一次、2.2s 内结束、reduced-motion 走静态短版、
 // 跳过入口监听任意点击 / 按键。渲染外观要浏览器，这里钉住能静态验证的行为契约。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   claimStartupSplash,
+  fallbackStartupSplashLayer,
+  initialStartupSplashLayer,
   startupSplashTimeline,
   STARTUP_SPLASH_SLOGAN,
   STARTUP_SPLASH_STORAGE_KEY,
 } from '../src/shell/startupSplash.js';
+import {
+  startupSplashAssets,
+  STARTUP_SPLASH_ASSETS,
+} from '../src/shell/startupSplashAssets.js';
 
 const component = readFileSync(new URL('../src/shell/StartupSplash.vue', import.meta.url), 'utf8');
 const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
@@ -65,6 +72,58 @@ test('slogan 固定为两行英文原文', () => {
     /v-for="line in STARTUP_SPLASH_SLOGAN"/,
     '组件必须逐行渲染 slogan 常量，不能写成一句或另抄一份文案'
   );
+});
+
+test('主题素材齐全：动画 WebP 多帧，poster 单帧', () => {
+  assert.notEqual(STARTUP_SPLASH_ASSETS.light.animated, STARTUP_SPLASH_ASSETS.light.poster);
+  assert.notEqual(STARTUP_SPLASH_ASSETS.dark.animated, STARTUP_SPLASH_ASSETS.dark.poster);
+  for (const [theme, assets] of Object.entries(STARTUP_SPLASH_ASSETS)) {
+    for (const [kind, url] of Object.entries(assets)) {
+      const path = fileURLToPath(url);
+      assert.ok(existsSync(path), `${theme} 的 ${kind} 素材不存在：${path}`);
+      const bytes = readFileSync(path);
+      assert.equal(bytes.toString('ascii', 0, 4), 'RIFF', `${theme}/${kind} 不是 RIFF`);
+      assert.equal(bytes.toString('ascii', 8, 12), 'WEBP', `${theme}/${kind} 不是 WebP`);
+    }
+    const animated = readFileSync(fileURLToPath(assets.animated));
+    const poster = readFileSync(fileURLToPath(assets.poster));
+    assert.notEqual(
+      animated.indexOf(Buffer.from('ANMF')),
+      -1,
+      `${theme} 动画 WebP 必须包含 ANMF 多帧块`
+    );
+    assert.equal(
+      poster.indexOf(Buffer.from('ANMF')),
+      -1,
+      `${theme} poster 必须是单帧，不能误用动画文件`
+    );
+  }
+});
+
+test('按解析后的主题选亮 / 暗素材，未知值回退浅色', () => {
+  assert.equal(startupSplashAssets('dark'), STARTUP_SPLASH_ASSETS.dark);
+  assert.equal(startupSplashAssets('light'), STARTUP_SPLASH_ASSETS.light);
+  assert.equal(startupSplashAssets(undefined), STARTUP_SPLASH_ASSETS.light);
+  assert.match(
+    component,
+    /import \{ resolvedTheme \} from '\.\/theme\.js'/,
+    '必须复用现有 resolvedTheme，而不是另造主题判定'
+  );
+  assert.match(component, /const splashTheme = resolvedTheme\.value/);
+  assert.match(component, /startupSplashAssets\(splashTheme\)/);
+});
+
+test('正常播动画、减少动效或失败时逐级回退 poster / CSS', () => {
+  assert.equal(initialStartupSplashLayer(false), 'animated');
+  assert.equal(initialStartupSplashLayer(true), 'poster', '减少动效不播动画 WebP');
+  assert.equal(fallbackStartupSplashLayer('animated'), 'poster');
+  assert.equal(fallbackStartupSplashLayer('poster'), 'css');
+  assert.equal(fallbackStartupSplashLayer('css'), 'css');
+
+  assert.match(component, /v-if="activeLayer === 'animated'"/);
+  assert.match(component, /v-else-if="activeLayer === 'poster'"/);
+  assert.match(component, /@error="onMediaError"/, '两层图片失败都要有回退入口');
+  assert.match(component, /:data-layer="activeLayer"/, '保留可观测的当前素材层');
 });
 
 test('只挂在主壳 App，且点击 / 任意键可跳过', () => {

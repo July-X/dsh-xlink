@@ -8,9 +8,13 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   claimStartupSplash,
+  fallbackStartupSplashLayer,
+  initialStartupSplashLayer,
   startupSplashTimeline,
   STARTUP_SPLASH_SLOGAN,
 } from './startupSplash.js';
+import { startupSplashAssets } from './startupSplashAssets.js';
+import { resolvedTheme } from './theme.js';
 
 const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const timing = startupSplashTimeline(prefersReducedMotion);
@@ -26,6 +30,18 @@ const visible = ref(claimStartupSplash(storage));
 const leaving = ref(false);
 const skipping = ref(false);
 const reducedMotion = ref(prefersReducedMotion);
+// 正常动效先播当前主题的动画 WebP；减少动效直接停在海报。
+const activeLayer = ref(initialStartupSplashLayer(prefersReducedMotion));
+// 主题在挂载时取一次：system 档的原生主题校正可能晚几十毫秒返回，跟随
+// resolvedTheme 会让动画 WebP 换 src、从第一帧重播。启动画面只有 2.2s，
+// 期间没有可操作的侧栏入口，固定在启动时的主题即可。
+const splashTheme = resolvedTheme.value;
+const assets = startupSplashAssets(splashTheme);
+
+/// 动画 WebP 加载失败 → 海报；海报也失败 → 现有 CSS / SVG 兜底。
+function onMediaError() {
+  activeLayer.value = fallbackStartupSplashLayer(activeLayer.value);
+}
 
 let fadeTimer = null;
 let removeTimer = null;
@@ -75,11 +91,31 @@ onBeforeUnmount(remove);
       'is-skipping': skipping,
       'is-reduced': reducedMotion,
     }"
+    :data-layer="activeLayer"
     aria-hidden="true"
   >
     <div class="startup-splash__backdrop"></div>
 
-    <div class="startup-splash__stage">
+    <!-- 正常动效优先播放当前主题的动画 WebP；减少动效或动画图加载失败时
+         换成同主题的静态海报；两者都失败才落到下面的 CSS / SVG 兜底。 -->
+    <img
+      v-if="activeLayer === 'animated'"
+      class="startup-splash__media"
+      :src="assets.animated"
+      alt=""
+      draggable="false"
+      @error="onMediaError"
+    />
+    <img
+      v-else-if="activeLayer === 'poster'"
+      class="startup-splash__media"
+      :src="assets.poster"
+      alt=""
+      draggable="false"
+      @error="onMediaError"
+    />
+
+    <div v-else class="startup-splash__stage">
       <div class="startup-splash__dial">
         <span class="startup-splash__horizon"></span>
         <span class="startup-splash__meridian"></span>
@@ -123,9 +159,10 @@ onBeforeUnmount(remove);
 </template>
 
 <style scoped>
-/* 驾驶舱启动序列：墨蓝 / 暖纸两套都只读 token。黄铜只出现在指针与基准刻度，
-   背景保持平面，不做发光、粒子或视频。所有位移只有「字距收拢 / 文字上移 /
-   指针旋转」，全部走 transform / opacity / stroke-dashoffset。 */
+/* 驾驶舱启动序列：正常动效播放 M4 的亮 / 暗动画 WebP；这一层是 WebP 与
+   poster 都不可用时的 CSS / SVG 兜底。黄铜只出现在指针与基准刻度，背景保持
+   平面，不做发光、粒子或视频。所有位移只有「字距收拢 / 文字上移 / 指针旋转」，
+   全部走 transform / opacity / stroke-dashoffset。 */
 
 .startup-splash {
   position: fixed;
@@ -158,6 +195,20 @@ onBeforeUnmount(remove);
   background:
     radial-gradient(ellipse 72% 64% at 50% 46%, var(--surface) 0%, var(--canvas) 74%);
   opacity: 1;
+}
+
+.startup-splash__media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  /* 素材是 1600×1000，内容安全区按 16:9 裁上下各 50px 设计；cover 填满主窗
+     不会切到字标 / slogan，窗口比例极端时宁可裁边也不留色带。 */
+  object-fit: cover;
+  object-position: 50% 50%;
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
 }
 
 .startup-splash__stage {
