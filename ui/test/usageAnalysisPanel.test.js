@@ -296,10 +296,16 @@ test('状态保留：两个页签用 v-show 常挂载，时间范围与外部来
     '两个内嵌实例都由页面统一重扫，避免同一份数据扫两遍',
   );
   const winTpl = templateOf(winSrc);
+  const winScript = winSrc.slice(winSrc.indexOf('<script setup>'), winSrc.indexOf('</script>'));
   assert.equal(
-    (winTpl.match(/refreshUsage\(null, true\)/g) || []).length,
+    (winTpl.match(/@click="onRefresh"/g) || []).length,
     2,
-    '工作台与外部工具各自的刷新按钮都要保留 force 重扫',
+    '工作台与外部工具各自的刷新按钮都要走 onRefresh',
+  );
+  assert.match(
+    winScript,
+    /function onRefresh\(\) \{\s*autoReselectFor = null;\s*return withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\);\s*\}/,
+    '两处刷新按钮共用 force 重扫并重置自动重选守卫',
   );
 });
 

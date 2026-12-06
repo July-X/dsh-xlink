@@ -58,6 +58,9 @@ const {
   coverageDescription,
   coverageSummary,
   usageCoverageItems,
+  externalCoverageRoster,
+  installedExternalTabs,
+  nextAutoReselectSource,
   formatExternalNote,
 } = usageModule;
 
@@ -141,6 +144,187 @@ test('来源映射固定：ChatGPT→codex、MiniMax→minimax、Orca→orca', (
       `${tab.label} 只能选中自己，不能叠加别的来源`
     );
   }
+});
+
+// 页签显隐看本机安装情况：coverage 的四态里只有 not_installed 隐藏页签；
+// no_data 也是已安装（显示空态）。没有 coverage 时 fail open，不能把页签藏光。
+test('来源页签按安装情况显示：未安装隐藏，无数据保留，无 coverage 时 fail open', () => {
+  const withCoverage = (rows, overrides = {}) => ({
+    external: [{ source: 'codex', coverage: rows, days: [], ...overrides }],
+    external_sources: { codex: true, minimax: false, orca: false },
+  });
+  const row = (source, label, status) => ({ source, label, status, detail: '' });
+
+  const allNotInstalled = withCoverage([
+    row('codex', 'ChatGPT', 'not_installed'),
+    row('minimax', 'MiniMax', 'not_installed'),
+    row('orca', 'Orca', 'not_installed'),
+  ]);
+  assert.deepEqual(installedExternalTabs(allNotInstalled), [], '三个都未安装时不显示任何来源页签');
+
+  const onlyMinimax = withCoverage([
+    row('codex', 'ChatGPT', 'not_installed'),
+    row('minimax', 'MiniMax', 'exact'),
+    row('orca', 'Orca', 'not_installed'),
+  ]);
+  assert.deepEqual(
+    installedExternalTabs(onlyMinimax).map((tab) => tab.label),
+    ['MiniMax'],
+    '只有 MiniMax 已安装时只保留 MiniMax'
+  );
+
+  const codexNoData = withCoverage([
+    row('codex', 'ChatGPT', 'no_data'),
+    row('minimax', 'MiniMax', 'not_installed'),
+    row('orca', 'Orca', 'not_installed'),
+  ]);
+  assert.deepEqual(
+    installedExternalTabs(codexNoData).map((tab) => tab.label),
+    ['ChatGPT'],
+    'no_data 也算已安装，显示空态而不是隐藏'
+  );
+
+  // coverage 数组顺序不参与页签排序：始终按 ChatGPT → MiniMax → Orca。
+  const shuffled = withCoverage([
+    row('orca', 'Orca', 'exact'),
+    row('minimax', 'MiniMax', 'quota_only'),
+    row('codex', 'ChatGPT', 'no_data'),
+  ]);
+  assert.deepEqual(
+    installedExternalTabs(shuffled).map((tab) => tab.source),
+    ['codex', 'minimax', 'orca'],
+    '已安装页签保持固定顺序'
+  );
+
+  for (const noCoverage of [
+    { external: [] },
+    { external: [{ source: 'codex' }] },
+    { external: [{ source: 'codex', coverage: [] }] },
+    null,
+  ]) {
+    assert.deepEqual(
+      installedExternalTabs(noCoverage).map((tab) => tab.label),
+      ['ChatGPT', 'MiniMax', 'Orca'],
+      '没有 coverage（加载中 / 扫描失败）时 fail open 返回全部三个'
+    );
+  }
+
+  const failOpen = installedExternalTabs({ external: [] });
+  assert.notEqual(
+    failOpen,
+    EXTERNAL_SOURCE_TABS,
+    '无 coverage 时返回页签列表的副本，避免调用方误改共享常量'
+  );
+  assert.deepEqual(failOpen, EXTERNAL_SOURCE_TABS);
+
+  // 名册取第一份非空 coverage，原样保留四态（包括未安装），供页签与提示共用。
+  const rosterData = {
+    external: [
+      { source: 'codex', coverage: [] },
+      {
+        source: 'minimax',
+        coverage: [
+          row('codex', 'ChatGPT', 'not_installed'),
+          row('minimax', 'MiniMax', 'exact'),
+          row('orca', 'Orca', 'no_data'),
+        ],
+      },
+      { source: 'orca', coverage: [row('orca', 'Orca', 'exact')] },
+    ],
+  };
+  assert.deepEqual(externalCoverageRoster(rosterData), [
+    { source: 'codex', label: 'ChatGPT', status: 'not_installed' },
+    { source: 'minimax', label: 'MiniMax', status: 'exact' },
+    { source: 'orca', label: 'Orca', status: 'no_data' },
+  ]);
+  assert.deepEqual(externalCoverageRoster({ external: [] }), []);
+});
+
+// 自动重选状态机：切换失败回滚时同一来源只自动试一次；成功切到可用页签后
+// 守卫必须清空，否则之后同一来源再次不可用会被错误跳过。
+test('自动重选状态机：记录尝试、加载中保留、可用后清空、换来源可重试', () => {
+  const tabs = [{ source: 'minimax' }, { source: 'orca' }];
+  const first = nextAutoReselectSource({
+    tabs,
+    selected: 'codex',
+    loading: false,
+    attempted: null,
+  });
+  assert.deepEqual(
+    first,
+    { action: 'reselect', source: 'minimax', attempted: 'codex' },
+    '有可用页签且选中来源不可用时要重选并记录尝试'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({
+      tabs,
+      selected: 'codex',
+      loading: false,
+      attempted: first.attempted,
+    }),
+    { action: 'none', attempted: 'codex' },
+    '同一个不可用来源已经自动尝试过，失败回滚后不再重复'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'minimax', loading: false, attempted: 'codex' }),
+    { action: 'none', attempted: null },
+    '选中来源已可用时清空 attempted'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'minimax', loading: true, attempted: 'codex' }),
+    { action: 'none', attempted: 'codex' },
+    '切换在途时 activeSource 只是乐观值，不能据此清守卫'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'codex', loading: true, attempted: 'codex' }),
+    { action: 'none', attempted: 'codex' },
+    '切换在途时不重复排队，并保留 attempted'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs: [], selected: 'codex', loading: false, attempted: 'codex' }),
+    { action: 'none', attempted: 'codex' },
+    '没有可用页签时保持现状'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs: null, selected: 'codex', loading: false, attempted: null }),
+    { action: 'none', attempted: null },
+    '页签列表缺失时保持现状'
+  );
+  assert.deepEqual(
+    nextAutoReselectSource({ tabs, selected: 'codex', loading: false, attempted: 'orca' }),
+    { action: 'reselect', source: 'minimax', attempted: 'codex' },
+    '用户换过选择（attempted 是另一来源）时允许重新自动重选'
+  );
+});
+
+test('自动重选只在外部正文实例注册，loading 变化会触发守卫复位，手动刷新可复位', () => {
+  const script = windowSource.slice(
+    windowSource.indexOf('<script setup>'),
+    windowSource.indexOf('</script>')
+  );
+  assert.match(script, /if \(!showExternal\.value\) return;/, 'workbench 实例不注册自动重选');
+  assert.match(
+    script,
+    /watch\(\s*\[availableSourceTabs, activeSource, \(\) => isLoading\('usageExternal'\)\]/,
+    'watch 依赖要包含 loading，成功切换结束才能再跑一次清理守卫'
+  );
+  assert.match(
+    script,
+    /nextAutoReselectSource\(\{[\s\S]{0,200}attempted: autoReselectFor/,
+    'watch 必须走可单测的状态机'
+  );
+  assert.match(script, /autoReselectFor = next\.attempted;/, 'attempted 要写回守卫');
+  assert.match(
+    script,
+    /if \(next\.action === 'reselect'\) onTabSelect\(next\.source\);/,
+    '只有 reselect 才调用切换'
+  );
+  assert.match(script, /\{ immediate: true \}/, '数据已就绪后才挂载的实例也要校正');
+  assert.match(
+    script,
+    /function onRefresh\(\) \{\s*autoReselectFor = null;/,
+    '手动刷新是可再尝试的复位入口'
+  );
 });
 
 // 页签的 roving tabindex：左右循环、Home / End 到首尾，其它键不处理。
@@ -268,11 +452,17 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切页�
 });
 
 test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () => {
-  // 模板里那枚按钮：必须带 true。
+  // 刷新按钮统一走 onRefresh：force 重扫，同时清掉自动重选的一次性守卫，
+  // 让用户在切换失败后主动刷新还能再自动校正一次。
   assert.match(
-    template,
-    /refreshUsage\(null,\s*true\)/,
-    '「刷新」按钮必须要求外部来源真重扫'
+    windowSource,
+    /function onRefresh\(\) \{\s*autoReselectFor = null;\s*return withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\);\s*\}/,
+    '「刷新」按钮必须要求外部来源真重扫，并清掉自动重选守卫'
+  );
+  assert.equal(
+    (template.match(/@click="onRefresh"/g) || []).length,
+    2,
+    '两处刷新按钮都走 onRefresh'
   );
   // 脚本里 onMounted 那次：默认（不吃优待）。页面级两页签共用正文时由页面统一
   // 刷新一次（传 `auto-refresh="false"`），独立窗口保持默认真。
@@ -283,7 +473,7 @@ test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () =>
   );
 });
 
-test('外部工具是三个单选页签，不再有 checkbox', () => {
+test('外部工具是单选页签，只列本机已安装的来源，不再有 checkbox', () => {
   const script = windowSource.slice(
     windowSource.indexOf('<script setup>'),
     windowSource.indexOf('</script>')
@@ -293,18 +483,23 @@ test('外部工具是三个单选页签，不再有 checkbox', () => {
   assert.equal((template.match(/role="tab"/g) || []).length, 1, '页签由 v-for 渲染，模板里只应有一枚 button');
   assert.match(
     template,
-    /v-for="\(tab, index\) in EXTERNAL_SOURCE_TABS"[\s\S]{0,500}role="tab"[\s\S]{0,500}@click="onTabSelect\(tab\.source\)"/,
-    '三个页签由 EXTERNAL_SOURCE_TABS 渲染，点击走 onTabSelect'
+    /v-for="\(tab, index\) in availableSourceTabs"/,
+    '页签由按安装情况过滤后的 availableSourceTabs 渲染'
   );
   assert.match(
     template,
-    /:aria-selected="activeSource === tab\.source \? 'true' : 'false'"/,
-    '页签必须暴露 aria-selected（单选语义）'
+    /role="tab"[\s\S]{0,1200}@click="onTabSelect\(tab\.source\)"/,
+    '页签点击走 onTabSelect'
+  );
+  assert.match(
+    template,
+    /:aria-selected="effectiveSource === tab\.source \? 'true' : 'false'"/,
+    '页签必须暴露 aria-selected（单选语义），并读展示层生效来源'
   );
   assert.match(template, /aria-controls="usage-external-panel"/, '页签要指向 tabpanel');
   assert.match(
     template,
-    /:tabindex="activeSource === tab\.source \? 0 : -1"/,
+    /:tabindex="effectiveSource === tab\.source \? 0 : -1"/,
     'roving tabindex：只有当前页签在 Tab 序列里'
   );
   assert.match(template, /@keydown="onTabKeydown\(\$event, index\)"/, '页签要处理方向键 / Home / End');
@@ -312,16 +507,18 @@ test('外部工具是三个单选页签，不再有 checkbox', () => {
   assert.match(template, /role="tabpanel"/, '内容区必须是 tabpanel');
   assert.match(
     template,
-    /:aria-labelledby="`usage-external-tab-\$\{activeSource\}`"/,
-    'tabpanel 要由当前页签命名'
+    /:aria-labelledby="`usage-external-tab-\$\{effectiveSource\}`"/,
+    'tabpanel 要由展示层生效来源命名'
   );
+  assert.match(script, /const availableSourceTabs = computed\(\(\) => installedExternalTabs\(data\.value\)\)/);
+  assert.match(script, /const effectiveSource = computed\(/, '选中来源不可用时要有展示层回退');
   assert.match(script, /const externalTabs = useExternalSourceTabs\(\)/, '活动页签由 store 管理');
   assert.match(script, /externalTabs\.sync\(saved\)/, '旧设置从后端回填页签');
   assert.match(script, /externalTabs\.selectSource\(source\)/, '切换动作要走 store');
   assert.match(
     script,
-    /externalSourceKeyTarget\(event\.key, index, EXTERNAL_SOURCE_TABS\.length\)/,
-    '键盘处理要走可单测的键位映射'
+    /externalSourceKeyTarget\(event\.key, index, tabs\.length\)/,
+    '键盘处理要走可单测的键位映射，并按可见页签数量计算'
   );
 });
 
@@ -928,8 +1125,8 @@ test('独立窗口的外部来源标题行有独立的立即刷新入口（页�
   // 与顶部全局刷新同一条链：force 重扫（external 传 null = 用后端已保存的来源）。
   assert.match(
     externalPart,
-    /withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\)/,
-    '外部刷新必须强制重扫，不能吃 90s 新鲜度缓存'
+    /@click="onRefresh"/,
+    '外部刷新也要走 onRefresh（force 重扫并重置自动重选守卫）'
   );
   // 两颗刷新按钮（外层页头 / 独立窗口的外部标题行）读同一个 loading 真值，
   // 不许一个用 usage.loading、另一个用 isLoading('usageRefresh')。
@@ -1044,7 +1241,7 @@ test('三方工具来源页签用品牌手写体：三个来源各有标识类�
   // 手写体只挂在这三个页签身上（全局 .source-brand-wordmark），页面级页签不换。
   assert.match(
     template,
-    /:class="\{[\s\S]{0,120}'source-brand-wordmark': true,[\s\S]{0,120}\['usage-source-tab--' \+ tab\.source\]: true,[\s\S]{0,120}active: activeSource === tab\.source,/,
+    /:class="\{[\s\S]{0,120}'source-brand-wordmark': true,[\s\S]{0,120}\['usage-source-tab--' \+ tab\.source\]: true,[\s\S]{0,120}active: effectiveSource === tab\.source,/,
     '三个来源页签要有各自的来源标识类与手写体类，同时保留 active 选中态'
   );
 

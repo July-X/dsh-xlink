@@ -134,6 +134,45 @@ function externalCodexFixture(overrides = {}) {
   };
 }
 
+/** 三个来源的覆盖四态；默认全已安装，用例只覆盖自己关心的来源。 */
+function externalCoverage(statuses) {
+  const status = (source) => statuses[source] || 'not_installed';
+  return [
+    { source: 'codex', label: 'ChatGPT', status: status('codex'), detail: '' },
+    { source: 'minimax', label: 'MiniMax', status: status('minimax'), detail: '' },
+    { source: 'orca', label: 'Orca', status: status('orca'), detail: '' },
+  ];
+}
+
+function externalMinimaxFixture(overrides = {}) {
+  return {
+    source: 'minimax',
+    label: 'MiniMax',
+    source_path: '',
+    tracked_files: 0,
+    days: [
+      {
+        date: '2026-12-01',
+        tokens: 54_321,
+        requests: 5,
+        models: { 'minimax/MiniMax-M2': 54_321 },
+      },
+    ],
+    note: null,
+    coverage: externalCoverage({ codex: 'exact', minimax: 'exact', orca: 'exact' }),
+    ...overrides,
+  };
+}
+
+/** 页签条里的按钮文字；没有 tablist 时返回空数组。 */
+function externalTabLabels(html) {
+  const match = html.match(/<div[^>]*class="usage-source-tabs"[^>]*>([\s\S]*?)<\/div>/);
+  if (!match) return [];
+  return [...match[1].matchAll(/<button[^>]*role="tab"[^>]*>([\s\S]*?)<\/button>/g)].map((m) =>
+    m[1].trim()
+  );
+}
+
 const STUBBED = [
   'el-button',
   'el-tooltip',
@@ -309,6 +348,62 @@ test('三方工具页签只有一个标题和一个刷新入口', async () => {
   assert.doesNotMatch(html, /<h3[^>]*>(?:外部工具|三方工具)<\/h3>/, 'external 下不许再出现内部子区标题');
   assert.doesNotMatch(html, /class="usage-section-hint"/, '解释性口径不再以常驻文本行渲染');
   assert.match(html, /按启动入口统计，每条会话只计一次/, '口径提示在 ⓘ tooltip 中保留');
+});
+
+test('只有 MiniMax 已安装时来源页签只保留 MiniMax', async () => {
+  const html = await render('external', {
+    external: [externalMinimaxFixture({ coverage: externalCoverage({ minimax: 'exact' }) })],
+  });
+  assert.deepEqual(externalTabLabels(html), ['MiniMax'], '未安装的 ChatGPT / Orca 不应有页签按钮');
+  assert.match(html, /role="tablist"/, '还有可用来源时 tablist 仍在');
+});
+
+test('三个来源都未安装：不渲染页签与统计面板，显示支持范围提示，刷新与时间范围保留', async () => {
+  const html = await render('external', {
+    external: [externalCodexFixture({ coverage: externalCoverage({}) })],
+  });
+  assert.deepEqual(externalTabLabels(html), [], '没有任何已安装来源时不渲染页签');
+  assert.doesNotMatch(html, /id="usage-external-panel"/, '没有可用来源时不渲染 tabpanel');
+  assert.doesNotMatch(html, /usage-overview-stats/, '没有可用来源时不渲染统计卡');
+  assert.match(
+    html,
+    /dsh-xlink 当前只支持 ChatGPT \/ MiniMax \/ Orca 三个工具；安装后点刷新即可。/,
+    '整块空态必须说明支持范围与下一步'
+  );
+  const head = headerOf(html);
+  assert.match(head, /title="重新扫描会话记录"/, '刷新按钮仍在');
+  assert.match(head, /class="usage-range-btn/, '时间范围切换仍在');
+});
+
+test('三个来源都已安装时页签保持 ChatGPT → MiniMax → Orca', async () => {
+  const html = await render('external', { external: [externalCodexFixture()] });
+  assert.deepEqual(externalTabLabels(html), ['ChatGPT', 'MiniMax', 'Orca'], '顺序不变');
+});
+
+test('保存的来源不可用、有可用来源时：展示层回退到第一个可用页签', async () => {
+  const html = await render('external', {
+    external: [externalMinimaxFixture({ coverage: externalCoverage({ minimax: 'exact' }) })],
+    external_sources: { codex: true, minimax: false, orca: false },
+  });
+  assert.deepEqual(externalTabLabels(html), ['MiniMax']);
+  assert.match(
+    html,
+    /id="usage-external-tab-minimax"[^>]*aria-selected="true"/,
+    '第一个可用页签要成为 active 页签'
+  );
+  assert.match(
+    html,
+    /id="usage-external-tab-minimax"[^>]*tabindex="0"/,
+    'roving tabindex 跟随展示层生效来源'
+  );
+  assert.match(
+    html,
+    /id="usage-external-panel"[^>]*aria-labelledby="usage-external-tab-minimax"/,
+    '面板要由展示层生效来源命名'
+  );
+  const panel = html.slice(html.indexOf('id="usage-external-panel"'));
+  assert.match(panel, /class="usage-overview-stats"/, '面板渲染的是可用来源的统计');
+  assert.match(panel, /class="usage-source-chip"[^>]*>\s*MiniMax\s*</, '统计卡来源牌是 MiniMax');
 });
 
 test('两个页签都可见来源覆盖 chip，且三方工具正文不再渲染覆盖块', async () => {
