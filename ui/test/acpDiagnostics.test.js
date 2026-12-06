@@ -265,6 +265,23 @@ test('授权区逐项渲染与单项移除，保留清除全部和空态', () =>
   assert.match(template, /下次使用 Gemini 工具时会重新请求授权/);
   assert.match(script, /forgetProject/);
   assert.match(script, /forgetAllProjects/);
-  assert.match(script, /confirmDialog/);
   assert.match(template, /acpStore\.projectsError/);
+  // 两个移除入口各自保留确认，不能靠 checkSettingsCli 里那处 confirmDialog 蒙混过关。
+  const removeImpl = script.slice(
+    script.indexOf('async function removeProject('),
+    script.indexOf('async function clearProjects('),
+  );
+  const clearImpl = script.slice(
+    script.indexOf('async function clearProjects('),
+    script.indexOf('const ACTION_HANDLERS'),
+  );
+  assert.ok(removeImpl.length > 0 && clearImpl.length > 0, '找不到移除函数的实现片段');
+  for (const [name, body, action] of [
+    ['removeProject', removeImpl, 'forgetProject(project)'],
+    ['clearProjects', clearImpl, 'forgetAllProjects()'],
+  ]) {
+    const confirm = body.indexOf('confirmDialog');
+    const remove = body.indexOf(action);
+    assert.ok(confirm >= 0 && remove > confirm, `${name} 必须先确认再执行移除`);
+  }
 });

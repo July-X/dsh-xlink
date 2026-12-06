@@ -224,7 +224,7 @@ function runAction(id) {
             size="small"
             class="gemini-projects__remove"
             :loading="removingProject === project"
-            :disabled="removingAll || Boolean(removingProject)"
+            :disabled="removingAll || (Boolean(removingProject) && removingProject !== project)"
             @click="removeProject(project)"
           >移除</el-button>
         </li>
