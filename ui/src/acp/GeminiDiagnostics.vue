@@ -89,19 +89,20 @@ function runAction(id) {
   >
     <button
       type="button"
-      class="gemini-diag__toggle"
+      class="gemini-toggle gemini-diag__toggle"
       :aria-expanded="diagnosticsOpen"
       @click="diagnosticsOpen = !diagnosticsOpen"
     >
       <el-icon class="gemini-diag__caret" aria-hidden="true"><ArrowRight /></el-icon>
-      <span class="gemini-diag__title">诊断</span>
-      <span class="gemini-diag__headline">{{ diagnostics.headline }}</span>
+      <span class="gemini-toggle__title">诊断</span>
+      <span class="gemini-toggle__meta gemini-diag__headline">{{ diagnostics.headline }}</span>
     </button>
     <div v-show="diagnosticsOpen" class="gemini-diag__body">
-      <ul class="gemini-diag__list" role="list">
-        <li
+      <div class="gemini-diag__list" role="list">
+        <div
           v-for="check in diagnostics.checks"
           :key="check.key"
+          role="listitem"
           :class="[
             'gemini-diag__row',
             'is-' + check.status,
@@ -110,11 +111,11 @@ function runAction(id) {
           :data-check="check.key"
         >
           <span class="gemini-diag__status">{{ statusLabel(check.status) }}</span>
-          <div class="gemini-diag__content">
-            <p class="gemini-diag__line">
+          <div>
+            <div class="gemini-diag__line">
               <span class="gemini-diag__label">{{ check.label }}</span>
               <span class="gemini-diag__summary">{{ check.summary }}</span>
-            </p>
+            </div>
             <p v-if="check.detail" class="gemini-diag__detail">{{ check.detail }}</p>
           </div>
           <div v-if="check.actions.length" class="gemini-diag__actions">
@@ -127,8 +128,8 @@ function runAction(id) {
               @click="runAction(item.id)"
             >{{ item.label }}</el-button>
           </div>
-        </li>
-      </ul>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -141,15 +142,15 @@ function runAction(id) {
   >
     <button
       type="button"
-      class="gemini-projects__toggle"
+      class="gemini-toggle gemini-projects__toggle"
       :aria-expanded="projectsOpen"
       @click="projectsOpen = !projectsOpen"
     >
-      <span class="gemini-projects__title">授权项目</span>
-      <span class="gemini-projects__count">{{ approvedProjectCount }} 个</span>
-      <span class="gemini-projects__open">{{ projectsOpen ? '收起' : '查看' }}</span>
+      <span class="gemini-toggle__title">授权项目</span>
+      <span class="gemini-toggle__meta">{{ approvedProjectCount }} 个</span>
+      <span class="gemini-toggle__hint">{{ projectsOpen ? '收起' : '查看' }}</span>
     </button>
-    <div v-show="projectsOpen" class="gemini-projects__body">
+    <div v-show="projectsOpen">
       <p v-if="approvedProjectCount" class="gemini-projects__note">
         已记住 {{ approvedProjectCount }} 个项目的授权，工作台会直接复用。
       </p>
@@ -161,19 +162,17 @@ function runAction(id) {
 </template>
 
 <style scoped>
-/* 状态卡与端口分组同款细边框；折叠行始终可见，明细只在展开时出现。
-   第一项问题用左侧色条与浅色底标出，不改变其它行的可读性。 */
+/* 状态卡：折叠行常驻，明细展开；三态色走 --tone / --tone-fill。 */
 .gemini-diag {
   margin-top: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
 }
-.gemini-diag__toggle {
+.gemini-toggle {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -181,101 +180,68 @@ function runAction(id) {
   text-align: left;
   cursor: pointer;
 }
-.gemini-diag__toggle:hover { background: var(--overlay-faint); }
-.gemini-diag__toggle:focus-visible {
+.gemini-toggle:hover { background: var(--overlay-faint); }
+.gemini-toggle:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
-.gemini-diag__caret {
-  color: var(--text-muted);
-  transition: transform 0.15s ease;
+.gemini-toggle__title,
+.gemini-diag__label {
+  color: var(--text);
+  font-size: var(--fs-5);
+  font-weight: 600;
 }
-.gemini-diag.is-open .gemini-diag__caret { transform: rotate(90deg); }
-.gemini-diag__title { font-size: var(--fs-5); font-weight: 600; }
-.gemini-diag__headline {
-  margin-left: auto;
+.gemini-toggle__meta,
+.gemini-diag__summary,
+.gemini-projects__note {
   color: var(--text-secondary);
   font-size: var(--fs-4);
 }
+.gemini-toggle__meta { margin-left: auto; }
+.gemini-toggle__hint,
+.gemini-diag__detail {
+  color: var(--text-muted);
+  font-size: var(--fs-4);
+}
+.gemini-diag__toggle { padding: 8px 10px; }
+.gemini-projects__toggle { padding: 8px 0 0; }
+.gemini-diag.is-open .gemini-diag__caret { transform: rotate(90deg); }
 .gemini-diag.is-ready .gemini-diag__headline { color: var(--success); }
 .gemini-diag.has-issues .gemini-diag__headline { color: var(--warning); }
 .gemini-diag__body {
   padding: 0 10px 10px;
   border-top: 1px solid var(--border-soft);
 }
-.gemini-diag__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
 .gemini-diag__row {
+  --tone: var(--text-muted);
+  --tone-fill: transparent;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 10px;
   align-items: start;
   padding: 8px 0;
 }
+.gemini-diag__row.is-pass { --tone: var(--success); --tone-fill: var(--success-fill); }
+.gemini-diag__row.is-warning { --tone: var(--warning); --tone-fill: var(--warning-fill); }
+.gemini-diag__row.is-fail { --tone: var(--danger); --tone-fill: var(--danger-fill); }
 .gemini-diag__row + .gemini-diag__row { border-top: 1px solid var(--border-soft); }
 .gemini-diag__row.is-attention {
   margin: 0 -6px;
   padding: 8px 6px;
-  border-radius: var(--radius-control);
-  box-shadow: inset 2px 0 0 var(--warning);
-  background: var(--warning-fill);
-}
-.gemini-diag__row.is-attention.is-fail {
-  box-shadow: inset 2px 0 0 var(--danger);
-  background: var(--danger-fill);
+  box-shadow: inset 2px 0 0 var(--tone, var(--warning));
+  background: var(--tone-fill, transparent);
 }
 .gemini-diag__status {
   display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 40px;
   padding: 1px 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--tone, var(--border));
   border-radius: 999px;
-  color: var(--text-muted);
+  color: var(--tone, var(--text-muted));
   font-size: var(--fs-3);
-  line-height: 1.5;
 }
-.gemini-diag__row.is-pass .gemini-diag__status {
-  color: var(--success);
-  border-color: var(--success);
-  background: var(--success-fill);
-}
-.gemini-diag__row.is-warning .gemini-diag__status {
-  color: var(--warning);
-  border-color: var(--warning);
-  background: var(--warning-fill);
-}
-.gemini-diag__row.is-fail .gemini-diag__status {
-  color: var(--danger);
-  border-color: var(--danger);
-  background: var(--danger-fill);
-}
-.gemini-diag__content { min-width: 0; }
-.gemini-diag__line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin: 0;
-}
-.gemini-diag__label {
-  color: var(--text);
-  font-size: var(--fs-5);
-  font-weight: 600;
-}
-.gemini-diag__summary {
-  color: var(--text-secondary);
-  font-size: var(--fs-4);
-}
+.gemini-diag__label { margin-right: 8px; }
 .gemini-diag__detail {
   margin: 2px 0 0;
-  color: var(--text-muted);
-  font-size: var(--fs-4);
-  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .gemini-diag__actions {
@@ -290,35 +256,7 @@ function runAction(id) {
   margin-top: 10px;
   border-top: 1px solid var(--border-soft);
 }
-.gemini-projects__toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 0 0;
-  border: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.gemini-projects__toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-.gemini-projects__title { font-size: var(--fs-5); font-weight: 600; }
-.gemini-projects__count {
-  margin-left: auto;
-  color: var(--text-secondary);
-  font-size: var(--fs-4);
-}
-.gemini-projects__open { color: var(--text-muted); font-size: var(--fs-4); }
-.gemini-projects__body { padding: 4px 0 0; }
 .gemini-projects__note {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-4);
-  line-height: 1.5;
+  margin: 4px 0 0;
 }
 </style>

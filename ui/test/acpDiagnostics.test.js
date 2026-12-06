@@ -57,7 +57,7 @@ test('出现待处理项时自动展开，按顺序高亮第一项；解除后�
   const state = scope.run(() => useAcpDiagnostics(() => status.value, () => error.value));
   try {
     assert.equal(state.open.value, false, '读取中默认收起');
-    status.value = { ...readyStatus, state: 'needs_login', loginState: 'needs_login' };
+    status.value = { ...readyStatus, loginState: 'needs_login' };
     await nextTick();
     assert.equal(state.open.value, true, '登录失败要自动展开');
     assert.equal(state.model.value.firstIssueKey, 'login');
@@ -71,6 +71,21 @@ test('出现待处理项时自动展开，按顺序高亮第一项；解除后�
     status.value = readyStatus;
     await nextTick();
     assert.equal(state.open.value, false, '全部解除后跟着收起');
+  } finally {
+    scope.stop();
+  }
+});
+
+test('就绪态手动展开后，后续同态刷新不会被收起', async () => {
+  const status = ref({ ...readyStatus });
+  const scope = effectScope();
+  const state = scope.run(() => useAcpDiagnostics(() => status.value));
+  try {
+    assert.equal(state.open.value, false);
+    state.open.value = true;
+    status.value = { ...readyStatus, approvedProjects: ['/home/tester/project-two'] };
+    await nextTick();
+    assert.equal(state.open.value, true, 'firstIssueKey 没变时用户的手动展开要保留');
   } finally {
     scope.stop();
   }
@@ -100,6 +115,43 @@ test('CLI 缺失排在第一项并同时给出重新检测与选择 CLI，候选
   assert.match(byKey(detected).cliPath.detail, /agy/);
 });
 
+test('版本号只在握手就绪时通过，旧候选 / 失效路径 / 握手失败都不误报，展示保持原样', () => {
+  const ready = buildAcpDiagnostics({
+    status: { ...readyStatus, cliVersion: 'v1.5.21' },
+  });
+  assert.equal(byKey(ready).cliVersion.status, 'pass');
+  assert.equal(byKey(ready).cliVersion.summary, 'v1.5.21');
+
+  const stub = buildAcpDiagnostics({
+    status: { ...readyStatus, cliVersion: 'agy-stub 0.0.1' },
+  });
+  assert.equal(byKey(stub).cliVersion.status, 'pass');
+  assert.equal(byKey(stub).cliVersion.summary, 'agy-stub 0.0.1');
+
+  const detected = buildAcpDiagnostics({
+    status: { ...readyStatus, state: 'detected', candidatePath: '/home/tester/bin/agy', cliVersion: '1.5.21' },
+  });
+  assert.equal(byKey(detected).cliVersion.status, 'warning', '候选待确认不能拿旧版本号通过');
+  assert.match(byKey(detected).cliVersion.detail, /后端记录的版本是 1\.5\.21/);
+
+  const incompatible = buildAcpDiagnostics({
+    status: { ...readyStatus, state: 'incompatible', cliVersion: '1.5.21' },
+  });
+  assert.equal(byKey(incompatible).cliVersion.status, 'warning', '握手失败不能拿旧版本号通过');
+  assert.match(byKey(incompatible).cliVersion.summary, /握手失败/);
+
+  const missing = buildAcpDiagnostics({
+    status: { ...readyStatus, state: 'missing', cliPath: null, cliVersion: '1.5.21' },
+  });
+  assert.equal(byKey(missing).cliVersion.status, 'warning', '路径失效不能拿旧版本号通过');
+  assert.match(byKey(missing).cliVersion.summary, /路径失效/);
+
+  const unchecked = buildAcpDiagnostics({
+    status: { ...readyStatus, state: 'unchecked', cliVersion: '1.5.21' },
+  });
+  assert.equal(byKey(unchecked).cliVersion.status, 'warning', '未检测不能拿旧版本号通过');
+});
+
 test('登录、内核与授权各自给出对应入口，文案带原因', () => {
   const needsLogin = buildAcpDiagnostics({
     status: { ...readyStatus, loginState: 'needs_login' },
@@ -108,6 +160,7 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   assert.equal(login.status, 'fail');
   assert.deepEqual(login.actions.map((item) => item.id), ['login']);
   assert.equal(login.actions[0].label, '打开工作台完成登录');
+  assert.match(login.detail, /需先启动工作台/);
 
   const oldKernel = buildAcpDiagnostics({
     status: {
@@ -122,6 +175,20 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   assert.equal(kernel.summary, '内核版本过旧');
   assert.match(kernel.detail, /至少需要/);
   assert.deepEqual(kernel.actions.map((item) => item.id), ['kernel']);
+
+  const brokenKernel = buildAcpDiagnostics({
+    status: {
+      ...readyStatus,
+      kernelCompatible: false,
+      kernelCompatibilityCode: 'capability_missing',
+      kernelCompatibilityReason: 'DSH 内核缺少 Gemini 所需的 Agent 预设能力。',
+    },
+  });
+  const capability = byKey(brokenKernel).kernel;
+  assert.equal(capability.status, 'fail');
+  assert.equal(capability.summary, '内核能力缺失');
+  assert.match(capability.detail, /缺少 Gemini/);
+  assert.deepEqual(capability.actions.map((item) => item.id), ['kernel']);
 
   const noProjects = buildAcpDiagnostics({ status: { ...readyStatus, approvedProjects: [] } });
   const projects = byKey(noProjects).projects;
@@ -155,6 +222,7 @@ test('模板按 firstIssueKey 高亮，折叠头与授权入口接真实状态�
   assert.match(script, /confirmDialog/);
   assert.match(script, /checkAcp/);
   assert.match(script, /chooseCliPath/);
+  assert.match(script, /refreshAcpSettings/);
   for (const id of ['retry', 'check', 'chooseCli', 'login', 'kernel', 'projects']) {
     assert.match(script, new RegExp(`\\n  ${id}:`), `动作 ${id} 没有对应处理`);
   }

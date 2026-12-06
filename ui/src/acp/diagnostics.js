@@ -112,25 +112,66 @@ function cliPathCheck(status) {
 }
 
 function cliVersionCheck(status) {
-  if (status.cliVersion) {
-    return check('cliVersion', 'CLI 版本', 'pass', `v${status.cliVersion}`);
+  const version = String(status.cliVersion || '').trim();
+  // 版本号来自后端保存的配置；只有本次握手就绪才算通过。路径失效、候选待确认
+  // 或握手失败时，旧版本号不能把这一项染成绿色。
+  if (status.state === 'ready') {
+    if (version) {
+      return check('cliVersion', 'CLI 版本', 'pass', version);
+    }
+    return check(
+      'cliVersion',
+      'CLI 版本',
+      'warning',
+      '已连接，但未读取到版本号',
+      '重新检测后会再次尝试读取 CLI 版本。',
+    );
   }
-  if (status.state === 'detected') {
+  if (status.candidatePath || status.state === 'detected') {
     return check(
       'cliVersion',
       'CLI 版本',
       'warning',
       '确认 CLI 后可读取版本',
-      '候选路径尚未确认；确认并检测后会显示版本号。',
+      version
+        ? `后端记录的版本是 ${version}；确认并检测后会以实际 CLI 为准。`
+        : '候选路径尚未确认；确认并检测后会显示版本号。',
     );
   }
-  if (status.cliPath) {
+  if (status.state === 'incompatible') {
     return check(
       'cliVersion',
       'CLI 版本',
       'warning',
-      '尚未读取到版本号',
-      '重新检测后会显示检测到的 CLI 版本。',
+      '握手失败，版本未通过检测',
+      version ? `后端记录的版本是 ${version}，但本次握手未通过。` : '本次握手失败，未能读取 CLI 版本。',
+    );
+  }
+  if (status.state === 'missing') {
+    return check(
+      'cliVersion',
+      'CLI 版本',
+      'warning',
+      'CLI 路径失效，未读取版本',
+      version ? `后端保留了 ${version}，当前路径不可用。` : '当前没有可用的 CLI 路径。',
+    );
+  }
+  if (status.state === 'unchecked') {
+    return check(
+      'cliVersion',
+      'CLI 版本',
+      'warning',
+      '已保存路径，待检测版本',
+      version ? `上次记录的版本是 ${version}；重新检测后确认。` : '重新检测后会显示 CLI 版本。',
+    );
+  }
+  if (version) {
+    return check(
+      'cliVersion',
+      'CLI 版本',
+      'warning',
+      '版本未通过本次检测',
+      `后端记录了 ${version}，请重新检测确认。`,
     );
   }
   return check(
@@ -152,7 +193,7 @@ function loginCheck(status) {
       '登录状态',
       'fail',
       '需要登录',
-      '登录由官方 agy 管理；打开工作台，在模型菜单选择 Gemini 时会引导完成登录。',
+      '登录由官方 agy 管理；需先启动工作台，在模型菜单选择 Gemini 时会引导完成登录。',
       [action('login')],
     );
   }
@@ -161,7 +202,7 @@ function loginCheck(status) {
     '登录状态',
     'warning',
     '登录状态待验证',
-    '打开工作台并完成一次 Gemini 连接后，这里会显示登录结果。',
+    '需先启动工作台并完成一次 Gemini 连接，这里会显示登录结果。',
     [action('login')],
   );
 }
