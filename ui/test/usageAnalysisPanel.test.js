@@ -564,11 +564,12 @@ test('用量分析页 tooltip 图标与核心术语全页一致，解释性长�
   assert.match(statsTpl, /class="usage-donut-label">tokens<\/text>/);
   assert.match(statsTpl, /class="usage-heat-tip-label">请求次数<\/span>/);
   assert.match(statsTpl, /:content="TREND_TIP"/);
-  // 来源覆盖：大段说明收进 ⓘ，缺口汇总行保持常驻可见。
+  // 来源覆盖：大段说明收进 ⓘ，保留「仅精确来源计入合计」，不再渲染缺口行。
   const covTpl = templateOf(read('usage/ExternalCoverage.vue'));
   assert.doesNotMatch(covTpl, /usage-coverage-hint|合计只覆盖「精确」来源/);
   assert.match(covTpl, /:content="COVERAGE_TIP"/);
-  assert.match(covTpl, /缺口：/);
+  assert.match(covTpl, /仅精确来源计入合计/);
+  assert.doesNotMatch(covTpl, /缺口：|usage-coverage-missing/);
 });
 
 // --- 反向验：断言真的能命中它要拦的回归 --------------------------------------

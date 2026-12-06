@@ -1,9 +1,9 @@
 <script setup>
-// 页面级「来源覆盖」紧凑入口：在页头右侧展示一目了然的覆盖率摘要，
-// 点击或悬停弹出 popover 列出各来源的用户语言状态与缺口，不再占三方工具正文。
+// 页面级「来源覆盖」紧凑入口：在页头右侧展示有数据来源（精确 / 仅额度）的覆盖摘要，
+// 点击或悬停弹出 popover 列出这些来源的用户语言状态；无可见来源时整枚 chip 不渲染。
 import { computed, onUnmounted, ref, shallowRef, useId, watch } from 'vue';
 import { InfoFilled } from '@element-plus/icons-vue';
-import { coverageMissingSummary, coverageSummary, normalizeCoverage } from './usage.js';
+import { coverageSummary, normalizeCoverage } from './usage.js';
 
 const COVERAGE_TIP =
   '按启动入口统计，每条会话只计一次。仅标为「精确」的来源计入合计，其余或未列出的来源未计入。';
@@ -14,7 +14,6 @@ const props = defineProps({
 
 const rows = computed(() => normalizeCoverage(props.items));
 const summaryText = computed(() => coverageSummary(rows.value));
-const missingText = computed(() => coverageMissingSummary(rows.value));
 
 const rootEl = ref(null);
 const pinned = shallowRef(false);
@@ -123,9 +122,6 @@ onUnmounted(() => {
           <span v-if="row.detail" class="usage-coverage-detail">（{{ row.detail }}）</span>
         </li>
       </ul>
-      <p v-if="missingText" class="usage-coverage-missing">
-        缺口：{{ missingText }}
-      </p>
     </section>
   </div>
 </template>
@@ -245,21 +241,5 @@ onUnmounted(() => {
 .coverage-quota_only .usage-coverage-status {
   color: var(--warning);
   border-color: var(--warning);
-}
-.coverage-no_data .usage-coverage-status {
-  color: var(--text-secondary);
-  border-style: dashed;
-}
-.coverage-not_installed .usage-coverage-status {
-  color: var(--text-muted);
-  border-style: dashed;
-}
-.usage-coverage-missing {
-  margin: 8px 0 0;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-soft);
-  color: var(--text-secondary);
-  font-size: var(--fs-4);
-  line-height: 1.5;
 }
 </style>

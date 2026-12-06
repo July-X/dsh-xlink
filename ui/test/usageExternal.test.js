@@ -40,6 +40,7 @@ Object.defineProperty(globalThis, 'navigator', {
   value: { userAgent: 'node' },
 });
 
+const usageModule = await import('../src/usage/usage.js');
 const {
   usage,
   usageSummary,
@@ -56,10 +57,9 @@ const {
   coverageStatusLabel,
   coverageDescription,
   coverageSummary,
-  coverageMissingSummary,
   usageCoverageItems,
   formatExternalNote,
-} = await import('../src/usage/usage.js');
+} = usageModule;
 
 const panelSource = readFileSync(
   new URL('../src/usage/UsageAnalysisPanel.vue', import.meta.url),
@@ -386,7 +386,7 @@ test('页面说明保留按启动入口统计，每条会话只计一次，并�
   );
 });
 
-test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与缺口，不含路径和实现细节', () => {
+test('来源覆盖：页面公共 chip + popover 只列有数据的来源，摘要只算可见来源，不含缺口与实现细节', () => {
   // 状态码 → 中文：中文只在 UI 这一层定，避免前后端各写一份。
   assert.deepEqual(
     ['exact', 'quota_only', 'no_data', 'not_installed'].map((status) =>
@@ -395,8 +395,13 @@ test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与�
     ['精确', '仅额度', '无数据', '未安装']
   );
   assert.equal(coverageStatusLabel('something_else'), '未知');
+  assert.equal(
+    'coverageMissingSummary' in usageModule,
+    false,
+    '底部缺口行文案函数 coverageMissingSummary 必须随缺口行一起删除'
+  );
 
-  // 即使后端 detail 携带本机绝对路径或内部文件名，归一化后也只产出用户语言。
+  // 即使后端 detail 携带本机绝对路径或内部文件名，归一化后只保留「精确 / 仅额度」来源并用用户语言呈现。
   const rawCoverage = [
     { source: 'codex', label: 'ChatGPT', status: 'exact', detail: '检测到 Codex 数据目录：C:\\Users\\zxx\\.codex' },
     { source: 'minimax', label: 'MiniMax', status: 'exact', detail: '检测到 MiniMax 用量库：C:\\Users\\zxx\\.minimax\\v2\\sqlite\\runtime-state.sqlite' },
@@ -407,8 +412,13 @@ test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与�
   ];
   const rows = normalizeCoverage(rawCoverage);
   assert.deepEqual(
+    rows.map((row) => row.label),
+    ['ChatGPT', 'MiniMax', 'Orca', 'Gemini'],
+    '只保留实际有数据的来源，不再包含无数据（Copilot）与未安装（Claude）'
+  );
+  assert.deepEqual(
     rows.map((row) => row.statusLabel),
-    ['精确', '精确', '精确', '仅额度', '无数据', '未安装']
+    ['精确', '精确', '精确', '仅额度']
   );
   assert.deepEqual(
     rows.map((row) => row.detail),
@@ -417,33 +427,63 @@ test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与�
       '桌面端与 mcode CLI',
       'Orca 内各 agent 用量',
       '只有套餐额度，没有逐会话用量',
-      '尚无本机用量',
-      '',
     ],
     '覆盖说明必须使用用户语言，不能透传路径或内部库名'
   );
   assert.equal(
     coverageSummary(rows),
-    '3 精确 · 1 仅额度 · 1 无数据 · 1 未安装',
-    '公共 chip 摘要应一眼可见各状态数量'
+    '3 精确 · 1 仅额度',
+    '公共 chip 摘要只统计可见来源'
   );
   assert.equal(
-    coverageMissingSummary(rows),
-    'Gemini 仅额度、Copilot 无数据、Claude 未安装',
-    '缺口行应简洁列出所有非精确来源'
+    coverageSummary(rawCoverage),
+    '3 精确 · 1 仅额度',
+    '即使直接传入后端原始四态数组，摘要也只统计可见来源'
+  );
+  assert.equal(
+    coverageSummary([
+      { source: 'copilot', label: 'Copilot', status: 'no_data' },
+      { source: 'claude', label: 'Claude', status: 'not_installed' },
+    ]),
+    '',
+    '没有可见来源时摘要必须为空'
   );
   assert.equal(coverageDescription('codex', 'exact'), '计入合计');
   assert.equal(coverageDescription('claude', 'not_installed'), '');
   assert.deepEqual(normalizeCoverage(null), []);
   assert.deepEqual(
-    normalizeCoverage([{ source: 'broken' }]),
+    normalizeCoverage([{ source: 'broken', status: 'exact' }]),
     [],
     '缺 label 的条目无法展示，不能渲染成空行'
   );
+  assert.deepEqual(
+    normalizeCoverage([
+      { source: 'copilot', label: 'Copilot', status: 'no_data' },
+      { source: 'claude', label: 'Claude', status: 'not_installed' },
+    ]),
+    [],
+    '只有无数据/未安装来源时归一化结果为空，触发隐藏整个 chip'
+  );
   assert.equal(
     usageCoverageItems({ external_sources: { codex: true }, external: [{ source: 'codex', coverage: rawCoverage }] }).length,
-    6,
-    'usageCoverageItems 应从响应中提取页面级覆盖列表'
+    4,
+    'usageCoverageItems 应从响应中提取页面级可见覆盖列表'
+  );
+  assert.deepEqual(
+    usageCoverageItems({
+      external_sources: { codex: true },
+      external: [
+        {
+          source: 'codex',
+          coverage: [
+            { source: 'copilot', label: 'Copilot', status: 'no_data' },
+            { source: 'claude', label: 'Claude', status: 'not_installed' },
+          ],
+        },
+      ],
+    }),
+    [],
+    '无可见来源时 usageCoverageItems 应返回空数组'
   );
 
   // note 清理：去掉正常归因实现说明与本机路径，保留真正的异常/缺口提示。
@@ -485,16 +525,17 @@ test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与�
     '独立窗口模式应在页头刷新按钮附近渲染来源覆盖 chip'
   );
 
-  // 组件形态：紧凑 chip + popover + 用户语言状态样式。
+  // 组件形态：紧凑 chip + popover + 仅保留可见来源样式，不再有缺口行。
   assert.match(coverageTemplate, /class="usage-coverage-chip"/, '应渲染紧凑的来源覆盖 chip 按钮');
   assert.match(coverageTemplate, /class="usage-coverage-popover"/, '点击或悬停应弹出 popover 列出各来源状态');
   assert.match(coverageTemplate, /summaryText/, 'chip 必须展示覆盖率摘要');
   assert.match(coverageTemplate, /仅精确来源计入合计/, 'popover 顶部须保留「仅精确来源计入合计」说明');
-  assert.match(coverageTemplate, /缺口：/, '缺口汇总行必须保留');
+  assert.doesNotMatch(coverageTemplate, /缺口：|usage-coverage-missing/, '底部缺口行必须删除');
+  assert.doesNotMatch(coverageScript, /coverageMissingSummary/, '脚本不得再引用已删除的缺口文案函数');
   assert.match(
     coverageTemplate,
     /row\.statusLabel/,
-    '状态文案要读统一映射，不能在模板里写四种中文'
+    '状态文案要读统一映射，不能在模板里写硬编码中文'
   );
   assert.match(coverageScript, /normalizeCoverage\(props\.items\)/, '覆盖组件要复用归一化函数');
   assert.match(
@@ -502,10 +543,10 @@ test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与�
     /\.coverage-quota_only \.usage-coverage-status/,
     '仅额度状态要有独立样式，不能和精确混在一起'
   );
-  assert.match(
+  assert.doesNotMatch(
     coverageSource,
-    /\.coverage-not_installed \.usage-coverage-status/,
-    '未安装状态要有独立样式'
+    /\.coverage-no_data|\.coverage-not_installed|\.usage-coverage-missing/,
+    '已过滤状态与已删缺口行的死样式必须清干净'
   );
   // 统计组件：不再渲染「N 个会话文件」和文件路径元信息，仅保留经清洗后的 note。
   assert.doesNotMatch(
