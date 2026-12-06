@@ -1,9 +1,10 @@
 <script setup>
-// Gemini · Antigravity 的壳侧入口：只保留启用开关与环境摘要。
+// Gemini · Antigravity 的壳侧入口：只保留启用开关与环境诊断。
 // 角色跟随 DSH 当前预设；记忆与工具属于工作台插件自带的设置卡
 // （「设置 → 模型」页尾），壳设置不再维护第二份表单与保存按钮。
 import { computed, onMounted } from 'vue';
-import { acpStore, acpStateLabel, check as checkAcp, chooseCliPath, loadPreset, recoverPreset, refreshAcpSettings, setPresetEnabled } from './acp.js';
+import { acpStore, loadPreset, recoverPreset, refreshAcpSettings, setPresetEnabled } from './acp.js';
+import GeminiDiagnostics from './GeminiDiagnostics.vue';
 import { confirmDialog } from '../shell/notify.js';
 import { isLoading } from '../shell/loading.js';
 
@@ -20,43 +21,6 @@ const DISABLE_DETAIL = [
 
 const busy = computed(() => isLoading('geminiPreset'));
 const enabled = computed(() => acpStore.preset?.enabled === true);
-const acpStateWord = computed(() => {
-  if (acpStore.statusError) return '状态未知';
-  if (!acpStore.status) return '读取中…';
-  if (isLoading('acpCheck')) return '检测中…';
-  return acpStateLabel(acpStore.status.state);
-});
-const acpLoginLabel = computed(() => {
-  const state = acpStore.status?.loginState;
-  return state === 'signed_in' ? '已登录' : state === 'needs_login' ? '需登录' : '待验证';
-});
-const acpKernelLabel = computed(() => {
-  const { kernelVersion, kernelCompatible, kernelCompatibilityCode } = acpStore.status ?? {};
-  if (kernelCompatible) return `内核 ${kernelVersion} 支持 Gemini`;
-  if (kernelCompatibilityCode === 'version_too_old') return 'DSH 内核版本过旧，升级后可使用 Gemini';
-  if (kernelCompatibilityCode === 'capability_missing') return '内核改动过大，Gemini 功能暂不可用，等待开发者适配';
-  return '暂无法确认 DSH 内核支持 Gemini';
-});
-// 设计稿 §10：设置页要显示内核能力缺失的具体原因，不能只剩「未就绪」。
-const kernelCompatibilityReason = computed(() => (acpStore.status?.kernelCompatibilityReason ?? '').trim());
-const approvedProjectCount = computed(() => acpStore.status?.approvedProjects?.length ?? 0);
-// 环境未就绪不阻止开关；这里只给一行原因，让用户知道为什么开启后还不能用。
-const environmentReason = computed(() => {
-  if (acpStore.statusError) return acpStore.statusError;
-  if (!acpStore.status) return '正在读取 Antigravity 环境状态…';
-  if (isLoading('acpCheck')) return '正在检测 Antigravity CLI…';
-  const status = acpStore.status;
-  if (!status.kernelCompatible) return acpKernelLabel.value;
-  if (status.state === 'missing') return '未检测到 Antigravity CLI；安装后重新检测即可。';
-  if (status.state === 'detected' || status.state === 'unchecked' || !status.cliPath) {
-    return 'Antigravity CLI 尚未确认；确认路径后生效。';
-  }
-  if (status.state === 'needs_login' || status.loginState === 'needs_login') {
-    return 'Antigravity 账号尚未登录；登录后重新检测。';
-  }
-  if (status.state === 'incompatible') return acpKernelLabel.value;
-  return '';
-});
 
 async function onToggleEnabled(next) {
   if (!next) {
@@ -72,19 +36,6 @@ async function onToggleEnabled(next) {
   const changed = await setPresetEnabled(next);
   if (!changed) return;
   if (next) await refreshAcpSettings();
-}
-
-async function checkSettingsCli() {
-  const path = acpStore.status?.candidatePath;
-  if (path) {
-    const confirmed = await confirmDialog(
-      '确认 Antigravity CLI 路径',
-      `请确认这是你从 Google 官方渠道安装的 CLI。\n${path}`,
-      '确认并检测',
-    );
-    if (!confirmed) return;
-  }
-  await checkAcp(path);
 }
 
 onMounted(loadPreset);
@@ -108,48 +59,9 @@ onMounted(loadPreset);
         <el-button size="small" :loading="busy" @click="recoverPreset">保留损坏原件并保存</el-button>
       </div>
       <template v-if="enabled">
-        <div class="gemini-preset__summary" role="status">
-          <span>CLI <strong>{{ acpStateWord }}</strong></span>
-          <span>内核 <strong>{{ acpStore.status?.kernelCompatible ? '兼容' : '未就绪' }}</strong></span>
-          <span>登录 <strong>{{ acpLoginLabel }}</strong></span>
-          <span>授权项目 <strong>{{ approvedProjectCount ? `${approvedProjectCount} 个` : '无' }}</strong></span>
-        </div>
-        <p v-if="kernelCompatibilityReason" class="gemini-preset__status gemini-preset__kernel-reason" role="status">
-          内核不兼容原因：{{ kernelCompatibilityReason }}
-        </p>
-        <p v-if="environmentReason" class="gemini-preset__status" role="status">{{ environmentReason }}</p>
+        <GeminiDiagnostics />
+        <p class="gemini-preset__hint">{{ WORKBENCH_HINT }}</p>
       </template>
-      <p class="gemini-preset__hint">{{ WORKBENCH_HINT }}</p>
-      <div v-if="enabled && (acpStore.statusError || acpStore.status)" class="gemini-preset__actions">
-        <el-button
-          v-if="acpStore.statusError"
-          text
-          size="small"
-          :loading="isLoading('acpStatus')"
-          @click="refreshAcpSettings"
-        >重试</el-button>
-        <el-button
-          v-else-if="acpStore.status?.candidatePath"
-          text
-          size="small"
-          :loading="isLoading('acpCheck')"
-          @click="checkSettingsCli"
-        >确认路径</el-button>
-        <el-button
-          v-else-if="acpStore.status"
-          text
-          size="small"
-          :loading="isLoading('acpCheck')"
-          @click="checkSettingsCli"
-        >重新检测</el-button>
-        <el-button
-          v-if="acpStore.status"
-          text
-          size="small"
-          :loading="isLoading('acpChooseCli')"
-          @click="chooseCliPath"
-        >选择 CLI</el-button>
-      </div>
     </template>
     <div v-else-if="acpStore.presetError" class="gemini-preset__actions" role="status">
       <span>{{ acpStore.presetError }}</span>
@@ -172,15 +84,6 @@ onMounted(loadPreset);
   font-size: var(--fs-5);
   line-height: 1.5;
 }
-.gemini-preset__summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  margin-top: 10px;
-  color: var(--text-secondary);
-  font-size: var(--fs-4);
-}
-.gemini-preset__summary strong { color: var(--text); font-weight: 600; }
 .gemini-preset__status {
   margin: 6px 0 0;
   white-space: pre-line;

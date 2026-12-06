@@ -7,19 +7,6 @@ import { singleFlight } from '../shell/async.js';
 import { withLoading } from '../shell/loading.js';
 import { formatActionError, toastActionError, toastSuccess } from '../shell/notify.js';
 
-const STATE_LABELS = {
-  missing: '未检测到 CLI',
-  detected: '已找到 CLI，待确认',
-  unchecked: '未检测',
-  ready: 'CLI 已连接',
-  needs_login: '需登录',
-  incompatible: '不兼容',
-};
-
-export function acpStateLabel(state) {
-  return STATE_LABELS[state] || '未知';
-}
-
 export const acpStore = reactive({
   status: null,
   statusError: '',
