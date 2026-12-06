@@ -1,10 +1,9 @@
-// 「模型用量」窗口的**外部来源**能力：勾选哪些外部 Agent 工具（Codex、
-// MiniMax Desktop、Orca 的 OpenCode 账）的对话 token 用量也算进来。
+// 「模型用量」窗口的**外部来源**能力：三个单选页签（ChatGPT / MiniMax / Orca）
+// 选中的外部 Agent 工具的对话 token 用量也算进来。
 //
 // 这条链路上有三件事单测能钉住、别处钉不住：
-//  ① **默认不勾**——不勾就不读那些工具留在本机的目录（后端按参数决定读什么，
-//     前端不能偷偷传 true）；
-//  ② **勾选状态的真值在 Rust 侧**——前端那份只是镜像，每次拉取都以
+//  ① **只扫选中的页签**——后端按参数决定读什么，前端不能偷偷多传来源；
+//  ② **页签状态的真值在 Rust 侧**——前端那份只是镜像，每次拉取都以
 //     `external_sources` 为准；
 //  ③ **概览卡片不扫外部来源**——它不显示那些数据，不该为它付扫描成本。
 import assert from 'node:assert/strict';
@@ -41,16 +40,33 @@ Object.defineProperty(globalThis, 'navigator', {
   value: { userAgent: 'node' },
 });
 
-const { usage, usageSummary, refreshUsage, loadUsageSummary, setExternalSources } = await import(
-  '../src/usage/usage.js'
-);
+const {
+  usage,
+  usageSummary,
+  refreshUsage,
+  loadUsageSummary,
+  setExternalSources,
+  EXTERNAL_SOURCE_TABS,
+  selectedExternalSource,
+  externalSourceSelection,
+  externalSourceKeyTarget,
+  useExternalSourceTabs,
+} = await import('../src/usage/usage.js');
 
 const windowSource = readFileSync(new URL('../src/usage/UsageWindow.vue', import.meta.url), 'utf8');
+const statsSource = readFileSync(
+  new URL('../src/usage/UsageSourceStats.vue', import.meta.url),
+  'utf8'
+);
 // 模板与样式都带大段解释「为什么这么写」的中文注释，注释里常原样引用被判据
 // 的词——按整份文件找会把自己写的解释当成命中。只取模板段。
 const template = windowSource.slice(
   windowSource.indexOf('<template>'),
   windowSource.indexOf('<style')
+);
+const statsTemplate = statsSource.slice(
+  statsSource.indexOf('<template>'),
+  statsSource.indexOf('<style')
 );
 
 function reset() {
@@ -58,9 +74,9 @@ function reset() {
   nextData = null;
 }
 
-test('默认不勾选：概览卡片与窗口首读都不带任何外部来源', async () => {
+test('概览卡片不扫外部来源；窗口首读按后端保存的页签扫', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
   await loadUsageSummary();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, 'get_model_usage');
@@ -71,54 +87,108 @@ test('默认不勾选：概览卡片与窗口首读都不带任何外部来源',
   );
 
   reset();
-  nextData = usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
   await refreshUsage();
-  assert.equal(calls[0].args.external, null, '省略 = 用后端已保存的偏好');
+  assert.equal(calls[0].args.external, null, '省略 = 用后端已保存的页签');
 });
 
-test('勾选状态的真值在 Rust 侧：前端那份只是镜像', async () => {
+// 页签顺序就是迁移顺序：ChatGPT → MiniMax → Orca。
+test('来源映射固定：ChatGPT→codex、MiniMax→minimax、Orca→orca', () => {
+  assert.deepEqual(
+    EXTERNAL_SOURCE_TABS.map((tab) => [tab.label, tab.source]),
+    [
+      ['ChatGPT', 'codex'],
+      ['MiniMax', 'minimax'],
+      ['Orca', 'orca'],
+    ]
+  );
+  for (const tab of EXTERNAL_SOURCE_TABS) {
+    assert.deepEqual(
+      externalSourceSelection(tab.source),
+      {
+        codex: tab.source === 'codex',
+        minimax: tab.source === 'minimax',
+        orca: tab.source === 'orca',
+      },
+      `${tab.label} 只能选中自己，不能叠加别的来源`
+    );
+  }
+});
+
+// 页签的 roving tabindex：左右循环、Home / End 到首尾，其它键不处理。
+test('页签键盘导航：ArrowLeft/ArrowRight 循环，Home/End 到首尾', () => {
+  assert.equal(externalSourceKeyTarget('ArrowRight', 0, 3), 1);
+  assert.equal(externalSourceKeyTarget('ArrowRight', 2, 3), 0);
+  assert.equal(externalSourceKeyTarget('ArrowLeft', 0, 3), 2);
+  assert.equal(externalSourceKeyTarget('ArrowLeft', 1, 3), 0);
+  assert.equal(externalSourceKeyTarget('Home', 2, 3), 0);
+  assert.equal(externalSourceKeyTarget('End', 0, 3), 2);
+  assert.equal(externalSourceKeyTarget('Enter', 1, 3), null);
+  assert.equal(externalSourceKeyTarget('ArrowRight', 0, 0), null);
+});
+
+// 旧版三布尔设置迁移：第一个为 true 的来源胜出，全 false 默认 ChatGPT。
+test('旧三布尔设置迁移到第一个为 true 的页签，全 false 默认 ChatGPT', () => {
+  assert.equal(selectedExternalSource({ codex: true, minimax: true, orca: true }), 'codex');
+  assert.equal(selectedExternalSource({ codex: false, minimax: true, orca: true }), 'minimax');
+  assert.equal(selectedExternalSource({ codex: false, minimax: false, orca: true }), 'orca');
+  assert.equal(selectedExternalSource({ codex: false, minimax: false, orca: false }), 'codex');
+  assert.equal(selectedExternalSource(null), 'codex');
+  // 未知来源不能绕过单选：回落到第一个页签。
+  assert.deepEqual(externalSourceSelection('unknown'), {
+    codex: true,
+    minimax: false,
+    orca: false,
+  });
+});
+
+test('页签状态的真值在 Rust 侧：前端那份只是镜像', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: false, minimax: true, orca: false }, external: [] });
   await refreshUsage();
   assert.deepEqual(
     usage.externalSources,
-    { codex: true, minimax: false, orca: false },
-    '勾选状态从后端返回的 external_sources 回填，不在前端另存一份'
+    { codex: false, minimax: true, orca: false },
+    '页签从后端返回的 external_sources 回填，不在前端另存一份'
   );
 });
 
-test('勾选后先持久化再重扫，两步的顺序不能反', async () => {
+test('切页签后先持久化再重扫，且只选中一个来源', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
-  await setExternalSources({ codex: true, minimax: false, orca: false });
+  nextData = usageView({ external_sources: { codex: false, minimax: true, orca: false }, external: [] });
+  await setExternalSources({ codex: false, minimax: true, orca: false });
   assert.equal(calls.length, 2);
   assert.equal(calls[0].cmd, 'set_usage_external_sources');
-  assert.deepEqual(calls[0].args.sources, { codex: true, minimax: false, orca: false });
+  assert.deepEqual(
+    calls[0].args.sources,
+    { codex: false, minimax: true, orca: false },
+    '切到 MiniMax 页签时只能写 MiniMax 一个 true'
+  );
   assert.equal(calls[1].cmd, 'get_model_usage');
   assert.deepEqual(
     calls[1].args.external,
-    { codex: true, minimax: false, orca: false },
-    '重扫时只扫刚勾上的那些来源'
+    { codex: false, minimax: true, orca: false },
+    '重扫时只扫当前页签的来源'
   );
 });
 
-test('取消勾选也要落盘，并让重扫不再带那个来源', async () => {
+test('全 false 的旧值迁移成 ChatGPT，不落成「哪个来源都不选」', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
   await setExternalSources({ codex: false, minimax: false, orca: false });
   assert.equal(calls[0].cmd, 'set_usage_external_sources');
-  assert.deepEqual(calls[0].args.sources, { codex: false, minimax: false, orca: false });
-  assert.deepEqual(calls[1].args.external, { codex: false, minimax: false, orca: false });
+  assert.deepEqual(calls[0].args.sources, { codex: true, minimax: false, orca: false });
+  assert.deepEqual(calls[1].args.external, { codex: true, minimax: false, orca: false });
 });
 
 // ④（2026-10-25 新增）**外部来源有自己的新鲜度窗口**，与内核那份账的
 // `force` 分开：后端给外部来源单开了 90s 的窗口（连着开两次窗不必扫两次——
-// MiniMax 那张表全量扫要 1s 上下），但用户点了「刷新」或刚切了勾选框时，
+// MiniMax 那张表全量扫要 1s 上下），但用户点了「刷新」或刚切了页签时，
 // 那一侧必须**真的重扫**，否则看到的还是旧账 / 一张空卡。
 //
-// 这条在前端侧钉住三件事：开窗不吃 `externalForce` 的优待、刷新按钮与切勾选
+// 这条在前端侧钉住三件事：开窗不吃 `externalForce` 的优待、刷新按钮与切页签
 // 必须带上它、概览卡片压根不扫外部（既有判据）。
-test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切勾选必须真重扫', async () => {
+test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切页签必须真重扫', async () => {
   reset();
   nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
 
@@ -141,16 +211,16 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切勾�
     '「刷新」必须要求外部来源真的重扫，否则用户看到的还是旧账'
   );
 
-  // ③ 切勾选框：必须强制——刚勾上的来源在缓存里还没有账。
+  // ③ 切页签：必须强制——刚选中的来源在缓存里可能还没有账。
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: true, orca: false }, external: [] });
-  await setExternalSources({ codex: true, minimax: true, orca: false });
+  nextData = usageView({ external_sources: { codex: false, minimax: true, orca: false }, external: [] });
+  await setExternalSources({ codex: false, minimax: true, orca: false });
   const last = calls[calls.length - 1];
   assert.equal(last.cmd, 'get_model_usage');
   assert.equal(
     last.args.externalForce,
     true,
-    '刚勾上的来源在缓存里没有账，吃缓存的话界面上会是一张空卡'
+    '刚选中的来源在缓存里可能没有账，吃缓存的话界面上会是一张空卡'
   );
 });
 
@@ -169,89 +239,151 @@ test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () =>
   );
 });
 
-test('窗口模板上有三个 checkbox，且都接了勾选变化后的重扫', () => {
-  const boxes = template.match(/<el-checkbox\b[\s\S]*?\/>/g) || [];
-  assert.equal(boxes.length, 3, 'Codex、MiniMax Desktop 与 Orca 各一个');
-  assert.ok(boxes.some((b) => b.includes('codexChecked')), 'Codex 的 checkbox');
-  assert.ok(boxes.some((b) => b.includes('minimaxChecked')), 'MiniMax Desktop 的 checkbox');
-  assert.ok(boxes.some((b) => b.includes('orcaChecked')), 'Orca 的 checkbox');
-  // 三个都必须在变化时触发重扫——只改本地状态不落盘，关掉窗口就丢。
-  for (const box of boxes) {
-    assert.match(box, /@change="onSourceToggle"/, '勾选变化必须走 onSourceToggle');
-  }
-  assert.match(template, /v-model="codexChecked"/);
-  assert.match(template, /v-model="minimaxChecked"/);
-  assert.match(template, /v-model="orcaChecked"/);
-});
-
-test('外部来源在详情页里是独立一块，不与内核那份用量相加', () => {
-  assert.match(template, /外部工具用量/, '独立一块');
-  assert.match(template, /各工具统计方式不同，单独展示/, '说清为什么不相加');
-  // 外部那一块**只读自己那份**的合计，不碰内核那份的 `rangeSummary`——
-  // 两套口径加到一起没有意义。
-  const start = template.indexOf('外部工具用量');
-  assert.ok(start > 0, '外部来源那一块必须存在');
-  const section = template.slice(start);
-  assert.doesNotMatch(section, /rangeSummary/, '外部用量不进内核那份的汇总');
-  assert.match(section, /src\.tokens/, '外部那一块用自己的合计');
-});
-
-// --- 外部卡片的数字必须跟着时间范围走 ----------------------------------------
-//
-// 内核那几块（热力图 / 趋势 / 模型用量）全都跟着范围切换器走。外部那块此前
-// **不跟**：大数字与模型列表是后端给的 90 天合计，旁边的柱状图却是按范围切
-// 的——一张卡里并存两个窗口，用户切到「今日」时看到的仍是 90 天的数
-// （2026-10-24 评审发现）。
-//
-// 这条判据钉的是**口径来源**：卡片的数据必须由「按范围切片的日序列」聚合
-// 出来；后端那份 90 天合计只许留在 tooltip 里（说清两个数各是什么）。
-test('外部卡片的数字跟着时间范围走：大数字、请求数、活跃日都是范围口径', () => {
+test('外部工具是三个单选页签，不再有 checkbox', () => {
   const script = windowSource.slice(
     windowSource.indexOf('<script setup>'),
     windowSource.indexOf('</script>')
   );
+  assert.doesNotMatch(template, /<el-checkbox\b/, '旧的三勾选框必须删干净');
+  assert.match(template, /role="tablist"[^>]*aria-label="外部工具统计来源"/, '外部工具要有一组页签');
+  assert.equal((template.match(/role="tab"/g) || []).length, 1, '页签由 v-for 渲染，模板里只应有一枚 button');
+  assert.match(
+    template,
+    /v-for="\(tab, index\) in EXTERNAL_SOURCE_TABS"[\s\S]{0,500}role="tab"[\s\S]{0,500}@click="onTabSelect\(tab\.source\)"/,
+    '三个页签由 EXTERNAL_SOURCE_TABS 渲染，点击走 onTabSelect'
+  );
+  assert.match(
+    template,
+    /:aria-selected="activeSource === tab\.source \? 'true' : 'false'"/,
+    '页签必须暴露 aria-selected（单选语义）'
+  );
+  assert.match(template, /aria-controls="usage-external-panel"/, '页签要指向 tabpanel');
+  assert.match(
+    template,
+    /:tabindex="activeSource === tab\.source \? 0 : -1"/,
+    'roving tabindex：只有当前页签在 Tab 序列里'
+  );
+  assert.match(template, /@keydown="onTabKeydown\(\$event, index\)"/, '页签要处理方向键 / Home / End');
+  assert.match(template, /id="usage-external-panel"/, 'tabpanel 必须有稳定 id');
+  assert.match(template, /role="tabpanel"/, '内容区必须是 tabpanel');
+  assert.match(
+    template,
+    /:aria-labelledby="`usage-external-tab-\$\{activeSource\}`"/,
+    'tabpanel 要由当前页签命名'
+  );
+  assert.match(script, /const externalTabs = useExternalSourceTabs\(\)/, '活动页签由 store 管理');
+  assert.match(script, /externalTabs\.sync\(saved\)/, '旧设置从后端回填页签');
+  assert.match(script, /externalTabs\.selectSource\(source\)/, '切换动作要走 store');
   assert.match(
     script,
-    /sliceDays\(src\.days, rangeDays\.value\)/,
-    '外部卡片必须按当前范围切片（与内核同一套 sliceDays）'
-  );
-  assert.match(script, /summarizeDays\(rows\)/, '外部卡片必须按当前范围汇总');
-
-  const secStart = template.indexOf('<section v-if="externalCards.length"');
-  assert.ok(secStart > 0, '外部来源那一块必须存在');
-  const section = template.slice(secStart, template.indexOf('</section>', secStart));
-  assert.match(
-    section,
-    /formatTokens\(card\.summary\.tokens\)/,
-    '大数字必须是范围口径（card.summary.tokens）'
-  );
-  assert.doesNotMatch(
-    section,
-    /formatTokens\(card\.src\.tokens\)/,
-    '后端那份 90 天合计不能当大数字——那样切范围时它纹丝不动'
-  );
-  assert.match(section, /card\.src\.tokens/, '90 天合计仍要留在 tooltip 里说清');
-  assert.match(section, /card\.summary\.requests/, '请求次数也是范围口径');
-  assert.match(section, /card\.summary\.activeDays/, '活跃日也是范围口径');
-  // 模型明细现在是**合出来的那张表**（`externalModels`）：它必须由范围口径的
-  // 那份（`card.summary.models`）合出来，不能直接吃后端那份 90 天的。
-  assert.match(
-    script,
-    /card\.summary\.models/,
-    '合并后的模型表必须由范围口径的 card.summary.models 合出来'
-  );
-  assert.match(
-    section,
-    /v-for="\(m, index\) in externalModels"/,
-    '模型明细渲染的是合并后的那张表'
+    /externalSourceKeyTarget\(event\.key, index, EXTERNAL_SOURCE_TABS\.length\)/,
+    '键盘处理要走可单测的键位映射'
   );
 });
 
-// --- 跨语言契约：模板读的每个字段，后端都得真有 --------------------------------
+test('外部工具标题栏的布局样式留在渲染它的 UsageWindow 里', () => {
+  const rules = allRulesIncludingVue();
+  assert.equal(
+    effectiveDeclaration(['usage-external-head'], rules, 'display'),
+    'flex',
+    '标题栏必须是 flex：否则提示色 / 刷新按钮的 margin-left:auto 都失效'
+  );
+  assert.equal(
+    effectiveDeclaration(['usage-external-head'], rules, 'gap'),
+    '10px',
+    '标题、ⓘ 与提示之间要有 10px 间距'
+  );
+  const h3 = rules.find((rule) => rule.selector === '.usage-external-head h3');
+  assert.ok(h3, '缺少外部工具标题的专属规则');
+  assert.match(h3.body, /font-size:\s*var\(--fs-subtitle\)/, '标题字号要回到块标题档');
+  assert.match(h3.body, /margin:\s*0/, 'h3 默认外边距必须清掉');
+  const hint = rules.find((rule) => rule.selector === '.usage-external-head .usage-section-hint');
+  assert.ok(hint, '缺少外部工具提示文字的专属规则');
+  assert.match(hint.body, /color:\s*var\(--text-secondary\)/, '提示文字要回到次要文字色');
+  assert.match(hint.body, /font-size:\s*var\(--fs-5\)/, '提示文字要回到小字档');
+  assert.equal(
+    effectiveDeclaration(['usage-external-refresh'], rules, 'margin-left'),
+    'auto',
+    '刷新按钮必须贴右缘'
+  );
+});
+
+test('MiniMax 的未覆盖范围改成一句准确说明，旧的「暂未统计」提示不回来', () => {
+  assert.doesNotMatch(template, /暂未统计 MiniMax 工作台用量/, '旧的缺口提示必须删干净');
+  const script = windowSource.slice(
+    windowSource.indexOf('<script setup>'),
+    windowSource.indexOf('</script>')
+  );
+  assert.match(script, /MINIMAX_SCOPE_NOTE\s*=/, '需要一条明确的 MiniMax 页签口径说明');
+  assert.match(
+    script,
+    /MiniMax 页签统计桌面端与 mcode CLI 共用的本机运行时；本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。/,
+    '说明要写清覆盖桌面端 / mcode CLI、但不含本壳自己的 MiniMax 工作台实例'
+  );
+  assert.match(
+    template,
+    /v-if="activeSource === 'minimax'"[\s\S]{0,120}MINIMAX_SCOPE_NOTE/,
+    '这句只在 MiniMax 页签下显示，不占其他页签的版面'
+  );
+});
+
+test('外部工具在详情页里是独立一块，只渲染当前页签，不与内核那份用量相加', () => {
+  assert.match(template, /<h3>外部工具<\/h3>/, '独立一块');
+  // 只把当前页签的 days 交给统计组件；不合并多个来源，也不把内核的
+  // `rangeSummary` 传进来——两套口径相加没有意义。
+  const extStart = template.indexOf('<section class="usage-external-section">');
+  assert.ok(extStart > 0, '外部工具那一块必须存在');
+  const extSection = template.slice(extStart);
+  assert.match(extSection, /v-if="activeExternal"/, '只渲染当前页签的来源');
+  assert.match(extSection, /:days="activeExternal\.days"/, '统计组件只吃当前页签自己的日序列');
+  assert.match(extSection, /:source-label="activeTab\.label"/, '来源牌必须读当前页签名');
+  assert.doesNotMatch(extSection, /rangeSummary/, '外部用量不进内核那份的汇总');
+  assert.doesNotMatch(extSection, /v-for="card in externalCards"/, '外部来源不再以多卡叠加的方式展示');
+  // 工作台那份单独交给同一组件；两份数据源不同，互不合并。
+  const kernelCall = template.slice(template.indexOf('<UsageSourceStats'), extStart);
+  assert.match(kernelCall, /source-label="工作台"/, '工作台那块明确标来源');
+});
+
+// --- 外部页签的数字必须跟着时间范围走 ----------------------------------------
 //
-// 上一条只钉住「模板里出现了 `src.tokens`」，**没钉住后端真有这个字段**。
-// 后端把 `tokens` 改名成 `total`，模板不会报任何错——`{{ formatTokens(undefined) }}`
-// 渲染成 "0"，界面看着「用量是 0」，实则字段对不上。这是**假门禁**：判据绿着，
+// 工作台那块（热力图 / 趋势 / 模型用量）全都跟着范围切换器走。外部工具切到
+// 页签后走同一个统计组件，因此必须同样按所选范围切片，而不是把后端那份
+// 90 天合计直接摆在大数字上——那样切到「今日」时数字纹丝不动。
+//
+// 这条判据钉的是**口径来源**：统计组件的指标卡与模型列表由「按范围切片的
+// 日序列」聚合出来；父组件只把当前页签的完整日序列交给它。
+test('外部页签的数字跟着时间范围走：切片、汇总与模型列表都是范围口径', () => {
+  const statsScript = statsSource.slice(
+    statsSource.indexOf('<script setup>'),
+    statsSource.indexOf('</script>')
+  );
+  assert.match(
+    statsScript,
+    /sliceDays\(props\.days, props\.rangeDays\)/,
+    '统计组件必须按当前范围切片（与工作台同一套 sliceDays）'
+  );
+  assert.match(statsScript, /summarizeDays\(rangeDaysView\.value\)/, '统计组件必须按当前范围汇总');
+  assert.match(
+    statsScript,
+    /s\.tokens \/ Math\.max\(1, props\.rangeDays\)/,
+    '日均用量必须用当前范围的天数做分母'
+  );
+  assert.match(statsTemplate, /formatTokens\(rangeSummary\.tokens\)/, '合计与环形图用范围口径');
+  assert.match(statsTemplate, /v-for="\(m, index\) in listRows"/, '模型明细也用范围口径的模型表');
+
+  // 父组件把当前页签的完整日序列交给统计组件，切片在组件内部完成。
+  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extSection = template.slice(extStart);
+  assert.match(extSection, /:days="activeExternal\.days"/, '外部页签必须把当前来源的日序列交出去');
+  assert.match(extSection, /:range-days="rangeDays"/, '范围要传给统计组件');
+  assert.match(extSection, /:range-text="rangeText"/, '范围文案要传给统计组件');
+});
+
+// --- 跨语言契约：模板读的每个外部字段，后端都得真有 --------------------------------
+//
+// 上一条只钉住「模板里出现了 activeExternal.days」，**没钉住后端真有这个字段**。
+// 后端把 `days` 改名成 `total`，模板不会报任何错——`sliceDays(undefined)`
+// 渲染成空账，界面看着「用量是 0」，实则字段对不上。这是**假门禁**：判据绿着，
 // 功能已经坏了。
 //
 // 判据取「前端读的字段 ⊆ 后端结构体的字段」这一个方向：前端少读一个字段没关系
@@ -274,60 +406,42 @@ test('模板读的每个外部字段，后端结构体里都得真有', () => {
   const model = rustFields('ExternalModelUsage');
   const day = rustFields('ExternalDayUsage');
 
-  // 模板里外部来源那一块（`externalCards` 那个 section；它内部没有嵌套 section，
-  // 所以第一个 </section> 就是它的收尾）。
-  const secStart = template.indexOf('<section v-if="externalCards.length"');
-  assert.ok(secStart > 0, '外部来源那一块必须存在');
-  const section = template.slice(secStart, template.indexOf('</section>', secStart));
-
-  // 模板里出现的 `src.X` / `m.X` / `row.X`。
-  function accesses(prefix) {
-    return new Set([...section.matchAll(new RegExp(`\\b${prefix}\\.(\\w+)`, 'g'))].map((m) => m[1]));
-  }
-
-  // `row.*` 来自 externalDays()：它把 `source.days`（ExternalDayUsage）映射成
-  // {date, tokens, requests, height}——height 是前端自己算的，不在后端。
-  const dayExtra = new Set(['height']);
-
-  // `m.*` 现在是**前端合出来的那一行**（`externalModels`）：后端给的
-  // model / provider / tokens，加上前端自己补的 tool（来自哪个工具）与
-  // toolTotal（那个工具自己的合计，算占比的分母）。两者来源不同，**分开钉**：
-  // 后端那几个必须在后端结构体里，前端补的那几个必须在前端那段计算里。
-  const modelExtra = new Set(['tool', 'toolTotal']);
-  const script = windowSource.slice(
-    windowSource.indexOf('<script setup>'),
-    windowSource.indexOf('</script>')
+  // 父模板把当前来源交给统计组件时读的字段（`activeExternal.X`）。
+  const secStart = template.indexOf('<section class="usage-external-section">');
+  assert.ok(secStart > 0, '外部工具那一块必须存在');
+  const section = template.slice(secStart);
+  const accesses = new Set(
+    [...section.matchAll(/\bactiveExternal\.(\w+)/g)].map((m) => m[1])
   );
-  const builder = script.slice(script.indexOf('const externalModels = computed('));
-  for (const field of modelExtra) {
+  for (const field of accesses) {
     assert.ok(
-      new RegExp(`\\b${field}:`).test(builder),
-      `模板读了 m.${field}，它得由前端的 externalModels 那段算出来——` +
-        '不是后端字段，后端结构体里当然没有'
+      tool.has(field),
+      `模板读了 activeExternal.${field}，但后端 ExternalToolUsage 没有这个字段——` +
+        '字段对不上时界面渲染成 0 且不报任何错'
     );
   }
-
-  for (const [prefix, fields, structName] of [
-    ['src', tool, 'ExternalToolUsage'],
-    ['m', model, 'ExternalModelUsage'],
-    ['row', day, 'ExternalDayUsage'],
-  ]) {
-    for (const field of accesses(prefix)) {
-      if (prefix === 'row' && dayExtra.has(field)) continue;
-      if (prefix === 'm' && modelExtra.has(field)) continue;
-      assert.ok(
-        fields.has(field),
-        `模板读了 ${prefix}.${field}，但后端 ${structName} 没有这个字段——` +
-          '字段对不上时界面渲染成 0 且不报任何错'
-      );
-    }
+  // 反向：后端给的关键字段，父模板 / 统计组件必须真的用上（否则多半是
+  // 模板写错了变量名，只是碰巧没崩）。tokens / requests / label 由统计组件
+  // 从 days 与页签名算，不再直接读后端那份 90 天合计。
+  for (const field of ['source', 'days', 'tracked_files', 'note', 'source_path']) {
+    assert.ok(accesses.has(field), `模板没读 activeExternal.${field}——后端给了却没用`);
   }
 
-  // 反向也钉一下：后端给了的这几个关键字段，模板必须真的用上（否则多半是
-  // 模板写错了变量名，只是碰巧没崩）。
-  for (const field of ['source', 'label', 'tokens', 'requests', 'active_days', 'tracked_files', 'note']) {
-    assert.ok(accesses('src').has(field), `模板没读 src.${field}——后端给了却没用`);
+  // 统计组件的行字段与后端结构体对齐（days → ExternalDayUsage，
+  // models → ExternalModelUsage）。它们由 props 传入，模板里的变量名是 row/m。
+  const statsScript = statsSource.slice(
+    statsSource.indexOf('<script setup>'),
+    statsSource.indexOf('</script>')
+  );
+  assert.match(statsScript, /summarizeDays\(rangeDaysView\.value\)/, '日序列要经 summarizeDays');
+  for (const field of ['date', 'tokens', 'requests', 'models']) {
+    assert.ok(day.has(field), `后端 ExternalDayUsage 缺 ${field}`);
   }
+  for (const field of ['key', 'provider', 'model', 'tokens']) {
+    assert.ok(model.has(field), `后端 ExternalModelUsage 缺 ${field}`);
+  }
+  assert.match(statsTemplate, /m\.provider/, '模型行要展示 provider');
+  assert.match(statsTemplate, /m\.tokens/, '模型行要展示 tokens');
 });
 
 // --- 外部来源那一块必须滚得到 --------------------------------------------------
@@ -383,7 +497,7 @@ test('外部来源那一块必须滚得到：窗口模式自己滚，内嵌模�
   );
 
   // 外部段确实在 main 里（不是塞在页脚之类的地方）：main 才滚得到它。
-  const secStart = template.indexOf('<section v-if="externalCards.length"');
+  const secStart = template.indexOf('<section class="usage-external-section">');
   const mainEnd = template.indexOf('</main>');
   assert.ok(secStart > 0, '外部来源那一块必须存在');
   assert.ok(secStart < mainEnd, '外部来源那一块必须在 main 里，滚 main 才滚得到它');
@@ -391,127 +505,67 @@ test('外部来源那一块必须滚得到：窗口模式自己滚，内嵌模�
 
 // --- 每块数据都要说清是哪个来源的 ----------------------------------------------
 //
-// 这屏同时摆着**两套账**：本壳内核的用量，与勾选的外部 Agent 工具的用量。
+// 这屏同时摆着**两套账**：本壳内核的用量，与外部工具页签的用量。
 // 两边名字都带「MiniMax」时（内核自己也在调 MiniMax 的模型），用户分不清
 // 哪一行是谁的账——2026-10-24 用户就是这么问的。所以每一块都得挂来源牌：
-// 内核那几块挂「内核」，外部那块由卡片标题给出工具名。
-test('每块数据都标了来源：工作台那几块挂「工作台」，外部那块给出工具名', () => {
-  const externalStart = template.indexOf('外部工具用量');
-  assert.ok(externalStart > 0, '外部来源那一块必须存在');
-
-  // 工作台那几块：热力图 / 按天趋势 / 模型用量，各挂一枚「工作台」牌。
-  const kernelPart = template.slice(0, externalStart);
-  const chipParts = kernelPart.split('class="usage-source-chip"').slice(1);
+// 工作台那几块挂「工作台」，外部页签那几块挂当前页签名（ChatGPT / MiniMax /
+// Orca）。统计组件按 `sourceLabel` 渲染，不写死来源词。
+test('每块数据都标了来源：工作台牌与外部页签名都来自 sourceLabel', () => {
+  const chips = statsTemplate.split('class="usage-source-chip"').slice(1);
   assert.ok(
-    chipParts.length >= 3,
-    `工作台那几块（热力图 / 按天趋势 / 模型用量）都得挂来源牌，只挂了 ${chipParts.length} 枚`
+    chips.length >= 3,
+    `热力图 / 按天趋势 / 模型用量都得挂来源牌，只挂了 ${chips.length} 枚`
   );
-  for (const part of chipParts) {
+  for (const part of chips) {
     const chip = part.slice(0, part.indexOf('</span>'));
-    assert.match(chip, /工作台/, '来源牌必须写明是工作台的用量');
+    assert.match(chip, /\{\{\s*sourceLabel\s*\}\}/, '来源牌必须读 sourceLabel，不能写死');
   }
 
-  // 外部那一块不挂「内核」牌——它的来源是工具名，由卡片标题给出。
-  const externalPart = template.slice(externalStart);
-  assert.doesNotMatch(
-    externalPart,
-    /class="usage-source-chip"/,
-    '外部那一块的来源是工具名，不该再挂一枚「内核」牌'
-  );
+  // 工作台明确传「工作台」牌；外部页签传当前页签名。
+  assert.match(template, /source-label="工作台"/, '工作台那块必须标明来源');
   assert.match(
-    externalPart,
-    /class="usage-external-name"[^>]*>\s*\{\{\s*card\.src\.label\s*\}\}/,
-    '外部那张卡的标题必须读工具名（Codex / MiniMax Desktop / Orca）'
+    template,
+    /:source-label="activeTab\.label"/,
+    '外部页签的来源牌必须读当前页签名（ChatGPT / MiniMax / Orca）'
   );
 
-  // 行的悬停说明也要带来源：外部的行说明是哪个工具的，内核的行说明是内核的
-  // provider——两边的 provider 名字都叫 minimax 一类，光看列名分不出来。
-  //
-  // 外部那一块的模型行**合到一张表**（2026-10-25 起），每行自带一列「工具」，
-  // 所以来源要在这三处都能读到：模型名的 title、工具列、provider 的 title。
+  // 行的悬停说明也要带来源：外部行说明是哪个页签的，工作台行说明是工作台的
+  // provider。模型名 title 由 sourceLabel 拼出，provider 仍单独一列。
   assert.match(
-    externalPart,
-    /:title="`\$\{m\.tool\} · \$\{m\.model \|\| m\.key\}`"/,
-    '外部模型行的模型名悬停说明必须带工具名'
+    statsTemplate,
+    /:title="`\$\{sourceLabel\} · \$\{m\.key\}`"/,
+    '模型行的模型名悬停说明必须带来源名'
   );
   assert.match(
-    externalPart,
-    /class="usage-model-tool"[^>]*:title="`来自 \$\{m\.tool\}`"/,
-    '外部模型行必须有一列「工具」'
-  );
-  assert.match(
-    externalPart,
+    statsTemplate,
     /:title="`服务商：\$\{m\.provider\}`"/,
-    '外部模型行的 provider 悬停说明存在'
-  );
-  assert.match(
-    kernelPart,
-    /:title="`服务商：\$\{m\.provider\}`"/,
-    '工作台模型行的 provider 悬停说明存在'
+    '模型行的 provider 悬停说明存在'
   );
 });
 
-// --- 几个外部工具合在一张卡里，模型明细合成一张表 ------------------------------
+// --- 工作台与外部页签共用同一套正文 ------------------------------------------
 //
-// 2026-10-25 用户提的：「数据多了会撑出去，把两个 agent 工具整合在一个里面显示」。
-// 起因是实测的截图：勾上多个外部来源、90 天的范围下，
-// 那两块**并排**放在 760px 的窗口里，每块只剩 340px——90 天那条柱状图每根柱
-// 不到 2px、模型名被截成「MiniMax-M3.1-Fla…」、百分比贴着卡片边缘。
+// 2026-12-06 用户要求外部工具从三个勾选框改成三个页签，页签下沿用现有指标卡、
+// 活跃热力图与按天趋势。最省维护也最不容易漂的做法是让两边共用
+// `UsageSourceStats`：模板只写一份，口径只有一份。
 //
 // 三条钉：
-//  ① **一个容器**：`.usage-external` 不许再是多列栅格（`auto-fit` / `minmax`），
-//     否则一勾两个来源就又变回并排。
-//  ② **模型明细合成一张表**，带一列「工具」——合表之后每行必须自带来源。
-// ③ **这张表不自己滚**（不许 `max-height` + `overflow-y: auto`）：模型行一多就把
-//     整页撑长，由 `.usagewin-main` 那一条滚动条统一负责——2026-10-25 用户要求
-//     「全部展示，不出内部的纵向滚动条」，两条纵向滚动条同时出现是那个形状。
-test('外部那几个工具合在一张卡里，模型明细合成一张带「工具」列的表', () => {
-  const rules = allRulesIncludingVue();
-
-  // ① 一个容器：不是多列栅格。
-  const gridTemplate = effectiveDeclaration(['usage-external'], rules, 'grid-template-columns');
-  assert.ok(
-    gridTemplate === null || !/auto-fit|repeat\(/.test(gridTemplate),
-    `外部那几个工具必须合成一张卡占满整幅宽度——现在还是多列栅格（${gridTemplate}），` +
-      '两个来源并排时每块只剩 340px，模型名被截断、柱条不到 2px'
-  );
-  // 那张卡得是**一张卡**（有边框有底色），不是几块拼起来。
-  assert.ok(
-    effectiveDeclaration(['usage-external'], rules, 'border') !== null,
-    '外部那几个工具合成的那张卡得有边框'
-  );
-
-  // ② 模型明细合成一张表，带「工具」列。
-  const secStart = template.indexOf('<section v-if="externalCards.length"');
-  assert.ok(secStart > 0, '外部来源那一块必须存在');
-  const section = template.slice(secStart, template.indexOf('</section>', secStart));
-  assert.match(
-    section,
-    /v-for="\(m, index\) in externalModels"/,
-    '模型明细必须渲染合并后的那一张表'
-  );
-  assert.match(section, /class="usage-model-tool"/, '合表之后每行必须有一列「工具」');
-  assert.doesNotMatch(
-    section,
-    /v-for="\(m, index\) in card\.summary\.models"/,
-    '模型明细不许再按工具各画一张表——那正是并排挤爆的形状'
-  );
-
-  // ③ 这张表**不自己滚**：模型行一多就把整页撑长，由 `.usagewin-main` 那一条
-  //    滚动条统一负责（2026-10-25 用户要求「全部展示，不出内部纵向滚动条」）。
-  //    两条纵向滚动条同时出现时用户分不清该拖哪条，而拖外层那条到底也只能看到
-  //    表的前几行。
-  const tableOverflow = effectiveDeclaration(['usage-external-models'], rules, 'overflow-y');
-  assert.ok(
-    tableOverflow === null || tableOverflow === 'visible',
-    `合并后的模型表不许自己滚——现在 overflow-y=${tableOverflow}，` +
-      '窗口里会同时出现两条纵向滚动条（表一条、外层一条）'
-  );
-  assert.equal(
-    effectiveDeclaration(['usage-external-models'], rules, 'max-height'),
-    null,
-    '合并后的模型表不许有高度上限——那会把表压回「自己滚」的形状'
-  );
+//  ① **页签单选**：外部只渲染当前来源，不把多个工具叠在一张卡里。
+//  ② **两个入口共用组件**：工作台一处、当前页签一处，不另抄一套模板。
+//  ③ **组件不写死来源名**：工作台 / ChatGPT / MiniMax / Orca 都从 sourceLabel 来。
+test('工作台与外部页签共用同一套正文，切换只换来源不叠加', () => {
+  // 模板里只有两处统计组件：工作台一处、当前外部页签一处。
+  const statsCalls = template.match(/<UsageSourceStats\b/g) || [];
+  assert.equal(statsCalls.length, 2, '两处都要用同一个统计组件，不能各写一套模板');
+  // 外部只渲染当前页签的那一份，不 v-for 多个来源。
+  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extSection = template.slice(extStart);
+  assert.match(extSection, /v-if="activeExternal"/, '外部只展示当前页签');
+  assert.doesNotMatch(extSection, /v-for="src in externalList"/, '外部来源不许叠加展示');
+  assert.doesNotMatch(template, /externalCards|externalModels/, '旧的多来源合并模板必须删干净');
+  // 组件本身不写死「工作台 / 外部工具」：来源由 sourceLabel 传入。
+  assert.doesNotMatch(statsTemplate, /工作台|外部工具/, '统计组件不写死来源名');
+  assert.match(statsTemplate, /\{\{\s*sourceLabel\s*\}\}/, '来源牌必须读 sourceLabel');
 });
 
 // --- 模型明细全部展示，不出内部纵向滚动条 ------------------------------------
@@ -578,52 +632,42 @@ test('模型明细全部展示：列表不自带纵向滚动条，由外层统�
   );
 });
 
-// --- 外部按天柱状图与上方内核趋势同一套表现 ------------------------------------
+// --- 外部页签沿用工作台的热力图 / 趋势表现 ------------------------------------
 //
-// 2026-11-03 用户要求：外部 agent 用量的柱状图「两边留下空余空间，柱子表现、
-// hover 效果和上方 token 趋势保持一致」。此前每根柱 `flex: 1 1 0` 横向拉满，
-// 7 天时一根近 100px、贴死卡片两侧；hover 只有原生 title。
-test('外部按天柱状图：限宽柱 + 槽位留白，hover 与内核趋势用同一套浮层', () => {
+// 2026-12-06 用户要求：外部工具改成三页签后，页签下沿用现有指标卡、活跃热力图
+// 与按天趋势。实现上直接复用 UsageSourceStats，因此这三块的表现（限宽柱、
+// hover 浮层、分级热力图）不会再和上方工作台各走一套。
+test('外部页签沿用工作台的指标卡、活跃热力图与按天趋势', () => {
+  for (const marker of ['usage-overview-stats', 'usage-heatmap', 'usage-trend', 'usage-donut']) {
+    assert.ok(statsTemplate.includes(marker), `统计组件应包含 ${marker}`);
+  }
+  const statsScript = statsSource.slice(
+    statsSource.indexOf('<script setup>'),
+    statsSource.indexOf('</script>')
+  );
+  assert.match(statsScript, /heatLevels\(days\)/, '热力图分级要复用 usage.js');
+  assert.match(
+    statsScript,
+    /stackTrend\(rangeDaysView\.value, rangeModels\.value\)/,
+    '趋势要复用 stackTrend'
+  );
+  // 趋势柱仍是限宽 14px + hover 浮层，和工作台同一个组件同一条规则。
   const rules = allRulesIncludingVue();
-  const externalPart = template.slice(template.indexOf('<section v-if="externalCards.length"'));
-
-  // 与趋势柱（`.usage-trend-seg` 的 max-width: 14px）同一档宽度上限：
-  // 柱体不再横向拉满，稀疏范围内两侧自然留白。
   assert.equal(
-    effectiveDeclaration(['usage-external-day'], rules, 'max-width'),
+    effectiveDeclaration(['usage-trend-seg'], rules, 'max-width'),
     '14px',
-    '外部日柱要限宽居中（与趋势柱同档），否则 7 天时一根柱拉满半个卡片'
+    '趋势柱要限宽居中，否则 7 天时一根柱拉满'
   );
-  assert.match(
-    effectiveDeclaration(['usage-external-slot'], rules, 'outline', { pseudo: 'hover' }) || '',
-    /1px solid var\(--border\)/,
-    'hover 要给槽位描边——与趋势柱的 hover 同一种表现'
-  );
-  assert.match(
-    effectiveDeclaration(['usage-external-days'], rules, 'padding') || '',
-    /6px/,
-    '柱状图两侧要留出空余，不许贴死卡片边缘'
-  );
-
-  // hover 浮层复用趋势的 `.usage-tip`：跟随光标、位置钳在绘图区内。
-  assert.match(externalPart, /class="usage-tip usage-external-tip"/, '外部柱的 hover 浮层要用趋势同款');
-  assert.match(externalPart, /onExternalBarHover\(card, row, \$event\)/, '柱子上必须接 hover 状态');
-  assert.match(externalPart, /:style="externalTipStyle"/, '浮层位置必须按光标钳制');
-  // 零用量的日子不画柱子（趋势用 row.tokens > 0 判断），避免一排 2px 小方块。
-  assert.match(
-    externalPart,
-    /v-if="row\.tokens > 0"[\s\S]{0,120}class="usage-external-day"/,
-    '零用量的日子不画柱子，与趋势图一致'
-  );
+  assert.match(statsTemplate, /class="usage-tip"/, '趋势 hover 浮层仍在');
 });
 
 test('外部来源标题行有独立的立即刷新入口', () => {
-  const externalPart = template.slice(template.indexOf('<section v-if="externalCards.length"'));
+  const externalPart = template.slice(template.indexOf('<section class="usage-external-section">'));
   assert.match(externalPart, /class="usage-external-refresh"/, '刷新按钮要落在外部来源标题行');
   assert.match(
     externalPart,
-    /title="立即重新扫描外部工具的最新记录"/,
-    '按钮说明要写清刷新的是外部工具记录'
+    /title="立即重新扫描所选外部工具的最新记录"/,
+    '按钮说明要写清刷新的是所选外部工具记录'
   );
   // 与顶部全局刷新同一条链：force 重扫（external 传 null = 用后端已保存的来源）。
   assert.match(
@@ -633,27 +677,63 @@ test('外部来源标题行有独立的立即刷新入口', () => {
   );
 });
 
-test('并发刷新：后到的旧响应不能覆盖新结果，也不能把勾选回填成旧的', async () => {
+test('并发刷新：后到的旧响应不能覆盖新结果，也不能把页签回填成旧的', async () => {
   reset();
   const original = core.invoke;
   const pending = [];
   core.invoke = (cmd) => new Promise((resolve) => pending.push(resolve));
   try {
     const first = refreshUsage(); // 旧偏好（窗口首刷）
-    const second = refreshUsage({ codex: true, minimax: false, orca: false }, true);
+    const second = refreshUsage({ codex: false, minimax: true, orca: false }, true);
     assert.equal(pending.length, 2, '两次请求都应发出');
-    // 后发起的先回，先发起的后回：结果必须是后发起那份。
-    pending[1](usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] }));
+    // 后发起的先回，先发起的后回：结果必须是后发起那份。旧响应故意用
+    // 另一个来源（ChatGPT/codex），否则全 false 归一成 codex 后会与新响应
+    // 相同，断言就退化成「两个值一样也算过」。
+    pending[1](usageView({
+      external_sources: { codex: false, minimax: true, orca: false },
+      external: [],
+    }));
     await second;
-    pending[0](usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] }));
+    pending[0](usageView({
+      external_sources: { codex: true, minimax: false, orca: false },
+      external: [],
+    }));
     await first;
     assert.deepEqual(
       usage.externalSources,
-      { codex: true, minimax: false, orca: false },
-      '旧响应不得把勾选状态冲回去（没有请求序号时这里会退回 false）'
+      { codex: false, minimax: true, orca: false },
+      '旧响应不得把页签状态冲回去（没有请求序号时这里会退回 codex）'
     );
-    assert.equal(usage.data.external_sources.codex, true, '数据也必须是新请求那份');
+    assert.equal(usage.data.external_sources.minimax, true, '数据也必须是新请求那份');
     assert.equal(usage.loading, false, '最新一次结束后 loading 必须收起');
+  } finally {
+    core.invoke = original;
+  }
+});
+
+test('切页签失败时活动页签与镜像都回滚，不假装已保存', async () => {
+  reset();
+  const original = core.invoke;
+  const tabs = useExternalSourceTabs();
+  tabs.sync({ codex: false, minimax: true, orca: false });
+  usage.externalSources = { codex: false, minimax: true, orca: false };
+  core.invoke = (cmd) => {
+    calls.push({ cmd });
+    if (cmd === 'set_usage_external_sources') {
+      return Promise.reject(new Error('磁盘只读'));
+    }
+    return Promise.resolve(nextData);
+  };
+  try {
+    await assert.rejects(tabs.selectSource('orca'), /磁盘只读/);
+    assert.equal(tabs.activeSource.value, 'minimax', '活动页签要退回切换前的来源');
+    assert.deepEqual(
+      usage.externalSources,
+      { codex: false, minimax: true, orca: false },
+      '前端镜像不能停在未落盘的新来源上'
+    );
+    assert.equal(calls[0].cmd, 'set_usage_external_sources');
+    assert.equal(calls.length, 1, '落盘失败时不该继续重扫');
   } finally {
     core.invoke = original;
   }

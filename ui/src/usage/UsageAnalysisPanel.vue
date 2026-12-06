@@ -9,19 +9,19 @@
 // 多内核（2026-11-07 用户要求）：这一页是**两个内核共用**的。上方套餐卡是壳
 // 自己的云端额度（凭据由壳维护），与内核无关；下方模型用量卡读的是壳记的账，
 // 也与内核无关。内核维度已从页面级降到控件级，这一页不再读内核状态。
-// MiniMax 工作台自身的用量还没接入——那句话降成卡里的一行说明。
+// 外部工具按 ChatGPT / MiniMax / Orca 三个页签单选；MiniMax 页签读的是桌面端
+// 与 mcode CLI 共用的本机运行时库。本壳单独启动的 MiniMax 工作台实例把
+// `MINIMAX_DATA_DIR` 指向自己的实例目录，仍按实例单独记账，不在这一份库里。
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { InfoFilled } from '@element-plus/icons-vue';
-import { mcodeExperience } from '../kernel/experience.js';
 import SubscriptionUsageCard from '../subscription/SubscriptionUsageCard.vue';
 import UsageWindow from './UsageWindow.vue';
 
 
 // 这一页的数据与内核无关：套餐额度五张卡两个内核下完全一样，模型用量那份读数
 // 也一直都在（它读的是壳自己记的账）。所以整页不再按内核状态分叉，也不读内核
-// 选择。MiniMax 工作台自身的用量还没接入——那句话降成一行说明，只在体验开着时出现。
-// 页头说明收进标题旁的 ⓘ（Kami 合同 §3.1）。
-const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方看额度，下方看趋势。';
+// 选择。页头说明收进标题旁的 ⓘ（Kami 合同 §3.1）。
+const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方看额度，下方按来源看趋势。';
 </script>
 
 <template>
@@ -40,23 +40,8 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
 
     <!-- 下方：模型用量详情（原独立窗口的详细页）。窗口壳退场后由这张卡
          提供表面与描边，内边距归零让窗口自己的 head / main / footer 贴边。
-         这张卡不按内核分叉：内核那份读数一直都在，MiniMax 工作台自身的用量
-         还没接入——那只是一行说明，不占掉一整块，也不另起一页。 -->
+         这张卡不按内核分叉：工作台账与外部工具页签都在同一块正文里。 -->
     <div class="card usage-model-card">
-      <p v-if="mcodeExperience" class="memory-note usage-model-note">
-        暂未统计 MiniMax 工作台用量
-        <el-tooltip
-          placement="top"
-          effect="dark"
-          content="下方「外部工具」里的 MiniMax Desktop 仅统计桌面端应用本身的数据，不包含此处的 MiniMax 工作台。"
-        >
-          <el-icon
-            class="head-tip-icon"
-            tabindex="0"
-            :aria-label="'暂未统计 MiniMax 工作台用量：下方「外部工具」里的 MiniMax Desktop 仅统计桌面端应用本身的数据，不包含此处的 MiniMax 工作台。'"
-          ><InfoFilled /></el-icon>
-        </el-tooltip>
-      </p>
       <UsageWindow inline />
     </div>
   </section>
@@ -73,9 +58,4 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
   min-width: 0;
 }
 
-/* 那行说明：小字沿用记忆页那一族（.memory-note 是全局类），这里只给位置与
-   内边距——卡本身不留内边距（见上）。 */
-.usage-model-note {
-  padding: 12px 20px;
-}
 </style>

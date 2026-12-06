@@ -3,7 +3,7 @@
 // UsageWindow.vue），扫描与 90 天窗口聚合都在 Rust 侧（usage.rs）完成——
 // 前端只拉取与呈现；B/M/K 单位、热力图分级、趋势堆叠与饼图角度是纯函数，
 // 可被 node --test 直接覆盖。
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
 import { invoke } from '../shell/bridge.js';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { toastActionError } from '../shell/notify.js';
@@ -18,13 +18,83 @@ export const usage = reactive({
   loading: false,
   // get_model_usage 的返回；null = 尚未拉到过。
   data: null,
-  // 用户勾选的**外部来源**（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。
+  // 用户选中的**外部来源**（ChatGPT / MiniMax / Orca 三个页签）。
   //
-  // **默认一个都不勾**：不勾就不读那些工具留在本机的目录。持久化的真值在
-  // Rust 侧（按壳模式存），这里是它的一份镜像——后端每次返回的
-  // `external_sources` 都是最新的，勾选状态从那里回填，不在前端另存一份。
-  externalSources: { codex: false, minimax: false, orca: false },
+  // 页签单选：选中的那一个来源才会被扫描，其余一个字节都不读。持久化的真值
+  // 在 Rust 侧（按壳模式存），这里是它的一份镜像——后端每次返回的
+  // `external_sources` 都是最新的，页签状态从那里回填，不在前端另存一份。
+  externalSources: { codex: true, minimax: false, orca: false },
 });
+
+// 外部工具页签：**顺序即迁移顺序**。旧版三个勾选框里第一个为 true 的来源
+// 就是升级后选中的页签；全 false 时默认第一个（ChatGPT）。
+export const EXTERNAL_SOURCE_TABS = [
+  { source: 'codex', label: 'ChatGPT' },
+  { source: 'minimax', label: 'MiniMax' },
+  { source: 'orca', label: 'Orca' },
+];
+
+export const DEFAULT_EXTERNAL_SOURCE = EXTERNAL_SOURCE_TABS[0].source;
+
+// 旧布尔设置 → 选中页签。只认已登记的来源，顺序固定为 ChatGPT → MiniMax →
+// Orca；全 false / 字段缺失都回落到默认页签，**不丢**旧值里的第一个选择。
+export function selectedExternalSource(sources) {
+  const found = EXTERNAL_SOURCE_TABS.find((tab) => !!(sources && sources[tab.source]));
+  return found ? found.source : DEFAULT_EXTERNAL_SOURCE;
+}
+
+// 页签 → 后端那份三布尔请求。始终只有一个 true；未知来源回落到默认页签。
+export function externalSourceSelection(source) {
+  const selected = EXTERNAL_SOURCE_TABS.some((tab) => tab.source === source)
+    ? source
+    : DEFAULT_EXTERNAL_SOURCE;
+  return {
+    codex: selected === 'codex',
+    minimax: selected === 'minimax',
+    orca: selected === 'orca',
+  };
+}
+
+// 页签的 roving tabindex 键盘导航：返回目标下标，不认识的键返回 null。
+// 只处理 WAI-ARIA tabs 的标准横向键位；左右循环，Home / End 落到首尾。
+export function externalSourceKeyTarget(key, index, count) {
+  if (!Number.isInteger(index) || !Number.isInteger(count) || count <= 0) return null;
+  if (key === 'ArrowRight') return (index + 1) % count;
+  if (key === 'ArrowLeft') return (index - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return null;
+}
+
+// 外部工具页签的活动态与切换动作。放在 store 这一层是为了能单测「切换失败要
+// 回滚」：组件只负责渲染与 toast，不各自维护一份选中状态。
+export function useExternalSourceTabs() {
+  const activeSource = ref(DEFAULT_EXTERNAL_SOURCE);
+
+  async function selectSource(source) {
+    const next = EXTERNAL_SOURCE_TABS.some((tab) => tab.source === source)
+      ? source
+      : DEFAULT_EXTERNAL_SOURCE;
+    if (next === activeSource.value) return;
+    const previous = activeSource.value;
+    activeSource.value = next;
+    try {
+      // 先落盘再重扫；失败时后端偏好与前端镜像由 setExternalSources 回滚，
+      // 这里只把展示中的活动页签退回原值。
+      await setExternalSources(externalSourceSelection(next));
+    } catch (error) {
+      activeSource.value = previous;
+      throw error;
+    }
+  }
+
+  // 后端返回的已保存页签是唯一真值；旧多选文件也经这里归一。
+  function sync(saved) {
+    activeSource.value = selectedExternalSource(saved);
+  }
+
+  return { activeSource, selectSource, sync };
+}
 
 // 概览只请求内核用量，不改写详情或外部来源。
 export const usageSummary = reactive({ data: null });
@@ -34,8 +104,8 @@ const SUMMARY_TTL_MS = 60_000;
 let summaryLoadedAt = 0;
 
 // 请求序号：只有**最后一次发起**的拉取可以落地。两个并发请求谁先返回不保证
-// （窗口首次刷新还在跑时勾外部来源会再发一次），先发起的那份（旧偏好）后到
-// 会把新结果冲掉，并把勾选状态回填成旧的——界面上表现为「勾了自己弹回去」。
+// （窗口首次刷新还在跑时切外部来源页签会再发一次），先发起的那份（旧偏好）后到
+// 会把新结果冲掉，并把页签状态回填成旧的——界面上表现为「切了又弹回去」。
 let usageSeq = 0;
 
 // --- 纯展示函数 ---------------------------------------------------------------
@@ -268,7 +338,7 @@ export const loadUsageSummary = singleFlight(async () => {
   if (summaryLoadedAt && Date.now() - summaryLoadedAt < SUMMARY_TTL_MS) return usageSummary.data;
   try {
     // 卡片**不扫**外部来源：它不显示那些数据，也不该为它们付扫描成本。
-    // 显式传全 `false` 而不是省略——省略的语义是「按已保存的偏好扫」。
+    // 显式传全 `false` 而不是省略——省略的语义是「按已保存的页签扫」。
     usageSummary.data = await ipcCall('get_model_usage', {
       force: false,
       external: { codex: false, minimax: false, orca: false },
@@ -283,12 +353,12 @@ export const loadUsageSummary = singleFlight(async () => {
 // 独立窗口内拉取：打开与「刷新」都强制重扫（force 越过 90s 新鲜度窗口
 // 与 300s 落盘去抖），保证看到的是刚扫完的账。
 //
-// `external` 省略 = 用后端**已保存的**勾选状态（窗口首次打开走这条：一次
-// 调用既拿到勾选状态又拿到数据）；显式给出 = 只扫给定的那些来源。
+// `external` 省略 = 用后端**已保存的**页签（窗口首次打开走这条：一次
+// 调用既拿到选中来源又拿到数据）；显式给出 = 只扫给定的那些来源。
 //
 // `externalForce` 是**外部来源专属的**「无视新鲜度窗口」开关，与 `force` 分开：
 // 后端给外部来源单开了一个 90s 新鲜度窗口（连着开两次窗不必扫两次——
-// MiniMax 那张表全量扫要 1s 上下），但用户点了「刷新」或刚切了勾选框时，
+// MiniMax 那张表全量扫要 1s 上下），但用户点了「刷新」或刚切了页签时，
 // 那一侧必须真的重扫，否则看到的还是旧账。
 export async function refreshUsage(external, externalForce = false) {
   const seq = ++usageSeq;
@@ -302,7 +372,7 @@ export async function refreshUsage(external, externalForce = false) {
       externalForce: externalForce,
     });
     // 只有最新一次请求的结果能落地：并发的旧请求不能冲掉新数据，也不能把
-    // 勾选状态回填成旧的（界面上表现为「勾了自己弹回去」）。
+    // 页签状态回填成旧的（界面上表现为「切了又弹回去」）。
     if (seq !== usageSeq) return;
     usage.data = data;
     syncExternalSources(usage.data);
@@ -321,36 +391,36 @@ export async function refreshUsage(external, externalForce = false) {
   }
 }
 
-// 勾选 / 取消勾选外部来源：先持久化（Rust 侧按壳模式存），再重扫。
+// 切换外部来源页签：先持久化（Rust 侧按壳模式存），再重扫。
 //
-// **先存后扫**：存完再扫，扫出来的那份数据与已保存的偏好一定对得上；反过来
-// 会出现「界面上勾了、盘上没存」的窗口期，关掉窗口就丢。
+// **先存后扫**：存完再扫，扫出来的那份数据与已保存的页签一定对得上；反过来
+// 会出现「界面上切了、盘上没存」的窗口期，关掉窗口就丢。
 //
-// **必须真重扫**（`externalForce = true`）：刚勾上的来源在缓存里还没有账，
+// **必须真重扫**（`externalForce = true`）：刚选中的来源在缓存里可能还没有账，
 // 吃缓存的话界面上会是一张空卡。
 export async function setExternalSources(sources) {
-  const next = {
-    codex: !!sources.codex,
-    minimax: !!sources.minimax,
-    orca: !!sources.orca,
-  };
+  const next = externalSourceSelection(selectedExternalSource(sources));
+  const previous = { ...usage.externalSources };
   usage.externalSources = next;
-  await invoke('set_usage_external_sources', { sources: next });
-  await refreshUsage(next, true);
+  try {
+    await invoke('set_usage_external_sources', { sources: next });
+    await refreshUsage(next, true);
+  } catch (error) {
+    // 落盘失败时前端镜像跟着退回：否则界面显示已切走，盘上仍是旧页签。
+    usage.externalSources = previous;
+    throw error;
+  }
 }
 
-// 把后端返回的**已保存**勾选状态同步到前端镜像。
+// 把后端返回的**已保存**页签同步到前端镜像。
 //
 // 真值只有一份（Rust 侧那个文件）；前端这份只是镜像，所以每次拉取都以
-// 后端返回的为准——不用本地另存一份，免得两边分叉。
+// 后端返回的为准——不用本地另存一份，免得两边分叉。后端已把旧多选文件迁移
+// 成单选；这里仍走一遍 `selectedExternalSource`，防御旧响应 / 手工改文件。
 function syncExternalSources(data) {
   const saved = (data && data.external_sources) || null;
   if (!saved) return;
-  usage.externalSources = {
-    codex: !!saved.codex,
-    minimax: !!saved.minimax,
-    orca: !!saved.orca,
-  };
+  usage.externalSources = externalSourceSelection(selectedExternalSource(saved));
 }
 
 /// 「今日」的唯一口径。概览卡片与独立窗口**都走这里**。

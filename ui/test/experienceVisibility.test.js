@@ -171,8 +171,17 @@ test('插件 / 技能 / 用量 / 内核版本的 MiniMax 入口跟着 mcodeExper
     '偏好可能在首个状态之后才到：要跟偏好补拉，不能只 onMounted 一次',
   );
 
-  assert.match(templateOf(read('usage/UsageAnalysisPanel.vue')), /v-if="mcodeExperience" class="memory-note usage-model-note"/,
-    '用量页只隐藏 MiniMax 说明，外部来源与授权保留');
+  const usagePanel = templateOf(read('usage/UsageAnalysisPanel.vue'));
+  assert.doesNotMatch(
+    usagePanel,
+    /mcodeExperience|暂未统计 MiniMax 工作台用量|usage-model-note/,
+    '外部工具改成 ChatGPT / MiniMax / Orca 页签后，不再有跟着体验开关显示的缺口说明',
+  );
+  assert.match(
+    templateOf(read('usage/UsageWindow.vue')),
+    /EXTERNAL_SOURCE_TABS/,
+    '外部来源页签与 MiniMax 体验开关无关，页签本身常驻',
+  );
 
   assert.match(read('kernel/VersionsPanel.vue'),
     /const isMcode = computed\(\(\) => mcodeExperience\.value && family\.value === 'mcode'\)/,
