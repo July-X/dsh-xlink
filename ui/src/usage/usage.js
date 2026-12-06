@@ -36,6 +36,33 @@ export const EXTERNAL_SOURCE_TABS = [
 
 export const DEFAULT_EXTERNAL_SOURCE = EXTERNAL_SOURCE_TABS[0].source;
 
+// 覆盖条的状态码 → 界面文案。后端只给状态码，中文只在 UI 这一层定，
+// 避免同一状态在 Rust 与模板里各写一份后慢慢分叉。
+export const EXTERNAL_COVERAGE_STATUS_LABELS = {
+  exact: '精确',
+  quota_only: '仅额度',
+  no_data: '无数据',
+  not_installed: '未安装',
+};
+
+export function coverageStatusLabel(status) {
+  return EXTERNAL_COVERAGE_STATUS_LABELS[status] || '未知';
+}
+
+// 覆盖条条目归一化：不认识的字段退化为空，缺 detail 的条目也保留——
+// 「缺数据」本身就是要显式写出来的信息，不能因为字段不全就整条吞掉。
+export function normalizeCoverage(items) {
+  return (Array.isArray(items) ? items : [])
+    .filter((item) => item && item.label)
+    .map((item) => ({
+      source: String(item.source || ''),
+      label: String(item.label),
+      status: String(item.status || ''),
+      statusLabel: coverageStatusLabel(item.status),
+      detail: String(item.detail || ''),
+    }));
+}
+
 // 旧布尔设置 → 选中页签。只认已登记的来源，顺序固定为 ChatGPT → MiniMax →
 // Orca；全 false / 字段缺失都回落到默认页签，**不丢**旧值里的第一个选择。
 export function selectedExternalSource(sources) {

@@ -1,56 +1,59 @@
-//! Orca 自己维护的 OpenCode 用量。
+//! Orca 自己维护的两份 agent 用量：OpenCode 账与 Orca 启动的 Codex 账。
 //!
-//! ## 读哪一份、为什么不读 Orca 的 Codex 账
+//! ## 读哪两份、为什么现在两份都收
 //!
 //! Orca 在它的 userData 目录里维护四份 **agent 用量缓存**（`orca-claude-usage.json`
 //! / `orca-codex-usage.json` / `orca-opencode-usage.json` / `orca-muse-usage.json`）。
-//! 本模块只读 `orca-opencode-usage.json`：
+//! 本模块读其中两份：
 //!
-//! - Orca 的 Codex 用量来自 `~/.codex/sessions`，与 [`super::codex`] 直扫的
-//!   **是同一批会话文件**（2026-12-06 本机核对 `orca-codex-usage-sources.json`：
-//!   19 个来源路径全部位于 `C:\Users\zxx\.codex\sessions`）。两边都收就会把
-//!   同一段 Codex 用量数两遍。
-//! - **无法做请求级去重**：`codex.rs` 的去重键是 rollout 里的 `response_id`；
-//!   Orca 的日聚合只有 `day/model/project/eventCount`，它的逐文件缓存也只暴露
-//!   `turnId|timestamp + total/last` 形式的 `ownedEventKeys`，拿不到响应 ID。
-//!   没有共同键就不该猜，Codex 继续只由 `codex.rs` 统计。
+//! - `orca-opencode-usage.json`（`schemaVersion` 8）：Orca 汇总的 OpenCode 用量。
+//! - `orca-codex-usage.json`（`schemaVersion` 7）：Orca 启动的 Codex 会话用量。
 //!
-//! 因此「Orca」这个来源在界面上只代表 **Orca 的 OpenCode 用量**，不会碰
-//! `orca-codex-usage.json`。Claude / Muse 的缓存本机不存在，且不属于本任务
-//! 要补的来源，也不读。
+//! 旧版规则是「只读 OpenCode」：Orca 的 Codex 账来自 `~/.codex/sessions`，与
+//! [`super::codex`] 直扫的是同一批会话，而 Orca 的日聚合没有 `response_id`，
+//! 无法做请求级去重。现在的口径改为**按启动入口归因**：Orca 账 `sessions[].sessionId`
+//! 里出现的会话整条归 Orca 页签，ChatGPT 页签按同一个 sessionId 整条排除。
+//! join 键是 rollout 文件名末尾的 uuid（与 Orca 的 `sessionId` 同构），不需要
+//! `response_id` 对齐，也不会把同一段用量数两遍。
+//!
+//! Claude / Muse 的缓存本机不存在，且不属于本任务要补的来源，也不读。
 //!
 //! ## 文件形态与更新时机
 //!
-//! `orca-opencode-usage.json` 是 Orca **自己聚合完成后的结果**（`schemaVersion`
-//! 8）：`dailyAggregates` 按「日 × 模型 × 项目」存好 `eventCount` / 各 token
-//! 分量 / `totalTokens` / `estimatedCostUsd`，`scanState` 记 `enabled`、
-//! 上次扫描起止与错误。Orca 在用户打开它自己的用量视图时按需刷新，正常路径
-//! 有 **5 分钟节流**（`refresh(false)`），显式刷新才越过；所以本文件不是实时
-//! 流，Xlink 侧只能「打开/刷新时读到当时已经聚合好的快照」。
+//! 两份 JSON 都是 Orca **自己聚合完成后的结果**：
 //!
-//! **schema 是 Orca 的内部缓存契约，不是稳定 API**：Orca 自己的读取器在
-//! `schemaVersion` 不匹配时会丢弃整份缓存重建。这里同样只认
-//! [`SCHEMA_VERSION`]（8），不猜未知版本；版本对不上时保留上一份账并如实提示，
-//! 等本壳跟进后再读。
+//! - OpenCode：`dailyAggregates` 按「日 × 模型 × 项目」存好 `eventCount` / 各 token
+//!   分量 / `totalTokens` / `estimatedCostUsd`；`sessions` 是逐会话汇总。
+//! - Codex：同样的 `dailyAggregates` 形状，但模型键没有 provider 前缀；`sessions`
+//!   的 `sessionId` 就是 rollout 文件名里的 uuid。
+//!
+//! `scanState` 记 `enabled`、上次扫描起止与错误。Orca 在用户打开它自己的用量视图
+//! 时按需刷新，正常路径有 **5 分钟节流**（`refresh(false)`），显式刷新才越过；
+//! 所以这两份文件不是实时流，Xlink 侧只能「打开/刷新时读到当时已经聚合好的快照」。
+//!
+//! **schema 是 Orca 的内部缓存契约，不是稳定 API**：版本不匹配时本壳不猜字段，
+//! 保留上一份账并如实提示，等本壳跟进后再读。
 //!
 //! ## 口径
 //!
 //! - Orca 的 `inputTokens` **包含**缓存读与缓存写（它的 `cachedInputTokens`
-//!   是输入的一部分），与 Codex 的 `cached ⊂ input` 同族；总量取 Orca 自己报的
-//!   `totalTokens`，不拿分量重算。
-//! - `eventCount` 是一次模型调用；Orca 已跨它扫描的多个 OpenCode 数据库按
-//!   session 认领去重，本模块不再二次去重。
-//! - 项目名用 Orca 的 `projectLabel`，模型键用 Orca 的 `model`（即 `modelKey`）。
+//!   是输入的一部分）；总量取 Orca 自己报的 `totalTokens`，不拿分量重算。
+//! - `eventCount` 是一次模型调用；Orca 已跨它扫描的多个数据库按 session 认领去重，
+//!   本模块不再二次去重。
+//! - 项目名用 Orca 的 `projectLabel`，模型键用 Orca 的 `model`。Codex 账的模型
+//!   没有 provider 前缀（`gpt-6.2-sol`），统一补成 `openai/<model>`，这样和 OpenCode
+//!   的 `opencode-go/...` 一样能拆出 provider / model 两列；已经带 `/` 的不再补。
 //! - `estimatedCostUsd` 原样保留：来源没报就是 `None`，**不自己估算**。
 //!
 //! ## 增量策略
 //!
-//! 这份 JSON 是**整体重写**的，压缩/行级增量都不适用。和 Codex 的文件级增量
-//! 同一形状：缓存记 **大小 + mtime**，两者都没变就复用上一份账；变了就整份
+//! 两份 JSON 都是**整体重写**的，压缩/行级增量都不适用。和 Codex 的文件级增量
+//! 同一形状：每份账各记 **大小 + mtime**，两者都没变就复用上一份账；变了就整份
 //! 重读并**整份替换**（不做加法）。读失败（文件被占用 / 正在重写 / JSON 损坏）
 //! 时保留上一次的账并标 `stale`，下一轮强制重读——不能把空账缓存成「已读过」。
+//! 一份读失败不影响另一份已读到的账。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -66,19 +69,24 @@ type ProjectDays = BTreeMap<String, BTreeMap<String, ProjectDay>>;
 /// 来源 id（缓存文档里的键）。
 pub const SOURCE_ID: &str = "orca";
 
-/// 界面名。这个来源只统计 Orca 的 OpenCode 账，Codex 仍由「Codex」来源统计。
+/// 界面名。这个来源统计 Orca 的 OpenCode 账与 Orca 启动的 Codex 账。
 const LABEL: &str = "Orca";
 
 /// Orca userData 目录下的 OpenCode 用量文件。
-const USAGE_FILE: &str = "orca-opencode-usage.json";
+pub const OPENCODE_USAGE_FILE: &str = "orca-opencode-usage.json";
 
-/// 本壳能读的 `schemaVersion`。Orca 是内部缓存契约，版本不匹配就如实提示，
-/// 不按 `serde(default)` 把缺字段默默补成 0 继续用。
-pub const SCHEMA_VERSION: u32 = 8;
+/// Orca userData 目录下的 Codex 用量文件。
+pub const CODEX_USAGE_FILE: &str = "orca-codex-usage.json";
 
-/// Orca 来源的增量账（存在 [`super::ExternalSourceState::orca`]）。
+/// 本壳能读的 OpenCode `schemaVersion`。
+pub const OPENCODE_SCHEMA_VERSION: u32 = 8;
+
+/// 本壳能读的 Codex `schemaVersion`。
+pub const CODEX_SCHEMA_VERSION: u32 = 7;
+
+/// 一份 Orca 账的增量状态。两份账各存一份，互不覆盖对方的失败与提示。
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
-pub struct State {
+pub struct Ledger {
     /// 上次读到的文件大小。
     #[serde(default)]
     pub size: u64,
@@ -95,23 +103,54 @@ pub struct State {
     ///
     /// **必须随缓存一起保存**：90 秒新鲜度命中（`view_from_state`）或
     /// `size + mtime` 命中时不会再解析文件，提示若只放在本次扫描的视图里就会
-    /// 静默消失；卡片会从「有提示」跳回柱状图，下一次真扫又跳回来。
+    /// 静默消失。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// 上一次读取没成功：下一轮必须重读，不能按「大小 + mtime 没变」复用。
     #[serde(default)]
     pub stale: bool,
+    /// 账里出现过的 `sessionId`（Codex 账用它做 ChatGPT 归因排除）。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub session_ids: BTreeSet<String>,
+    /// 会话列表合计（用于和日聚合对账，发现无法按 sessionId 排除的旧账）。
+    #[serde(default)]
+    pub sessions_total_tokens: u64,
+    /// 日聚合合计（含窗口外的行）。
+    #[serde(default)]
+    pub daily_total_tokens: u64,
+}
+
+impl Ledger {
+    /// 有没有可以展示的账（提示本身不算）。
+    fn has_usage(&self) -> bool {
+        !self.days.is_empty() || !self.projects.is_empty()
+    }
+
+    /// 会话列表与日聚合对不上：说明有日账来自不在 `sessions` 里的旧会话，
+    /// 那些会话无法按 sessionId 从 ChatGPT 页签排除。
+    pub fn has_unattributed_tokens(&self) -> bool {
+        self.sessions_total_tokens > 0
+            && self.daily_total_tokens > 0
+            && self.sessions_total_tokens != self.daily_total_tokens
+    }
+}
+
+/// Orca 来源的增量账（存在 [`super::ExternalSourceState::orca`]）。
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+pub struct State {
+    /// OpenCode 账。
+    #[serde(default)]
+    pub opencode: Ledger,
+    /// Orca 启动的 Codex 账。
+    #[serde(default)]
+    pub codex: Ledger,
 }
 
 impl State {
     /// 空状态不落盘（Codex / MiniMax 的来源状态里不该多出一个空对象）。
     /// **只有 note 的状态也不算空**：提示本身就是缓存命中时要保留的内容。
     pub fn is_empty(&self) -> bool {
-        self.size == 0
-            && self.mtime_ms == 0
-            && self.days.is_empty()
-            && self.projects.is_empty()
-            && self.note.is_none()
+        self.opencode == Ledger::default() && self.codex == Ledger::default()
     }
 }
 
@@ -158,7 +197,7 @@ pub(crate) fn user_data_root() -> Option<PathBuf> {
     }
 }
 
-/// 扫 Orca 的 OpenCode 聚合文件，产出用量视图 + 新的缓存状态。
+/// 扫 Orca 的两份聚合文件，产出用量视图 + 新的缓存状态。
 pub(crate) fn scan(
     cutoff: &str,
     today: &str,
@@ -183,33 +222,146 @@ pub(crate) fn view_from_state(
     cutoff: &str,
     today: &str,
 ) -> ExternalToolUsage {
-    let path = Path::new(&state.root).join(USAGE_FILE);
-    build_view(&path.to_string_lossy(), &state.orca, cutoff, today)
+    build_view(Path::new(&state.root), &state.orca, cutoff, today)
+}
+
+/// 读 Orca 的 Codex 会话索引，供 ChatGPT 页签做归因排除。
+///
+/// 只解析 `sessions[].sessionId` 与两边合计，不建日账；由调用方按
+/// `size + mtime` 缓存。schema 不匹配时拒绝，不猜字段。
+pub(crate) struct CodexIndex {
+    pub session_ids: BTreeSet<String>,
+    pub sessions_total_tokens: u64,
+    pub daily_total_tokens: u64,
+}
+
+pub(crate) fn read_codex_session_index(path: &Path) -> Result<CodexIndex, String> {
+    let doc = read_doc(path, CODEX_SCHEMA_VERSION)?;
+    let Some(rows) = doc.daily_aggregates else {
+        return Err("缺少 dailyAggregates 数组".to_string());
+    };
+    let session_ids = session_ids(&doc.sessions);
+    let sessions_total_tokens = sessions_total_tokens(&doc.sessions);
+    let daily_total_tokens = rows.iter().map(|row| row.total_tokens).sum();
+    Ok(CodexIndex {
+        session_ids,
+        sessions_total_tokens,
+        daily_total_tokens,
+    })
+}
+
+/// 会话列表里可用的 `sessionId`（去重、小写归一，空串不算）。
+///
+/// Orca 的 Codex 账用 rollout 文件名里的 uuid；OpenCode 账是 `ses_…`。
+/// 两边都收着，ChatGPT 归因只消费 Codex 那份。
+fn session_ids(sessions: &[SessionRow]) -> BTreeSet<String> {
+    sessions
+        .iter()
+        .filter_map(|session| session.session_id.as_deref())
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| id.to_ascii_lowercase())
+        .collect()
+}
+
+fn sessions_total_tokens(sessions: &[SessionRow]) -> u64 {
+    sessions.iter().map(|session| session.total_tokens).sum()
+}
+
+/// 一份 Orca 账的类型：决定文件名、schema 与模型前缀。
+#[derive(Clone, Copy)]
+enum LedgerKind {
+    OpenCode,
+    Codex,
+}
+
+impl LedgerKind {
+    fn file(self) -> &'static str {
+        match self {
+            Self::OpenCode => OPENCODE_USAGE_FILE,
+            Self::Codex => CODEX_USAGE_FILE,
+        }
+    }
+
+    fn schema(self) -> u32 {
+        match self {
+            Self::OpenCode => OPENCODE_SCHEMA_VERSION,
+            Self::Codex => CODEX_SCHEMA_VERSION,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OpenCode",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// Codex 账的模型没有 provider 前缀；统一补 `openai/`。
+    fn provider_prefix(self) -> Option<&'static str> {
+        match self {
+            Self::OpenCode => None,
+            Self::Codex => Some("openai"),
+        }
+    }
 }
 
 /// 扫一个 Orca userData 目录（测试可传临时目录，不碰真实数据）。
 fn scan_root(root: &Path, cutoff: &str, today: &str, cached: Option<&State>) -> super::SourceScan {
-    let path = root.join(USAGE_FILE);
-    let source_path = path.to_string_lossy().into_owned();
+    let opencode = scan_ledger(
+        root,
+        LedgerKind::OpenCode,
+        cutoff,
+        cached.map(|state| &state.opencode),
+    );
+    let codex = scan_ledger(
+        root,
+        LedgerKind::Codex,
+        cutoff,
+        cached.map(|state| &state.codex),
+    );
+    let state = State {
+        opencode: opencode.state,
+        codex: codex.state,
+    };
+    let view = build_view(root, &state, cutoff, today);
+    super::SourceScan {
+        view,
+        state: wrap(root, state),
+        // 任一份没读全就不许当新鲜缓存：空账被当成「已读过」会让那个来源
+        // 的用量从此一直是 0。
+        complete: opencode.complete && codex.complete,
+    }
+}
+
+struct LedgerScan {
+    state: Ledger,
+    complete: bool,
+}
+
+/// 扫一份 Orca 账。命中 `size + mtime` 时**不解析文件**，提示从缓存里取。
+fn scan_ledger(root: &Path, kind: LedgerKind, cutoff: &str, cached: Option<&Ledger>) -> LedgerScan {
+    let path = root.join(kind.file());
     let meta = match fs::metadata(&path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return unavailable(
-                Some(root),
-                &format!(
-                    "未找到 Orca 的 OpenCode 用量文件：{}（在 Orca 里打开一次用量页后才会生成）",
-                    path.display()
-                ),
-            );
+            return LedgerScan {
+                state: Ledger {
+                    note: Some(format!(
+                        "未找到 Orca 的 {} 用量文件：{}（在 Orca 里打开一次用量页后才会生成）",
+                        kind.label(),
+                        path.display()
+                    )),
+                    ..Default::default()
+                },
+                complete: false,
+            };
         }
         Err(error) => {
-            return failed(
-                root,
+            return failed_ledger(
+                kind,
                 cached,
                 0,
                 0,
-                cutoff,
-                today,
                 &format!("读取 Orca 用量文件信息失败：{error}"),
             );
         }
@@ -225,80 +377,71 @@ fn scan_root(root: &Path, cutoff: &str, today: &str, cached: Option<&State>) -> 
     if let Some(cached) =
         cached.filter(|state| !state.stale && state.size == size && state.mtime_ms == mtime_ms)
     {
-        // 命中缓存时**不解析文件**，提示只能从缓存里取；否则 `scanState`
-        // 关闭 / 上次扫描失败的说明会在第二次进入时消失（卡片跟着从提示
-        // 跳回柱状图，再下次真扫又跳回来）。
-        let view = build_view(&source_path, cached, cutoff, today);
-        return super::SourceScan {
-            view,
-            state: wrap(root, cached.clone()),
+        return LedgerScan {
+            state: cached.clone(),
             complete: true,
         };
     }
 
-    match read_usage_file(&path, cutoff) {
-        Ok(parsed) => {
-            let state = State {
+    match read_usage_file(&path, kind, cutoff) {
+        Ok(parsed) => LedgerScan {
+            state: Ledger {
                 size,
                 mtime_ms,
                 days: parsed.days,
                 projects: parsed.projects,
                 note: parsed.note,
                 stale: false,
-            };
-            let view = build_view(&source_path, &state, cutoff, today);
-            super::SourceScan {
-                view,
-                state: wrap(root, state),
-                complete: true,
-            }
-        }
-        Err(reason) => failed(root, cached, size, mtime_ms, cutoff, today, &reason),
+                session_ids: parsed.session_ids,
+                sessions_total_tokens: parsed.sessions_total_tokens,
+                daily_total_tokens: parsed.daily_total_tokens,
+            },
+            complete: true,
+        },
+        Err(reason) => failed_ledger(kind, cached, size, mtime_ms, &reason),
     }
 }
 
 /// 读失败：保留上一份账（别让数字凭空少一块），标 `stale` 让下一轮重读。
-fn failed(
-    root: &Path,
-    cached: Option<&State>,
+fn failed_ledger(
+    kind: LedgerKind,
+    cached: Option<&Ledger>,
     size: u64,
     mtime_ms: u64,
-    cutoff: &str,
-    today: &str,
     reason: &str,
-) -> super::SourceScan {
+) -> LedgerScan {
     let mut state = cached.cloned().unwrap_or_default();
     state.size = size;
     state.mtime_ms = mtime_ms;
     state.stale = true;
-    let path = root.join(USAGE_FILE);
-    let source_path = path.to_string_lossy().into_owned();
-    let note = if state.days.is_empty() && state.projects.is_empty() {
-        format!("读取 Orca 的 OpenCode 用量失败（{reason}）；下一轮会重试。")
+    let label = kind.label();
+    state.note = Some(if state.has_usage() {
+        format!("读取 Orca 的 {label} 用量失败（{reason}）；这里显示上一轮读到的账，下一轮会重试。")
     } else {
-        format!(
-            "读取 Orca 的 OpenCode 用量失败（{reason}）；这里显示上一轮读到的账，下一轮会重试。"
-        )
-    };
-    state.note = Some(note);
-    let view = build_view(&source_path, &state, cutoff, today);
-    super::SourceScan {
-        view,
-        state: wrap(root, state),
+        format!("读取 Orca 的 {label} 用量失败（{reason}）；下一轮会重试。")
+    });
+    LedgerScan {
+        state,
         complete: false,
     }
 }
 
 /// 目录 / 文件不存在时的占位视图（不把「没找到」缓存成「已读过」）。
 fn unavailable(root: Option<&Path>, reason: &str) -> super::SourceScan {
-    let path = root
-        .map(|root| root.join(USAGE_FILE))
-        .unwrap_or_else(|| PathBuf::from(USAGE_FILE));
+    let source_path = root
+        .map(|root| {
+            format!(
+                "{} + {}",
+                root.join(OPENCODE_USAGE_FILE).display(),
+                root.join(CODEX_USAGE_FILE).display()
+            )
+        })
+        .unwrap_or_else(|| format!("{OPENCODE_USAGE_FILE} + {CODEX_USAGE_FILE}"));
     super::SourceScan {
         view: ExternalToolUsage {
             source: SOURCE_ID.to_string(),
             label: LABEL.to_string(),
-            source_path: path.to_string_lossy().into_owned(),
+            source_path,
             note: Some(reason.to_string()),
             ..Default::default()
         },
@@ -323,26 +466,22 @@ struct Parsed {
     projects: ProjectDays,
     /// 文件可读但 Orca 自己关了统计 / 上次扫描失败时，给用户的一句话。
     note: Option<String>,
+    session_ids: BTreeSet<String>,
+    sessions_total_tokens: u64,
+    daily_total_tokens: u64,
 }
 
-fn read_usage_file(path: &Path, cutoff: &str) -> Result<Parsed, String> {
-    let bytes = fs::read(path).map_err(|error| format!("文件不可读：{error}"))?;
-    let doc: UsageDoc =
-        serde_json::from_slice(&bytes).map_err(|error| format!("JSON 解析失败：{error}"))?;
-    if doc.schema_version != SCHEMA_VERSION {
-        return Err(format!(
-            "schemaVersion {} 不受支持（本壳读取 {SCHEMA_VERSION}）",
-            doc.schema_version
-        ));
-    }
-    let Some(rows) = doc.daily_aggregates else {
+fn read_usage_file(path: &Path, kind: LedgerKind, cutoff: &str) -> Result<Parsed, String> {
+    let doc = read_doc(path, kind.schema())?;
+    let Some(rows) = doc.daily_aggregates.clone() else {
         return Err("缺少 dailyAggregates 数组".to_string());
     };
-    let (days, projects) = aggregate_rows(rows, cutoff);
+    let (days, projects, daily_total_tokens) = aggregate_rows(rows, cutoff, kind.provider_prefix());
     let note = match doc.scan_state {
-        Some(scan) if scan.enabled == Some(false) => {
-            Some("Orca 的用量统计当前已关闭；这里显示的是它上次留下的记录。".to_string())
-        }
+        Some(scan) if scan.enabled == Some(false) => Some(format!(
+            "Orca 的 {} 用量统计当前已关闭；这里显示的是它上次留下的记录。",
+            kind.label()
+        )),
         Some(scan)
             if scan
                 .last_scan_error
@@ -350,40 +489,50 @@ fn read_usage_file(path: &Path, cutoff: &str) -> Result<Parsed, String> {
                 .is_some_and(|e| !e.is_empty()) =>
         {
             Some(format!(
-                "Orca 上次扫描失败：{}；这里显示的是它上次成功留下的记录。",
+                "Orca 的 {} 用量上次扫描失败：{}；这里显示的是它上次成功留下的记录。",
+                kind.label(),
                 scan.last_scan_error.unwrap_or_default()
             ))
         }
         _ => None,
     };
+    let session_ids = session_ids(&doc.sessions);
+    let sessions_total_tokens = sessions_total_tokens(&doc.sessions);
     Ok(Parsed {
         days,
         projects,
         note,
+        session_ids,
+        sessions_total_tokens,
+        daily_total_tokens,
     })
 }
 
+fn read_doc(path: &Path, schema: u32) -> Result<UsageDoc, String> {
+    let bytes = fs::read(path).map_err(|error| format!("文件不可读：{error}"))?;
+    let doc: UsageDoc =
+        serde_json::from_slice(&bytes).map_err(|error| format!("JSON 解析失败：{error}"))?;
+    if doc.schema_version != schema {
+        return Err(format!(
+            "schemaVersion {} 不受支持（本壳读取 {schema}）",
+            doc.schema_version
+        ));
+    }
+    Ok(doc)
+}
+
 /// 把 Orca 的「日 × 模型 × 项目」聚合成模型维度和项目维度两本账。
-fn aggregate_rows(rows: Vec<DailyAggregate>, cutoff: &str) -> (ModelDays, ProjectDays) {
+///
+/// `daily_total_tokens` 统计**所有**行（含窗口外），用于和 `sessions` 合计对账。
+fn aggregate_rows(
+    rows: Vec<DailyAggregate>,
+    cutoff: &str,
+    default_provider: Option<&str>,
+) -> (ModelDays, ProjectDays, u64) {
     let mut days: ModelDays = BTreeMap::new();
     let mut projects: ProjectDays = BTreeMap::new();
+    let mut daily_total_tokens = 0u64;
     for row in rows {
-        let Some(day) = row.day.filter(|day| is_day(day) && day.as_str() >= cutoff) else {
-            continue;
-        };
-        let model = row
-            .model
-            .filter(|model| !model.trim().is_empty())
-            .unwrap_or_else(|| "unknown".to_string());
-        let project_key = row
-            .project_key
-            .filter(|key| !key.trim().is_empty())
-            .unwrap_or_else(|| "unscoped".to_string());
-        let project_label = row
-            .project_label
-            .filter(|label| !label.trim().is_empty())
-            .unwrap_or_else(|| project_key.clone());
-
         // 总量取 Orca 自报的 `totalTokens`；缺失 / 0 时才退回
         // 「输入 + 输出 + 推理」。真实 v8 行满足这个恒等式；漏掉推理会让
         // 缺 `totalTokens` 的旧行少算一块。
@@ -394,6 +543,27 @@ fn aggregate_rows(rows: Vec<DailyAggregate>, cutoff: &str) -> (ModelDays, Projec
                 .saturating_add(row.output_tokens)
                 .saturating_add(row.reasoning_output_tokens)
         };
+        daily_total_tokens = daily_total_tokens.saturating_add(tokens);
+        let Some(day) = row.day.filter(|day| is_day(day) && day.as_str() >= cutoff) else {
+            continue;
+        };
+        let raw_model = row
+            .model
+            .filter(|model| !model.trim().is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let model = match default_provider {
+            Some(provider) if !raw_model.contains('/') => format!("{provider}/{raw_model}"),
+            _ => raw_model,
+        };
+        let project_key = row
+            .project_key
+            .filter(|key| !key.trim().is_empty())
+            .unwrap_or_else(|| "unscoped".to_string());
+        let project_label = row
+            .project_label
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| project_key.clone());
+
         let usage = ExternalModelDay {
             requests: row.event_count,
             tokens,
@@ -422,18 +592,63 @@ fn aggregate_rows(rows: Vec<DailyAggregate>, cutoff: &str) -> (ModelDays, Projec
             });
         project.usage.add(&usage);
     }
-    (days, projects)
+    (days, projects, daily_total_tokens)
 }
 
 /// 把「天 × 模型」和「天 × 项目」的账求和成一张外部来源卡。
-fn build_view(source_path: &str, state: &State, cutoff: &str, today: &str) -> ExternalToolUsage {
-    let mut view = derive_view(LABEL, SOURCE_ID, source_path, 0, &state.days, cutoff, today);
-    view.projects = derive_projects(&state.projects, cutoff);
-    if let Some(note) = state.note.clone() {
-        view.note = Some(note);
+fn build_view(root: &Path, state: &State, cutoff: &str, today: &str) -> ExternalToolUsage {
+    let mut days = state.opencode.days.clone();
+    for (day, models) in &state.codex.days {
+        for (model, usage) in models {
+            days.entry(day.clone())
+                .or_default()
+                .entry(model.clone())
+                .or_default()
+                .add(usage);
+        }
+    }
+    let mut projects = state.opencode.projects.clone();
+    for (day, per_project) in &state.codex.projects {
+        for (key, project) in per_project {
+            let entry = projects
+                .entry(day.clone())
+                .or_default()
+                .entry(key.clone())
+                .or_insert_with(|| ProjectDay {
+                    label: project.label.clone(),
+                    usage: ExternalModelDay::default(),
+                });
+            entry.usage.add(&project.usage);
+        }
+    }
+
+    let source_path = format!(
+        "{} + {}",
+        root.join(OPENCODE_USAGE_FILE).display(),
+        root.join(CODEX_USAGE_FILE).display()
+    );
+    let mut view = derive_view(LABEL, SOURCE_ID, &source_path, 0, &days, cutoff, today);
+    view.projects = derive_projects(&projects, cutoff);
+
+    let mut notes: Vec<String> = Vec::new();
+    for ledger in [&state.opencode, &state.codex] {
+        if let Some(note) = ledger.note.clone() {
+            if !note.is_empty() {
+                notes.push(note);
+            }
+        }
+        if ledger.has_unattributed_tokens() {
+            notes.push(format!(
+                "Orca 的 Codex 会话列表与日聚合合计不一致（会话 {} / 日聚合 {} tokens）；部分旧会话无法按 sessionId 排除。",
+                ledger.sessions_total_tokens, ledger.daily_total_tokens
+            ));
+        }
+    }
+    if !notes.is_empty() {
+        view.note = Some(notes.join(" "));
     } else if view.tokens == 0 && view.requests == 0 {
         view.note = Some(
-            "近 90 天内没有读到 Orca 的 OpenCode 用量记录（可能还没在 Orca 里用过 OpenCode，或统计窗口内没有对话）"
+            "近 90 天内没有读到 Orca 的 OpenCode 或 Codex 用量记录（可能还没在 Orca 里用过这两个工具，或统计窗口内没有对话）"
                 .to_string(),
         );
     }
@@ -485,6 +700,8 @@ struct UsageDoc {
     #[serde(default)]
     daily_aggregates: Option<Vec<DailyAggregate>>,
     #[serde(default)]
+    sessions: Vec<SessionRow>,
+    #[serde(default)]
     scan_state: Option<ScanState>,
 }
 
@@ -497,7 +714,16 @@ struct ScanState {
     last_scan_error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SessionRow {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    total_tokens: u64,
+}
+
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct DailyAggregate {
     #[serde(default)]
@@ -561,22 +787,26 @@ mod tests {
             .expect("用法文件应可写");
     }
 
-    fn usage_file(root: &Path) -> PathBuf {
-        root.join(USAGE_FILE)
+    fn opencode_file(root: &Path) -> PathBuf {
+        root.join(OPENCODE_USAGE_FILE)
     }
 
-    fn fixture() -> serde_json::Value {
+    fn codex_file(root: &Path) -> PathBuf {
+        root.join(CODEX_USAGE_FILE)
+    }
+
+    fn opencode_fixture() -> serde_json::Value {
         serde_json::json!({
             "schemaVersion": 8,
             "worktreeFingerprint": "[]",
             "sessions": [{
                 "sessionId": "ses_orca",
-                "eventCount": 3,
-                "totalInputTokens": 1500,
-                "totalCachedInputTokens": 900,
-                "totalOutputTokens": 80,
-                "totalReasoningOutputTokens": 20,
-                "totalTokens": 1600,
+                "eventCount": 4,
+                "totalInputTokens": 1520,
+                "totalCachedInputTokens": 910,
+                "totalOutputTokens": 82,
+                "totalReasoningOutputTokens": 21,
+                "totalTokens": 1623,
                 "estimatedCostUsd": 0.12
             }],
             "dailyAggregates": [
@@ -632,13 +862,58 @@ mod tests {
         })
     }
 
+    const CODEX_SESSION_ID: &str = "01a24429-109e-7900-8d57-b5b34c6ce2d9";
+
+    fn codex_fixture() -> serde_json::Value {
+        serde_json::json!({
+            "schemaVersion": 7,
+            "worktreeFingerprint": "[]",
+            "sessions": [{
+                "sessionId": CODEX_SESSION_ID,
+                "eventCount": 2,
+                "totalInputTokens": 66847,
+                "totalCachedInputTokens": 42112,
+                "totalOutputTokens": 660,
+                "totalReasoningOutputTokens": 575,
+                "totalTokens": 67507
+            }],
+            "dailyAggregates": [{
+                "day": "2026-12-05",
+                "model": "gpt-6.2-sol",
+                "projectKey": "worktree:codex",
+                "projectLabel": "xlink-codex",
+                "eventCount": 2,
+                "inputTokens": 66847,
+                "cachedInputTokens": 42112,
+                "outputTokens": 660,
+                "reasoningOutputTokens": 575,
+                "totalTokens": 67507
+            }],
+            "scanState": {
+                "enabled": true,
+                "lastScanStartedAt": 1796459906937u64,
+                "lastScanCompletedAt": 1796459909625u64,
+                "lastScanError": null
+            }
+        })
+    }
+
+    fn write_opencode_only(root: &Path) {
+        write_json(&opencode_file(root), &opencode_fixture());
+    }
+
+    fn write_both(root: &Path) {
+        write_opencode_only(root);
+        write_json(&codex_file(root), &codex_fixture());
+    }
+
     const CUTOFF: &str = "2026-11-01";
     const TODAY: &str = "2026-12-05";
 
     #[test]
-    fn schema_v8_fixture_maps_model_project_and_reported_cost() {
+    fn opencode_fixture_maps_model_project_and_reported_cost() {
         let dir = TempDir::new("fixture");
-        write_json(&usage_file(dir.path()), &fixture());
+        write_opencode_only(dir.path());
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         let view = &scanned.view;
@@ -649,7 +924,7 @@ mod tests {
             view.tracked_files, 0,
             "Orca 是聚合 JSON，没有逐会话文件概念"
         );
-        assert!(view.source_path.ends_with(USAGE_FILE));
+        assert!(view.source_path.contains(OPENCODE_USAGE_FILE));
         assert_eq!(view.tokens, 1600, "总量取 Orca 自报的 totalTokens");
         assert_eq!(view.requests, 3);
         assert_eq!(view.input, 1500);
@@ -690,13 +965,53 @@ mod tests {
             beta.estimated_cost_usd, None,
             "来源报 null 就保持 null，不补 0 也不估算"
         );
+        assert!(
+            !scanned.complete,
+            "Codex 账缺失时整源未读全，但 OpenCode 账仍然要展示"
+        );
+    }
+
+    #[test]
+    fn merges_opencode_and_orca_launched_codex_ledgers() {
+        let dir = TempDir::new("both");
+        write_both(dir.path());
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        let view = &scanned.view;
         assert!(scanned.complete);
+        assert_eq!(view.tokens, 1600 + 67507, "两个入口的账合并到 Orca 页签");
+        assert_eq!(view.requests, 3 + 2);
+        assert_eq!(view.models.len(), 2);
+        let codex_model = view
+            .models
+            .iter()
+            .find(|m| m.model == "gpt-6.2-sol")
+            .expect("Orca 启动的 Codex 模型必须出现");
+        assert_eq!(codex_model.provider, "openai", "Codex 账补 openai/ 前缀");
+        assert_eq!(codex_model.tokens, 67507);
+        assert!(view.models.iter().any(|m| m.provider == "opencode-go"));
+        let codex_project = view
+            .projects
+            .iter()
+            .find(|p| p.label == "xlink-codex")
+            .expect("Codex 项目也要合并");
+        assert_eq!(codex_project.tokens, 67507);
+        assert_eq!(scanned.state.orca.codex.session_ids.len(), 1);
+        assert!(
+            scanned
+                .state
+                .orca
+                .codex
+                .session_ids
+                .contains(CODEX_SESSION_ID),
+            "Codex 会话 id 要留给 ChatGPT 归因排除"
+        );
     }
 
     #[test]
     fn daily_aggregates_are_summed_per_model_and_kept_separate_per_project() {
         let dir = TempDir::new("daily");
-        write_json(&usage_file(dir.path()), &fixture());
+        write_opencode_only(dir.path());
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         let day = scanned
@@ -719,35 +1034,54 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_is_reported_and_not_cached_as_fresh() {
+    fn missing_files_are_reported_and_not_cached_as_fresh() {
         let dir = TempDir::new("missing");
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         assert!(!scanned.complete, "没读到文件时不许当新鲜缓存");
         assert_eq!(scanned.view.tokens, 0);
+        let note = scanned.view.note.as_deref().unwrap_or_default();
+        assert!(note.contains("未找到 Orca 的 OpenCode 用量文件"), "{note}");
+        assert!(note.contains("未找到 Orca 的 Codex 用量文件"), "{note}");
+    }
+
+    #[test]
+    fn one_missing_ledger_does_not_hide_the_other() {
+        let dir = TempDir::new("one-missing");
+        write_opencode_only(dir.path());
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        assert_eq!(
+            scanned.view.tokens, 1600,
+            "Codex 文件缺失不影响 OpenCode 账"
+        );
+        assert!(!scanned.complete, "缺一份账时整源还没读全");
         assert!(scanned
             .view
             .note
             .as_deref()
             .unwrap_or_default()
-            .contains("未找到 Orca 的 OpenCode 用量文件"));
+            .contains("未找到 Orca 的 Codex 用量文件"));
     }
 
     #[test]
-    fn corrupt_file_keeps_the_previous_ledger_and_retries_next_round() {
+    fn corrupt_opencode_file_keeps_the_previous_ledger_and_retries_next_round() {
         let dir = TempDir::new("corrupt");
-        let path = usage_file(dir.path());
-        write_json(&path, &fixture());
+        let path = opencode_file(dir.path());
+        write_both(dir.path());
         let first = scan_root(dir.path(), CUTOFF, TODAY, None);
-        assert_eq!(first.view.tokens, 1600);
+        assert_eq!(first.view.tokens, 1600 + 67507);
         assert!(first.complete);
 
         fs::write(&path, b"{ not json").expect("写坏文件应成功");
         let second = scan_root(dir.path(), CUTOFF, TODAY, Some(&first.state.orca));
         assert!(!second.complete, "读失败后下一轮必须重试");
-        assert!(second.state.orca.stale, "读失败的账要标 stale");
+        assert!(second.state.orca.opencode.stale, "读失败的账要标 stale");
+        assert_eq!(
+            second.state.orca.opencode.days, first.state.orca.opencode.days,
+            "读失败不能把上一份账抹成 0"
+        );
         assert_eq!(
             second.view.tokens, first.view.tokens,
-            "读失败不能把上一份账抹成 0"
+            "另一份 Codex 账也要保留"
         );
         assert!(second
             .view
@@ -756,18 +1090,18 @@ mod tests {
             .unwrap_or_default()
             .contains("上一轮"));
 
-        write_json(&path, &fixture());
+        write_both(dir.path());
         let third = scan_root(dir.path(), CUTOFF, TODAY, Some(&second.state.orca));
         assert!(third.complete);
-        assert!(!third.state.orca.stale);
-        assert_eq!(third.view.tokens, 1600);
+        assert!(!third.state.orca.opencode.stale);
+        assert_eq!(third.view.tokens, 1600 + 67507);
     }
 
     #[test]
     fn unchanged_file_reuses_cached_ledger_without_rereading() {
         let dir = TempDir::new("cache");
-        let path = usage_file(dir.path());
-        write_json(&path, &fixture());
+        let path = opencode_file(dir.path());
+        write_both(dir.path());
         let first = scan_root(dir.path(), CUTOFF, TODAY, None);
         let meta = fs::metadata(&path).unwrap();
         let mtime = meta.modified().unwrap();
@@ -792,9 +1126,9 @@ mod tests {
     #[test]
     fn unsupported_schema_is_not_misread_as_zero() {
         let dir = TempDir::new("schema");
-        let mut value = fixture();
+        let mut value = opencode_fixture();
         value["schemaVersion"] = serde_json::json!(9);
-        write_json(&usage_file(dir.path()), &value);
+        write_json(&opencode_file(dir.path()), &value);
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         assert!(!scanned.complete);
@@ -805,50 +1139,35 @@ mod tests {
     }
 
     #[test]
-    fn orca_source_never_reads_the_codex_usage_file() {
-        let dir = TempDir::new("no-codex");
-        write_json(&usage_file(dir.path()), &fixture());
-        // 同一目录里放一份 Codex 账：Orca 来源只认 OpenCode 文件，读它就会
-        // 把 ~/.codex 的会话重复计一遍。
-        write_json(
-            &dir.path().join("orca-codex-usage.json"),
-            &serde_json::json!({
-                "schemaVersion": 7,
-                "dailyAggregates": [{
-                    "day": "2026-12-05",
-                    "model": "gpt-6.2-sol",
-                    "projectKey": "worktree:alpha",
-                    "projectLabel": "xlink-codex",
-                    "eventCount": 1,
-                    "inputTokens": 999,
-                    "totalTokens": 999
-                }]
-            }),
-        );
+    fn orca_source_reads_both_ledgers() {
+        let dir = TempDir::new("both-ledgers");
+        write_both(dir.path());
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
-        assert_eq!(scanned.view.tokens, 1600, "不能把 Codex 文件也算进来");
-        assert!(scanned.view.models.iter().all(|m| !m.key.contains("gpt")));
+        assert_eq!(scanned.view.tokens, 1600 + 67507);
+        assert!(scanned.view.models.iter().any(|m| m.key.contains("gpt")));
         assert!(scanned
             .view
             .source_path
-            .ends_with("orca-opencode-usage.json"));
+            .contains("orca-opencode-usage.json"));
+        assert!(scanned.view.source_path.contains("orca-codex-usage.json"));
     }
 
     #[test]
     fn disabled_source_note_survives_cache_hits() {
         let dir = TempDir::new("scan-disabled");
-        let mut value = fixture();
+        let mut value = opencode_fixture();
         value["scanState"]["enabled"] = serde_json::json!(false);
-        write_json(&usage_file(dir.path()), &value);
+        write_json(&opencode_file(dir.path()), &value);
+        write_json(&codex_file(dir.path()), &codex_fixture());
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
-        assert!(scanned.complete, "文件本身读全了，只是 Orca 侧没在更新");
-        assert_eq!(scanned.view.tokens, 1600);
+        assert!(scanned.complete);
+        assert_eq!(scanned.view.tokens, 1600 + 67507);
         let note = scanned.view.note.clone().unwrap_or_default();
         assert!(note.contains("已关闭"), "{note}");
         assert_eq!(
-            scanned.state.orca.note.as_deref(),
+            scanned.state.orca.opencode.note.as_deref(),
             Some(note.as_str()),
             "提示必须随缓存保存，否则新鲜度 / size+mtime 命中时会丢"
         );
@@ -872,9 +1191,10 @@ mod tests {
     #[test]
     fn scan_error_note_survives_cache_hits() {
         let dir = TempDir::new("scan-error");
-        let mut value = fixture();
+        let mut value = opencode_fixture();
         value["scanState"]["lastScanError"] = serde_json::json!("permission denied");
-        write_json(&usage_file(dir.path()), &value);
+        write_json(&opencode_file(dir.path()), &value);
+        write_json(&codex_file(dir.path()), &codex_fixture());
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         assert!(scanned.complete);
@@ -895,7 +1215,7 @@ mod tests {
     fn missing_total_tokens_falls_back_to_input_output_and_reasoning() {
         let dir = TempDir::new("total-fallback");
         write_json(
-            &usage_file(dir.path()),
+            &opencode_file(dir.path()),
             &serde_json::json!({
                 "schemaVersion": 8,
                 "dailyAggregates": [{
@@ -919,6 +1239,32 @@ mod tests {
             scanned.view.tokens, 125,
             "缺 totalTokens 时兜底必须包含推理 token"
         );
+    }
+
+    #[test]
+    fn codex_session_index_returns_ids_and_totals() {
+        let dir = TempDir::new("index");
+        write_json(&codex_file(dir.path()), &codex_fixture());
+
+        let index = read_codex_session_index(&codex_file(dir.path())).expect("索引应可读");
+        assert_eq!(index.session_ids.len(), 1);
+        assert!(index.session_ids.contains(CODEX_SESSION_ID));
+        assert_eq!(index.sessions_total_tokens, 67507);
+        assert_eq!(index.daily_total_tokens, 67507);
+    }
+
+    #[test]
+    fn codex_ledger_mismatch_is_explained_not_hidden() {
+        let dir = TempDir::new("mismatch");
+        let mut value = codex_fixture();
+        value["dailyAggregates"][0]["totalTokens"] = serde_json::json!(70000);
+        write_opencode_only(dir.path());
+        write_json(&codex_file(dir.path()), &value);
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        let note = scanned.view.note.as_deref().unwrap_or_default();
+        assert!(note.contains("会话列表与日聚合合计不一致"), "{note}");
+        assert!(scanned.state.orca.codex.has_unattributed_tokens());
     }
 
     #[test]

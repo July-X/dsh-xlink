@@ -127,6 +127,8 @@ struct ScanOutcome {
     relative: String,
     size: u64,
     mtime_ms: u64,
+    /// rollout 文件名末尾的会话 uuid（Orca 账的 `sessionId` 与它同构）。
+    session_id: Option<String>,
     /// 读到的账；`None` = **没读全**（读失败 / 解压中途坏帧）。
     ///
     /// 读失败的文件**不写空账**：写进去就等于把这个文件的用量永久抹掉
@@ -138,12 +140,17 @@ struct ScanOutcome {
 ///
 /// `cached` 是上一轮的账（**整个来源的状态**，由上层传进来）：根目录没变就
 /// 拿它的逐文件账去复用，大小与 mtime 都对得上的文件不重扫。
+///
+/// `excluded_sessions` 是归因到 Orca 页签的会话 uuid（来自 Orca 的 Codex 账）。
+/// 排除发生在**建视图**这一步，不删逐文件缓存：Orca 账更新后只换排除集合，
+/// Codex 文件不用重扫。
 pub(crate) fn scan(
     cutoff: &str,
     today: &str,
     now_ms: u64,
     cached: Option<&super::ExternalSourceState>,
     offset_of: super::OffsetOf,
+    excluded_sessions: &BTreeSet<String>,
 ) -> super::SourceScan {
     let Some(root) = super::codex_root() else {
         return super::SourceScan {
@@ -167,7 +174,7 @@ pub(crate) fn scan(
         .map(|state| state.files.clone())
         .unwrap_or_default();
     let files_state = scan_root(&root, cutoff, today, now_ms, &cached_files, offset_of);
-    let view = build_view(&root, &files_state, cutoff, today);
+    let view = build_view(&root, &files_state, cutoff, today, excluded_sessions);
     super::SourceScan {
         view,
         state: super::ExternalSourceState {
@@ -186,8 +193,15 @@ pub(crate) fn view_from_state(
     state: &super::ExternalSourceState,
     cutoff: &str,
     today: &str,
+    excluded_sessions: &BTreeSet<String>,
 ) -> ExternalToolUsage {
-    build_view(Path::new(&state.root), &state.files, cutoff, today)
+    build_view(
+        Path::new(&state.root),
+        &state.files,
+        cutoff,
+        today,
+        excluded_sessions,
+    )
 }
 
 /// 扫一个 Codex 根目录，返回该根下每个文件的账。
@@ -246,6 +260,9 @@ fn scan_root(
         };
         entry.size = outcome.size;
         entry.mtime_ms = outcome.mtime_ms;
+        if outcome.session_id.is_some() {
+            entry.session_id = outcome.session_id;
+        }
         files_state.insert(outcome.relative, entry);
     }
     files_state.retain(|_, entry| entry.mtime_ms >= cutoff_ms);
@@ -309,15 +326,30 @@ fn needs_reattribution(
 }
 
 /// 把「每个文件的账」求和成视图。
+///
+/// `excluded_sessions` 里的会话整条不计入本页签（它们已归 Orca 页签）。
+/// 只过滤视图，不动逐文件缓存：Orca 账变了只需换排除集合，不用重扫 Codex。
 fn build_view(
     root: &Path,
     files_state: &BTreeMap<String, ExternalFileEntry>,
     cutoff: &str,
     today: &str,
+    excluded_sessions: &BTreeSet<String>,
 ) -> ExternalToolUsage {
     let mut days: BTreeMap<String, BTreeMap<String, ExternalModelDay>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
+    let mut included_files = 0usize;
+    let mut excluded_files = 0usize;
     for entry in files_state.values() {
+        if entry
+            .session_id
+            .as_deref()
+            .is_some_and(|id| excluded_sessions.contains(id))
+        {
+            excluded_files += 1;
+            continue;
+        }
+        included_files += 1;
         let anonymous = entry
             .days
             .iter()
@@ -340,16 +372,29 @@ fn build_view(
         LABEL,
         SOURCE_ID,
         &root.to_string_lossy(),
-        files_state.len(),
+        included_files,
         &days,
         cutoff,
         today,
     );
-    if view.tokens == 0 && view.requests == 0 {
-        view.note = Some(
-            "近 90 天内没有读到 Codex 的会话用量记录（会话文件可能还没落盘，或统计窗口内没有对话）"
-                .to_string(),
+    view.excluded_sessions = excluded_files as u64;
+    if excluded_files > 0 {
+        let sentence = format!(
+            "已按启动入口排除 {excluded_files} 个由 Orca 启动的 Codex 会话（归 Orca 页签）。"
         );
+        view.note = Some(match view.note.take() {
+            Some(note) if !note.is_empty() => format!("{note} {sentence}"),
+            _ => sentence,
+        });
+    }
+    if view.tokens == 0 && view.requests == 0 {
+        let sentence =
+            "近 90 天内没有读到 Codex 的会话用量记录（会话文件可能还没落盘，或统计窗口内没有对话）"
+                .to_string();
+        view.note = Some(match view.note.take() {
+            Some(note) if !note.is_empty() => format!("{note} {sentence}"),
+            _ => sentence,
+        });
     }
     view
 }
@@ -508,11 +553,37 @@ fn scan_parallel(items: Vec<ScanItem>, offset_of: super::OffsetOf) -> Vec<ScanOu
 fn scan_item(item: ScanItem, offset_of: super::OffsetOf) -> ScanOutcome {
     let entry = scan_file(&item.path, offset_of);
     ScanOutcome {
+        session_id: session_id_from_path(&item.path),
         relative: item.relative,
         size: item.size,
         mtime_ms: item.mtime_ms,
         entry,
     }
+}
+
+/// rollout 文件名末尾的会话 uuid。
+///
+/// 形如 `rollout-2026-10-18T18-52-59-01a14ea4-b37e-77e0-aa87-080becf68486.jsonl.zst`。
+/// 只认**末尾 36 字符**且符合 uuid 形状的；认不出就返回 `None`（该文件不参与
+/// 排除，也不猜别的键）。Orca 的 `sessionId` 就是这一段。
+fn session_id_from_path(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".zst").unwrap_or(name);
+    let stem = stem.strip_suffix(".jsonl").unwrap_or(stem);
+    let start = stem.len().checked_sub(36)?;
+    let candidate = stem.get(start..)?;
+    is_uuid(candidate).then(|| candidate.to_ascii_lowercase())
+}
+
+/// 36 字符 uuid（8-4-4-4-12，十六进制）。
+fn is_uuid(text: &str) -> bool {
+    if text.len() != 36 {
+        return false;
+    }
+    text.bytes().enumerate().all(|(index, byte)| match index {
+        8 | 13 | 18 | 23 => byte == b'-',
+        _ => byte.is_ascii_hexdigit(),
+    })
 }
 
 /// 解压一个文件并把它的用量入账。
@@ -899,6 +970,89 @@ mod tests {
     }
 
     #[test]
+    fn rollout_file_names_provide_the_session_id_used_for_entry_attribution() {
+        assert_eq!(
+            session_id_from_path(Path::new(
+                "sessions/2026/12/05/rollout-2026-12-05T10-00-00-01A24429-109E-7900-8D57-B5B34C6CE2D9.jsonl.zst"
+            )),
+            Some("01a24429-109e-7900-8d57-b5b34c6ce2d9".to_string()),
+            "uuid 大小写归一成小写，与 Orca 账同构"
+        );
+        assert_eq!(
+            session_id_from_path(Path::new(
+                "archived_sessions/rollout-2026-12-05T00-00-00-01a24429-109e-7900-8d57-b5b34c6ce2d9.jsonl"
+            )),
+            Some("01a24429-109e-7900-8d57-b5b34c6ce2d9".to_string())
+        );
+        assert_eq!(
+            session_id_from_path(Path::new("sessions/rollout-a.jsonl")),
+            None,
+            "认不出 uuid 的文件不参与排除，也不猜别的键"
+        );
+    }
+
+    /// **按启动入口排除**：Orca 账里出现过的会话整条归 Orca，ChatGPT 页签
+    /// 只统计剩下的会话。排除只影响视图，逐文件账仍完整保留。
+    #[test]
+    fn excluded_orca_sessions_are_not_counted_in_the_chatgpt_view() {
+        let dir = TempDir::new("codex-exclude");
+        let sessions = dir.path().join("sessions/2026/12/05");
+        fs::create_dir_all(&sessions).unwrap();
+        let orca_session = "01a24429-109e-7900-8d57-b5b34c6ce2d9";
+        let native_session = "01a24115-1e25-7970-9a1e-2e10375e8364";
+        write_plain(
+            &sessions.join(format!("rollout-2026-12-05T10-00-00-{orca_session}.jsonl")),
+            &[
+                META,
+                TURN,
+                &token_count("2026-12-05T10:00:01.000Z", 100, 100, 10),
+            ],
+        );
+        write_plain(
+            &sessions.join(format!(
+                "rollout-2026-12-05T11-00-00-{native_session}.jsonl"
+            )),
+            &[
+                META,
+                TURN,
+                &token_count("2026-12-05T11:00:01.000Z", 200, 200, 20),
+            ],
+        );
+
+        let files = scan_root(
+            dir.path(),
+            "2026-01-01",
+            "2026-12-31",
+            now_ms(),
+            &BTreeMap::new(),
+            platform_offset,
+        );
+        assert_eq!(files.len(), 2, "逐文件账不能被排除逻辑删掉");
+        let excluded = BTreeSet::from([orca_session.to_string()]);
+        let view = build_view(dir.path(), &files, "2026-01-01", "2026-12-31", &excluded);
+        assert_eq!(view.tracked_files, 1, "跟踪文件数只算计入本页签的");
+        assert_eq!(view.requests, 1);
+        assert_eq!(view.tokens, 220);
+        assert_eq!(view.excluded_sessions, 1);
+        assert!(view
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("排除 1 个由 Orca 启动的 Codex 会话"));
+
+        // 同一个缓存状态不换排除集合：结果不变；换回空集合：两个会话都回来。
+        let all = build_view(
+            dir.path(),
+            &files,
+            "2026-01-01",
+            "2026-12-31",
+            &BTreeSet::new(),
+        );
+        assert_eq!(all.requests, 2);
+        assert_eq!(all.excluded_sessions, 0);
+    }
+
+    #[test]
     fn reemitted_lines_are_not_counted_twice() {
         let dir = TempDir::new("codex-reemit");
         let sessions = dir.path().join("sessions/2026/10/24");
@@ -1275,7 +1429,13 @@ mod tests {
             platform_offset,
         );
         for files in [&first, &cold, &both, &remaining] {
-            let view = build_view(dir.path(), files, "2026-01-01", "2026-12-31");
+            let view = build_view(
+                dir.path(),
+                files,
+                "2026-01-01",
+                "2026-12-31",
+                &BTreeSet::new(),
+            );
             assert_eq!((view.requests, view.tokens), (1, 110));
         }
     }
