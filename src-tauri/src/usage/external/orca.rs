@@ -91,6 +91,13 @@ pub struct State {
     /// 日期 → 项目键 → 该日该项目的账（项目名取 Orca 的 `projectLabel`）。
     #[serde(default)]
     pub projects: ProjectDays,
+    /// 文件可读、但 Orca 自己关了统计 / 上次扫描失败时留给用户的话。
+    ///
+    /// **必须随缓存一起保存**：90 秒新鲜度命中（`view_from_state`）或
+    /// `size + mtime` 命中时不会再解析文件，提示若只放在本次扫描的视图里就会
+    /// 静默消失；卡片会从「有提示」跳回柱状图，下一次真扫又跳回来。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// 上一次读取没成功：下一轮必须重读，不能按「大小 + mtime 没变」复用。
     #[serde(default)]
     pub stale: bool,
@@ -98,8 +105,13 @@ pub struct State {
 
 impl State {
     /// 空状态不落盘（Codex / MiniMax 的来源状态里不该多出一个空对象）。
+    /// **只有 note 的状态也不算空**：提示本身就是缓存命中时要保留的内容。
     pub fn is_empty(&self) -> bool {
-        self.size == 0 && self.mtime_ms == 0 && self.days.is_empty() && self.projects.is_empty()
+        self.size == 0
+            && self.mtime_ms == 0
+            && self.days.is_empty()
+            && self.projects.is_empty()
+            && self.note.is_none()
     }
 }
 
@@ -172,7 +184,7 @@ pub(crate) fn view_from_state(
     today: &str,
 ) -> ExternalToolUsage {
     let path = Path::new(&state.root).join(USAGE_FILE);
-    build_view(&path.to_string_lossy(), &state.orca, cutoff, today, None)
+    build_view(&path.to_string_lossy(), &state.orca, cutoff, today)
 }
 
 /// 扫一个 Orca userData 目录（测试可传临时目录，不碰真实数据）。
@@ -213,7 +225,10 @@ fn scan_root(root: &Path, cutoff: &str, today: &str, cached: Option<&State>) -> 
     if let Some(cached) =
         cached.filter(|state| !state.stale && state.size == size && state.mtime_ms == mtime_ms)
     {
-        let view = build_view(&source_path, cached, cutoff, today, None);
+        // 命中缓存时**不解析文件**，提示只能从缓存里取；否则 `scanState`
+        // 关闭 / 上次扫描失败的说明会在第二次进入时消失（卡片跟着从提示
+        // 跳回柱状图，再下次真扫又跳回来）。
+        let view = build_view(&source_path, cached, cutoff, today);
         return super::SourceScan {
             view,
             state: wrap(root, cached.clone()),
@@ -228,9 +243,10 @@ fn scan_root(root: &Path, cutoff: &str, today: &str, cached: Option<&State>) -> 
                 mtime_ms,
                 days: parsed.days,
                 projects: parsed.projects,
+                note: parsed.note,
                 stale: false,
             };
-            let view = build_view(&source_path, &state, cutoff, today, parsed.note);
+            let view = build_view(&source_path, &state, cutoff, today);
             super::SourceScan {
                 view,
                 state: wrap(root, state),
@@ -264,7 +280,8 @@ fn failed(
             "读取 Orca 的 OpenCode 用量失败（{reason}）；这里显示上一轮读到的账，下一轮会重试。"
         )
     };
-    let view = build_view(&source_path, &state, cutoff, today, Some(note));
+    state.note = Some(note);
+    let view = build_view(&source_path, &state, cutoff, today);
     super::SourceScan {
         view,
         state: wrap(root, state),
@@ -367,12 +384,15 @@ fn aggregate_rows(rows: Vec<DailyAggregate>, cutoff: &str) -> (ModelDays, Projec
             .filter(|label| !label.trim().is_empty())
             .unwrap_or_else(|| project_key.clone());
 
-        // 总量取 Orca 自报的 `totalTokens`；缺失 / 0 时才退回「输入 + 输出」，
-        // 不拿缓存 / 推理分量再拼一遍。
+        // 总量取 Orca 自报的 `totalTokens`；缺失 / 0 时才退回
+        // 「输入 + 输出 + 推理」。真实 v8 行满足这个恒等式；漏掉推理会让
+        // 缺 `totalTokens` 的旧行少算一块。
         let tokens = if row.total_tokens > 0 {
             row.total_tokens
         } else {
-            row.input_tokens.saturating_add(row.output_tokens)
+            row.input_tokens
+                .saturating_add(row.output_tokens)
+                .saturating_add(row.reasoning_output_tokens)
         };
         let usage = ExternalModelDay {
             requests: row.event_count,
@@ -406,16 +426,10 @@ fn aggregate_rows(rows: Vec<DailyAggregate>, cutoff: &str) -> (ModelDays, Projec
 }
 
 /// 把「天 × 模型」和「天 × 项目」的账求和成一张外部来源卡。
-fn build_view(
-    source_path: &str,
-    state: &State,
-    cutoff: &str,
-    today: &str,
-    note: Option<String>,
-) -> ExternalToolUsage {
+fn build_view(source_path: &str, state: &State, cutoff: &str, today: &str) -> ExternalToolUsage {
     let mut view = derive_view(LABEL, SOURCE_ID, source_path, 0, &state.days, cutoff, today);
     view.projects = derive_projects(&state.projects, cutoff);
-    if let Some(note) = note {
+    if let Some(note) = state.note.clone() {
         view.note = Some(note);
     } else if view.tokens == 0 && view.requests == 0 {
         view.note = Some(
@@ -502,6 +516,8 @@ struct DailyAggregate {
     cached_input_tokens: u64,
     #[serde(default)]
     output_tokens: u64,
+    #[serde(default)]
+    reasoning_output_tokens: u64,
     #[serde(default)]
     total_tokens: u64,
     #[serde(default)]
@@ -820,22 +836,89 @@ mod tests {
     }
 
     #[test]
-    fn source_disabled_or_scan_error_is_surfaced_as_a_note() {
-        let dir = TempDir::new("scan-state");
+    fn disabled_source_note_survives_cache_hits() {
+        let dir = TempDir::new("scan-disabled");
         let mut value = fixture();
         value["scanState"]["enabled"] = serde_json::json!(false);
-        value["scanState"]["lastScanError"] = serde_json::json!("permission denied");
         write_json(&usage_file(dir.path()), &value);
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         assert!(scanned.complete, "文件本身读全了，只是 Orca 侧没在更新");
         assert_eq!(scanned.view.tokens, 1600);
-        assert!(scanned
+        let note = scanned.view.note.clone().unwrap_or_default();
+        assert!(note.contains("已关闭"), "{note}");
+        assert_eq!(
+            scanned.state.orca.note.as_deref(),
+            Some(note.as_str()),
+            "提示必须随缓存保存，否则新鲜度 / size+mtime 命中时会丢"
+        );
+
+        // size + mtime 命中：不重读文件，提示仍要在。
+        let cached = scan_root(dir.path(), CUTOFF, TODAY, Some(&scanned.state.orca));
+        assert!(cached.complete);
+        assert!(cached
             .view
             .note
             .as_deref()
             .unwrap_or_default()
             .contains("已关闭"));
+
+        // 90 秒新鲜度命中：同样只从缓存建视图。
+        let state = wrap(dir.path(), scanned.state.orca.clone());
+        let fresh = view_from_state(&state, CUTOFF, TODAY);
+        assert!(fresh.note.as_deref().unwrap_or_default().contains("已关闭"));
+    }
+
+    #[test]
+    fn scan_error_note_survives_cache_hits() {
+        let dir = TempDir::new("scan-error");
+        let mut value = fixture();
+        value["scanState"]["lastScanError"] = serde_json::json!("permission denied");
+        write_json(&usage_file(dir.path()), &value);
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        assert!(scanned.complete);
+        let note = scanned.view.note.clone().unwrap_or_default();
+        assert!(note.contains("上次扫描失败"), "{note}");
+        assert!(note.contains("permission denied"), "{note}");
+
+        let cached = scan_root(dir.path(), CUTOFF, TODAY, Some(&scanned.state.orca));
+        assert!(cached
+            .view
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("permission denied"));
+    }
+
+    #[test]
+    fn missing_total_tokens_falls_back_to_input_output_and_reasoning() {
+        let dir = TempDir::new("total-fallback");
+        write_json(
+            &usage_file(dir.path()),
+            &serde_json::json!({
+                "schemaVersion": 8,
+                "dailyAggregates": [{
+                    "day": "2026-12-05",
+                    "model": "opencode-go/deepseek-v4.1-flash",
+                    "projectKey": "worktree:alpha",
+                    "projectLabel": "xlink-opencode",
+                    "eventCount": 1,
+                    "inputTokens": 100,
+                    "cachedInputTokens": 60,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 5,
+                    "totalTokens": 0,
+                    "cacheWriteInputTokens": 0
+                }]
+            }),
+        );
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        assert_eq!(
+            scanned.view.tokens, 125,
+            "缺 totalTokens 时兜底必须包含推理 token"
+        );
     }
 
     #[test]

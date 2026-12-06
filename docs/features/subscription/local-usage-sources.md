@@ -29,7 +29,7 @@ Codex CLI / Codex Desktop、MiniMax Desktop、Orca 默认均不勾选；未勾�
 - **只读 `orca-opencode-usage.json`**：位于 Orca 的 userData 目录（Windows `%APPDATA%\orca`，macOS `~/Library/Application Support/orca`，Linux `$XDG_CONFIG_HOME/orca`），`schemaVersion` 为 8。`dailyAggregates` 已由 Orca 按「日 × 模型 × 项目」聚合，项目名取 `projectLabel`，模型键取 `model`，`estimatedCostUsd` 为 `null` 时保留空值，不由本壳估算。
 - **不读 `orca-codex-usage.json`**：Orca 的 Codex 账来自 `~/.codex/sessions`，与本仓 `usage/external/codex.rs` 直扫的是**同一批会话**（本机 19 个来源路径全部位于 `~/.codex/sessions`）。Orca 的日聚合没有 `response_id`，逐文件缓存里只有 `turnId|timestamp + total/last` 形式的 `ownedEventKeys`；Codex 来源的请求级去重键是响应 ID，两者没有可靠共同键，不能请求级去重。两边同时收会把同一段 Codex 用量数两遍，因此 Orca 来源只收 OpenCode，Codex 仍只由现有 Codex 来源统计。
 - **更新时机与稳定性**：Orca 在它自己的用量视图请求时刷新，正常路径有 5 分钟节流，显式刷新才越过；`scanState.lastScanCompletedAt` / `lastScanStartedAt` / `lastScanError` 记录 Orca 侧扫描状态。`schemaVersion` 是 Orca 的内部缓存契约而非稳定 API，版本不匹配时本壳不猜字段，保留上一份账并提示。Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
-- **增量**：这份 JSON 每次整体重写，按文件大小 + mtime 复用；变了就整份重读并替换。读失败保留上一份账并标 `stale`，下一轮强制重读。
+- **增量**：这份 JSON 每次整体重写，按文件大小 + mtime 复用；变了就整份重读并替换。读失败保留上一份账并标 `stale`，下一轮强制重读。`scanState` 生成的提示（统计关闭 / 上次扫描失败）也随聚合计入缓存，命中新鲜度或 size+mtime 时保留，避免提示与柱图交替闪。
 
 ## 文件收集与失败语义
 

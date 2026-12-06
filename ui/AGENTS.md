@@ -614,7 +614,7 @@ ui/src/
   来源扫的是同一批会话，且无法请求级去重。勾选状态只有一份真值
   （Rust 侧 `shell/<mode>/usage-external-sources.json`），前端只是镜像，每次拉取以后端
   返回的 `external_sources` 回填；变化时先落盘再重扫（`usage.js::setExternalSources`）。
-  `loadUsageSummary` 显式传 `external: { codex: false, minimax: false }`：概览不显示外部
+  `loadUsageSummary` 显式传 `external: { codex: false, minimax: false, orca: false }`：概览不显示外部
   来源，不该付扫描成本；省略参数表示按已保存偏好扫。外部来源在详情页是独立一块、不与内核
   那份相加，数字跟时间范围走（`sliceDays` + `summarizeDays`，90 天合计只留 tooltip）。
   另有 90s 新鲜度窗口：`refreshUsage(external, externalForce)` 的第二参数即 Rust 的
