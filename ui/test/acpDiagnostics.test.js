@@ -282,6 +282,42 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   assert.equal(projects.actions[0].label, '查看授权项目');
 });
 
+test('登录结论跨重启显示上次验证时间，未知状态说明启动会自动检查', () => {
+  const verifiedAt = Math.floor(new Date(2026, 11, 6, 18, 20).getTime() / 1000);
+  const signed = byKey(buildAcpDiagnostics({
+    status: { ...readyStatus, loginVerifiedAt: verifiedAt },
+  })).login;
+  assert.equal(signed.status, 'pass');
+  assert.equal(signed.summary, '已登录');
+  assert.equal(signed.detail, '上次验证：12月6日 18:20');
+
+  const withoutTime = byKey(buildAcpDiagnostics({
+    status: { ...readyStatus, loginVerifiedAt: null },
+  })).login;
+  assert.equal(withoutTime.status, 'pass');
+  assert.equal(withoutTime.summary, '已登录');
+  assert.equal(withoutTime.detail, '', '没有验证时间时不伪造「上次验证」');
+
+  const unknown = byKey(buildAcpDiagnostics({
+    status: { ...readyStatus, loginState: 'unknown', loginVerifiedAt: null },
+  })).login;
+  assert.equal(unknown.status, 'warning');
+  assert.equal(unknown.summary, '登录状态待验证');
+  assert.equal(
+    unknown.detail,
+    '暂时无法确认登录状态；启动时会自动检查，也可以点“重新检测”重试。',
+  );
+  assert.deepEqual(unknown.actions.map((item) => item.id), ['login', 'check']);
+
+  const needsLogin = byKey(buildAcpDiagnostics({
+    status: { ...readyStatus, loginState: 'needs_login', loginVerifiedAt: verifiedAt },
+  })).login;
+  assert.equal(needsLogin.status, 'fail');
+  assert.equal(needsLogin.summary, '需要登录');
+  assert.match(needsLogin.detail, /需先启动工作台/);
+  assert.deepEqual(needsLogin.actions.map((item) => item.id), ['login', 'check']);
+});
+
 test('内核不兼容时只列本机已安装且兼容的版本，实例名来自 list_instances', () => {
   const status = {
     ...readyStatus,
@@ -455,6 +491,7 @@ test('模板按 firstIssueKey 高亮，折叠头与授权入口接真实状态�
   assert.match(script, /store\.activePanel = 'versions'/);
   assert.match(script, /confirmDialog/);
   assert.match(script, /checkAcp/);
+  assert.match(script, /checkAcp\(path \|\| acpStore\.status\?\.cliPath\)/);
   assert.match(script, /chooseCliPath/);
   assert.match(script, /refreshAcpSettings/);
   for (const id of ['retry', 'check', 'chooseCli', 'login', 'kernel', 'projects']) {

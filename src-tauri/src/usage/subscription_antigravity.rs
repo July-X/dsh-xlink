@@ -10,6 +10,7 @@
 //! 也不花额度（真机 `num_turns = 0`）；旧版本没有这个子命令时只报错，不会把
 //! `/usage` 当 prompt 发出去（那会消耗额度）。
 
+use std::path::Path;
 use std::time::Duration;
 
 use super::credentials::{CredentialSource, ResolvedCredential};
@@ -17,9 +18,30 @@ use super::subscription::{self, CacheTier, FetchOutcome, ProviderData};
 
 /// CLI 查询的超时：冷启动 + 一次网络查询，30 秒足够（Orca 取同一档）。
 const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 登录探测与额度查询分开计超时：它会在 `acp_check` 里同步等待，本机实测
+/// 一次约 10 秒，15 秒给冷启动留余量，又不至于把重新检测拖到 30 秒。
+const LOGIN_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLI_REFERENCE: &str = "antigravity-cli";
 const WEEKLY_WINDOW: &str = "weekly";
 const SESSION_WINDOW: &str = "5h";
+/// `agy usage` 未登录时的已知措辞；只用来区分「明确未登录」与「暂时查不到」。
+const SIGNED_OUT: [&str; 6] = [
+    "authentication required",
+    "not logged in",
+    "not signed in",
+    "please sign in",
+    "please log in",
+    "unauthenticated",
+];
+
+/// 登录探测结论。Unknown 表示这次查询没给出可信答案，绝不据此判成未登录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginProbe {
+    SignedIn,
+    SignedOut,
+    Unknown,
+}
+
 /// agy 对「已经刷新过」的窗口打印 `1970-01-01T00:00:00Z`；当成「没有重置时间」，
 /// 不画一个每次刷新都「即将重置」的倒计时。
 const RESET_EPOCH_FLOOR_MS: u64 = 1_000_000_000_000;
@@ -43,7 +65,9 @@ pub(crate) fn resolved() -> Option<ResolvedCredential> {
     })
 }
 
-pub(crate) fn fetch(program: &str) -> FetchOutcome {
+/// `agy usage --json` 只读调用的唯一拼装处，额度查询与登录探测共用同一组参数、
+/// 环境变量与代理注入，避免两边漂移；超时由调用方按场景传入。
+fn run_usage(program: &Path, timeout: Duration) -> std::io::Result<(bool, String, String)> {
     let mut command = crate::shell::process::command_with_path(program);
     command
         .args(["usage", "--json"])
@@ -54,11 +78,11 @@ pub(crate) fn fetch(program: &str) -> FetchOutcome {
         .env_remove("GOOGLE_API_KEY")
         .env_remove("GOOGLE_APPLICATION_CREDENTIALS");
     crate::shell::env::apply_proxy_env(&mut command);
-    let (ok, stdout, stderr) = match crate::shell::process::run_command_capture_with_timeout(
-        command,
-        "agy usage",
-        USAGE_TIMEOUT,
-    ) {
+    crate::shell::process::run_command_capture_with_timeout(command, "agy usage", timeout)
+}
+
+pub(crate) fn fetch(program: &str) -> FetchOutcome {
+    let (ok, stdout, stderr) = match run_usage(Path::new(program), USAGE_TIMEOUT) {
         Ok(result) => result,
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
             return FetchOutcome::Transient(
@@ -83,19 +107,56 @@ pub(crate) fn fetch(program: &str) -> FetchOutcome {
     }
 }
 
+/// 用 `agy usage --json` 只读探测官方 CLI 当前的登录态：成功拿到可解析的 usage
+/// JSON 即已登录；明确命中未登录措辞才判未登录；超时、启动失败、网络或结构错误
+/// 一律 Unknown，绝不让一次网络失败覆盖已保存的结论。
+pub(crate) fn probe_login(program: &Path) -> LoginProbe {
+    classify_probe_result(run_usage(program, LOGIN_PROBE_TIMEOUT))
+}
+
+fn classify_probe_result(result: std::io::Result<(bool, String, String)>) -> LoginProbe {
+    match result {
+        Ok((ok, stdout, stderr)) => classify_probe(ok, &stdout, &stderr),
+        // 超时、启动失败等一律 Unknown，绝不当成未登录。
+        Err(_) => LoginProbe::Unknown,
+    }
+}
+
+fn classify_probe(ok: bool, stdout: &str, stderr: &str) -> LoginProbe {
+    if ok {
+        if let Some(envelope) = find_envelope(stdout) {
+            if envelope["status"].as_str() == Some("ERROR") {
+                let error = envelope["error"].as_str().unwrap_or_default();
+                return if signed_out(error) {
+                    LoginProbe::SignedOut
+                } else {
+                    LoginProbe::Unknown
+                };
+            }
+        }
+        return if parse_usage(stdout).is_ok() {
+            LoginProbe::SignedIn
+        } else {
+            LoginProbe::Unknown
+        };
+    }
+    if signed_out(&format!("{stdout}\n{stderr}")) {
+        LoginProbe::SignedOut
+    } else {
+        LoginProbe::Unknown
+    }
+}
+
+fn signed_out(output: &str) -> bool {
+    let lowered = output.to_lowercase();
+    SIGNED_OUT.iter().any(|needle| lowered.contains(needle))
+}
+
 /// 退出码非零时的可操作文案。已知形态（未登录 / CLI 过旧）点名下一步；其余不回显
 /// CLI 原文（可能带账号信息），让用户自己在终端跑一遍看原因。
 fn failure_message(output: &str) -> String {
     let lowered = output.to_lowercase();
-    const SIGNED_OUT: [&str; 6] = [
-        "authentication required",
-        "not logged in",
-        "not signed in",
-        "please sign in",
-        "please log in",
-        "unauthenticated",
-    ];
-    if SIGNED_OUT.iter().any(|needle| lowered.contains(needle)) {
+    if signed_out(output) {
         return "Antigravity 尚未登录：请先在终端运行 `agy` 完成 Google 登录，再点刷新。"
             .to_string();
     }
@@ -288,5 +349,58 @@ mod tests {
         assert!(failure_message("Authentication required. Please visit the URL").contains("登录"));
         assert!(failure_message("error: unknown command \"usage\"").contains("agy update"));
         assert!(failure_message("boom").contains("agy usage"));
+    }
+
+    #[test]
+    fn login_probe_maps_usage_success_signed_out_and_unknown() {
+        assert_eq!(
+            classify_probe(true, REAL_SAMPLE, ""),
+            LoginProbe::SignedIn,
+            "能解析出 usage JSON 才算已登录"
+        );
+        assert_eq!(
+            classify_probe(
+                false,
+                "",
+                "Authentication required. Please visit the URL to sign in."
+            ),
+            LoginProbe::SignedOut,
+        );
+        assert_eq!(
+            classify_probe(false, "network unreachable", ""),
+            LoginProbe::Unknown,
+            "网络或启动失败不能判成未登录"
+        );
+        assert_eq!(
+            classify_probe(true, "not json", ""),
+            LoginProbe::Unknown,
+            "退出码 0 但结构不认识也不能算已登录"
+        );
+        assert_eq!(
+            classify_probe(true, r#"{"status":"ERROR","error":"Not logged in"}"#, ""),
+            LoginProbe::SignedOut,
+            "退出码 0 的 ERROR 信封也要识别明确未登录"
+        );
+        assert_eq!(
+            classify_probe(
+                true,
+                r#"{"status":"ERROR","error":"quota backend unavailable"}"#,
+                ""
+            ),
+            LoginProbe::Unknown,
+            "其他 ERROR 原因不能判成未登录"
+        );
+        assert_eq!(
+            classify_probe_result(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out"
+            ))),
+            LoginProbe::Unknown,
+            "探测超时只能是 Unknown"
+        );
+        assert!(
+            LOGIN_PROBE_TIMEOUT < USAGE_TIMEOUT,
+            "登录探测超时应短于额度查询，避免重新检测同步等满 30 秒"
+        );
     }
 }

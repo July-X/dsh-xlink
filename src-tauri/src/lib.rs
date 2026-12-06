@@ -308,6 +308,9 @@ pub fn run() {
             // Gemini · Antigravity 的 ACP 连接表：壳级状态，不进 AppState
             // （内核状态仍只有 AppState 一处）。
             app.manage(acp::broker::AcpState::default());
+            // 启动后在后台用 `agy usage --json` 核对一次真实登录态；只读、
+            // 不建会话，结果 Unknown 时保留持久化的上次验证结论。
+            acp::broker::spawn_startup_login_probe(app.handle());
             acp::native::configure(app.handle());
             // setup 期只做孤儿内核回收（`reap_orphans`）与日志目录的轻量
             // 修复。历史插件中央库搬迁由 `store_relocate` 在实际读取中央库时

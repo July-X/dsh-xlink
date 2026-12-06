@@ -81,7 +81,9 @@ async function checkSettingsCli() {
     );
     if (!confirmed) return;
   }
-  await checkAcp(path);
+  // 手动重新检测也要走「显式确认」分支：没有候选路径时把已保存路径交给
+  // 后端，才会同时刷新登录结论；自动复验（refreshAcpSettings）仍传 null。
+  await checkAcp(path || acpStore.status?.cliPath);
 }
 
 async function goKernelVersions() {
