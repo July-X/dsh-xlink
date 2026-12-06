@@ -2278,3 +2278,23 @@ CSS 颜色，尺寸变化重置画布时恢复当前墨色）。解码期将 RGB
 **判据**：`ui/test/homeWhale.test.js` 钉帧号 / 淡入淡出 / 构图不越界 / 图集几何与无损 WebP 头；
 `check:invariants` 的 `ui-assets-local` 钉 `/whale-breach.webp` 真在 `ui/public`。资源来源与
 许可在 [图标文档](icon-design.md#面板里的第三方标志)。
+
+## 启动动画延长 + slogan 飞入概览底部（2026-12-06，用户要求）
+
+**背景**：启动 MP4 只有 2.2s，slogan 出现后停留太短；用户要求把动画放慢到可读时长，
+并让 slogan 在动画结束后从启动画面飞入概览页底部中央、浮现后常驻。
+
+**决定**：
+① 1x / 2x 视频用 `setpts=1.6*PTS` 统一放慢到 3.5s（无音轨），`ended` 仍是唯一完成
+信号；画面设计、字体、外圈旋转与状态点都不动。
+② 从 2x poster 裁出两行 slogan，按背景色到文字色的投影算 alpha，输出
+`ui/src/assets/startup/slogan-light.webp` / `slogan-dark.webp`（2x、VP8L 无损透明），
+UI 里按 26px 高缩放，避免色键毛边。
+③ 概览页底部中央挂 26px 高、0.75 透明的常驻 tagline；只在概览页挂载，切页隐藏、
+切回静态显示，不重复飞入。`pointer-events: none` 不挡内容。
+④ 飞入从启动画面 slogan 的实际位置（按 16:10 视频 cover 换算，中心约 57% 高）出发，
+600ms ease-out 落到 `.main-view` 底部中线；`prefers-reduced-motion`、点击 / 按键跳过
+直接静态落位。sessionStorage 标记保证每次 App 启动只飞一次，页面 reload 不补播。
+
+**判据**：`ui/test/startupSlogan.test.js` 钉视频时长 / 无音轨、透明资产、起点几何、
+一次性状态机与 reduced-motion / 跳过接线；`startupSplash.test.js` 继续钉 `ended` 收尾。
