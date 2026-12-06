@@ -36,8 +36,10 @@ export const EXTERNAL_SOURCE_TABS = [
 
 export const DEFAULT_EXTERNAL_SOURCE = EXTERNAL_SOURCE_TABS[0].source;
 
-// 覆盖条的状态码 → 界面文案。后端只给状态码，中文只在 UI 这一层定，
-// 避免同一状态在 Rust 与模板里各写一份后慢慢分叉。
+// 覆盖条的状态码 → 界面文案与展示顺序。后端只给状态码与探测细节，界面只呈
+// 现用户语言（不暴露文件路径或内部库名），统一收在 UI 这一层避免分叉。
+export const EXTERNAL_COVERAGE_STATUS_ORDER = ['exact', 'quota_only', 'no_data', 'not_installed'];
+
 export const EXTERNAL_COVERAGE_STATUS_LABELS = {
   exact: '精确',
   quota_only: '仅额度',
@@ -45,22 +47,155 @@ export const EXTERNAL_COVERAGE_STATUS_LABELS = {
   not_installed: '未安装',
 };
 
+const EXTERNAL_COVERAGE_DESCRIPTIONS = {
+  codex: {
+    exact: '计入合计',
+    no_data: '尚无本机用量',
+    not_installed: '',
+  },
+  minimax: {
+    exact: '桌面端与 mcode CLI',
+    no_data: '尚无本机用量',
+    not_installed: '',
+  },
+  orca: {
+    exact: 'Orca 内各 agent 用量',
+    no_data: '尚无本机用量',
+    not_installed: '',
+  },
+  gemini: {
+    quota_only: '只有套餐额度，没有逐会话用量',
+    not_installed: '',
+  },
+  copilot: {
+    no_data: '尚无本机用量',
+    not_installed: '',
+  },
+  claude: {
+    no_data: '尚无本机用量',
+    not_installed: '',
+  },
+};
+
+const DEFAULT_COVERAGE_DESCRIPTIONS = {
+  exact: '计入合计',
+  quota_only: '只有套餐额度，没有逐会话用量',
+  no_data: '尚无本机用量',
+  not_installed: '',
+};
+
 export function coverageStatusLabel(status) {
   return EXTERNAL_COVERAGE_STATUS_LABELS[status] || '未知';
 }
 
-// 覆盖条条目归一化：不认识的字段退化为空，缺 detail 的条目也保留——
-// 「缺数据」本身就是要显式写出来的信息，不能因为字段不全就整条吞掉。
+export function coverageDescription(source, status) {
+  const bySource = EXTERNAL_COVERAGE_DESCRIPTIONS[source];
+  if (bySource && Object.prototype.hasOwnProperty.call(bySource, status)) {
+    return bySource[status];
+  }
+  return DEFAULT_COVERAGE_DESCRIPTIONS[status] || '';
+}
+
+// 覆盖条条目归一化：只取状态码与来源名，用用户语言映射说明，不透传后端探测
+// 路径或内部文件名；缺 detail 的条目（如未安装）同样保留。
 export function normalizeCoverage(items) {
   return (Array.isArray(items) ? items : [])
     .filter((item) => item && item.label)
-    .map((item) => ({
-      source: String(item.source || ''),
-      label: String(item.label),
-      status: String(item.status || ''),
-      statusLabel: coverageStatusLabel(item.status),
-      detail: String(item.detail || ''),
-    }));
+    .map((item) => {
+      const source = String(item.source || '');
+      const status = String(item.status || '');
+      return {
+        source,
+        label: String(item.label),
+        status,
+        statusLabel: coverageStatusLabel(status),
+        detail: coverageDescription(source, status),
+      };
+    });
+}
+
+// 页面级来源覆盖：同一份本机覆盖数组挂在每条外部来源结果上，页面公共区直接
+// 取当前响应里的第一份非空覆盖列表，不依赖三方工具页签内部状态。
+export function usageCoverageItems(data) {
+  const list = Array.isArray(data && data.external) ? data.external : [];
+  const preferred = selectedExternalSource(data && data.external_sources);
+  const entry =
+    list.find((item) => item && item.source === preferred && Array.isArray(item.coverage) && item.coverage.length) ||
+    list.find((item) => item && Array.isArray(item.coverage) && item.coverage.length);
+  return normalizeCoverage(entry && entry.coverage);
+}
+
+// 公共 chip 摘要：按固定状态顺序统计非零项，如 `3 精确 · 1 仅额度 · 1 无数据 · 1 未安装`。
+export function coverageSummary(rows) {
+  const counts = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.status) continue;
+    counts.set(row.status, (counts.get(row.status) || 0) + 1);
+  }
+  const ordered = [
+    ...EXTERNAL_COVERAGE_STATUS_ORDER,
+    ...[...counts.keys()].filter((status) => !EXTERNAL_COVERAGE_STATUS_ORDER.includes(status)),
+  ];
+  return ordered
+    .filter((status) => counts.get(status) > 0)
+    .map((status) => `${counts.get(status)} ${coverageStatusLabel(status)}`)
+    .join(' · ');
+}
+
+// 缺口汇总：列出所有非精确来源，如 `Gemini 仅额度、Copilot 无数据、Claude 未安装`。
+export function coverageMissingSummary(rows) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter((row) => row && row.status !== 'exact' && row.label)
+    .map((row) => `${row.label} ${row.statusLabel || coverageStatusLabel(row.status)}`)
+    .join('、');
+}
+
+// 清理外部来源 note 中的归因实现细节、路径与内部文件名：保留真正的异常/空态提示，
+// 去掉「已按启动入口排除 N 个由 Orca 启动的 Codex 会话」这类正常归因流水与本机路径。
+export function formatExternalNote(raw) {
+  if (!raw) return '';
+  let text = String(raw);
+  // 正常的 Orca 启动入口归因排除说明属于实现细节，不在正文重复提示。
+  text = text.replace(/已按启动入口排除\s*\d+\s*个由\s*Orca\s*启动的\s*Codex\s*会话(?:（归\s*Orca\s*页签）)?[。；;]?/g, '');
+  // 将常见含路径/文件名的后端提示收敛为用户语言。
+  text = text.replace(
+    /未找到\s*Codex\s*的本机数据目录(?:（[^）]*）|：[^\s。；;]+)?[。；;]?/g,
+    '未找到本机 ChatGPT 用量数据。',
+  );
+  text = text.replace(
+    /未找到\s*MiniMax(?:\s*desktop)?\s*的本机数据目录(?:（[^）]*）|：[^\s。；;]+)?[。；;]?/gi,
+    '未找到本机 MiniMax 用量数据。',
+  );
+  text = text.replace(
+    /未找到\s*Orca\s*的\s*(OpenCode|Codex)\s*用量文件：[^（。\n]+（([^）]+)）[。；;]?/g,
+    '尚未生成 Orca 的 $1 用量记录（$2）。',
+  );
+  text = text.replace(
+    /[^\s。；;]*只能按「忽略 WAL」的方式读取（MiniMax 没在运行时），最近几分钟的记录可能不在账里[。；;]?/g,
+    'MiniMax 未运行时只能读取已落盘记录，最近几分钟的用量可能暂未计入。',
+  );
+  text = text.replace(
+    /(\d+)\s*个原生\s*Codex\s*会话文件无法从文件名解析\s*uuid，未参与\s*Orca\s*归因排除[。；;]?/g,
+    '有 $1 条 ChatGPT 记录无法匹配归因，已按原样计入。',
+  );
+  text = text.replace(
+    /近\s*90\s*天内没有读到\s*Codex\s*的会话用量记录(?:（[^）]*）)?[。；;]?/g,
+    '近 90 天内暂无 ChatGPT 用量记录。',
+  );
+  // 兜底清除残留的磁盘路径、用户目录与内部文件名。
+  text = text
+    .replace(/[A-Za-z]:\\[^\s：，。；（）()]+/g, '')
+    .replace(/~\/[^\s：，。；（）()]+/g, '')
+    .replace(/\/(?:Users|home|var|tmp|opt|etc|Library|Applications)\/[^\s：，。；（）()]+/g, '')
+    .replace(
+      /\b(?:runtime-state\.sqlite|sqlite\.db|orca-opencode-usage\.json|orca-codex-usage\.json|agy\.exe)\b/gi,
+      '',
+    )
+    .replace(/(?:^|[\s（(])\.(?:codex|minimax|copilot|claude)\b/gi, '')
+    .replace(/[：:]\s*(?=[，。；）)]|$)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return text;
 }
 
 // 旧布尔设置 → 选中页签。只认已登记的来源，顺序固定为 ChatGPT → MiniMax →

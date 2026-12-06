@@ -248,6 +248,11 @@ test('内容分离：套餐卡 + 工作台只在一页，三方工具页不长�
   assert.doesNotMatch(external, /part="workbench"/, '「三方工具」页不许出现工作台正文');
   assert.match(external, /<UsageWindow inline part="external"/, '「三方工具」页只渲染外部工具正文');
 
+  // 来源覆盖位于页面公共页头右侧（不在任何 tabpanel 内部），两个页签共享可见。
+  assert.equal((tpl.match(/<ExternalCoverage\b/g) || []).length, 1, '页面只渲染一枚公共来源覆盖 chip');
+  assert.doesNotMatch(workbench, /<ExternalCoverage\b/, '工作台页签正文不应重复渲染来源覆盖');
+  assert.doesNotMatch(external, /<ExternalCoverage\b/, '三方工具页签正文不应再渲染来源覆盖');
+
   // UsageWindow 内部按 part 隐藏不属于当前页签的整块：工作台统计与外部工具段
   // 各有自己的闸门，页签切换不会靠叠 CSS 隐藏（那会把数据也留在 DOM 里）。
   const winSrc = read('usage/UsageWindow.vue');

@@ -18,7 +18,8 @@ import {
   usage,
   refreshUsage,
   todayUsage,
-  normalizeCoverage,
+  usageCoverageItems,
+  formatExternalNote,
   EXTERNAL_SOURCE_TABS,
   externalSourceKeyTarget,
   useExternalSourceTabs,
@@ -115,10 +116,11 @@ const externalList = computed(() => (usage.data && usage.data.external) || []);
 const activeExternal = computed(
   () => externalList.value.find((src) => src.source === activeSource.value) || null
 );
-// 覆盖条挂在每个页签底部：同一份本机来源覆盖，当前页签只负责展示。
-// 后端缺这个字段时归一化成空数组，不渲染假条目。
-const coverageItems = computed(() =>
-  normalizeCoverage(activeExternal.value && activeExternal.value.coverage)
+// 独立窗口（!inline）下在页头刷新按钮旁展示同一份本机来源覆盖；
+// 内嵌到「用量分析」页时改由页面公共页头统一承载，正文不再渲染覆盖块。
+const coverageItems = computed(() => usageCoverageItems(data.value));
+const externalNote = computed(() =>
+  formatExternalNote(activeExternal.value && activeExternal.value.note)
 );
 const externalBusy = computed(() => isLoading('usageExternal') || usage.loading);
 const externalChipTitle = computed(
@@ -221,6 +223,7 @@ const footerSummary = computed(() => {
         </button>
       </div>
       <span class="usagewin-spacer"></span>
+      <ExternalCoverage v-if="!inline && coverageItems.length" :items="coverageItems" />
       <el-button
         text
         :icon="Refresh"
@@ -311,16 +314,11 @@ const footerSummary = computed(() => {
               :range-text="rangeText"
               :source-label="activeTab.label"
               :chip-title="externalChipTitle"
-              :note="activeExternal.note || ''"
-              :source-path="activeExternal.source_path || ''"
-              :tracked-files="activeExternal.tracked_files || 0"
+              :note="externalNote"
               :today-tokens="null"
               :today-requests="null"
               :empty-description="`${rangeText}暂无 ${activeTab.label} 用量记录。`"
             />
-            <!-- 每个外部页签底部都写出本机来源覆盖：精确 / 仅额度 / 无数据 /
-                 未安装。缺什么必须显示出来，合计不能看起来像「全都统计了」。 -->
-            <ExternalCoverage v-if="coverageItems.length" :items="coverageItems" />
             <el-empty
               v-if="!activeExternal && !externalBusy"
               :description="`未读到 ${activeTab.label} 的本机用量记录。`"

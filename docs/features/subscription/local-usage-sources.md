@@ -52,9 +52,9 @@ MiniMax 页签沿用 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runt
 - **更新时机与稳定性**：Orca 在它自己的用量视图请求时刷新，正常路径有 5 分钟节流，显式刷新才越过；`scanState.lastScanCompletedAt` / `lastScanStartedAt` / `lastScanError` 记录 Orca 侧扫描状态。`schemaVersion` 是 Orca 的内部缓存契约而非稳定 API，版本不匹配时本壳不猜字段，保留上一份账并提示。Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
 - **增量**：每份 JSON 都整体重写，按各自的文件大小 + mtime 复用；变了就整份重读并替换。读失败保留那一份的上一轮账并标 `stale`，下一轮强制重读；一份失败不影响另一份。
 
-### 来源覆盖条
+### 来源覆盖
 
-每个外部页签底部都显示本机来源覆盖，状态只有四种：**精确 / 仅额度 / 无数据 / 未安装**。状态**由本机实际数据存在性得出**，每项都写出检测到的路径或「未检测到」的依据，不写死：
+页面公共页头右侧（独立窗口位于页头刷新按钮旁）提供紧凑的「来源覆盖」chip 与摘要（如 `3 精确 · 1 仅额度 · 1 无数据 · 1 未安装`），两个页签共享可见；点击或悬停弹出 popover，以用户语言列出各来源状态与缺口，不暴露本机路径、内部库名或会话文件数。状态只有四种：**精确 / 仅额度 / 无数据 / 未安装**，后端仍**由本机实际数据存在性得出**，不写死：
 
 - **ChatGPT**：`CODEX_HOME` / `~/.codex` 目录存在才精确。
 - **MiniMax**：`v2/sqlite/runtime-state.sqlite` 或老版 `sqlite.db` 存在才精确；只有数据目录没有用量库时标「无数据」。
