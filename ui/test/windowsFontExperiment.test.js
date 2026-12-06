@@ -7,6 +7,18 @@ import test from 'node:test';
 // 12px 时会被省略号截断。这里钉住最终采用的取舍，避免以后顺手把 12px 加回来。
 
 const css = readFileSync('ui/src/shell/windows-text-rendering.css', 'utf8');
+const mainJs = readFileSync('ui/src/main.js', 'utf8');
+
+test('官网页签栏 chatstrip 不在字体实验范围内', () => {
+  // chatstrip 是别人的页面 + 本地页签栏，字体实验的 --fs-* 覆盖不应落到它上面。
+  // 这条与 windowsTextRendering.test.js 的入口判据同源，放在这里是为了让
+  // 「A 实验作用范围」与字号取舍的判据在同一篇里看得到；布局本身没有变化来源。
+  assert.match(
+    mainJs,
+    /if \(!isChatStrip\) initWindowsTextRendering\(isWindows, !isMainShell\)/,
+    'chatstrip 必须在初始化入口被排除，否则 A 实验会改到官网页签栏'
+  );
+});
 
 test('字体实验档：侧栏标签保留 11px 清晰度，版本脚注不被省略号截断', () => {
   const block = css.match(

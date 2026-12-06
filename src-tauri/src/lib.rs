@@ -123,6 +123,7 @@ pub fn run() {
     // 灰度抗锯齿（实验）要在**任何 WebView2 环境创建之前**写进进程环境：
     // Tauri 的配置窗口在 `app.run()` 里创建，而 `setup()` 更晚。放在
     // `Builder` 之前是唯一还来得及的位置。开关默认关，关闭时环境原样保留。
+    #[cfg(target_os = "windows")]
     shell::webview_rendering::apply_startup_environment();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())

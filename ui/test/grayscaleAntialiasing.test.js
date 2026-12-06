@@ -19,6 +19,7 @@ const read = (path) => readFileSync(path, 'utf8');
 const panel = read('ui/src/shell/SettingsPanel.vue');
 const settingsRs = read('src-tauri/src/shell/settings.rs');
 const renderingRs = read('src-tauri/src/shell/webview_rendering.rs');
+const shellModRs = read('src-tauri/src/shell/mod.rs');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
 const acl = JSON.parse(read('src-tauri/permissions/app-commands.json'));
@@ -120,6 +121,16 @@ test('启动期在创建任何 WebView2 之前设置环境变量，保留已有�
   assert.match(renderingRs, /const DISABLE_LCD_TEXT_ARG: &str = "--disable-lcd-text";/);
   assert.match(
     renderingRs,
+    /#\[cfg\(target_os = "windows"\)\][\s\S]*use crate::shell::settings;/,
+    'settings import 必须只在 Windows 编译，macOS clippy -D warnings 会抓 unused_imports'
+  );
+  assert.match(
+    shellModRs,
+    /#\[cfg\(target_os = "windows"\)\]\s*pub\(crate\) mod webview_rendering;/,
+    '模块声明必须只在 Windows 编译'
+  );
+  assert.match(
+    renderingRs,
     /#\[cfg\(target_os = "windows"\)\][\s\S]*std::env::set_var\(BROWSER_ARGUMENTS_ENV, merged\)/,
     '只有 Windows 才设置 WebView2 参数'
   );
@@ -141,6 +152,11 @@ test('启动期在创建任何 WebView2 之前设置环境变量，保留已有�
   assert.ok(
     applyAt < builderAt,
     '环境设置必须早于 Builder：配置窗口在 app.run() 里创建，晚一步 WebView2 环境就已经建好'
+  );
+  assert.match(
+    libRs,
+    /#\[cfg\(target_os = "windows"\)\]\s*shell::webview_rendering::apply_startup_environment\(\);/,
+    '调用点也要只在 Windows 编译；其他平台没有这个模块'
   );
 });
 

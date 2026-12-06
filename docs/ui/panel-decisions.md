@@ -1440,12 +1440,12 @@ Tenengrad -9.0%），版本脚注 12px 被省略号截断。同轮 B 组确认 W
 
 **A 组修复**：
 
-- **侧栏分组标签保留 11px**。12px 不是「字距落在半像素」那么简单：本轮把
-  `letter-spacing` 依次改成 0 / 1px / 1.5px / 2px，四种都被 Chromium 判成灰度
-  文字（fringe 0.55、`rb_raw_max` 只有 25）；11px 与关闭实验时逐像素相同
-  （fringe 13.66、Tenengrad 1624.7、同区域 diff 0.0）。清晰度优先，只给
-  `.sidebar__section-label` 保留 11px；其余 `--fs-2` 消费方仍走实验档 12px。
-  取舍写在 `ui/src/shell/windows-text-rendering.css` 与
+- **侧栏分组标签保留 11px**。12px 退灰度的现象已实测，**原因未定位**：把
+  `letter-spacing` 改成 0 / 1px / 1.5px / 2px，四组测量结果相同（fringe 0.55、
+  `rb_raw_max` 25），只能说明不是单纯字距造成的，不能据此断言根因。11px 与
+  关闭实验时逐像素相同（fringe 13.66、Tenengrad 1624.7、同区域 diff 0.0）。
+  清晰度优先，只给 `.sidebar__section-label` 保留 11px；其余 `--fs-2` 消费方
+  仍走实验档 12px。取舍写在 `ui/src/shell/windows-text-rendering.css` 与
   `ui/test/windowsFontExperiment.test.js`。
 - **版本脚注允许折行**。实验档里图标与文字的 `gap` 从 5px 收到 3px，并去掉
   `nowrap` / 省略号；`scrollWidth === clientWidth`，完整「0.8.2-rc.7（dev）」可见
@@ -1481,8 +1481,11 @@ Tenengrad -9.0%），版本脚注 12px 被省略号截断。同轮 B 组确认 W
     密码登录行同量级；浏览器进程命令行里确有 `--disable-lcd-text`，说明环境变量
     会并入 `OfficialChatBrowserArgs` 的显式参数，不按 data dir 隔离。
   - **DSH / MiniMax 工作台未单独实拍**：隔离 home 没有安装内核 / MiniMax 包。
-    它们与主面板共用默认 WebView2 环境（工作台是主窗的子 webview，建窗不设
-    `data_directory`），按环境级参数机制应同样生效；这一项在报告里标「未实拍」。
+    DSH 工作台不设 `data_directory`（`harness/harness_window.rs`），MiniMax 工作台有
+    独立 data dir（`harness/mcode_window.rs` 的 `.data_directory(profile)`）；
+    `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 是进程级环境变量，实测跨 data dir
+    生效（官网网页版独立 data dir 也已实拍），所以两者按机制应同样受影响。
+    这一项在报告里标「未实拍」。
   - **关闭并重启后恢复**：开启前与关闭重启后的设置页 / 日志截图 SHA-256 逐字节
     相同，浏览器进程命令行不再有 `--disable-lcd-text`。
 - **代码**：`src-tauri/src/shell/webview_rendering.rs`（纯函数 + 启动接线）、

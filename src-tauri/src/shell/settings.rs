@@ -136,8 +136,8 @@ pub fn mcode_experience_enabled(mode: ShellMode, settings: &Settings) -> bool {
 }
 
 /// 灰度抗锯齿（实验）是否启用。默认关；未保存过时按关处理。
-/// 生产消费方只在 Windows 的启动期，其他平台只由测试使用。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+/// 生产消费方只有 Windows 的启动期；其他平台只在测试里核对默认值语义。
+#[cfg(any(target_os = "windows", test))]
 pub fn grayscale_antialiasing_enabled(settings: &Settings) -> bool {
     settings.grayscale_antialiasing.unwrap_or(false)
 }

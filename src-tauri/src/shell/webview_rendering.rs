@@ -11,14 +11,13 @@
 //!
 //! 不覆盖用户/测试自己设置的参数：只追加，不去重已有条目以外的内容。
 
+#[cfg(target_os = "windows")]
 use crate::shell::settings;
 
 /// WebView2 读取的附加参数环境变量。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) const BROWSER_ARGUMENTS_ENV: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
 
 /// 关闭 LCD 次像素抗锯齿（ClearType），只留灰度抗锯齿。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) const DISABLE_LCD_TEXT_ARG: &str = "--disable-lcd-text";
 
 /// 把灰度参数合并进已有的浏览器参数串。
@@ -27,7 +26,6 @@ pub(crate) const DISABLE_LCD_TEXT_ARG: &str = "--disable-lcd-text";
 ///   也不改动其他参数）；
 /// - 已经含该参数：原样返回，避免重复追加；
 /// - 其余情况：在非空旧值后追加一个空格再接参数。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn merged_browser_arguments(existing: Option<&str>, enabled: bool) -> Option<String> {
     let existing = existing.unwrap_or("");
     if !enabled {
