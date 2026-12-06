@@ -120,8 +120,12 @@ test('两个内核共用同一页：套餐卡与模型用量卡都常驻，不�
     /instanceStore/,
     '公共页不读内核状态',
   );
-  // MiniMax 工作台自身的用量还没接入：降成卡里的一行说明，不再占掉一整块。
-  assert.match(tpl, /下方「外部工具」里的 MiniMax Desktop 仅统计桌面端应用本身的数据，不包含此处的 MiniMax 工作台。/);
+  // 外部工具已改成 ChatGPT / MiniMax / Orca 三个页签，MiniMax 页签读的是
+  // 桌面端与 mcode CLI 共用的本机运行时库，不再有「暂未统计 MiniMax 工作台
+  // 用量」的缺口提示。
+  assert.doesNotMatch(tpl, /暂未统计 MiniMax 工作台用量/, '缺口提示必须删干净');
+  assert.doesNotMatch(tpl, /MiniMax Desktop 仅统计桌面端应用本身的数据/, '旧口径说明必须删干净');
+  assert.doesNotMatch(tpl, /mcodeExperience/, '这一页不再按 MiniMax 体验开关显示缺口说明');
   assert.doesNotMatch(tpl, /当前实例用量暂不可用/, '整块占位已降级成一行说明');
 });
 

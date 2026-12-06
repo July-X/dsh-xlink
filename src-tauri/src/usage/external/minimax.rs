@@ -92,8 +92,8 @@ use super::{derive_view, ExternalToolUsage};
 /// 来源 id（缓存文档里的键）。
 pub const SOURCE_ID: &str = "minimax";
 
-/// 界面名。
-const LABEL: &str = "MiniMax Desktop";
+/// 界面名。页签是「MiniMax」：这份库由桌面端与 mcode CLI 共用，不写 Desktop。
+const LABEL: &str = "MiniMax";
 
 /// 当前版本的用量库（相对 MiniMax 根目录）。
 const LIVE_DB: &str = "v2/sqlite/runtime-state.sqlite";

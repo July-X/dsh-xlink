@@ -608,22 +608,29 @@ ui/src/
   后端同一次日期命中的 `today_tokens` / `today_requests` / `today_models`
   （`usage.js::todayUsage` / `todayTopModels`），不许前端按 `days` 找「最后一天」；
   `check-invariants` 第 ⑦ 项之五钉住接线。
-- 外部 agent 工具的用量来源是显式许可，默认不扫（另一半见根 `AGENTS.md`）：模型用量顶部
-  一行 checkbox 勾「Codex」「MiniMax Desktop」与「Orca」，默认一个都不勾。Orca 只统计它的
-  OpenCode 账（`orca-opencode-usage.json`），不读 `orca-codex-usage.json`：后者与 Codex
-  来源扫的是同一批会话，且无法请求级去重。勾选状态只有一份真值
+- 外部 agent 工具的用量来源是**三个单选页签**，不是勾选框（另一半见根 `AGENTS.md`）：
+  「ChatGPT / MiniMax / Orca」映射 `codex / minimax / orca`，默认第一个页签。切换页签只换
+  来源、不叠加；只有选中的来源会被扫描。旧版三布尔设置按固定顺序取第一个 `true` 的来源，
+  全 `false` 默认 ChatGPT；后端 `saved_sources` 负责迁移并落盘，前端
+  `usage.js::selectedExternalSource` / `externalSourceSelection` 是同一规则的镜像。
+  Orca 只统计它的 OpenCode 账（`orca-opencode-usage.json`），不读 `orca-codex-usage.json`：
+  后者与 Codex 来源扫的是同一批会话，且无法请求级去重。选中来源只有一份真值
   （Rust 侧 `shell/<mode>/usage-external-sources.json`），前端只是镜像，每次拉取以后端
   返回的 `external_sources` 回填；变化时先落盘再重扫（`usage.js::setExternalSources`）。
   `loadUsageSummary` 显式传 `external: { codex: false, minimax: false, orca: false }`：概览不显示外部
-  来源，不该付扫描成本；省略参数表示按已保存偏好扫。外部来源在详情页是独立一块、不与内核
+  来源，不该付扫描成本；省略参数表示按已保存页签扫。外部来源在详情页是独立一块、不与工作台
   那份相加，数字跟时间范围走（`sliceDays` + `summarizeDays`，90 天合计只留 tooltip）。
   另有 90s 新鲜度窗口：`refreshUsage(external, externalForce)` 的第二参数即 Rust 的
-  `external_force`——进页面吃缓存（false），「刷新」与勾选变化真重扫（true）。判据
+  `external_force`——进页面吃缓存（false），「刷新」与切换页签真重扫（true）。判据
   `usageExternal.test.js`。
-- 同一屏里两套账，每块都得标来源：两边名字都带「MiniMax」（内核 provider 是
-  `minimax-cn`、外部是 `minimax`），光看列名分不出谁的账。内核那几块（活跃热力图 / 按天
-  Token 趋势 / 模型用量）各挂 `.usage-source-chip`「内核」牌；外部那几块不挂牌，来源由
-  卡片标题（`src.label`）给出，行悬停说明也要带来源。判据同上第 ⑧ 项。
+- 工作台与外部页签**共用 `UsageSourceStats.vue`** 渲染指标卡 / 活跃热力图 / 按天趋势 /
+  模型用量；不要在 `UsageWindow.vue` 里再抄一套模板或另写口径。同一屏里两套账，每块都得标
+  来源：两边名字都带「MiniMax」（内核 provider 是 `minimax-cn`、外部是 `minimax`），光看
+  列名分不出谁的账。工作台那几块挂「工作台」牌，外部页签挂当前页签名（ChatGPT / MiniMax /
+  Orca），来源牌读 `sourceLabel`，行悬停说明也要带来源。MiniMax 页签统计桌面端与 mcode CLI
+  共用的本机运行时，**不含本壳另外启动的 MiniMax 工作台实例**（那个实例的
+  `MINIMAX_DATA_DIR` 指向自己的 `home`）；页签下那句话说这条边界，不要再写「暂未统计」。判据
+  同上第 ⑧ 项。
 - 模型用量内容区必须能滚：窗口 760×800（`USAGE_VIEWER_SIZE`）装不下四段，`.usagewin-main`
   曾写 `overflow-y: hidden`，最后一段被整段裁掉。纵向溢出回到全局约定（theme.css 的
   `main { overflow-y: auto }`）；窗口模式保留 `scrollbar-gutter: stable` + `thin`，内嵌

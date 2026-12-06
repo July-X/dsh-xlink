@@ -12,17 +12,35 @@
 
 ## 外部工具来源与展示
 
-Codex CLI / Codex Desktop、MiniMax Desktop、Orca 默认均不勾选；未勾选就不扫描对应目录。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好。勾选与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
+「用量分析 → 模型用量」的外部工具是**三个单选页签**：ChatGPT、MiniMax、Orca，映射为后端来源 `codex` / `minimax` / `orca`。默认选中第一个页签 ChatGPT；切换页签只换来源，不叠加展示。选中来源按壳模式持久化（`shell/<mode>/usage-external-sources.json`），其余来源**一个字节都不读**。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好；选中与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
 
-单次刷新只可缩小扫描范围，不可越过当前已保存的许可。后端持久化偏好是唯一真值，前端每次拉取后以返回值为准。外部来源和内核用量独立展示，不能混合序列：
+旧版文件里是三个布尔值（可多选）。读取时按固定顺序 **ChatGPT → MiniMax → Orca** 取第一个 `true` 的来源作为选中页签；三个都为 `false` 时默认 ChatGPT。迁移结果直接落盘，升级不丢用户原来的选择。单次刷新只可缩小扫描范围，不可越过当前已保存的选中来源。后端持久化的单选值是唯一真值，前端每次拉取后以返回值为准。
 
-| 来源 | 统计口径 |
-| --- | --- |
-| Codex | `cached_input_tokens` 是 `input_tokens` 的子集，总量取来源自报 `total_tokens` |
-| MiniMax | `input` 不含 `cache_read`，总量为四个分量相加 |
-| Orca | 只读 Orca 的 **OpenCode** 账；`inputTokens` 含缓存读写，总量取来源自报 `totalTokens` |
+外部来源和工作台用量独立展示，不能混合序列。两类卡片的汇总数字与图表共同跟随时间范围，用同一套 `sliceDays` + `summarizeDays`，不能将 90 天总数配在 7 天图表旁。
 
-外部卡片的汇总数字与图表共同跟随时间范围，用同一套 `sliceDays` + `summarizeDays`，不能将 90 天总数配在 7 天图表旁。
+| 页签 | 后端来源 | 统计口径 |
+| --- | --- | --- |
+| ChatGPT | `codex` | `cached_input_tokens` 是 `input_tokens` 的子集，总量取来源自报 `total_tokens` |
+| MiniMax | `minimax` | `input` 不含 `cache_read`，总量为四个分量相加；读本机 MiniMax 运行时共用的 SQLite 用量库 |
+| Orca | `orca` | 只读 Orca 的 **OpenCode** 账；`inputTokens` 含缓存读写，总量取来源自报 `totalTokens` |
+
+### MiniMax 页签的统计范围（2026-12-06 本机只读核对）
+
+MiniMax 页签沿用 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表（老版本另读 `~/.minimax/sqlite.db` 的 `token_usage` 表），**不按 agent 过滤**。这份库不是桌面端专属：
+
+- MiniMax Desktop 与 mcode CLI 共用同一个数据主目录。`.mavis` 在本机是指向 `.minimax` 的符号链接；mcode CLI 默认数据目录遵循 `MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`，未设置时落在同一 `~/.minimax`；`~/.minimax-code` 只放安装树与 Node 运行时，没有第二份 `v2/sqlite/runtime-state.sqlite`。mcode 0.8.2 的运行时代码把 `<dataDir>/v2/sqlite/runtime-state.sqlite` 当作 `runtimeStateDb`，与桌面端同表。
+- `agent_name` 分布覆盖桌面内置 agent、mcode 内置 agent 与两者派生的子 agent：`mavis`、`bunny`、`worker`、`explore`、`verifier`，全部 `framework_type = pi-agent`。表结构里没有「客户端」列，因此现有来源必然统计整张表；这正是 MiniMax 页签的口径。
+- 本机只读查询（2026-12-06）：全表 **114,291 行**，`input_tokens` 合计 **714,773,704**。按 agent 的分布见下；`cache_read_tokens` 另计，不并入 `input`。
+
+| agent_name | 行数 | input_tokens | 最近记录（UTC） |
+| --- | ---: | ---: | --- |
+| `mavis` | 107,684 | 673,562,861 | 2026-12-05T01:04:32Z |
+| `bunny` | 2,408 | 26,004,408 | 2026-12-05T08:34:24Z |
+| `worker` | 1,697 | 5,284,488 | 2026-11-23T10:35:43Z |
+| `explore` | 1,354 | 6,318,141 | 2026-11-24T03:38:19Z |
+| `verifier` | 1,148 | 3,603,806 | 2026-12-04T13:19:04Z |
+
+因此 MiniMax 页签覆盖桌面端与 mcode CLI（含其内置 / 派生 agent）共用本机运行时的用量，不再写「暂未统计 MiniMax 工作台用量」。唯一未覆盖的是**本壳另外启动的 MiniMax 工作台实例**：壳启动 mcode 时把 `MINIMAX_DATA_DIR` 指向该实例自己的 `home`（`~/.dsh-xlink/mcode/<mode>/instances/<id>/home`），它的 `v2/sqlite/runtime-state.sqlite` 不在 `~/.minimax` 下。界面只在 MiniMax 页签下用一句话说明这条边界，不恢复旧提示。
 
 ### Orca 来源的边界（2026-12-06 本机核对）
 
@@ -39,7 +57,7 @@ Codex 会话收集同时支持 `.jsonl` 和 `.jsonl.zst`；同一逻辑会话两
 
 ## 新鲜度与增量
 
-开窗先用缓存，用户显式刷新或切换勾选才强制扫描。前端 `refreshUsage(external, externalForce)` 的第二个参数与 Rust `external_force` 对应。
+开窗先用缓存，用户显式刷新或切换页签才强制扫描。前端 `refreshUsage(external, externalForce)` 的第二个参数与 Rust `external_force` 对应。
 
 概览只读内核用量，并与用量详情分开缓存。概览刷新不会改写详情结果或加载状态。
 

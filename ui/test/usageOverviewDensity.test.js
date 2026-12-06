@@ -1,31 +1,28 @@
-// 「模型用量」副窗里**用户点名的那块区域**（顶部「外部工具」勾选行 + 概览瓦片
+// 「模型用量」副窗里**用户点名的那块区域**（「外部工具」页签行 + 概览瓦片
 // + 活跃热力图）的高度预算。
 //
 // 2026-10-25 用户反馈「UI 太松散了，纵向空间占用有点多」。这一轮把这一块从
 // **191.5px** 压到 **133.0px**（省 58.5px，-30.5%），本文件把压缩它的每一条杠杆
 // 钉成判据：下一次有人「顺手把 padding 加回去」时，这里立刻红。
+// 2026-12-06 起外部工具从三个勾选框改成三个页签，页签行仍按紧凑档排。
 //
-// 口径（三条，别改）：
+// 口径（两条，别改）：
 //   1. 每条杠杆读**层叠后的生效值**（effectiveDeclaration），不读源码子串——
 //      别的规则再写一条就能把它盖回去，而那正是当初出事的地方。
-//   2. **`:deep()` 写法的规则层叠工具读不到**（主语以 `:` 开头会被直接跳过，
-//      `effectiveDeclaration([...], 'font-size')` 返回 null）。这类改读规则原文，
-//      与 designAlignment.test.js 同一套做法。
-//   3. 几何读数来自**真实渲染**（真实组件 + 真实 CSS + 桩数据，容器复刻真机
+//   2. 几何读数来自**真实渲染**（真实组件 + 真实 CSS + 桩数据，容器复刻真机
 //      760×800 = `USAGE_VIEWER_SIZE`），不是肉眼估的。桩数据只用于几何，不参与
 //      任何结论。
 //
 // 各条杠杆值多少（2026-10-25 真机几何实测，改前 → 改后）：
-//   外部工具行      47.0px → 23.4px   （EP 的 32px 勾选框高度 + 7px 内边距）
+//   外部工具行      47.0px → 23.4px   （旧的 EP 32px 勾选框高度；现为页签行）
 //   main 上边距      12px  → 8px
 //   概览区          132.5px → 102.0px
 //     标题行        22.5px → 18.0px
 //     热力图格子块  100.0px → 79.0px （格子 12px → 9px，7 行每行省 3px）
 //     单个瓦片      59.0px → 48.3px
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { allRulesIncludingVue, effectiveDeclaration, specificity } from './lib/css-cascade.mjs';
+import { allRulesIncludingVue, effectiveDeclaration } from './lib/css-cascade.mjs';
 
 const RULES = allRulesIncludingVue();
 
@@ -35,73 +32,26 @@ const eff = (tokens, prop) => effectiveDeclaration(tokens, RULES, prop);
 /** 规则原文：给层叠工具读不准的那类（`:deep()`、祖先条件）用。 */
 const ruleBySelector = (selector) => RULES.find((r) => r.selector === selector);
 
-test('外部工具那一行：EP 的 32px 勾选框高度必须被压掉，内边距也收紧', () => {
-  // EP 的 `.el-checkbox` 自带 `height: var(--el-checkbox-height,32px)`。那一行只有
-  // 两个勾选框，却被这个 32px 撑到 47px（实测）。
+test('外部工具页签行保持紧凑，不再被 EP 的 32px 勾选框撑高', () => {
+  // 勾选框已经删除；页签行自己给上下内边距，高度随内容，不会回到 47px。
+  assert.equal(eff(['usage-source-tabs'], 'padding'), '2px', '页签行的分组内边距必须保持紧凑');
   assert.equal(
-    eff(['usage-sources', 'el-checkbox'], 'height'),
-    'auto',
-    'EP 的 32px 勾选框高度没被压掉——外部工具那一行会被撑回 47px'
-  );
-  assert.equal(
-    eff(['usage-sources', 'el-checkbox'], 'min-height'),
-    '0',
-    'flex 子项的 min-height 不给 0，勾选框的最小高度又会把那一行撑回去'
+    eff(['usage-source-tabs'], 'margin-bottom'),
+    '10px',
+    '页签行与下方统计之间只留 10px'
   );
   assert.equal(
-    eff(['usage-sources'], 'padding'),
-    '4px 14px',
-    '外部工具行的上下内边距回到 7px，这行就又高 6px'
+    eff(['usage-source-tab'], 'padding'),
+    '6px 12px',
+    '页签自身内边距回到更大档，会把这一行撑高'
   );
-  // 行高由这一行**文字的 strut** 撑着（容器字号 13px 乘全局行高 ≈ 18px，比 14px
-  // 的勾选框还高）——不显式压它，这一行矮不下去。
-  assert.equal(
-    eff(['usage-sources'], 'line-height'),
-    '1.2',
-    '外部工具行的行高没压：那一行由文字 strut 撑着，会比 14px 的勾选框还高'
-  );
-});
-
-test('EP 那条 32px 确实还在，而且我们盖得过它', () => {
-  // 覆盖的前提是对手还在。EP 升级后若不再给勾选框固定高度，这条判据会提示
-  // 「可以去掉了」，而不是让一行死代码永远留着。
-  const ep = readFileSync('node_modules/element-plus/theme-chalk/el-checkbox.css', 'utf8');
-  assert.match(
-    ep,
-    /\.el-checkbox\{[^}]*height:\s*var\(--el-checkbox-height,\s*32px\)/,
-    'EP 的 .el-checkbox 不再自带 32px 高度——那条覆盖可以撤了（别把死覆盖留着）'
-  );
-  // 覆盖要赢：我们的 `.usage-sources .el-checkbox`（两个类）必须比 EP 的
-  // `.el-checkbox`（一个类）更具体，否则是同特异度按源码顺序决胜——谁在后面
-  // 全看打包顺序，不看语义。
-  const ours = specificity('.usage-sources .el-checkbox');
-  const theirs = specificity('.el-checkbox');
-  assert.ok(
-    ours > theirs,
-    `覆盖必须比 EP 的规则更具体：我们的 ${ours} vs EP 的 ${theirs}`
-  );
-});
-
-test('勾选框标签那条必须带 :deep()，否则它永远匹配不上', () => {
-  // scoped 的 scope id 只落在子组件的**根元素**上；`.el-checkbox__label` 是
-  // el-checkbox 内部的 span，拿不到父组件的 scope id——写成
-  // `.usage-sources .el-checkbox__label` 时编译结果是
-  // `… .el-checkbox__label[data-v-xxx]`，那条规则永远匹配不上。
-  // 2026-10-25 在编译产物里核实过：label 上没有 data-v 属性，计算字号是 EP 的
-  // 14px，不是这里写的 13px。
-  const labelRules = RULES.filter((r) => r.selector.includes('el-checkbox__label'));
-  assert.equal(labelRules.length, 1, `应当只有一条 label 规则，实际 ${labelRules.length} 条`);
-  assert.equal(
-    labelRules[0].selector,
-    '.usage-sources :deep(.el-checkbox__label)',
-    'label 规则必须写 :deep()——少了它，scoped 的 scope id 匹配不上，这条规则是死的'
-  );
-  assert.match(labelRules[0].body, /font-size:\s*var\(--fs-5\);/, '勾选框标签是 13px');
-  // 反向也钉一句：别再写一条没带 :deep() 的同名规则，它匹配不上，只会把人骗了。
+  assert.equal(eff(['usage-source-tab'], 'line-height'), '1', '页签行高必须压到 1');
+  // 旧的 `.usage-sources .el-checkbox` 覆盖必须删干净：页面里已经没有那一行，
+  // 留着只会误伤别处的 el-checkbox。
   const dead = RULES.filter(
-    (r) => r.selector.includes('el-checkbox__label') && !r.selector.includes(':deep(')
+    (r) => r.selector.includes('usage-sources') && r.selector.includes('el-checkbox')
   );
-  assert.equal(dead.length, 0, `这些 label 规则匹配不上（scoped 的 scope id 落不到那里）：${dead.map((r) => r.selector).join('、')}`);
+  assert.equal(dead.length, 0, `旧的勾选框覆盖没删干净：${dead.map((r) => r.selector).join('、')}`);
 });
 
 test('概览两栏与瓦片的间距收紧，但列数与跨列不变', () => {

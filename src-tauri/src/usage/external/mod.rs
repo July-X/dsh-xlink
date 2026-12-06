@@ -1,5 +1,5 @@
-//! 外部 agent 工具的对话 token 用量：Codex（CLI / Codex Desktop）与
-//! MiniMax Desktop。
+//! 外部 agent 工具的对话 token 用量：ChatGPT 页签的 Codex（CLI / Desktop）、
+//! MiniMax 页签的本机 MiniMax 运行时库，以及 Orca 页签的 OpenCode 账。
 //!
 //! ## 这一份与内核那份账目是两回事
 //!
@@ -9,19 +9,21 @@
 //! **子集**，内核那套是各分量并列相加），所以它们**不混进同一份日序列**——
 //! 详情页里是两块独立展示，各自按自己的口径算总量。
 //!
-//! ## 默认不扫
+//! ## 一次只扫一个来源
 //!
-//! 用户要在「模型用量」窗口勾选来源，勾选状态按壳模式持久化
-//! （`shell/<mode>/usage-external-sources.json`）。这与「Codex 额度」那条
-//! 「显式许可」的纪律同源：读的是别家工具留在本机的数据，**不是**模型登录的
-//! 一部分，勾选之前一律不碰。
+//! 用户要在「模型用量」窗口选择来源页签（ChatGPT / MiniMax / Orca），选中的
+//! 那一个来源按壳模式持久化（`shell/<mode>/usage-external-sources.json`）。
+//! 这与「Codex 额度」那条「显式许可」的纪律同源：读的是别家工具留在本机的
+//! 数据，**不是**模型登录的一部分；页签是单选，未选中的来源一个字节都不碰。
+//! 旧版三布尔设置会按「第一个为 true 的来源」迁移到页签，全 false 时默认
+//! ChatGPT；迁移结果直接落盘，用户选择不会因为升级丢失。
 //!
 //! ## 目录约定
 //!
 //! | 来源 | 读哪儿 | 形态 |
 //! | --- | --- | --- |
-//! | Codex | `$CODEX_HOME`（默认 `~/.codex`）的 `sessions/**/*.jsonl.zst` 与 `archived_sessions/*.jsonl.zst` | zstd 压的 JSONL，每行一个 JSON |
-//! | MiniMax Desktop | `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表；老版本另有 `~/.minimax/sqlite.db` 的 `token_usage` 表 | SQLite |
+//! | ChatGPT → Codex | `$CODEX_HOME`（默认 `~/.codex`）的 `sessions/**/*.jsonl.zst` 与 `archived_sessions/*.jsonl.zst` | zstd 压的 JSONL，每行一个 JSON |
+//! | MiniMax | `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表；老版本另有 `~/.minimax/sqlite.db` 的 `token_usage` 表。桌面端与 mcode CLI 共用，本壳单独启动的 MiniMax 工作台实例另有实例目录，不在这一份里 | SQLite |
 //! | Orca | Orca 的 userData 目录（Windows `%APPDATA%\orca`、macOS `~/Library/Application Support/orca`、Linux `$XDG_CONFIG_HOME/orca`）下的 `orca-opencode-usage.json` | Orca 自己聚合好的 JSON（`schemaVersion` 8） |
 //!
 //! 三个来源的**扫描实现各自独立**（`codex.rs` / `minimax.rs` / `orca.rs`）：文件格式、
@@ -71,7 +73,7 @@ const STATE_SCHEMA: u32 = 2;
 /// 的重复调用直接用缓存里的账建视图，**一个字节都不碰磁盘**。
 ///
 /// 为什么需要它：外部来源的扫描不是免费的——MiniMax 那边即使有增量缓存，
-/// 打开那份 2 GB 的库也要几百毫秒，而「模型用量」窗口的打开、刷新、切勾选框
+/// 打开那份 2 GB 的库也要几百毫秒，而「模型用量」窗口的打开、刷新、切页签
 /// 都会触发一次扫描。没有窗口时，连着开两次窗就是两次真扫。
 ///
 /// 窗口内**不新鲜**的两种情形都要作废：跨了本地日历日（「今日用量」是按日历
@@ -79,24 +81,55 @@ const STATE_SCHEMA: u32 = 2;
 /// 「已读过」缓存下来，那个来源的用量会从此一直是 0）。
 pub const FRESH_SCAN_INTERVAL_MS: u64 = 90_000;
 
-/// 用户勾选了哪些外部来源。
+/// 用户选中的外部来源。
 ///
-/// 这既是**持久化的偏好**，也是**单次扫描的请求**：前端勾上哪个就传哪个，
-/// 后端只扫传了的那些（`false` 的来源一个字节都不读）。
+/// 这既是**持久化的偏好**，也是**单次扫描的请求**：前端把当前页签映射成
+/// 这里的一份布尔值，后端只扫为 true 的那个来源（其余一个字节都不读）。
+/// 新界面是单选，但字段保留三个布尔值，是为了兼容旧版「三个勾选框」写下的
+/// 文件；读取时统一经 [`Self::single_selection`] 归一。
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct ExternalSources {
-    /// Codex（CLI / Desktop）的会话用量。
+    /// ChatGPT 页签：Codex（CLI / Desktop）的会话用量。
     #[serde(default)]
     pub codex: bool,
-    /// MiniMax Desktop 的会话用量。
+    /// MiniMax 页签：本机 MiniMax 运行时的用量库（桌面端与 mcode CLI 共用）。
     #[serde(default)]
     pub minimax: bool,
-    /// Orca 的 OpenCode 会话用量（不读 Orca 的 Codex 账，见模块文档）。
+    /// Orca 页签：Orca 的 OpenCode 会话用量（不读 Orca 的 Codex 账，见模块文档）。
     #[serde(default)]
     pub orca: bool,
 }
 
 impl ExternalSources {
+    /// 把旧版多选设置归一成单选页签。
+    ///
+    /// 旧值里第一个为 true 的来源就是升级后选中的页签（ChatGPT → MiniMax →
+    /// Orca）；三个都为 false 时默认 ChatGPT。这个顺序与前端
+    /// `EXTERNAL_SOURCE_TABS` 一致，迁移不能把用户的选择丢掉。
+    pub(crate) fn single_selection(self) -> Self {
+        if self.codex {
+            Self {
+                codex: true,
+                ..Default::default()
+            }
+        } else if self.minimax {
+            Self {
+                minimax: true,
+                ..Default::default()
+            }
+        } else if self.orca {
+            Self {
+                orca: true,
+                ..Default::default()
+            }
+        } else {
+            Self {
+                codex: true,
+                ..Default::default()
+            }
+        }
+    }
+
     pub(super) fn allowed_for(self, requested: Option<Self>) -> Self {
         let limit = requested.unwrap_or(self);
         Self {
@@ -106,7 +139,7 @@ impl ExternalSources {
         }
     }
 
-    /// 有没有勾选任何来源。
+    /// 有没有选中任何来源。
     pub fn any(self) -> bool {
         self.codex || self.minimax || self.orca
     }
@@ -117,13 +150,15 @@ impl ExternalSources {
 pub struct ExternalToolUsage {
     /// 来源 id：`codex` / `minimax` / `orca`。前端拿它做 key，别拿界面名。
     pub source: String,
-    /// 界面名：「Codex」/「MiniMax Desktop」/「Orca」。
+    /// 后端界面名：「Codex」/「MiniMax」/「Orca」。前端页签按 `source`
+    /// 映射成用户入口名（ChatGPT / MiniMax / Orca），这个字段只是来源自己的
+    /// 显示名。
     pub label: String,
     /// 读的是哪儿（目录或文件）。**空串** = 没找到这个来源的数据。
     pub source_path: String,
     /// 扫到的**会话文件**数。
     ///
-    /// **MiniMax Desktop 与 Orca 恒为 0**：前者是一份 SQLite，后者是一份
+    /// **MiniMax 与 Orca 恒为 0**：前者是一份 SQLite，后者是一份
     /// Orca 自己聚合好的 JSON，都没有「一个会话一个文件」这个概念（2026-10-24
     /// 评审发现此前这里塞的是数据库行数，界面却按「个会话文件」渲染——行数与
     /// 请求次数本来就是同一个数，等于把同一个数字换个名字再显示一遍）。前端
@@ -409,7 +444,7 @@ fn state_ctx() -> state::StateCtx {
     }
 }
 
-/// 用户勾选的来源存哪儿：按壳模式隔离（与「Codex 额度」那条许可同一形状）。
+/// 用户选中的来源存哪儿：按壳模式隔离（与「Codex 额度」那条许可同一形状）。
 fn sources_path() -> PathBuf {
     paths::shell_dir(settings::current_mode()).join("usage-external-sources.json")
 }
@@ -420,15 +455,25 @@ fn state_path() -> PathBuf {
     paths::shell_dir(settings::current_mode()).join("usage-external-state.json")
 }
 
-/// 读回用户勾选的来源。文件不存在 = 一个都没勾（默认不扫）。
+/// 读回用户选中的来源，并把旧版多选文件迁移成单选页签。
+///
+/// 文件不存在 / 三个都为 false 时默认 ChatGPT：新界面始终有一个页签处于选中
+/// 状态，不存在「哪个来源都不选」的界面态。迁移结果落盘一次，之后读到的就是
+/// 单来源；写失败只说明下次还要再迁一次，不影响本次扫描。
 pub(crate) fn saved_sources() -> ExternalSources {
-    state::load_lossy::<ExternalSources>(&sources_path())
+    let saved = state::load_lossy::<ExternalSources>(&sources_path());
+    let selected = saved.single_selection();
+    if selected != saved {
+        state::save_best_effort(&sources_path(), &selected);
+    }
+    selected
 }
 
-/// 持久化用户勾选的来源。
+/// 持久化用户选中的来源；旧式多选请求也在这里归一成单选。
 pub(crate) fn save_sources(sources: ExternalSources) -> Result<ExternalSources, String> {
-    state::save(&sources_path(), &sources, state_ctx()).map_err(|e| e.to_string())?;
-    Ok(sources)
+    let selected = sources.single_selection();
+    state::save(&sources_path(), &selected, state_ctx()).map_err(|e| e.to_string())?;
+    Ok(selected)
 }
 
 /// 缓存文档的读写。损坏时**整体丢弃重扫**——这份文档整份都能从会话文件重算，
@@ -637,9 +682,9 @@ pub(crate) fn local_day_from_iso(timestamp: &str, offset_of: OffsetOf) -> Option
         .ok()
 }
 
-/// 扫描用户勾选的来源，返回每个来源一张卡。
+/// 扫描用户选中的来源，返回每个来源一张卡。
 ///
-/// `sources` 里的每一项都会被扫——**没勾的一个字节都不读**。
+/// `sources` 里的每一项都会被扫——**没选中的一个字节都不读**。
 ///
 /// ## 新鲜度窗口
 ///
@@ -762,10 +807,10 @@ fn stamp(
     state
 }
 
-/// 设置用户勾选的外部来源。
+/// 设置用户选中的外部来源。
 ///
 /// 权限在 `allow-usage-viewer`（模型用量窗口）。这是**唯一**的写入口：
-/// 前端勾上 / 取消勾选都走它，勾选状态按壳模式持久化。
+/// 前端切换页签都走它，选中来源按壳模式持久化。
 #[tauri::command]
 pub async fn set_usage_external_sources(
     sources: ExternalSources,
@@ -856,6 +901,93 @@ mod tests {
         }
     }
 
+    /// 旧版三个勾选框 → 单选页签：第一个为 true 的来源被保留，全 false 时
+    /// 默认 ChatGPT。顺序必须与前端 `EXTERNAL_SOURCE_TABS` 一致。
+    #[test]
+    fn old_multi_source_preferences_migrate_to_the_first_selected_tab() {
+        assert_eq!(
+            ExternalSources {
+                codex: true,
+                minimax: true,
+                orca: true,
+            }
+            .single_selection(),
+            ExternalSources {
+                codex: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            ExternalSources {
+                codex: false,
+                minimax: true,
+                orca: true,
+            }
+            .single_selection(),
+            ExternalSources {
+                minimax: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            ExternalSources {
+                codex: false,
+                minimax: false,
+                orca: true,
+            }
+            .single_selection(),
+            ExternalSources {
+                orca: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            ExternalSources::default().single_selection(),
+            ExternalSources {
+                codex: true,
+                ..Default::default()
+            },
+            "全 false 的旧设置默认选中 ChatGPT，不能丢成「哪个来源都不选」"
+        );
+    }
+
+    /// 迁移结果要真的落盘：下次打开不能又按旧的多选文件扫一遍。
+    #[test]
+    fn saved_sources_persist_the_migrated_single_selection() {
+        let home = std::env::temp_dir().join(format!(
+            "dsh-xlink-usage-sources-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        let guard = crate::tests::scoped_xlink_home(&home);
+        let path = sources_path();
+        std::fs::create_dir_all(path.parent().expect("应能解析父目录")).unwrap();
+        std::fs::write(
+            &path,
+            "{\n  \"codex\": false,\n  \"minimax\": true,\n  \"orca\": true\n}\n",
+        )
+        .unwrap();
+
+        let saved = saved_sources();
+        assert_eq!(
+            saved,
+            ExternalSources {
+                minimax: true,
+                ..Default::default()
+            },
+            "旧文件里第一个为 true 的来源是 MiniMax"
+        );
+        assert_eq!(
+            state::load_lossy::<ExternalSources>(&path),
+            saved,
+            "迁移后的单来源必须写回磁盘，不能每次读取都重新解释旧文件"
+        );
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn audit_old_window_cannot_expand_saved_consent() {
         let saved = ExternalSources {
@@ -880,7 +1012,7 @@ mod tests {
         assert_eq!(
             orca_only.allowed_for(Some(orca_only)),
             orca_only,
-            "用户显式勾选 Orca 后才允许扫"
+            "用户显式选中 Orca 后才允许扫"
         );
         assert!(!ExternalSources::default()
             .allowed_for(Some(orca_only))
@@ -1119,7 +1251,7 @@ mod tests {
             },
         );
         let view = derive_view(
-            "MiniMax Desktop",
+            "MiniMax",
             "minimax",
             "/tmp/x",
             0,

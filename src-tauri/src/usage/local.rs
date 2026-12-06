@@ -172,10 +172,11 @@ pub struct UsageView {
     pub models: Vec<ModelUsageView>,
     /// 升序，恒为 [`RETENTION_DAYS`] 个元素。
     pub days: Vec<DayUsageView>,
-    /// 用户勾选的**外部来源**（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。
+    /// 用户选中的**外部来源**（ChatGPT / MiniMax / Orca 三个页签对应的
+    /// Codex、MiniMax 本机库与 Orca OpenCode 账）。
     ///
-    /// 这一项**恒在**视图里，即使本次没扫外部来源——前端要靠它回填
-    /// checkbox 的勾选状态。取值来自持久化的偏好，不是本次请求的参数。
+    /// 这一项**恒在**视图里，即使本次没扫外部来源——前端要靠它回填页签
+    /// 状态。取值来自持久化的单选偏好，不是本次请求的参数。
     pub external_sources: crate::usage::external::ExternalSources,
     /// 本次扫到的外部来源用量。
     ///
@@ -290,10 +291,11 @@ fn remember_save_ms(family: &str, id: &str, at: u64) {
 /// 事件里刷人话行，采样关闭时零开销。`items=` 是本轮规划出的待解文件数，
 /// `saved=` 记本轮是否落了盘。
 ///
-/// `external` 是本次**要扫**的外部来源（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。
-/// `None` = **按已保存的偏好扫**（窗口首次打开走这条：一次调用既拿到勾选
-/// 状态又拿到数据）；显式给出 = 只扫给定的那些（概览卡片传全 `false`，
-/// 它不显示外部来源，也不该为它付扫描成本）。
+/// `external` 是本次**要扫**的外部来源（ChatGPT / MiniMax / Orca 三个页签
+/// 对应的 Codex、MiniMax 本机库与 Orca OpenCode 账）。`None` = **按已保存的
+/// 选中来源扫**（窗口首次打开走这条：一次调用既拿到页签状态又拿到数据）；
+/// 显式给出 = 只扫给定的那些（概览卡片传全 `false`，它不显示外部来源，
+/// 也不该为它付扫描成本）。
 pub fn usage_view(
     force: bool,
     external: Option<crate::usage::external::ExternalSources>,
@@ -339,14 +341,14 @@ pub fn usage_view(
     // 不同，所以**不进内核那份日序列**，只作为并列的一块展示。
     let saved = crate::usage::external::saved_sources();
     view.external_sources = saved;
-    // `external` 省略 / `null` = **按已保存的偏好扫**（窗口首次打开走这条，
-    // 一次调用就能拿到勾选状态与数据）；显式给出 = 只扫给定的那些（概览卡片
+    // `external` 省略 / `null` = **按已保存的页签扫**（窗口首次打开走这条，
+    // 一次调用就能拿到选中来源与数据）；显式给出 = 只扫给定的那些（概览卡片
     // 传全 `false`，它不显示外部来源，也不该为它付扫描成本）。
     let sources = saved.allowed_for(external);
     if sources.any() {
         // `external_force` 与 `force` **分开**：内核那份账要「开窗就重扫」，外部
         // 那份却有自己的新鲜度窗口（`external::FRESH_SCAN_INTERVAL_MS`）——开窗
-        // 时吃窗口内的缓存，用户点了「刷新」或切了勾选框才真的重扫。
+        // 时吃窗口内的缓存，用户点了「刷新」或切了页签才真的重扫。
         view.external = perf.measure("external", || {
             crate::usage::external::scan(sources, now_ms, external_force)
         });
@@ -1034,15 +1036,16 @@ fn derive_view(doc: &UsageStateDoc, now_ms: u64) -> UsageView {
 /// 重活在 `spawn_blocking` 里做：首次全量扫描要解全部 session 文件
 /// （数百 MB 级），绝不能占 Tauri 主线程。
 ///
-/// `external` 是本次**要扫**的外部来源（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。省略或
-/// 传 `null` = **按已保存的偏好扫**（窗口首次打开走这条）；显式给出 = 只扫
-/// 给定的那些（概览卡片显式传全 `false`，它不显示外部来源）。视图里的
-/// `external_sources` 恒给出**已保存的勾选状态**，前端靠它回填 checkbox。
+/// `external` 是本次**要扫**的外部来源（ChatGPT / MiniMax / Orca 三个页签
+/// 对应的 Codex、MiniMax 本机库与 Orca OpenCode 账）。省略或传 `null` =
+/// **按已保存的选中来源扫**（窗口首次打开走这条）；显式给出 = 只扫给定的那些
+/// （概览卡片显式传全 `false`，它不显示外部来源）。视图里的
+/// `external_sources` 恒给出**已保存的选中来源**，前端靠它回填页签。
 ///
 /// `external_force` 是**外部来源专属的**「无视新鲜度窗口」开关，与 `force`
 /// 分开：内核那份账开窗就重扫，外部那份在窗口内（90s）直接用缓存——否则连着
 /// 开两次窗就是两次真扫（MiniMax 那张表全量扫要 1s 上下）。用户点了「刷新」
-/// 或切了勾选框时前端会带上它。
+/// 或切了页签时前端会带上它。
 ///
 /// **线上名是 `externalForce`**（2026-11 FIX-08）：`#[tauri::command]` 默认把
 /// 参数名转 camelCase（tauri-macros 的 `ArgumentCase::Camel`），这里显式写出
