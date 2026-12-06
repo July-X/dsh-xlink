@@ -127,7 +127,8 @@
 `.page-head__text`（包住标题与说明的那一层）、`.page-title-row`、`.head-tip-icon`
 （含 `--warning` 修饰）、`.page-layout`（双栏栅格，`__col` 一列、`__full` 整行）、
 `.page-list` / `.page-row`、`.btn`（`--primary` / `--secondary` / `--ghost` /
-`--danger` / `--icon`）、`.nav-item`、`.plugin-tab`、`.section-divider`、`install-row`。
+`--danger` / `--icon`）、`.nav-item`、`.page-tabs`（页面级页签条，配 `.plugin-tab`）、
+`.plugin-tab`、`.section-divider`、`install-row`。
 先找现成原语，再写 scoped 样式。
 
 - 登记进这份清单的类名必须真有模板在用：加一条前先 grep 模板。设计稿里有不等于实现

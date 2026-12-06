@@ -52,6 +52,17 @@ function openTagAt(text, tagName, from = 0) {
   return { at, tag: text.slice(at, end + 1) };
 }
 
+/** 页面级页签的 tabpanel 正文（从 panel 开标签到下一个 panel / 根容器收尾）。 */
+function pagePanel(tpl, id) {
+  const start = tpl.indexOf(`id="usage-page-panel-${id}"`);
+  assert.ok(start >= 0, `找不到 ${id} 页签正文`);
+  const next = id === 'workbench'
+    ? tpl.indexOf('id="usage-page-panel-external"', start)
+    : tpl.indexOf('</section>', start);
+  assert.ok(next > start, `${id} 页签正文没有收尾`);
+  return tpl.slice(start, next);
+}
+
 // --- ① 侧栏与面板注册 -------------------------------------------------------
 
 test('侧栏「工作台」组包含概览、会话与用量分析，且用量图标是 TrendCharts', () => {
@@ -92,11 +103,17 @@ test('App.vue 注册 usage 面板；概览刷新不等同于用量页刷新', ()
   // `external:false`），会把内嵌 UsageWindow 已加载的外部来源整块覆盖掉
   // （2026-10-28 评审实锤：切回页面且超过 TTL 后外部用量静默消失）。
   assert.doesNotMatch(refresh, /activePanel === 'usage'/, '用量页不得复用概览的摘要刷新');
-  // 用量页进入时的重扫由窗口自己负责：挂载即全量 refreshUsage()。
+  // 用量页进入时的重扫：页面统一发起一次（两个页签同时挂载，各自 onMounted
+  // 会扫两遍）。独立窗口仍由自己 onMounted 全量重扫。
+  assert.match(
+    read('usage/UsageAnalysisPanel.vue'),
+    /onMounted\(\(\) => \{\s*refreshUsage\(\);\s*\}\);/,
+    '用量页进入时必须统一全量重扫一次',
+  );
   assert.match(
     read('usage/UsageWindow.vue'),
-    /onMounted\(\(\) => \{\s*refreshUsage\(\);/,
-    '内嵌的模型用量挂载时必须自己全量重扫',
+    /onMounted\(\(\) => \{\s*if \(props\.autoRefresh\) refreshUsage\(\);/,
+    '独立窗口仍须在挂载时全量重扫；内嵌实例由页面统一刷新（autoRefresh=false）',
   );
 });
 
@@ -111,9 +128,11 @@ test('两个内核共用同一页：套餐卡与模型用量卡都常驻，不�
   // 套餐卡是壳自己的云端额度（凭据由壳维护），与选中的内核无关，两个内核同一份。
   assert.match(tpl, /<SubscriptionUsageCard\s*\/>/, '套餐卡必须常驻且不按内核分叉');
   assert.doesNotMatch(tpl, /<SubscriptionUsageCard v-else/, '套餐卡不该被 v-if/v-else 换掉');
-  // 模型用量：卡壳只有一张，内嵌的 UsageWindow 也恒定渲染。
-  assert.match(tpl, /<div class="card usage-model-card">/, '模型用量卡壳必须常驻');
-  assert.match(tpl, /<UsageWindow inline\s*\/>/, '模型用量恒定内嵌，不按内核换掉');
+  // 模型用量：两张卡壳（套餐与工作台 / 三方工具），内嵌的 UsageWindow 各一份。
+  assert.equal((tpl.match(/<div class="card usage-model-card">/g) || []).length, 2, '两个页签各有一张模型用量卡壳');
+  assert.equal((tpl.match(/<UsageWindow\b/g) || []).length, 2, '模型用量恒定内嵌，两个页签各一份');
+  assert.match(tpl, /<UsageWindow inline part="workbench"/, '套餐与工作台页签渲染工作台正文');
+  assert.match(tpl, /<UsageWindow inline part="external"/, '三方工具页签只渲染外部工具正文');
   assert.doesNotMatch(tpl, /isMcode/, '这一页不许再按内核状态分叉');
   assert.doesNotMatch(
     commentless(panel.slice(0, panel.indexOf('<template>'))),
@@ -129,7 +148,7 @@ test('两个内核共用同一页：套餐卡与模型用量卡都常驻，不�
   assert.doesNotMatch(tpl, /当前实例用量暂不可用/, '整块占位已降级成一行说明');
 });
 
-test('用量分析页：页头「用量分析」，套餐卡在上、模型用量以 inline 内嵌在下', () => {
+test('用量分析页：「套餐与工作台」在上、模型用量以 inline 内嵌在其下', () => {
   const tpl = templateOf(read('usage/UsageAnalysisPanel.vue'));
   assert.match(tpl, /<section class="panel usage-analysis-panel">/);
   // 页头沿用页面原语：标题与说明同属 `.page-head__text`（与其余面板同一结构
@@ -138,18 +157,145 @@ test('用量分析页：页头「用量分析」，套餐卡在上、模型用�
   assert.match(tpl, /<h1 class="page-title">用量分析<\/h1>/);
   // 说明收进标题旁可聚焦的 ⓘ，不再是常驻 page-desc（Kami 合同 §3.1）。
   assert.match(tpl, /class="head-tip-icon"[^>]*tabindex="0"[^>]*:aria-label="PAGE_DESC"/);
-  // 版面顺序就是用户原话「上方是套餐用量，下方的详细页是原模型用量窗口」。
-  const card = openTagAt(tpl, 'SubscriptionUsageCard');
-  const win = openTagAt(tpl, 'UsageWindow');
-  assert.ok(card.at < win.at, '套餐用量卡必须在模型用量上方');
+  // 新版面：套餐卡与工作台正文在同一个页面级页签里，套餐卡仍在上。
+  const workbench = pagePanel(tpl, 'workbench');
+  const card = openTagAt(workbench, 'SubscriptionUsageCard');
+  const win = openTagAt(workbench, 'UsageWindow');
+  assert.ok(card.at < win.at, '套餐用量卡必须在工作台模型用量上方');
   // 模型用量走 inline 内嵌：不带窗口标题（那会再画一条窗口 chrome），且确实
   // 被包在一张卡里（卡提供表面与描边）。
   assert.match(win.tag, /\binline\b/, 'UsageWindow 必须以 inline 模式内嵌');
+  assert.match(win.tag, /\bpart="workbench"/, '工作台页签只渲染工作台正文');
   assert.doesNotMatch(win.tag, /\btitle=/, '内嵌形态不该再传独立窗口标题');
-  const modelCard = tpl.lastIndexOf('<div', win.at);
+  const modelCard = workbench.lastIndexOf('<div', win.at);
   assert.ok(modelCard > 0, '模型用量应包在卡片容器里');
-  const modelCardTag = tpl.slice(modelCard, tpl.indexOf('>', modelCard) + 1);
+  const modelCardTag = workbench.slice(modelCard, workbench.indexOf('>', modelCard) + 1);
   assert.match(modelCardTag, /class="card usage-model-card"/);
+});
+
+// --- ②b 页面级页签：语义、默认值、键盘与内容分离 -----------------------------
+
+test('页面级两页签：默认「套餐与工作台」，tab/tabpanel 语义与键盘导航齐全', () => {
+  const src = read('usage/UsageAnalysisPanel.vue');
+  const tpl = templateOf(src);
+  const script = src.slice(src.indexOf('<script setup>'), src.indexOf('</script>'));
+  // 顺序即页签顺序；默认第一个（不是靠模板里写死 v-show 的值碰巧一致）。
+  assert.match(
+    script,
+    /const PAGE_TABS = \[\s*\{ id: 'workbench', label: '套餐与工作台' \},\s*\{ id: 'external', label: '三方工具' \},\s*\];/,
+    '两个页面级页签的名字与顺序固定为「套餐与工作台」→「三方工具」',
+  );
+  assert.match(script, /const activeTab = ref\(PAGE_TABS\[0\]\.id\)/, '默认打开第一个页签');
+  // 页签条在页头之后、两个正文之前：页面级页签，不是卡片内子页签。
+  const tabsAt = tpl.indexOf('class="page-tabs"');
+  const firstPanelAt = tpl.indexOf('id="usage-page-panel-workbench"');
+  assert.ok(tabsAt > tpl.indexOf('class="page-head"'), '页签条必须在页头之后');
+  assert.ok(tabsAt < firstPanelAt, '页签条必须在正文之前');
+  assert.match(tpl, /role="tablist"[\s\S]{0,120}aria-label="用量分析页签"/);
+  assert.match(tpl, /v-for="\(tab, index\) in PAGE_TABS"[\s\S]{0,700}role="tab"/);
+  assert.match(tpl, /:aria-selected="activeTab === tab\.id \? 'true' : 'false'"/, '页签暴露单选语义');
+  assert.match(tpl, /:aria-controls="`usage-page-panel-\$\{tab\.id\}`"/, '页签指向对应 tabpanel');
+  assert.match(tpl, /:tabindex="activeTab === tab\.id \? 0 : -1"/, 'roving tabindex');
+  assert.match(tpl, /@click="selectTab\(tab\.id\)"/, '点击页签切到对应正文');
+  assert.match(script, /activeTab\.value = id/, '切换动作只改活动页签，不重建正文');
+  assert.match(tpl, /@keydown="onTabKeydown\(\$event, index\)"/, '页签要处理方向键 / Home / End');
+  assert.match(
+    script,
+    /tabKeyTarget\(event\.key, index, PAGE_TABS\.length\)/,
+    '键盘处理走可单测的键位映射（与外部来源页签同一份）',
+  );
+  // 两个 tabpanel 都要有稳定 id、由对应页签命名，并且各挂一次。
+  for (const id of ['workbench', 'external']) {
+    assert.match(tpl, new RegExp(`id="usage-page-panel-${id}"`));
+    assert.match(tpl, new RegExp(`aria-labelledby="usage-page-tab-${id}"`));
+  }
+  assert.equal((tpl.match(/role="tabpanel"/g) || []).length, 2, '两个页面级页签各一个 tabpanel');
+});
+
+test('页面级页签条复用全局 .page-tabs 原语，不与 Hook 页各写一份', () => {
+  const panel = read('usage/UsageAnalysisPanel.vue');
+  const hooks = read('hooks/HooksPanel.vue');
+  assert.match(templateOf(panel), /class="page-tabs"/, '用量分析页签条要挂共享类');
+  assert.match(templateOf(hooks), /class="page-tabs"/, 'Hook 页签条也要挂共享类');
+  // 容器分隔线、间距与 hover 底色只有 theme.css 一份。
+  const theme = read('theme.css');
+  const base = theme.match(/^\.page-tabs \{([^}]*)\}/m);
+  assert.ok(base, 'theme.css 缺少 .page-tabs 基线规则');
+  assert.match(base[1], /display:\s*flex/);
+  assert.match(base[1], /gap:\s*2px/);
+  assert.match(base[1], /border-bottom:\s*1px solid var\(--border\)/);
+  assert.match(theme, /^\.page-tabs \.plugin-tab:not\(\.is-active\):hover \{/m, '共享 hover 规则必须存在');
+  // 组件里不许再各自保留一份容器规则（那正是复审指出的重复与体积来源）。
+  assert.doesNotMatch(
+    panel.slice(panel.indexOf('<style scoped>')),
+    /\.page-tabs/,
+    '用量分析页不应再抄一份页签条样式'
+  );
+  assert.doesNotMatch(
+    hooks.slice(hooks.indexOf('<style scoped>')),
+    /\.hook-tabs/,
+    'Hook 页签条样式应已移到共享原语'
+  );
+});
+
+test('内容分离：套餐卡 + 工作台只在一页，三方工具页不长套餐卡与工作台块', () => {
+  const tpl = templateOf(read('usage/UsageAnalysisPanel.vue'));
+  const workbench = pagePanel(tpl, 'workbench');
+  const external = pagePanel(tpl, 'external');
+  assert.match(workbench, /<SubscriptionUsageCard\s*\/>/, '套餐卡属于「套餐与工作台」');
+  assert.match(workbench, /<UsageWindow inline part="workbench"/, '工作台正文属于「套餐与工作台」');
+  assert.doesNotMatch(external, /SubscriptionUsageCard/, '「三方工具」页不许出现套餐卡');
+  assert.doesNotMatch(external, /part="workbench"/, '「三方工具」页不许出现工作台正文');
+  assert.match(external, /<UsageWindow inline part="external"/, '「三方工具」页只渲染外部工具正文');
+
+  // UsageWindow 内部按 part 隐藏不属于当前页签的整块：工作台统计与外部工具段
+  // 各有自己的闸门，页签切换不会靠叠 CSS 隐藏（那会把数据也留在 DOM 里）。
+  const winSrc = read('usage/UsageWindow.vue');
+  const winTpl = templateOf(winSrc);
+  const winScript = winSrc.slice(winSrc.indexOf('<script setup>'), winSrc.indexOf('</script>'));
+  assert.match(winScript, /const showWorkbench = computed\(\(\) => props\.part !== 'external'\)/);
+  assert.match(winScript, /const showExternal = computed\(\(\) => props\.part !== 'workbench'\)/);
+  assert.match(winTpl, /<UsageSourceStats\s+v-if="showWorkbench"/, '工作台统计只在工作台页签渲染');
+  assert.match(winTpl, /<section v-if="showExternal" class="usage-external-section">/, '外部工具只在三方工具页签渲染');
+});
+
+test('状态保留：两个页签用 v-show 常挂载，时间范围与外部来源选择各留一份', () => {
+  const panelSrc = read('usage/UsageAnalysisPanel.vue');
+  const tpl = templateOf(panelSrc);
+  // 关键：tabpanel 用 v-show（渲染后仅切换 display），不是 v-if——否则切走即
+  // 卸载，回来时 rangeDays / activeSource 都回到默认值。两个页签在模板里同时
+  // 存在，两个 UsageWindow 也同时挂载。
+  assert.equal(
+    (tpl.match(/v-show="activeTab === '(?:workbench|external)'"/g) || []).length,
+    2,
+    '两个页面级页签都必须用 v-show 保持挂载',
+  );
+  assert.doesNotMatch(tpl, /v-if="activeTab/, '页签正文不许用 v-if 卸载');
+  assert.equal((tpl.match(/<UsageWindow\b/g) || []).length, 2, '两个正文实例都要在模板里');
+
+  // 时间范围是 UsageWindow 实例自己的 ref：两个实例各一份，互不影响；页面不
+  // 持有、也不通过 prop 共享它。
+  const winSrc = read('usage/UsageWindow.vue');
+  assert.match(winSrc, /const rangeDays = ref\(7\)/, '时间范围由每个正文实例自己持有');
+  const panelScript = panelSrc.slice(panelSrc.indexOf('<script setup>'), panelSrc.indexOf('</script>'));
+  assert.doesNotMatch(panelScript, /rangeDays|RANGE_OPTIONS|range-days/, '页面不许把时间范围提成共享状态');
+  // 外部来源页签的活动态也由实例内的 useExternalSourceTabs 持有；页面不代管。
+  assert.match(winSrc, /const externalTabs = useExternalSourceTabs\(\)/);
+  assert.doesNotMatch(panelScript, /useExternalSourceTabs|EXTERNAL_SOURCE_TABS/, '页面不许代管外部来源选择');
+
+  // 页面统一重扫一次，两个内嵌实例都关掉自动重扫；各自的刷新按钮仍是 force 重扫。
+  assert.match(panelScript, /onMounted\(\(\) => \{\s*refreshUsage\(\);\s*\}\);/);
+  assert.equal(
+    (tpl.match(/:auto-refresh="false"/g) || []).length,
+    2,
+    '两个内嵌实例都由页面统一重扫，避免同一份数据扫两遍',
+  );
+  const winTpl = templateOf(winSrc);
+  assert.equal(
+    (winTpl.match(/refreshUsage\(null, true\)/g) || []).length,
+    2,
+    '工作台与外部工具各自的刷新按钮都要保留 force 重扫',
+  );
 });
 
 // --- ③ 概览页只剩一块用量读数：今日模型用量卡 ------------------------------

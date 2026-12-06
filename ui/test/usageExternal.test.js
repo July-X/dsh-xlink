@@ -50,6 +50,7 @@ const {
   selectedExternalSource,
   externalSourceSelection,
   externalSourceKeyTarget,
+  tabKeyTarget,
   useExternalSourceTabs,
   normalizeCoverage,
   coverageStatusLabel,
@@ -139,6 +140,21 @@ test('页签键盘导航：ArrowLeft/ArrowRight 循环，Home/End 到首尾', ()
   assert.equal(externalSourceKeyTarget('End', 0, 3), 2);
   assert.equal(externalSourceKeyTarget('Enter', 1, 3), null);
   assert.equal(externalSourceKeyTarget('ArrowRight', 0, 0), null);
+  // 页面级「套餐与工作台 / 三方工具」两个页签共用同一份键位表：
+  // 左右在两枚之间循环，Home / End 落到首尾。
+  assert.equal(tabKeyTarget('ArrowRight', 0, 2), 1);
+  assert.equal(tabKeyTarget('ArrowRight', 1, 2), 0);
+  assert.equal(tabKeyTarget('ArrowLeft', 0, 2), 1);
+  assert.equal(tabKeyTarget('Home', 1, 2), 0);
+  assert.equal(tabKeyTarget('End', 0, 2), 1);
+  assert.equal(tabKeyTarget('Enter', 0, 2), null);
+  for (const key of ['ArrowRight', 'ArrowLeft', 'Home', 'End']) {
+    assert.equal(
+      tabKeyTarget(key, 1, 3),
+      externalSourceKeyTarget(key, 1, 3),
+      `外部来源页签与页面级页签对 ${key} 的映射必须一致`,
+    );
+  }
 });
 
 // 旧版三布尔设置迁移：第一个为 true 的来源胜出，全 false 默认 ChatGPT。
@@ -245,10 +261,11 @@ test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () =>
     /refreshUsage\(null,\s*true\)/,
     '「刷新」按钮必须要求外部来源真重扫'
   );
-  // 脚本里 onMounted 那次：默认（不吃优待）。
+  // 脚本里 onMounted 那次：默认（不吃优待）。页面级两页签共用正文时由页面统一
+  // 刷新一次（传 `auto-refresh="false"`），独立窗口保持默认真。
   assert.match(
     windowSource,
-    /onMounted\(\(\) => \{\s*refreshUsage\(\);/,
+    /onMounted\(\(\) => \{\s*if \(props\.autoRefresh\) refreshUsage\(\);/,
     '窗口打开走默认：不强制外部重扫（后端的新鲜度窗口才生效）'
   );
 });
@@ -391,7 +408,7 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
   );
 
   // 覆盖条在每个外部页签底部：面板里先正文、后覆盖条，且挂在当前页签下。
-  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extStart = template.search(/<section[^>]*class="usage-external-section"/);
   const extSection = template.slice(extStart);
   assert.match(
     extSection,
@@ -430,10 +447,10 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
 });
 
 test('外部工具在详情页里是独立一块，只渲染当前页签，不与内核那份用量相加', () => {
-  assert.match(template, /<h3>外部工具<\/h3>/, '独立一块');
+  assert.match(template, /<h3[^>]*>外部工具<\/h3>/, '独立一块');
   // 只把当前页签的 days 交给统计组件；不合并多个来源，也不把内核的
   // `rangeSummary` 传进来——两套口径相加没有意义。
-  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extStart = template.search(/<section[^>]*class="usage-external-section"/);
   assert.ok(extStart > 0, '外部工具那一块必须存在');
   const extSection = template.slice(extStart);
   assert.match(extSection, /v-if="activeExternal"/, '只渲染当前页签的来源');
@@ -474,7 +491,7 @@ test('外部页签的数字跟着时间范围走：切片、汇总与模型列�
   assert.match(statsTemplate, /v-for="\(m, index\) in listRows"/, '模型明细也用范围口径的模型表');
 
   // 父组件把当前页签的完整日序列交给统计组件，切片在组件内部完成。
-  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extStart = template.search(/<section[^>]*class="usage-external-section"/);
   const extSection = template.slice(extStart);
   assert.match(extSection, /:days="activeExternal\.days"/, '外部页签必须把当前来源的日序列交出去');
   assert.match(extSection, /:range-days="rangeDays"/, '范围要传给统计组件');
@@ -514,7 +531,7 @@ test('模板读的每个外部字段，后端结构体里都得真有', () => {
   );
 
   // 父模板把当前来源交给统计组件时读的字段（`activeExternal.X`）。
-  const secStart = template.indexOf('<section class="usage-external-section">');
+  const secStart = template.search(/<section[^>]*class="usage-external-section"/);
   assert.ok(secStart > 0, '外部工具那一块必须存在');
   const section = template.slice(secStart);
   const accesses = new Set(
@@ -604,7 +621,7 @@ test('外部来源那一块必须滚得到：窗口模式自己滚，内嵌模�
   );
 
   // 外部段确实在 main 里（不是塞在页脚之类的地方）：main 才滚得到它。
-  const secStart = template.indexOf('<section class="usage-external-section">');
+  const secStart = template.search(/<section[^>]*class="usage-external-section"/);
   const mainEnd = template.indexOf('</main>');
   assert.ok(secStart > 0, '外部来源那一块必须存在');
   assert.ok(secStart < mainEnd, '外部来源那一块必须在 main 里，滚 main 才滚得到它');
@@ -665,7 +682,7 @@ test('工作台与外部页签共用同一套正文，切换只换来源不叠�
   const statsCalls = template.match(/<UsageSourceStats\b/g) || [];
   assert.equal(statsCalls.length, 2, '两处都要用同一个统计组件，不能各写一套模板');
   // 外部只渲染当前页签的那一份，不 v-for 多个来源。
-  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extStart = template.search(/<section[^>]*class="usage-external-section"/);
   const extSection = template.slice(extStart);
   assert.match(extSection, /v-if="activeExternal"/, '外部只展示当前页签');
   assert.doesNotMatch(extSection, /v-for="src in externalList"/, '外部来源不许叠加展示');
@@ -768,9 +785,20 @@ test('外部页签沿用工作台的指标卡、活跃热力图与按天趋势',
   assert.match(statsTemplate, /class="usage-tip"/, '趋势 hover 浮层仍在');
 });
 
-test('外部来源标题行有独立的立即刷新入口', () => {
-  const externalPart = template.slice(template.indexOf('<section class="usage-external-section">'));
-  assert.match(externalPart, /class="usage-external-refresh"/, '刷新按钮要落在外部来源标题行');
+test('独立窗口的外部来源标题行有独立的立即刷新入口（页面页签由外层页头刷新）', () => {
+  const externalPart = template.slice(template.search(/<section[^>]*class="usage-external-section"/));
+  assert.match(externalPart, /class="usage-external-refresh"/, '独立窗口的刷新按钮要落在外部来源标题行');
+  // external 页签已经有外层「三方工具」刷新按钮：内部这颗必须收起，避免双刷新。
+  const refreshAt = externalPart.indexOf('class="usage-external-refresh"');
+  const refreshTag = externalPart.slice(
+    externalPart.lastIndexOf('<el-button', refreshAt),
+    externalPart.indexOf('>', refreshAt) + 1
+  );
+  assert.match(
+    refreshTag,
+    /v-if="part !== 'external'"/,
+    'external 下内部刷新按钮必须收起，页面只保留外层页头那一颗'
+  );
   assert.match(
     externalPart,
     /title="立即重新扫描所选外部工具的最新记录"/,
@@ -781,6 +809,18 @@ test('外部来源标题行有独立的立即刷新入口', () => {
     externalPart,
     /withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\)/,
     '外部刷新必须强制重扫，不能吃 90s 新鲜度缓存'
+  );
+  // 两颗刷新按钮（外层页头 / 独立窗口的外部标题行）读同一个 loading 真值，
+  // 不许一个用 usage.loading、另一个用 isLoading('usageRefresh')。
+  assert.match(
+    windowSource,
+    /const refreshBusy = computed\(\(\) => usage\.loading \|\| isLoading\('usageRefresh'\)\)/,
+    '刷新 button 的 loading 必须先归一到同一个真值'
+  );
+  assert.equal(
+    (template.match(/:loading="refreshBusy"/g) || []).length,
+    2,
+    '外层与外部标题行的刷新按钮都要绑定 refreshBusy'
   );
 });
 

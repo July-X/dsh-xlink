@@ -71,7 +71,7 @@ describe('远程 MCP 投递与回执', function () {
       sourceId = endpoint.id;
       assert.equal(endpoint.mcp_enabled, false);
       await clickVisible('.nav-item', 'Hook');
-      await clickVisible('.hook-tabs [role="tab"]', '接入点');
+      await clickVisible('.page-tabs [role="tab"]', '接入点');
       await clickVisible('.hook-endpoint__address .el-switch', '允许 MCP 调用', name);
       const url = 'http://' + nic.address + ':' + port + '/mcp/hooks/' + endpoint.id;
       await browser.waitUntil(() => browser.execute(url =>
@@ -94,7 +94,7 @@ describe('远程 MCP 投递与回执', function () {
       assert.equal(event.received_at, receipt.received_at);
       assert.equal(event.body_text, args.text);
       assert.equal(event.endpoint_id, endpoint.id);
-      await clickVisible('.hook-tabs [role="tab"]', '收件箱');
+      await clickVisible('.page-tabs [role="tab"]', '收件箱');
       await browser.waitUntil(() => browser.execute(() =>
         [...document.querySelectorAll('.hook-row')].some(el => el.getClientRects().length && el.textContent.includes('Win64 #128'))),
       { timeout: 20_000, timeoutMsg: 'MCP 消息未出现在桌面收件箱' });

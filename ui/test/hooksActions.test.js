@@ -600,7 +600,7 @@ test('Hook 页在设置页签仍轮询通知，隐藏时暂停，离页时清理
 test('Hook 三个页签均带装饰图标，新消息标记可读，网卡选项有独立换行样式', () => {
   const view = readFileSync(new URL('../src/hooks/HooksPanel.vue', import.meta.url), 'utf8');
   const template = view.split('<template>')[1].split('</template>')[0].replace(/<!--[\s\S]*?-->/g, '');
-  const tabs = template.match(/<div class="hook-tabs"[\s\S]*?<\/div>/)[0];
+  const tabs = template.match(/<div class="page-tabs"[\s\S]*?<\/div>/)[0];
   assert.equal((tabs.match(/Icon :size="16" aria-hidden="true"/g) || []).length, 3);
   assert.match(tabs, /v-if="hookStore.hasNewMessages"[^>]*role="status">新消息/);
   assert.match(template, /popper-class="hook-network-options"/);
