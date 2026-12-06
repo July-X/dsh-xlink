@@ -141,6 +141,17 @@ export function installedExternalTabs(data) {
   return EXTERNAL_SOURCE_TABS.filter((tab) => installed.has(tab.source));
 }
 
+// 是否应把「后端保存但本机不可用」的来源自动切到第一个可用页签。
+// `attemptedSource` 是本次挂载里已经自动尝试过的不可用来源：落盘失败会把
+// activeSource 回滚回原值，若不再设防，watch 会被这次回滚再次触发，形成无限
+// 重试与连续 toast。同一不可用状态只自动试一次；手动刷新时由调用方清空。
+export function shouldAutoReselectSource(tabs, selected, attemptedSource = null) {
+  const list = Array.isArray(tabs) ? tabs : [];
+  if (!list.length) return false;
+  if (!selected || attemptedSource === selected) return false;
+  return !list.some((tab) => tab && tab.source === selected);
+}
+
 // 公共 chip 摘要：只统计可见来源（精确 / 仅额度），如 `3 精确 · 1 仅额度`。
 export function coverageSummary(rows) {
   const counts = new Map();

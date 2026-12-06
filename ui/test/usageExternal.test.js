@@ -60,6 +60,7 @@ const {
   usageCoverageItems,
   externalCoverageRoster,
   installedExternalTabs,
+  shouldAutoReselectSource,
   formatExternalNote,
 } = usageModule;
 
@@ -231,6 +232,65 @@ test('来源页签按安装情况显示：未安装隐藏，无数据保留，�
   assert.deepEqual(externalCoverageRoster({ external: [] }), []);
 });
 
+// 自动重选只允许在同一不可用来源上试一次：切换失败回滚 activeSource 时
+// watch 会再次触发，没有这个判据就会无限重试并连续 toast。
+test('自动重选：有可用页签且选中不可用才触发，同一来源只自动尝试一次', () => {
+  const tabs = [{ source: 'minimax' }, { source: 'orca' }];
+  assert.equal(
+    shouldAutoReselectSource(tabs, 'codex', null),
+    true,
+    '有可用页签且选中来源不可用时要自动重选'
+  );
+  assert.equal(
+    shouldAutoReselectSource(tabs, 'codex', 'codex'),
+    false,
+    '同一个不可用来源已经自动尝试过，不再重复'
+  );
+  assert.equal(
+    shouldAutoReselectSource(tabs, 'minimax', 'codex'),
+    false,
+    '选中来源已可用时不需要自动重选'
+  );
+  assert.equal(
+    shouldAutoReselectSource([], 'codex', null),
+    false,
+    '没有可用页签时不自动重选'
+  );
+  assert.equal(
+    shouldAutoReselectSource(null, 'codex', null),
+    false,
+    '页签列表缺失时同样不自动重选'
+  );
+});
+
+test('组件里的自动重选带一次性守卫：失败回滚后不再自动重试，手动刷新可复位', () => {
+  const script = windowSource.slice(
+    windowSource.indexOf('<script setup>'),
+    windowSource.indexOf('</script>')
+  );
+  assert.match(script, /let autoReselectFor = null;/, '守卫要记录已自动尝试过的来源');
+  assert.match(
+    script,
+    /shouldAutoReselectSource\(tabs, selected, autoReselectFor\)/,
+    'watch 必须走可单测的一次性判断'
+  );
+  assert.match(
+    script,
+    /autoReselectFor = selected;\s*onTabSelect\(tabs\[0\]\.source\);/,
+    '调用前先记下这个不可用来源，失败回滚时不再重复'
+  );
+  assert.match(
+    script,
+    /if \(isLoading\('usageExternal'\)\) return;/,
+    '切换在途时不重复排队'
+  );
+  assert.match(
+    script,
+    /function onRefresh\(\) \{\s*autoReselectFor = null;/,
+    '手动刷新是可再尝试的复位入口'
+  );
+});
+
 // 页签的 roving tabindex：左右循环、Home / End 到首尾，其它键不处理。
 test('页签键盘导航：ArrowLeft/ArrowRight 循环，Home/End 到首尾', () => {
   assert.equal(externalSourceKeyTarget('ArrowRight', 0, 3), 1);
@@ -356,11 +416,17 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切页�
 });
 
 test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () => {
-  // 模板里那枚按钮：必须带 true。
+  // 刷新按钮统一走 onRefresh：force 重扫，同时清掉自动重选的一次性守卫，
+  // 让用户在切换失败后主动刷新还能再自动校正一次。
   assert.match(
-    template,
-    /refreshUsage\(null,\s*true\)/,
-    '「刷新」按钮必须要求外部来源真重扫'
+    windowSource,
+    /function onRefresh\(\) \{\s*autoReselectFor = null;\s*return withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\);\s*\}/,
+    '「刷新」按钮必须要求外部来源真重扫，并清掉自动重选守卫'
+  );
+  assert.equal(
+    (template.match(/@click="onRefresh"/g) || []).length,
+    2,
+    '两处刷新按钮都走 onRefresh'
   );
   // 脚本里 onMounted 那次：默认（不吃优待）。页面级两页签共用正文时由页面统一
   // 刷新一次（传 `auto-refresh="false"`），独立窗口保持默认真。
@@ -1023,8 +1089,8 @@ test('独立窗口的外部来源标题行有独立的立即刷新入口（页�
   // 与顶部全局刷新同一条链：force 重扫（external 传 null = 用后端已保存的来源）。
   assert.match(
     externalPart,
-    /withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\)/,
-    '外部刷新必须强制重扫，不能吃 90s 新鲜度缓存'
+    /@click="onRefresh"/,
+    '外部刷新也要走 onRefresh（force 重扫并重置自动重选守卫）'
   );
   // 两颗刷新按钮（外层页头 / 独立窗口的外部标题行）读同一个 loading 真值，
   // 不许一个用 usage.loading、另一个用 isLoading('usageRefresh')。

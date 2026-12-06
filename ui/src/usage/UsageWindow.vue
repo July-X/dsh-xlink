@@ -25,6 +25,7 @@ import {
   EXTERNAL_SOURCE_TABS,
   externalSourceKeyTarget,
   installedExternalTabs,
+  shouldAutoReselectSource,
   useExternalSourceTabs,
   RANGE_OPTIONS,
   RETENTION_DAYS,
@@ -178,15 +179,33 @@ function onTabKeydown(event, index) {
 // 数据到达后如果后端保存的来源本机未安装（对应页签已隐藏），把选择落到第一个
 // 可用来源并重扫，避免下次打开仍扫一个本机不存在的来源。非 immediate：SSR 首次
 // 渲染不触发；`usageExternal` 在途时直接跳过，同一次切换不重复落盘。
+//
+// `autoReselectFor` 是一次性守卫：切换失败时 store 会把 activeSource 退回原来
+// 不可用的来源，watch 会再次触发；没有它就会无限重试并连续弹 toast。同一不可用
+// 来源只自动试一次，等它真正可用后（或用户手动刷新）再复位。
+let autoReselectFor = null;
 let stopReselectWatch = null;
 
 onMounted(() => {
   stopReselectWatch = watch([availableSourceTabs, activeSource], ([tabs, selected]) => {
-    if (!tabs.length || tabs.some((tab) => tab.source === selected)) return;
+    // 切换在途时 activeSource 会先乐观指向可用页签：不能据此清守卫，等落盘
+    // 结果落地后再判断；也不在同一轮切换里重复排队。
     if (isLoading('usageExternal')) return;
+    if (tabs.some((tab) => tab.source === selected)) {
+      autoReselectFor = null;
+      return;
+    }
+    if (!shouldAutoReselectSource(tabs, selected, autoReselectFor)) return;
+    autoReselectFor = selected;
     onTabSelect(tabs[0].source);
   });
 });
+
+// 用户主动刷新是一轮新的探测：清掉守卫，允许在新数据上再自动校正一次。
+function onRefresh() {
+  autoReselectFor = null;
+  return withLoading('usageRefresh', () => refreshUsage(null, true));
+}
 
 onBeforeUnmount(() => {
   if (stopReselectWatch) stopReselectWatch();
@@ -276,7 +295,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
         :icon="Refresh"
         :loading="refreshBusy"
         title="重新扫描会话记录"
-        @click="withLoading('usageRefresh', () => refreshUsage(null, true))"
+        @click="onRefresh"
       >
         刷新
       </el-button>
@@ -315,7 +334,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
               :icon="Refresh"
               :loading="refreshBusy"
               title="立即重新扫描当前三方工具的最新记录"
-              @click="withLoading('usageRefresh', () => refreshUsage(null, true))"
+              @click="onRefresh"
             >
               刷新
             </el-button>
