@@ -93,17 +93,24 @@ function footerOf(html) {
   return match[0];
 }
 
-test('三方工具页脚不显示本地工作台会话数', async () => {
-  const footer = footerOf(await render('external'));
-  assert.match(footer, /统计范围：近 7 天/);
-  assert.match(footer, /仅保留最近 90 天数据/);
+test('三方工具页脚不显示本地工作台会话数，范围与保留期收进 ⓘ tooltip', async () => {
+  const html = await render('external');
+  const footer = footerOf(html);
+  assert.match(footer, /上次更新：/);
+  assert.doesNotMatch(footer, /统计范围：|仅保留最近 90 天/, '范围与保留期说明应收敛到 ⓘ tooltip');
   assert.doesNotMatch(footer, /已统计/, 'external 页脚不许再带「已统计」那句');
   assert.doesNotMatch(footer, /42 个会话/, '本地 tracked_files=42 串进了三方工具页脚');
+  assert.match(html, /按启动入口统计，每条会话只计一次/, '归因口径必须在 ⓘ tooltip 中保留');
+  assert.match(html, /最多保留最近 90 天/, '90 天保留期必须在 ⓘ tooltip 中保留');
 });
 
 test('工作台页脚仍显示本地工作台会话数', async () => {
-  const footer = footerOf(await render('workbench'));
+  const html = await render('workbench');
+  const footer = footerOf(html);
+  assert.match(footer, /上次更新：/);
   assert.match(footer, /已统计 42 个会话/, '工作台页脚被误删或换了字段');
+  assert.doesNotMatch(footer, /统计范围：|仅保留最近 90 天/, '范围与保留期说明应收敛到 ⓘ tooltip');
+  assert.match(html, /最多保留最近 90 天/, '工作台 ⓘ tooltip 必须保留 90 天保留期说明');
 });
 
 test('三方工具页签只有一个标题和一个刷新入口', async () => {
@@ -118,10 +125,11 @@ test('三方工具页签只有一个标题和一个刷新入口', async () => {
     '外层刷新按钮必须还在'
   );
   assert.equal(
-    (html.match(/title="立即重新扫描所选外部工具的最新记录"/g) || []).length,
+    (html.match(/title="立即重新扫描当前三方工具的最新记录"/g) || []).length,
     0,
     'external 下内部第二颗刷新按钮必须收起'
   );
-  assert.doesNotMatch(html, /<h3[^>]*>外部工具<\/h3>/, 'external 下不许再出现内部「外部工具」标题');
-  assert.match(html, /按启动入口统计，每条会话只计一次/, '口径提示不能被一起删掉');
+  assert.doesNotMatch(html, /<h3[^>]*>(?:外部工具|三方工具)<\/h3>/, 'external 下不许再出现内部子区标题');
+  assert.doesNotMatch(html, /class="usage-section-hint"/, '解释性口径不再以常驻文本行渲染');
+  assert.match(html, /按启动入口统计，每条会话只计一次/, '口径提示在 ⓘ tooltip 中保留');
 });

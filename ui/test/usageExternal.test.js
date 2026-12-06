@@ -276,7 +276,7 @@ test('外部工具是三个单选页签，不再有 checkbox', () => {
     windowSource.indexOf('</script>')
   );
   assert.doesNotMatch(template, /<el-checkbox\b/, '旧的三勾选框必须删干净');
-  assert.match(template, /role="tablist"[^>]*aria-label="外部工具统计来源"/, '外部工具要有一组页签');
+  assert.match(template, /role="tablist"[^>]*aria-label="三方工具来源"/, '三方工具要有一组页签');
   assert.equal((template.match(/role="tab"/g) || []).length, 1, '页签由 v-for 渲染，模板里只应有一枚 button');
   assert.match(
     template,
@@ -329,9 +329,7 @@ test('外部工具标题栏的布局样式留在渲染它的 UsageWindow 里', (
   assert.match(h3.body, /font-size:\s*var\(--fs-subtitle\)/, '标题字号要回到块标题档');
   assert.match(h3.body, /margin:\s*0/, 'h3 默认外边距必须清掉');
   const hint = rules.find((rule) => rule.selector === '.usage-external-head .usage-section-hint');
-  assert.ok(hint, '缺少外部工具提示文字的专属规则');
-  assert.match(hint.body, /color:\s*var\(--text-secondary\)/, '提示文字要回到次要文字色');
-  assert.match(hint.body, /font-size:\s*var\(--fs-5\)/, '提示文字要回到小字档');
+  assert.equal(hint, undefined, '外部工具标题行说明已收进 ⓘ tooltip，不应残留死样式');
   assert.equal(
     effectiveDeclaration(['usage-external-refresh'], rules, 'margin-left'),
     'auto',
@@ -339,26 +337,21 @@ test('外部工具标题栏的布局样式留在渲染它的 UsageWindow 里', (
   );
 });
 
-test('MiniMax 的未覆盖范围改成一句准确说明，旧的「暂未统计」提示不回来', () => {
+test('MiniMax 的未覆盖范围收进三方工具 ⓘ 说明，旧的「暂未统计」提示与常驻段落不回来', () => {
   assert.doesNotMatch(template, /暂未统计 MiniMax 工作台用量/, '旧的缺口提示必须删干净');
+  assert.doesNotMatch(template, /usage-minimax-scope/, 'MiniMax 范围说明已收敛到 ⓘ tooltip，不再占常驻段落');
   const script = windowSource.slice(
     windowSource.indexOf('<script setup>'),
     windowSource.indexOf('</script>')
   );
-  assert.match(script, /MINIMAX_SCOPE_NOTE\s*=/, '需要一条明确的 MiniMax 页签口径说明');
   assert.match(
     script,
-    /MiniMax 页签统计桌面端与 mcode CLI 共用的本机运行时，含 Orca 启动的 mcode；本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。/,
-    '说明要写清覆盖桌面端 / mcode CLI（含 Orca 启动的 mcode），但不含本壳自己的 MiniMax 工作台实例'
-  );
-  assert.match(
-    template,
-    /v-if="activeSource === 'minimax'"[\s\S]{0,120}MINIMAX_SCOPE_NOTE/,
-    '这句只在 MiniMax 页签下显示，不占其他页签的版面'
+    /MiniMax 统计桌面端与 mcode CLI 共用的本机运行时（含 Orca 启动的 mcode，不含本壳独立工作台实例）/,
+    'EXTERNAL_TIP 要写清覆盖桌面端 / mcode CLI（含 Orca 启动的 mcode），但不含本壳自己的 MiniMax 工作台实例'
   );
 });
 
-test('页面说明改成按启动入口统计，每条会话只计一次', () => {
+test('页面说明保留按启动入口统计，每条会话只计一次，并收敛到 ⓘ tooltip', () => {
   const script = windowSource.slice(
     windowSource.indexOf('<script setup>'),
     windowSource.indexOf('</script>')
@@ -366,12 +359,17 @@ test('页面说明改成按启动入口统计，每条会话只计一次', () =>
   assert.match(
     script,
     /按启动入口统计，每条会话只计一次/,
-    '页面说明必须明确归因口径'
+    'EXTERNAL_TIP 必须明确归因口径'
   );
   assert.match(
     template,
-    /按启动入口统计，每条会话只计一次/,
-    '外部工具标题行也要出现同一句口径说明'
+    /:content="headTip"[\s\S]{0,160}:aria-label="headTip"/,
+    '三方工具页头 ⓘ 必须绑定归因说明'
+  );
+  assert.doesNotMatch(
+    template,
+    /<span class="usage-section-hint">按启动入口统计，每条会话只计一次<\/span>/,
+    '解释性口径不再作为常驻文本行重复铺在正文上方'
   );
 });
 
@@ -447,7 +445,7 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
 });
 
 test('外部工具在详情页里是独立一块，只渲染当前页签，不与内核那份用量相加', () => {
-  assert.match(template, /<h3[^>]*>外部工具<\/h3>/, '独立一块');
+  assert.match(template, /<h3[^>]*>三方工具<\/h3>/, '独立一块');
   // 只把当前页签的 days 交给统计组件；不合并多个来源，也不把内核的
   // `rangeSummary` 传进来——两套口径相加没有意义。
   const extStart = template.search(/<section[^>]*class="usage-external-section"/);
@@ -801,8 +799,8 @@ test('独立窗口的外部来源标题行有独立的立即刷新入口（页�
   );
   assert.match(
     externalPart,
-    /title="立即重新扫描所选外部工具的最新记录"/,
-    '按钮说明要写清刷新的是所选外部工具记录'
+    /title="立即重新扫描当前三方工具的最新记录"/,
+    '按钮说明要写清刷新的是当前三方工具记录'
   );
   // 与顶部全局刷新同一条链：force 重扫（external 传 null = 用后端已保存的来源）。
   assert.match(
