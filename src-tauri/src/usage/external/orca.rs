@@ -80,9 +80,10 @@ pub const CODEX_USAGE_FILE: &str = "orca-codex-usage.json";
 
 /// 本壳能读的 OpenCode `schemaVersion` 区间（含端点）。
 ///
-/// 本机 release Orca 写 v7，较新的 Orca 写 v8；两版的 `dailyAggregates` 与
-/// `sessions` 字段对得上（v8 的差异只在 Orca 自己的扫描记账，如
-/// `processedDatabases`），所以同一套解析器读两版。更高版本不猜字段。
+/// Orca 旧版写 v7（本机 2026-12-06 的真实账就是 v7），当前版本写 v8；
+/// 两版的 `dailyAggregates` 与 `sessions` 字段对得上（v8 的差异只在
+/// Orca 自己的扫描记账，如 `processedDatabases`），所以同一套解析器读两版。
+/// 更高版本不猜字段。
 pub const OPENCODE_SCHEMA_VERSION_MIN: u32 = 7;
 pub const OPENCODE_SCHEMA_VERSION_MAX: u32 = 8;
 
@@ -921,9 +922,9 @@ mod tests {
 
     const CODEX_SESSION_ID: &str = "01a24429-109e-7900-8d57-b5b34c6ce2d9";
 
-    /// Orca release 版（macOS 2026-12-06 实测）写出的 v7 形状：会话行带
-    /// `primary*` / `locationBreakdown`，日聚合行带 `repoId` / `worktreeId`，
-    /// 顶层没有 `processedDatabases`。字段值已脱敏。
+    /// 本机 2026-12-06 实测到的 Orca v7 形状：会话行带 `primary*` /
+    /// `locationBreakdown`，日聚合行带 `repoId` / `worktreeId`，顶层没有
+    /// `processedDatabases`。字段值已脱敏。
     fn opencode_v7_fixture() -> serde_json::Value {
         serde_json::json!({
             "schemaVersion": 7,
