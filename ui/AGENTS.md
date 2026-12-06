@@ -624,7 +624,8 @@ ui/src/
   来源，不该付扫描成本；省略参数表示按已保存页签扫。外部来源在详情页是独立一块、不与工作台
   那份相加，数字跟时间范围走（`sliceDays` + `summarizeDays`，90 天合计只留 tooltip）。
   页面公共页头右侧挂 `ExternalCoverage.vue` 紧凑 chip 与摘要（两个页签共享可见，独立窗口挂页头刷新旁），
-  点击 / 悬停弹出 popover 以用户语言展示精确 / 仅额度 / 无数据 / 未安装与「缺口」，不暴露本机路径、
+  只列出实际有数据的来源（精确 / 仅额度），过滤无数据与未安装来源，无可见来源时整枚 chip 不渲染；
+  点击 / 悬停弹出 popover 以用户语言展示状态并保留「仅精确来源计入合计」与 ⓘ，不暴露本机路径、
   内部库名、会话文件数或归因实现流水；状态由后端本机数据存在性得出，合计只覆盖标为精确的来源。
   状态码 / 用户文案与摘要映射收在 `usage.js`（`coverageStatusLabel` / `normalizeCoverage` / `coverageSummary`）。
   另有 90s 新鲜度窗口：`refreshUsage(external, externalForce)` 的第二参数即 Rust 的

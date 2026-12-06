@@ -233,9 +233,10 @@ test('两个页签都可见来源覆盖 chip，且三方工具正文不再渲染
   assert.match(headHtml, /来源覆盖/, 'chip 必须标明「来源覆盖」');
   assert.match(
     headHtml,
-    /3 精确 · 1 仅额度 · 1 无数据 · 1 未安装/,
-    'chip 上应直接展示一目了然的覆盖率摘要'
+    /3 精确 · 1 仅额度/,
+    'chip 摘要应只统计可见来源（精确 / 仅额度）'
   );
+  assert.doesNotMatch(headHtml, /无数据|未安装/, 'chip 摘要不应计入无数据或未安装来源');
   assert.doesNotMatch(workbenchHtml, /usage-coverage/, '工作台页签正文不应重复渲染来源覆盖');
   assert.doesNotMatch(externalHtml, /usage-coverage/, '三方工具页签正文不应再渲染来源覆盖块');
 
@@ -248,29 +249,73 @@ test('两个页签都可见来源覆盖 chip，且三方工具正文不再渲染
   const winHead = standaloneHtml.slice(0, standaloneHtml.indexOf('</header>'));
   const winMain = standaloneHtml.slice(standaloneHtml.indexOf('<main'));
   assert.match(winHead, /class="usage-coverage-chip"/, '独立窗口页头应渲染来源覆盖 chip');
+  assert.match(winHead, /3 精确 · 1 仅额度/, '独立窗口 chip 摘要也只统计可见来源');
   assert.doesNotMatch(winMain, /usage-coverage/, '独立窗口正文不再渲染来源覆盖块');
 });
 
-test('来源覆盖 popover 内容使用用户语言并保留精确合计说明与缺口行', async () => {
+test('来源覆盖 popover 只列有数据的来源并保留精确合计说明与 ⓘ，不含 Copilot/Claude/缺口', async () => {
   const html = await renderComponent(ExternalCoverage, { items: fullCoverageFixture() });
   assert.match(html, /class="usage-coverage-chip"/);
-  assert.match(html, /3 精确 · 1 仅额度 · 1 无数据 · 1 未安装/);
+  assert.match(html, /3 精确 · 1 仅额度/);
   assert.match(html, /class="usage-coverage-popover"/);
   assert.match(html, /仅精确来源计入合计/, 'popover 顶部须保留仅精确来源计入合计说明');
+  assert.match(html, /按启动入口统计，每条会话只计一次/, 'popover 顶部须保留 ⓘ tooltip 说明');
 
-  // 六个来源按用户语言展示。
+  // 只展示状态为「精确」或「仅额度」的四个有数据来源。
   assert.match(html, /ChatGPT[\s\S]*?精确[\s\S]*?（计入合计）/);
   assert.match(html, /MiniMax[\s\S]*?精确[\s\S]*?（桌面端与 mcode CLI）/);
   assert.match(html, /Orca[\s\S]*?精确[\s\S]*?（Orca 内各 agent 用量）/);
   assert.match(html, /Gemini[\s\S]*?仅额度[\s\S]*?（只有套餐额度，没有逐会话用量）/);
-  assert.match(html, /Copilot[\s\S]*?无数据[\s\S]*?（尚无本机用量）/);
-  const claudeItem = html.match(/<li[^>]*coverage-not_installed[^>]*>[\s\S]*?<\/li>/);
-  assert.ok(claudeItem, '未安装条目必须存在');
-  assert.match(claudeItem[0], /Claude[\s\S]*?未安装/);
-  assert.doesNotMatch(claudeItem[0], /usage-coverage-detail/, '未安装条目不应附加多余括号说明');
 
-  // 缺口汇总行简洁明了。
-  assert.match(html, /缺口：Gemini 仅额度、Copilot 无数据、Claude 未安装/);
+  // 不再显示无数据（Copilot）、未安装（Claude）与底部缺口行。
+  assert.doesNotMatch(
+    html,
+    /Copilot|Claude|无数据|未安装|缺口：|usage-coverage-missing/,
+    'popover 不应包含 Copilot、Claude、无数据/未安装状态或底部缺口行'
+  );
+});
+
+test('无可见来源时隐藏整个来源覆盖 chip', async () => {
+  const invisibleOnly = [
+    { source: 'copilot', label: 'Copilot', status: 'no_data', detail: '~/.copilot' },
+    { source: 'claude', label: 'Claude', status: 'not_installed', detail: '~/.claude' },
+  ];
+
+  const directHtml = await renderComponent(ExternalCoverage, { items: invisibleOnly });
+  assert.doesNotMatch(
+    directHtml,
+    /usage-coverage-chip|usage-coverage-popover|来源覆盖/,
+    '只有无数据/未安装来源时，ExternalCoverage 不应渲染 chip 或 popover'
+  );
+
+  const emptyHtml = await renderComponent(ExternalCoverage, { items: [] });
+  assert.doesNotMatch(
+    emptyHtml,
+    /usage-coverage-chip|usage-coverage-popover|来源覆盖/,
+    '覆盖列表为空时不应渲染 chip'
+  );
+
+  const panelHtml = await renderComponent(
+    UsageAnalysisPanel,
+    {},
+    { external: [externalCodexFixture({ coverage: invisibleOnly })] }
+  );
+  assert.doesNotMatch(
+    panelHtml,
+    /usage-coverage-chip|usage-coverage-popover/,
+    '无可见来源时，用量分析页公共页头应隐藏整个来源覆盖 chip'
+  );
+
+  const standaloneHtml = await renderComponent(
+    UsageWindow,
+    { inline: false, part: 'all', autoRefresh: false },
+    { external: [externalCodexFixture({ coverage: invisibleOnly })] }
+  );
+  assert.doesNotMatch(
+    standaloneHtml,
+    /usage-coverage-chip|usage-coverage-popover/,
+    '无可见来源时，独立窗口页头也应隐藏整个来源覆盖 chip'
+  );
 });
 
 test('渲染结果不含本机路径、内部文件名、会话文件数与归因实现说明', async () => {

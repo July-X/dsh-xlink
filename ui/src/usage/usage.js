@@ -36,9 +36,9 @@ export const EXTERNAL_SOURCE_TABS = [
 
 export const DEFAULT_EXTERNAL_SOURCE = EXTERNAL_SOURCE_TABS[0].source;
 
-// 覆盖条的状态码 → 界面文案与展示顺序。后端只给状态码与探测细节，界面只呈
-// 现用户语言（不暴露文件路径或内部库名），统一收在 UI 这一层避免分叉。
-export const EXTERNAL_COVERAGE_STATUS_ORDER = ['exact', 'quota_only', 'no_data', 'not_installed'];
+// 覆盖条的状态码 → 界面文案与展示顺序。后端仍按本机探测返回四态，界面只呈现
+// 实际有数据的来源（「精确」「仅额度」），过滤「无数据」「未安装」。
+export const EXTERNAL_COVERAGE_STATUS_ORDER = ['exact', 'quota_only'];
 
 export const EXTERNAL_COVERAGE_STATUS_LABELS = {
   exact: '精确',
@@ -50,39 +50,26 @@ export const EXTERNAL_COVERAGE_STATUS_LABELS = {
 const EXTERNAL_COVERAGE_DESCRIPTIONS = {
   codex: {
     exact: '计入合计',
-    no_data: '尚无本机用量',
-    not_installed: '',
   },
   minimax: {
     exact: '桌面端与 mcode CLI',
-    no_data: '尚无本机用量',
-    not_installed: '',
   },
   orca: {
     exact: 'Orca 内各 agent 用量',
-    no_data: '尚无本机用量',
-    not_installed: '',
   },
   gemini: {
     quota_only: '只有套餐额度，没有逐会话用量',
-    not_installed: '',
-  },
-  copilot: {
-    no_data: '尚无本机用量',
-    not_installed: '',
-  },
-  claude: {
-    no_data: '尚无本机用量',
-    not_installed: '',
   },
 };
 
 const DEFAULT_COVERAGE_DESCRIPTIONS = {
   exact: '计入合计',
   quota_only: '只有套餐额度，没有逐会话用量',
-  no_data: '尚无本机用量',
-  not_installed: '',
 };
+
+export function isVisibleCoverageStatus(status) {
+  return EXTERNAL_COVERAGE_STATUS_ORDER.includes(status);
+}
 
 export function coverageStatusLabel(status) {
   return EXTERNAL_COVERAGE_STATUS_LABELS[status] || '未知';
@@ -96,11 +83,11 @@ export function coverageDescription(source, status) {
   return DEFAULT_COVERAGE_DESCRIPTIONS[status] || '';
 }
 
-// 覆盖条条目归一化：只取状态码与来源名，用用户语言映射说明，不透传后端探测
-// 路径或内部文件名；缺 detail 的条目（如未安装）同样保留。
+// 覆盖条条目归一化：只保留有数据的来源（精确 / 仅额度），用用户语言映射说明，
+// 不透传后端探测路径或内部文件名。
 export function normalizeCoverage(items) {
   return (Array.isArray(items) ? items : [])
-    .filter((item) => item && item.label)
+    .filter((item) => item && item.label && isVisibleCoverageStatus(String(item.status || '')))
     .map((item) => {
       const source = String(item.source || '');
       const status = String(item.status || '');
@@ -125,29 +112,17 @@ export function usageCoverageItems(data) {
   return normalizeCoverage(entry && entry.coverage);
 }
 
-// 公共 chip 摘要：按固定状态顺序统计非零项，如 `3 精确 · 1 仅额度 · 1 无数据 · 1 未安装`。
+// 公共 chip 摘要：只统计可见来源（精确 / 仅额度），如 `3 精确 · 1 仅额度`。
 export function coverageSummary(rows) {
   const counts = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {
-    if (!row || !row.status) continue;
+    if (!row || !isVisibleCoverageStatus(row.status)) continue;
     counts.set(row.status, (counts.get(row.status) || 0) + 1);
   }
-  const ordered = [
-    ...EXTERNAL_COVERAGE_STATUS_ORDER,
-    ...[...counts.keys()].filter((status) => !EXTERNAL_COVERAGE_STATUS_ORDER.includes(status)),
-  ];
-  return ordered
+  return EXTERNAL_COVERAGE_STATUS_ORDER
     .filter((status) => counts.get(status) > 0)
     .map((status) => `${counts.get(status)} ${coverageStatusLabel(status)}`)
     .join(' · ');
-}
-
-// 缺口汇总：列出所有非精确来源，如 `Gemini 仅额度、Copilot 无数据、Claude 未安装`。
-export function coverageMissingSummary(rows) {
-  return (Array.isArray(rows) ? rows : [])
-    .filter((row) => row && row.status !== 'exact' && row.label)
-    .map((row) => `${row.label} ${row.statusLabel || coverageStatusLabel(row.status)}`)
-    .join('、');
 }
 
 // 清理外部来源 note 中的归因实现细节、路径与内部文件名：保留真正的异常/空态提示，
