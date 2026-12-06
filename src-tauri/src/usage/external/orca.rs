@@ -305,6 +305,15 @@ impl LedgerKind {
             Self::Codex => Some("openai"),
         }
     }
+
+    /// 会话列表与日聚合对不上时的后果说明。OpenCode 不参与 ChatGPT 归因
+    /// 排除，不能套用 Codex 的「部分旧会话无法按 sessionId 排除」。
+    fn mismatch_consequence(self) -> &'static str {
+        match self {
+            Self::OpenCode => "；OpenCode 不参与 ChatGPT 归因排除。",
+            Self::Codex => "；部分旧会话无法按 sessionId 排除。",
+        }
+    }
 }
 
 /// 扫一个 Orca userData 目录（测试可传临时目录，不碰真实数据）。
@@ -644,10 +653,11 @@ fn build_view(root: &Path, state: &State, cutoff: &str, today: &str) -> External
         }
         if ledger.has_unattributed_tokens() {
             notes.push(format!(
-                "Orca 的 {} 会话列表与日聚合合计不一致（会话 {} / 日聚合 {} tokens）；部分旧会话无法按 sessionId 排除。",
+                "Orca 的 {} 会话列表与日聚合合计不一致（会话 {} / 日聚合 {} tokens）{}",
                 kind.label(),
                 ledger.sessions_total_tokens,
-                ledger.daily_total_tokens
+                ledger.daily_total_tokens,
+                kind.mismatch_consequence()
             ));
         }
     }
@@ -1274,6 +1284,10 @@ mod tests {
             note.contains("Orca 的 Codex 会话列表与日聚合合计不一致"),
             "{note}"
         );
+        assert!(
+            note.contains("部分旧会话无法按 sessionId 排除"),
+            "Codex 差额要说明排除缺口：{note}"
+        );
         assert!(scanned.state.orca.codex.has_unattributed_tokens());
     }
 
@@ -1311,6 +1325,14 @@ mod tests {
         assert!(
             note.contains("Orca 的 OpenCode 会话列表与日聚合合计不一致"),
             "{note}"
+        );
+        assert!(
+            note.contains("OpenCode 不参与 ChatGPT 归因排除"),
+            "OpenCode 差额要写清它不参与归因排除：{note}"
+        );
+        assert!(
+            !note.contains("sessionId"),
+            "OpenCode 不参与 sessionId 排除，不能出现这句：{note}"
         );
         assert!(
             !note.contains("Orca 的 Codex 会话列表与日聚合合计不一致"),

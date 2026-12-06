@@ -408,9 +408,11 @@ pub struct CodexAttribution {
 impl CodexAttribution {
     /// 会话列表与日聚合对不上：说明有日账来自不在 `sessions` 里的旧会话，
     /// 那些会话无法按 sessionId 从 ChatGPT 页签排除。
+    ///
+    /// **任一非零且不相等**就判定：`sessions` 为空、日聚合非空同样是漏报
+    /// 场景，不能要求 `sessions_total_tokens > 0`。
     fn has_unattributed_tokens(&self) -> bool {
-        self.sessions_total_tokens > 0
-            && self.daily_total_tokens > 0
+        (self.sessions_total_tokens > 0 || self.daily_total_tokens > 0)
             && self.sessions_total_tokens != self.daily_total_tokens
     }
 }
@@ -616,14 +618,30 @@ pub(crate) fn codex_root() -> Option<PathBuf> {
 
 /// [`codex_root`] 的可测形态：判断全在这里，环境变量由调用方读出传入。
 fn codex_root_from(codex_home: Option<OsString>, home: PathBuf) -> Option<PathBuf> {
-    let root = match codex_home.filter(|value| !value.is_empty()) {
-        Some(value) => PathBuf::from(value),
-        None => home.join(".codex"),
-    };
-    if root.is_absolute() {
-        Some(root)
-    } else {
-        None
+    codex_root_probe_from(codex_home, home).0
+}
+
+/// 覆盖条用的 Codex 根探测：除了有效路径，还要把 `CODEX_HOME` 相对路径的
+/// **原始值**带出来。相对路径在 `codex_root_from` 里会被拒绝，覆盖条不能
+/// 悄悄回退到 `~/.codex`，必须显示「路径无效/无法检测」。
+fn codex_root_probe() -> (Option<PathBuf>, Option<String>) {
+    codex_root_probe_from(std::env::var_os("CODEX_HOME"), paths::dirs_home())
+}
+
+fn codex_root_probe_from(
+    codex_home: Option<OsString>,
+    home: PathBuf,
+) -> (Option<PathBuf>, Option<String>) {
+    match codex_home.filter(|value| !value.is_empty()) {
+        Some(value) => {
+            let path = PathBuf::from(&value);
+            if path.is_absolute() {
+                (Some(path), None)
+            } else {
+                (None, Some(value.to_string_lossy().into_owned()))
+            }
+        }
+        None => (Some(home.join(".codex")), None),
     }
 }
 
@@ -1094,6 +1112,8 @@ fn coverage_items() -> Vec<ExternalCoverage> {
 #[derive(Default)]
 struct CoverageProbe {
     codex_root: Option<PathBuf>,
+    /// `CODEX_HOME` 设了但不是绝对路径：显示路径无效，不回退 `~/.codex`。
+    codex_invalid: Option<String>,
     minimax_root: Option<PathBuf>,
     orca_root: Option<PathBuf>,
     /// `Some(依据)` = 检测到 agy 配置或 Antigravity 数据目录。
@@ -1102,41 +1122,59 @@ struct CoverageProbe {
     copilot_root: Option<PathBuf>,
     /// Claude Code 数据目录（`CLAUDE_CONFIG_DIR` 或 `~/.claude`）。
     claude_root: Option<PathBuf>,
+    /// `CLAUDE_CONFIG_DIR` 设了但不是绝对路径：显示路径无效，不回退 `~/.claude`。
+    claude_invalid: Option<String>,
 }
 
 fn coverage_probe() -> CoverageProbe {
     let home = paths::dirs_home();
+    let (codex_root, codex_invalid) = codex_root_probe();
+    let (claude_root, claude_invalid) = claude_config_probe();
     CoverageProbe {
-        codex_root: codex_root(),
+        codex_root,
+        codex_invalid,
         minimax_root: minimax_root(),
         orca_root: orca::user_data_root(),
         antigravity: antigravity_evidence(&home),
         copilot_root: Some(home.join(".copilot")),
-        claude_root: claude_config_root(),
+        claude_root,
+        claude_invalid,
     }
 }
 
 fn coverage_items_for(probe: CoverageProbe) -> Vec<ExternalCoverage> {
-    let codex_path = probe
-        .codex_root
-        .clone()
-        .unwrap_or_else(|| paths::dirs_home().join(".codex"));
+    let (codex_status, codex_detail) = if let Some(invalid) = &probe.codex_invalid {
+        (
+            "no_data",
+            format!(
+                "CODEX_HOME 路径无效（{invalid}）：必须是绝对路径，无法检测；未回退到 ~/.codex。"
+            ),
+        )
+    } else {
+        let codex_path = probe
+            .codex_root
+            .clone()
+            .unwrap_or_else(|| paths::dirs_home().join(".codex"));
+        if codex_path.is_dir() {
+            (
+                "exact",
+                format!(
+                    "检测到 Codex 数据目录：{}；读取本机会话，Orca 启动的会话归 Orca 页签。",
+                    codex_path.display()
+                ),
+            )
+        } else {
+            (
+                "not_installed",
+                format!("未检测到 Codex 数据目录：{}。", codex_path.display()),
+            )
+        }
+    };
     let codex = ExternalCoverage {
         source: "codex".into(),
         label: "ChatGPT".into(),
-        status: if codex_path.is_dir() {
-            "exact".into()
-        } else {
-            "not_installed".into()
-        },
-        detail: if codex_path.is_dir() {
-            format!(
-                "检测到 Codex 数据目录：{}；读取本机会话，Orca 启动的会话归 Orca 页签。",
-                codex_path.display()
-            )
-        } else {
-            format!("未检测到 Codex 数据目录：{}。", codex_path.display())
-        },
+        status: codex_status.into(),
+        detail: codex_detail,
     };
 
     let minimax_root = probe
@@ -1239,26 +1277,38 @@ fn coverage_items_for(probe: CoverageProbe) -> Vec<ExternalCoverage> {
         },
     };
 
-    let claude_path = probe
-        .claude_root
-        .clone()
-        .unwrap_or_else(|| paths::dirs_home().join(".claude"));
+    let (claude_status, claude_detail) = if let Some(invalid) = &probe.claude_invalid {
+        (
+            "no_data",
+            format!(
+                "CLAUDE_CONFIG_DIR 路径无效（{invalid}）：必须是绝对路径，无法检测；未回退到 ~/.claude。"
+            ),
+        )
+    } else {
+        let claude_path = probe
+            .claude_root
+            .clone()
+            .unwrap_or_else(|| paths::dirs_home().join(".claude"));
+        if claude_path.exists() {
+            (
+                "no_data",
+                format!(
+                    "检测到 Claude Code 数据路径：{}；尚未接入 token 统计。",
+                    claude_path.display()
+                ),
+            )
+        } else {
+            (
+                "not_installed",
+                format!("未检测到 Claude Code 数据路径：{}。", claude_path.display()),
+            )
+        }
+    };
     let claude = ExternalCoverage {
         source: "claude".into(),
         label: "Claude".into(),
-        status: if claude_path.exists() {
-            "no_data".into()
-        } else {
-            "not_installed".into()
-        },
-        detail: if claude_path.exists() {
-            format!(
-                "检测到 Claude Code 数据路径：{}；尚未接入 token 统计。",
-                claude_path.display()
-            )
-        } else {
-            format!("未检测到 Claude Code 数据路径：{}。", claude_path.display())
-        },
+        status: claude_status.into(),
+        detail: claude_detail,
     };
 
     vec![codex, minimax, orca, gemini, copilot, claude]
@@ -1281,18 +1331,25 @@ fn orca_usage_files(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Claude Code 的数据目录：`CLAUDE_CONFIG_DIR`（绝对路径）优先，否则 `~/.claude`。
-/// 只认目录存在性，不读内容。
-fn claude_config_root() -> Option<PathBuf> {
-    claude_config_root_from(std::env::var_os("CLAUDE_CONFIG_DIR"), paths::dirs_home())
+/// 只认存在性，不读内容。相对路径会被拒绝，覆盖条要显示无效而不是回退默认值。
+fn claude_config_probe() -> (Option<PathBuf>, Option<String>) {
+    claude_config_probe_from(std::env::var_os("CLAUDE_CONFIG_DIR"), paths::dirs_home())
 }
 
-fn claude_config_root_from(config_dir: Option<OsString>, home: PathBuf) -> Option<PathBuf> {
+fn claude_config_probe_from(
+    config_dir: Option<OsString>,
+    home: PathBuf,
+) -> (Option<PathBuf>, Option<String>) {
     match config_dir.filter(|value| !value.is_empty()) {
         Some(value) => {
-            let path = PathBuf::from(value);
-            path.is_absolute().then_some(path)
+            let path = PathBuf::from(&value);
+            if path.is_absolute() {
+                (Some(path), None)
+            } else {
+                (None, Some(value.to_string_lossy().into_owned()))
+            }
         }
-        None => Some(home.join(".claude")),
+        None => (Some(home.join(".claude")), None),
     }
 }
 
@@ -1441,11 +1498,13 @@ mod tests {
 
         let probe = |home: &Path| CoverageProbe {
             codex_root: Some(home.join(".codex")),
+            codex_invalid: None,
             minimax_root: Some(home.join(".minimax")),
             orca_root: Some(home.join("orca")),
             antigravity: None,
             copilot_root: Some(home.join(".copilot")),
             claude_root: Some(home.join(".claude")),
+            claude_invalid: None,
         };
 
         // 什么都没装：六项都必须是未安装，且依据里写出探测位置。
@@ -1515,11 +1574,13 @@ mod tests {
         std::fs::create_dir_all(no_data_home.join("orca")).unwrap();
         let no_data = coverage_items_for(CoverageProbe {
             codex_root: Some(no_data_home.join(".codex")),
+            codex_invalid: None,
             minimax_root: Some(no_data_home.join(".minimax")),
             orca_root: Some(no_data_home.join("orca")),
             antigravity: None,
             copilot_root: Some(no_data_home.join(".copilot")),
             claude_root: Some(no_data_home.join(".claude")),
+            claude_invalid: None,
         });
         assert_eq!(coverage_item(&no_data, "minimax").status, "no_data");
         assert_eq!(coverage_item(&no_data, "orca").status, "no_data");
@@ -1531,6 +1592,114 @@ mod tests {
             .contains("未找到 OpenCode / Codex 用量账"));
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `CODEX_HOME` / `CLAUDE_CONFIG_DIR` 设成相对路径时，覆盖条要显示
+    /// 「路径无效/无法检测」，**不能**偷偷回退 `~/.codex` / `~/.claude`。
+    #[test]
+    fn coverage_invalid_env_paths_are_not_silently_replaced_by_defaults() {
+        let home = std::env::temp_dir().join(format!(
+            "dsh-xlink-usage-invalid-paths-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+
+        // 纯函数这一层：相对路径返回 None + 原始值，默认路径只在未设置时出现。
+        let (root, invalid) =
+            codex_root_probe_from(Some(OsString::from("relative/codex")), home.clone());
+        assert_eq!(root, None, "相对 CODEX_HOME 不能被当成有效路径");
+        assert_eq!(invalid.as_deref(), Some("relative/codex"));
+        let (root, invalid) = codex_root_probe_from(None, home.clone());
+        assert_eq!(root, Some(home.join(".codex")));
+        assert_eq!(invalid, None);
+
+        let (root, invalid) =
+            claude_config_probe_from(Some(OsString::from("relative/claude")), home.clone());
+        assert_eq!(root, None, "相对 CLAUDE_CONFIG_DIR 不能被当成有效路径");
+        assert_eq!(invalid.as_deref(), Some("relative/claude"));
+        let (root, invalid) = claude_config_probe_from(None, home.clone());
+        assert_eq!(root, Some(home.join(".claude")));
+        assert_eq!(invalid, None);
+
+        let items = coverage_items_for(CoverageProbe {
+            codex_root: None,
+            codex_invalid: Some("relative/codex".into()),
+            minimax_root: Some(home.join(".minimax")),
+            orca_root: Some(home.join("orca")),
+            antigravity: None,
+            copilot_root: Some(home.join(".copilot")),
+            claude_root: None,
+            claude_invalid: Some("relative/claude".into()),
+        });
+        let codex = coverage_item(&items, "codex");
+        assert_eq!(codex.status, "no_data");
+        assert!(
+            codex.detail.contains("CODEX_HOME 路径无效"),
+            "{}",
+            codex.detail
+        );
+        assert!(
+            codex.detail.contains("未回退到 ~/.codex"),
+            "{}",
+            codex.detail
+        );
+        let claude = coverage_item(&items, "claude");
+        assert_eq!(claude.status, "no_data");
+        assert!(
+            claude.detail.contains("CLAUDE_CONFIG_DIR 路径无效"),
+            "{}",
+            claude.detail
+        );
+        assert!(
+            claude.detail.contains("未回退到 ~/.claude"),
+            "{}",
+            claude.detail
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Orca Codex 账的 `sessions` 为空、日聚合非空时，ChatGPT 页签也必须
+    /// 把差额说出来；不能因为「会话列表是空的」就放过。
+    #[test]
+    fn codex_attribution_flags_empty_sessions_with_daily_aggregates() {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-xlink-usage-attribution-empty-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(orca::CODEX_USAGE_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 7,
+                "sessions": [],
+                "dailyAggregates": [{
+                    "day": "2026-12-05",
+                    "model": "gpt-6.2-sol",
+                    "eventCount": 1,
+                    "totalTokens": 10
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut doc = ExternalStateDoc::default();
+        let (ids, warning, changed) = refresh_codex_attribution_at(&mut doc, &dir);
+        assert!(ids.is_empty());
+        assert!(changed);
+        assert!(doc.codex_attribution.has_unattributed_tokens());
+        assert!(warning
+            .as_deref()
+            .unwrap_or_default()
+            .contains("会话列表与日聚合合计不一致"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Orca Codex 会话索引：按大小 + mtime 缓存；读失败沿用上一轮排除集合；

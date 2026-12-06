@@ -63,7 +63,7 @@ MiniMax 页签沿用 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runt
 - **Copilot**：`~/.copilot` 存在时标「无数据」（未接入本机用量记录）；否则「未安装」。
 - **Claude**：`CLAUDE_CONFIG_DIR` 或 `~/.claude` 存在时标「无数据」（尚未接入 token 统计）；否则「未安装」。
 
-MiniMax 的说明明确「含 Orca 启动的 mcode」，并保留「本壳另起的 MiniMax 工作台实例不在本库」这条边界。覆盖条的条目不参与合计；合计只覆盖标为「精确」的来源。缺什么必须显示在页面上（含一行「缺口」汇总），不能只藏在 tooltip 里，也不能给假完整的总数。
+MiniMax 的说明明确「含 Orca 启动的 mcode」，并保留「本壳另起的 MiniMax 工作台实例不在本库」这条边界。`CODEX_HOME` / `CLAUDE_CONFIG_DIR` 设成相对路径时覆盖条显示「路径无效/无法检测」，不回退到 `~/.codex` / `~/.claude`（与扫描器拒绝相对路径的行为一致）。覆盖条的条目不参与合计；合计只覆盖标为「精确」的来源。缺什么必须显示在页面上（含一行「缺口」汇总），不能只藏在 tooltip 里，也不能给假完整的总数。
 
 ## 文件收集与失败语义
 
