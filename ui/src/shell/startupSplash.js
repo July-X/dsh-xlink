@@ -2,7 +2,8 @@
 //
 // 只负责「这次页面会话要不要播」与各阶段毫秒数，组件只管渲染和计时：
 // 播放权必须在挂载前领取，否则首帧会先画一帧面板再盖上遮罩；时间线放在这里
-// 也让单测能直接钉住 2.2s 总长与 reduced-motion 的 800ms + 200ms，不必起浏览器。
+// 也让单测能直接钉住「从 load 起算的 2178ms + 缓冲」与静态层的 800ms + 200ms，
+// 不必起浏览器。
 
 export const STARTUP_SPLASH_STORAGE_KEY = 'dsh-xlink:startup-splash';
 
@@ -12,16 +13,23 @@ export const STARTUP_SPLASH_SLOGAN = Object.freeze([
 ]);
 
 export const STARTUP_SPLASH_TIMING = Object.freeze({
-  /** 正常动效：这一拍开始整体淡出。 */
-  fadeOutAt: 1900,
-  /** 正常动效：这一拍移除遮罩，总时长不得超过 2.2s。 */
-  removeAt: 2200,
+  /**
+   * 动画 WebP 的实际时长：63 帧，其中一帧 132ms，其余 33ms，合计 2178ms。
+   * 计时必须从 <img> load 时刻开始，不能从遮罩挂载开始。
+   */
+  animatedDurationMs: 2178,
+  /** 动画播完后的缓冲，避免最后一帧解码抖动被截断。 */
+  animatedBufferMs: 150,
+  /** 动画层淡出时长；动画播完 + 缓冲之后才开始。 */
+  animatedFadeMs: 300,
+  /** 素材加载等待上限；超时按 poster → CSS 逐级回退。 */
+  mediaLoadTimeoutMs: 1000,
+  /** 静态 poster / CSS 的停留时长。 */
+  staticHoldMs: 800,
+  /** 静态层与 reduced-motion 的淡出时长。 */
+  staticFadeMs: 200,
   /** 点击 / 按键跳过时的淡出时长。 */
   skipFadeMs: 200,
-  /** reduced-motion：静态画面停留时长。 */
-  reducedHoldMs: 800,
-  /** reduced-motion：静态画面淡出时长。 */
-  reducedFadeMs: 200,
 });
 
 /**
@@ -66,20 +74,42 @@ export function fallbackStartupSplashLayer(layer) {
 }
 
 /**
- * 当前应使用的阶段时间线。
- * @param {boolean} reduced 是否要求减少动效
+ * 某一素材层从「可见起点」到淡出、移除的时长。
+ * - animated：起点是 WebP 的 load 事件，必须等满 2178ms + 缓冲；
+ * - poster / css：静态层，停留 800ms 后淡出。
+ * @param {'animated' | 'poster' | 'css'} layer
  */
-export function startupSplashTimeline(reduced) {
-  if (reduced) {
-    return {
-      fadeOutAt: STARTUP_SPLASH_TIMING.reducedHoldMs,
-      removeAt: STARTUP_SPLASH_TIMING.reducedHoldMs + STARTUP_SPLASH_TIMING.reducedFadeMs,
-      skipFadeMs: STARTUP_SPLASH_TIMING.skipFadeMs,
-    };
-  }
+export function startupSplashTimeline(layer) {
+  const animated = layer === 'animated';
+  const holdMs = animated
+    ? STARTUP_SPLASH_TIMING.animatedDurationMs + STARTUP_SPLASH_TIMING.animatedBufferMs
+    : STARTUP_SPLASH_TIMING.staticHoldMs;
+  const fadeMs = animated
+    ? STARTUP_SPLASH_TIMING.animatedFadeMs
+    : STARTUP_SPLASH_TIMING.staticFadeMs;
   return {
-    fadeOutAt: STARTUP_SPLASH_TIMING.fadeOutAt,
-    removeAt: STARTUP_SPLASH_TIMING.removeAt,
+    holdMs,
+    fadeMs,
+    removeMs: holdMs + fadeMs,
     skipFadeMs: STARTUP_SPLASH_TIMING.skipFadeMs,
+  };
+}
+
+/**
+ * 把素材实际可见的起点换算成绝对截止时间。`startedAt` 为 null / 非法值
+ * （素材还没 load）时没有截止时间，调用方不能启动淡出计时。
+ * @param {'animated' | 'poster' | 'css'} layer
+ * @param {number | null | undefined} startedAt 通常是 performance.now()
+ */
+export function startupSplashDeadline(layer, startedAt) {
+  if (!Number.isFinite(startedAt) || startedAt < 0) {
+    return { started: false, startedAt: null, fadeOutAt: null, removeAt: null };
+  }
+  const { holdMs, fadeMs } = startupSplashTimeline(layer);
+  return {
+    started: true,
+    startedAt,
+    fadeOutAt: startedAt + holdMs,
+    removeAt: startedAt + holdMs + fadeMs,
   };
 }
