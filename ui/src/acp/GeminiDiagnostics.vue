@@ -4,8 +4,19 @@
 // 命令与入口，不另造登录或内核切换流程。
 import { computed, nextTick, ref } from 'vue';
 import { ArrowRight } from '@element-plus/icons-vue';
-import { acpStore, check as checkAcp, chooseCliPath, refreshAcpSettings } from './acp.js';
-import { ACP_DIAGNOSTIC_STATUS_LABELS, useAcpDiagnostics } from './diagnostics.js';
+import {
+  acpStore,
+  check as checkAcp,
+  chooseCliPath,
+  forgetAllProjects,
+  forgetProject,
+  refreshAcpSettings,
+} from './acp.js';
+import {
+  ACP_DIAGNOSTIC_STATUS_LABELS,
+  approvedProjectName,
+  useAcpDiagnostics,
+} from './diagnostics.js';
 import { confirmDialog } from '../shell/notify.js';
 import { isLoading } from '../shell/loading.js';
 import { pageFamilies, selectPageFamily } from '../kernel/instance.js';
@@ -15,9 +26,14 @@ const { open: diagnosticsOpen, model: diagnostics } = useAcpDiagnostics(
   () => acpStore.status,
   () => acpStore.statusError,
 );
-const approvedProjectCount = computed(() => acpStore.status?.approvedProjects?.length ?? 0);
+const approvedProjects = computed(() => (
+  Array.isArray(acpStore.status?.approvedProjects) ? acpStore.status.approvedProjects : []
+));
+const approvedProjectCount = computed(() => approvedProjects.value.length);
 const projectsOpen = ref(false);
 const projectsSection = ref(null);
+const removingProject = ref('');
+const removingAll = ref(false);
 
 const ACTION_LOADING_KEYS = {
   retry: 'acpStatus',
@@ -62,6 +78,40 @@ async function showProjects() {
   if (!section) return;
   section.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
   section.focus?.({ preventScroll: true });
+}
+
+// 单项撤销先用一次轻提示确认；失败只报错并保留列表，不假装已经删掉。
+async function removeProject(project) {
+  if (removingProject.value || removingAll.value) return;
+  const name = approvedProjectName(project);
+  const confirmed = await confirmDialog(
+    '移除项目授权',
+    `「${name}」将不再记住授权。该工作区下次使用 Gemini 工具时会重新请求授权。`,
+    '移除',
+  );
+  if (!confirmed) return;
+  removingProject.value = project;
+  try {
+    await forgetProject(project);
+  } finally {
+    removingProject.value = '';
+  }
+}
+
+async function clearProjects() {
+  if (removingProject.value || removingAll.value) return;
+  const confirmed = await confirmDialog(
+    '清除全部项目授权',
+    `将清除全部 ${approvedProjectCount.value} 个项目授权。这些工作区下次使用 Gemini 工具时会重新请求授权。`,
+    '清除全部',
+  );
+  if (!confirmed) return;
+  removingAll.value = true;
+  try {
+    await forgetAllProjects();
+  } finally {
+    removingAll.value = false;
+  }
 }
 
 const ACTION_HANDLERS = {
@@ -151,12 +201,39 @@ function runAction(id) {
       <span class="gemini-toggle__meta">{{ approvedProjectCount }} 个</span>
       <span class="gemini-toggle__hint">{{ projectsOpen ? '收起' : '查看' }}</span>
     </button>
-    <div v-show="projectsOpen">
-      <p v-if="approvedProjectCount" class="gemini-projects__note">
-        已记住 {{ approvedProjectCount }} 个项目的授权，工作台会直接复用。
+    <div v-show="projectsOpen" class="gemini-projects__body">
+      <div v-if="approvedProjectCount" class="gemini-projects__head">
+        <p class="gemini-projects__note">
+          已记住 {{ approvedProjectCount }} 个项目的授权，工作台会直接复用。
+        </p>
+        <el-button
+          text
+          size="small"
+          class="gemini-projects__remove"
+          :loading="removingAll"
+          :disabled="Boolean(removingProject)"
+          @click="clearProjects"
+        >清除全部</el-button>
+      </div>
+      <p v-else class="gemini-projects__note">还没有记住任何项目的授权</p>
+      <ul v-if="approvedProjectCount" class="gemini-projects__list">
+        <li v-for="project in approvedProjects" :key="project" class="gemini-projects__item">
+          <span class="gemini-projects__name" :title="project">{{ approvedProjectName(project) }}</span>
+          <el-button
+            text
+            size="small"
+            class="gemini-projects__remove"
+            :loading="removingProject === project"
+            :disabled="removingAll || Boolean(removingProject)"
+            @click="removeProject(project)"
+          >移除</el-button>
+        </li>
+      </ul>
+      <p v-if="approvedProjectCount" class="gemini-projects__hint">
+        移除后，对应工作区下次使用 Gemini 工具时会重新请求授权。
       </p>
-      <p v-else class="gemini-projects__note">
-        尚未记住授权项目。首次在工作台选择项目时，选择「允许并记住」后会显示在这里。
+      <p v-if="acpStore.projectsError" class="gemini-projects__error" role="alert">
+        {{ acpStore.projectsError }}
       </p>
     </div>
   </section>
@@ -252,12 +329,64 @@ function runAction(id) {
   justify-content: flex-end;
   gap: 4px;
 }
-/* 授权区：先只显示数量与说明，管理列表随后续改动补在这里。 */
+/* 授权区：逐项显示可读项目名，完整路径留在 title；移除动作走 danger tone。 */
 .gemini-projects {
   margin-top: 10px;
   border-top: 1px solid var(--border-soft);
 }
+.gemini-projects__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
 .gemini-projects__note {
   margin: 4px 0 0;
+}
+.gemini-projects__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.gemini-projects__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 8px;
+  border-radius: var(--radius-control);
+}
+.gemini-projects__item:hover { background: var(--overlay-faint); }
+.gemini-projects__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: var(--fs-4);
+}
+.gemini-projects__remove.el-button {
+  flex: none;
+  color: var(--danger);
+  font-size: var(--fs-4);
+}
+.gemini-projects__remove.el-button:not(:active):hover,
+.gemini-projects__remove.el-button:not(:active):focus-visible {
+  color: var(--danger-strong);
+}
+.gemini-projects__hint {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: var(--fs-4);
+}
+.gemini-projects__error {
+  margin: 4px 0 0;
+  color: var(--danger);
+  font-size: var(--fs-4);
+  overflow-wrap: anywhere;
 }
 </style>

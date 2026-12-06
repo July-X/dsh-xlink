@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { effectScope, nextTick, ref } from 'vue';
 import {
   ACP_DIAGNOSTIC_STATUS_LABELS,
+  approvedProjectName,
   buildAcpDiagnostics,
   useAcpDiagnostics,
 } from '../src/acp/diagnostics.js';
@@ -241,4 +242,29 @@ test('模板按 firstIssueKey 高亮，折叠头与授权入口接真实状态�
   for (const label of ['选择 CLI', '重新检测', '确认路径', '打开工作台完成登录', '切换内核', '查看授权项目']) {
     assert.ok(logic.includes(label), `缺少动作：${label}`);
   }
+});
+
+test('授权项目名取路径最后一段，根路径原样保留', () => {
+  assert.equal(approvedProjectName('/home/tester/project'), 'project');
+  assert.equal(approvedProjectName('/home/tester/project/'), 'project');
+  assert.equal(approvedProjectName('C:\\work\\demo'), 'demo');
+  assert.equal(approvedProjectName('\\\\?\\C:\\work\\demo'), 'demo');
+  assert.equal(approvedProjectName('/'), '/');
+  assert.equal(approvedProjectName(''), '');
+});
+
+test('授权区逐项渲染与单项移除，保留清除全部和空态', () => {
+  assert.match(template, /v-for="project in approvedProjects"/);
+  assert.match(template, /:key="project"/);
+  assert.match(template, /:title="project"/);
+  assert.match(template, /approvedProjectName\(project\)/);
+  assert.match(template, /@click="removeProject\(project\)"/);
+  assert.match(template, /@click="clearProjects"/);
+  assert.match(template, /清除全部/);
+  assert.match(template, /还没有记住任何项目的授权/);
+  assert.match(template, /下次使用 Gemini 工具时会重新请求授权/);
+  assert.match(script, /forgetProject/);
+  assert.match(script, /forgetAllProjects/);
+  assert.match(script, /confirmDialog/);
+  assert.match(template, /acpStore\.projectsError/);
 });

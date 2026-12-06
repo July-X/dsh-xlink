@@ -4,6 +4,13 @@
 import { computed, ref, watch } from 'vue';
 import { tildePath } from '../shell/labels.js';
 
+/// 授权列表的显示名取路径最后一段；完整 key 留在 title 里，移除时仍用原 key。
+export function approvedProjectName(project) {
+  const text = String(project ?? '');
+  const segments = text.split(/[\\/]+/).filter(Boolean);
+  return segments.length ? segments[segments.length - 1] : text;
+}
+
 export const ACP_DIAGNOSTIC_STATUS_LABELS = Object.freeze({
   pass: '通过',
   warning: '警告',

@@ -700,6 +700,7 @@ pub fn run() {
             acp::cmd::acp_check,
             acp::cmd::acp_set_enabled,
             acp::cmd::acp_set_cli_path,
+            acp::cmd::acp_forget_project,
             acp::cmd::acp_forget_projects,
             acp::cmd::acp_pick_project,
             acp::cmd::acp_pick_cli,

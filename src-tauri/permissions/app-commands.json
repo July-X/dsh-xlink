@@ -244,6 +244,7 @@
           "acp_check",
           "acp_set_enabled",
           "acp_set_cli_path",
+          "acp_forget_project",
           "acp_forget_projects",
           "acp_pick_project",
           "acp_pick_cli",

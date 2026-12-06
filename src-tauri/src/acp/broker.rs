@@ -680,6 +680,34 @@ pub(super) fn remember_project(app: &AppHandle, project: &Path) -> Result<(), St
     })
 }
 
+/// 只撤销一个项目的免确认授权；key 不存在时按成功返回，不重写配置文件。
+fn forget_project(inner: &mut Inner, project: &str) -> Result<bool, String> {
+    if !inner
+        .config
+        .approved_projects
+        .iter()
+        .any(|remembered| remembered == project)
+    {
+        return Ok(false);
+    }
+    let mut config = inner.config.clone();
+    config
+        .approved_projects
+        .retain(|remembered| remembered != project);
+    store::save_config(&config)?;
+    inner.config = config;
+    Ok(true)
+}
+
+pub(super) fn forget_remembered_project(app: &AppHandle, project: &str) -> Result<(), String> {
+    let state = state_of(app);
+    with_inner(&state, |inner| {
+        ensure_loaded(inner);
+        forget_project(inner, project)?;
+        Ok(())
+    })
+}
+
 pub(super) fn forget_remembered_projects(app: &AppHandle) -> Result<(), String> {
     let state = state_of(app);
     with_inner(&state, |inner| {
@@ -4999,6 +5027,47 @@ mod tests {
             }
             OpenOutcome::Running(_) => panic!("失败会话被原样复用，重新连接等于空操作"),
         }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn forgetting_one_project_keeps_the_others_and_persists() {
+        let home =
+            std::env::temp_dir().join(format!("acp-forget-project-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let mut inner = Inner {
+            loaded: true,
+            config: store::Config {
+                approved_projects: vec![
+                    "/work/alpha".to_string(),
+                    "/work/beta".to_string(),
+                    "/work/gamma".to_string(),
+                ],
+                ..store::Config::default()
+            },
+            ..Inner::default()
+        };
+        assert!(forget_project(&mut inner, "/work/beta").unwrap());
+        assert_eq!(
+            inner.config.approved_projects,
+            vec!["/work/alpha".to_string(), "/work/gamma".to_string()]
+        );
+        // 持久化只少了目标项；另外两项原样保留。
+        assert_eq!(
+            store::load_config().approved_projects,
+            vec!["/work/alpha".to_string(), "/work/gamma".to_string()]
+        );
+        // 不存在的 key 与重复移除都幂等成功，不再写盘、也不动其它授权。
+        assert!(!forget_project(&mut inner, "/work/missing").unwrap());
+        assert!(!forget_project(&mut inner, "/work/beta").unwrap());
+        assert_eq!(
+            inner.config.approved_projects,
+            vec!["/work/alpha".to_string(), "/work/gamma".to_string()]
+        );
+        assert_eq!(
+            store::load_config().approved_projects,
+            vec!["/work/alpha".to_string(), "/work/gamma".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }
