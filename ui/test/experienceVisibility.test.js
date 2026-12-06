@@ -179,8 +179,8 @@ test('插件 / 技能 / 用量 / 内核版本的 MiniMax 入口跟着 mcodeExper
   );
   assert.match(
     templateOf(read('usage/UsageWindow.vue')),
-    /EXTERNAL_SOURCE_TABS/,
-    '外部来源页签与 MiniMax 体验开关无关，页签本身常驻',
+    /availableSourceTabs/,
+    '外部来源页签与 MiniMax 体验开关无关，页签本身按本机安装情况常驻',
   );
 
   assert.match(read('kernel/VersionsPanel.vue'),

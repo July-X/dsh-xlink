@@ -58,6 +58,8 @@ const {
   coverageDescription,
   coverageSummary,
   usageCoverageItems,
+  externalCoverageRoster,
+  installedExternalTabs,
   formatExternalNote,
 } = usageModule;
 
@@ -141,6 +143,92 @@ test('来源映射固定：ChatGPT→codex、MiniMax→minimax、Orca→orca', (
       `${tab.label} 只能选中自己，不能叠加别的来源`
     );
   }
+});
+
+// 页签显隐看本机安装情况：coverage 的四态里只有 not_installed 隐藏页签；
+// no_data 也是已安装（显示空态）。没有 coverage 时 fail open，不能把页签藏光。
+test('来源页签按安装情况显示：未安装隐藏，无数据保留，无 coverage 时 fail open', () => {
+  const withCoverage = (rows, overrides = {}) => ({
+    external: [{ source: 'codex', coverage: rows, days: [], ...overrides }],
+    external_sources: { codex: true, minimax: false, orca: false },
+  });
+  const row = (source, label, status) => ({ source, label, status, detail: '' });
+
+  const allNotInstalled = withCoverage([
+    row('codex', 'ChatGPT', 'not_installed'),
+    row('minimax', 'MiniMax', 'not_installed'),
+    row('orca', 'Orca', 'not_installed'),
+  ]);
+  assert.deepEqual(installedExternalTabs(allNotInstalled), [], '三个都未安装时不显示任何来源页签');
+
+  const onlyMinimax = withCoverage([
+    row('codex', 'ChatGPT', 'not_installed'),
+    row('minimax', 'MiniMax', 'exact'),
+    row('orca', 'Orca', 'not_installed'),
+  ]);
+  assert.deepEqual(
+    installedExternalTabs(onlyMinimax).map((tab) => tab.label),
+    ['MiniMax'],
+    '只有 MiniMax 已安装时只保留 MiniMax'
+  );
+
+  const codexNoData = withCoverage([
+    row('codex', 'ChatGPT', 'no_data'),
+    row('minimax', 'MiniMax', 'not_installed'),
+    row('orca', 'Orca', 'not_installed'),
+  ]);
+  assert.deepEqual(
+    installedExternalTabs(codexNoData).map((tab) => tab.label),
+    ['ChatGPT'],
+    'no_data 也算已安装，显示空态而不是隐藏'
+  );
+
+  // coverage 数组顺序不参与页签排序：始终按 ChatGPT → MiniMax → Orca。
+  const shuffled = withCoverage([
+    row('orca', 'Orca', 'exact'),
+    row('minimax', 'MiniMax', 'quota_only'),
+    row('codex', 'ChatGPT', 'no_data'),
+  ]);
+  assert.deepEqual(
+    installedExternalTabs(shuffled).map((tab) => tab.source),
+    ['codex', 'minimax', 'orca'],
+    '已安装页签保持固定顺序'
+  );
+
+  for (const noCoverage of [
+    { external: [] },
+    { external: [{ source: 'codex' }] },
+    { external: [{ source: 'codex', coverage: [] }] },
+    null,
+  ]) {
+    assert.deepEqual(
+      installedExternalTabs(noCoverage).map((tab) => tab.label),
+      ['ChatGPT', 'MiniMax', 'Orca'],
+      '没有 coverage（加载中 / 扫描失败）时 fail open 返回全部三个'
+    );
+  }
+
+  // 名册取第一份非空 coverage，原样保留四态（包括未安装），供页签与提示共用。
+  const rosterData = {
+    external: [
+      { source: 'codex', coverage: [] },
+      {
+        source: 'minimax',
+        coverage: [
+          row('codex', 'ChatGPT', 'not_installed'),
+          row('minimax', 'MiniMax', 'exact'),
+          row('orca', 'Orca', 'no_data'),
+        ],
+      },
+      { source: 'orca', coverage: [row('orca', 'Orca', 'exact')] },
+    ],
+  };
+  assert.deepEqual(externalCoverageRoster(rosterData), [
+    { source: 'codex', label: 'ChatGPT', status: 'not_installed' },
+    { source: 'minimax', label: 'MiniMax', status: 'exact' },
+    { source: 'orca', label: 'Orca', status: 'no_data' },
+  ]);
+  assert.deepEqual(externalCoverageRoster({ external: [] }), []);
 });
 
 // 页签的 roving tabindex：左右循环、Home / End 到首尾，其它键不处理。
@@ -283,7 +371,7 @@ test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () =>
   );
 });
 
-test('外部工具是三个单选页签，不再有 checkbox', () => {
+test('外部工具是单选页签，只列本机已安装的来源，不再有 checkbox', () => {
   const script = windowSource.slice(
     windowSource.indexOf('<script setup>'),
     windowSource.indexOf('</script>')
@@ -293,18 +381,23 @@ test('外部工具是三个单选页签，不再有 checkbox', () => {
   assert.equal((template.match(/role="tab"/g) || []).length, 1, '页签由 v-for 渲染，模板里只应有一枚 button');
   assert.match(
     template,
-    /v-for="\(tab, index\) in EXTERNAL_SOURCE_TABS"[\s\S]{0,500}role="tab"[\s\S]{0,500}@click="onTabSelect\(tab\.source\)"/,
-    '三个页签由 EXTERNAL_SOURCE_TABS 渲染，点击走 onTabSelect'
+    /v-for="\(tab, index\) in availableSourceTabs"/,
+    '页签由按安装情况过滤后的 availableSourceTabs 渲染'
   );
   assert.match(
     template,
-    /:aria-selected="activeSource === tab\.source \? 'true' : 'false'"/,
-    '页签必须暴露 aria-selected（单选语义）'
+    /role="tab"[\s\S]{0,1200}@click="onTabSelect\(tab\.source\)"/,
+    '页签点击走 onTabSelect'
+  );
+  assert.match(
+    template,
+    /:aria-selected="effectiveSource === tab\.source \? 'true' : 'false'"/,
+    '页签必须暴露 aria-selected（单选语义），并读展示层生效来源'
   );
   assert.match(template, /aria-controls="usage-external-panel"/, '页签要指向 tabpanel');
   assert.match(
     template,
-    /:tabindex="activeSource === tab\.source \? 0 : -1"/,
+    /:tabindex="effectiveSource === tab\.source \? 0 : -1"/,
     'roving tabindex：只有当前页签在 Tab 序列里'
   );
   assert.match(template, /@keydown="onTabKeydown\(\$event, index\)"/, '页签要处理方向键 / Home / End');
@@ -312,16 +405,18 @@ test('外部工具是三个单选页签，不再有 checkbox', () => {
   assert.match(template, /role="tabpanel"/, '内容区必须是 tabpanel');
   assert.match(
     template,
-    /:aria-labelledby="`usage-external-tab-\$\{activeSource\}`"/,
-    'tabpanel 要由当前页签命名'
+    /:aria-labelledby="`usage-external-tab-\$\{effectiveSource\}`"/,
+    'tabpanel 要由展示层生效来源命名'
   );
+  assert.match(script, /const availableSourceTabs = computed\(\(\) => installedExternalTabs\(data\.value\)\)/);
+  assert.match(script, /const effectiveSource = computed\(/, '选中来源不可用时要有展示层回退');
   assert.match(script, /const externalTabs = useExternalSourceTabs\(\)/, '活动页签由 store 管理');
   assert.match(script, /externalTabs\.sync\(saved\)/, '旧设置从后端回填页签');
   assert.match(script, /externalTabs\.selectSource\(source\)/, '切换动作要走 store');
   assert.match(
     script,
-    /externalSourceKeyTarget\(event\.key, index, EXTERNAL_SOURCE_TABS\.length\)/,
-    '键盘处理要走可单测的键位映射'
+    /externalSourceKeyTarget\(event\.key, index, tabs\.length\)/,
+    '键盘处理要走可单测的键位映射，并按可见页签数量计算'
   );
 });
 
@@ -1044,7 +1139,7 @@ test('三方工具来源页签用品牌手写体：三个来源各有标识类�
   // 手写体只挂在这三个页签身上（全局 .source-brand-wordmark），页面级页签不换。
   assert.match(
     template,
-    /:class="\{[\s\S]{0,120}'source-brand-wordmark': true,[\s\S]{0,120}\['usage-source-tab--' \+ tab\.source\]: true,[\s\S]{0,120}active: activeSource === tab\.source,/,
+    /:class="\{[\s\S]{0,120}'source-brand-wordmark': true,[\s\S]{0,120}\['usage-source-tab--' \+ tab\.source\]: true,[\s\S]{0,120}active: effectiveSource === tab\.source,/,
     '三个来源页签要有各自的来源标识类与手写体类，同时保留 active 选中态'
   );
 

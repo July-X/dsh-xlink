@@ -112,6 +112,35 @@ export function usageCoverageItems(data) {
   return normalizeCoverage(entry && entry.coverage);
 }
 
+// 本机已安装来源的原始名册：从第一份非空 `coverage` 里原样取四态，不按可见性
+// 过滤。页签显隐与覆盖 chip 是两套口径——前者要区分「无数据」与「未安装」。
+export function externalCoverageRoster(data) {
+  const list = Array.isArray(data && data.external) ? data.external : [];
+  const entry = list.find(
+    (item) => item && Array.isArray(item.coverage) && item.coverage.length
+  );
+  if (!entry) return [];
+  return entry.coverage
+    .filter((item) => item && item.source)
+    .map((item) => ({
+      source: String(item.source),
+      label: String(item.label || ''),
+      status: String(item.status || ''),
+    }));
+}
+
+// 按安装情况决定显示哪些外部来源页签：状态不是 `not_installed` 即视为已安装，
+// `no_data`（有目录但还没读到用量）也要显示空态。没有 coverage 时 fail open
+// 返回全部页签——加载中或一次扫描失败不该把页签藏光。
+export function installedExternalTabs(data) {
+  const roster = externalCoverageRoster(data);
+  if (!roster.length) return EXTERNAL_SOURCE_TABS;
+  const installed = new Set(
+    roster.filter((item) => item.status !== 'not_installed').map((item) => item.source)
+  );
+  return EXTERNAL_SOURCE_TABS.filter((tab) => installed.has(tab.source));
+}
+
 // 公共 chip 摘要：只统计可见来源（精确 / 仅额度），如 `3 精确 · 1 仅额度`。
 export function coverageSummary(rows) {
   const counts = new Map();
