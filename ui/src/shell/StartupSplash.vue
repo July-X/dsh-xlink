@@ -14,7 +14,11 @@ import {
   STARTUP_SPLASH_SLOGAN,
   STARTUP_SPLASH_TIMING,
 } from './startupSplash.js';
-import { startupSplashAssets, startupSplashSrcset } from './startupSplashAssets.js';
+import {
+  startupSplashAssets,
+  startupSplashSrcset,
+  startupSplashVideoSource,
+} from './startupSplashAssets.js';
 import { resolvedTheme } from './theme.js';
 
 const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -31,34 +35,63 @@ const visible = ref(claimStartupSplash(storage));
 const leaving = ref(false);
 const skipping = ref(false);
 const reducedMotion = ref(prefersReducedMotion);
-// 正常动效先播当前主题的动画 WebP；减少动效直接停在海报。
+// 正常动效播 MP4；减少动效直接停在海报。
 const activeLayer = ref(initialStartupSplashLayer(prefersReducedMotion));
 // 主题在挂载时取一次：system 档的原生主题校正可能晚几十毫秒返回，跟随
-// resolvedTheme 会让动画 WebP 换 src、从第一帧重播。启动画面只有几秒，
-// 期间没有可操作的侧栏入口，固定在启动时的主题即可。
+// resolvedTheme 会让视频换源、从第一帧重播。启动画面只有几秒，期间没有可
+// 操作的侧栏入口，固定在启动时的主题即可。
 const splashTheme = resolvedTheme.value;
 const assets = startupSplashAssets(splashTheme);
-// 2x 只影响浏览器选哪份资源，不改 CSS 尺寸：DPR >= 1.5 由 srcset 的
-// x 描述符自动取 2x，1x 仍保留给普通 DPR。两份素材同构图、同 2178ms。
-const animatedSrcset = startupSplashSrcset(assets.animated, assets.animated2x);
+// <video> 不支持 srcset：按 DPR 直接选 1x / 2x 文件，CSS 尺寸不变。
+const videoSrc = startupSplashVideoSource(assets, window.devicePixelRatio || 1);
 const posterSrcset = startupSplashSrcset(assets.poster, assets.poster2x);
 
-// 当前 <img> 节点：load / complete 的检查都要落在真正在渲染的那一层。
+// poster 的 <img> 节点：complete / load 的检查要落在真正渲染的那一层。
 const mediaEl = ref(null);
+const videoEl = ref(null);
 
 let loadTimeoutTimer = null;
+let videoLoadTimer = null;
+let videoSafetyTimer = null;
 let fadeTimer = null;
 let removeTimer = null;
-// 时间线已经在走（load 已触发或 CSS 兜底已显示），后续 load / error 不再改档。
+let paintWaitTimer = null;
+// 静态层时间线（poster / CSS）已经在走。
 let timelineStarted = false;
+// 已经排了「等首帧」的队列，避免 load / complete 双路径重复排队；
+// generation 让「等待中又回退到 CSS」时能作废旧队列。
+let timelineScheduled = false;
+let timelineScheduledLayer = null;
+let timelineScheduleGeneration = 0;
+// 视频状态：playing 后才允许 ended 触发淡出；窗口不可见时等可见再 play。
+let videoStarted = false;
+let waitingForVisible = false;
 
 function clearLoadTimeout() {
   if (loadTimeoutTimer) clearTimeout(loadTimeoutTimer);
   loadTimeoutTimer = null;
 }
 
+function clearVideoLoadTimeout() {
+  if (videoLoadTimer) clearTimeout(videoLoadTimer);
+  videoLoadTimer = null;
+}
+
+function clearVideoSafety() {
+  if (videoSafetyTimer) clearTimeout(videoSafetyTimer);
+  videoSafetyTimer = null;
+}
+
+function clearPaintWait() {
+  if (paintWaitTimer) clearTimeout(paintWaitTimer);
+  paintWaitTimer = null;
+}
+
 function clearTimers() {
   clearLoadTimeout();
+  clearVideoLoadTimeout();
+  clearVideoSafety();
+  clearPaintWait();
   if (fadeTimer) clearTimeout(fadeTimer);
   if (removeTimer) clearTimeout(removeTimer);
   fadeTimer = null;
@@ -70,6 +103,7 @@ function remove() {
   clearTimers();
   window.removeEventListener('pointerdown', skip, true);
   window.removeEventListener('keydown', skip, true);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 }
 
 /// 点击任意位置或按任意键：不等待当前阶段，直接淡出。
@@ -81,11 +115,118 @@ function skip() {
   removeTimer = setTimeout(remove, timing.skipFadeMs);
 }
 
-/// 素材真正可见的起点：load 事件，或挂载时已经 complete 的缓存图。
-/// 淡出计时只从这里开始，挂载本身不计时。
+/// 视频播完后淡出；视频不再用「load 后固定时长」猜，ended 是唯一完成信号。
+function fadeOut(fadeMs) {
+  if (!visible.value || leaving.value) return;
+  clearTimers();
+  leaving.value = true;
+  removeTimer = setTimeout(remove, fadeMs);
+}
+
+function onVideoPlaying() {
+  if (!visible.value || leaving.value) return;
+  videoStarted = true;
+  clearVideoLoadTimeout();
+  clearVideoSafety();
+  videoSafetyTimer = setTimeout(() => fadeOut(timing.videoFadeMs), timing.videoSafetyMs);
+}
+
+function onVideoEnded() {
+  if (!visible.value || leaving.value) return;
+  clearVideoLoadTimeout();
+  clearVideoSafety();
+  fadeOut(timing.videoFadeMs);
+}
+
+/// 窗口被遮住时不 play：等可见后再从头播，避免视频时钟在后台跑完。
+function tryPlayVideo() {
+  if (!visible.value || leaving.value || activeLayer.value !== 'video') return;
+  if (document.visibilityState !== 'visible') {
+    waitingForVisible = true;
+    return;
+  }
+  waitingForVisible = false;
+  const video = videoEl.value;
+  if (!video) return;
+  video.play().catch(() => fallbackToPoster('video play rejected'));
+  if (videoStarted) return;
+  clearVideoLoadTimeout();
+  videoLoadTimer = setTimeout(() => {
+    videoLoadTimer = null;
+    if (!videoStarted) fallbackToPoster('video playing timeout');
+  }, timing.videoLoadTimeoutMs);
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState !== 'visible') return;
+  if (waitingForVisible) tryPlayVideo();
+}
+
+/// 静态层（poster / CSS）等首帧真的上屏再起算：冷启动时 WKWebView 会把
+/// rAF 暂停到窗口可见，按 load 时刻起算会让 800ms 的静态帧提前结束。
+function scheduleTimeline(layer) {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  if (timelineScheduled && timelineScheduledLayer === layer) return;
+  timelineScheduled = true;
+  timelineScheduledLayer = layer;
+  const generation = ++timelineScheduleGeneration;
+
+  let decoded = layer === 'css';
+  let painted = 0;
+  let lastFrameAt = 0;
+  let settled = false;
+
+  const isStale = () =>
+    settled ||
+    generation !== timelineScheduleGeneration ||
+    layer !== activeLayer.value ||
+    !visible.value ||
+    leaving.value ||
+    timelineStarted;
+
+  const start = () => {
+    if (isStale()) return;
+    settled = true;
+    clearPaintWait();
+    beginTimeline(layer);
+  };
+
+  const maybeStart = (gap) => {
+    if (isStale()) return;
+    const paintedEnough = painted >= 3;
+    const smooth = gap > 0 && gap <= timing.paintFrameGapMs;
+    const visible = document.visibilityState === 'visible';
+    if (decoded && paintedEnough && smooth && visible) start();
+  };
+
+  const image = mediaEl.value;
+  if (!decoded && image) {
+    const markDecoded = () => {
+      decoded = true;
+      maybeStart(0);
+    };
+    if (typeof image.decode === 'function') image.decode().then(markDecoded, markDecoded);
+    else markDecoded();
+  }
+
+  const tick = (now) => {
+    if (isStale()) return;
+    const gap = lastFrameAt === 0 ? 0 : now - lastFrameAt;
+    lastFrameAt = now;
+    painted += 1;
+    maybeStart(gap);
+    if (!settled) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+
+  clearPaintWait();
+  paintWaitTimer = setTimeout(start, timing.paintWaitTimeoutMs);
+}
+
 function beginTimeline(layer) {
   if (!visible.value || leaving.value || timelineStarted) return;
   timelineStarted = true;
+  clearPaintWait();
   clearLoadTimeout();
   const startedAt = performance.now();
   const deadline = startupSplashDeadline(layer, startedAt);
@@ -96,29 +237,30 @@ function beginTimeline(layer) {
   removeTimer = setTimeout(remove, deadline.removeAt - startedAt);
 }
 
-function onMediaLoad(layer) {
+function onPosterLoad(layer) {
   if (!visible.value || leaving.value || timelineStarted) return;
-  // 回退换层后旧 <img> 的 load 可能才到；只认当前层，避免静态计时提前开跑。
   if (layer !== activeLayer.value) return;
-  beginTimeline(layer);
+  clearLoadTimeout();
+  scheduleTimeline(layer);
 }
 
 /// 图片已在缓存里时 load 可能在监听器挂上之前就完成了，挂载后补一次检查。
 function startCompleteImage() {
   const image = mediaEl.value;
   if (!image?.complete || !image.naturalWidth) return false;
-  onMediaLoad(activeLayer.value);
+  onPosterLoad(activeLayer.value);
   return true;
 }
 
-function fallbackToPoster() {
+function fallbackToPoster(reason) {
   if (!visible.value || leaving.value || timelineStarted) return;
-  if (activeLayer.value !== 'animated') return;
-  clearLoadTimeout();
+  if (activeLayer.value === 'poster') return;
+  clearVideoLoadTimeout();
+  clearVideoSafety();
   activeLayer.value = 'poster';
   nextTick(() => {
     if (activeLayer.value !== 'poster' || leaving.value || timelineStarted) return;
-    if (!startCompleteImage()) armMedia();
+    if (!startCompleteImage()) armPoster();
   });
 }
 
@@ -126,45 +268,50 @@ function fallbackToCss() {
   if (!visible.value || leaving.value || timelineStarted) return;
   clearLoadTimeout();
   activeLayer.value = 'css';
-  beginTimeline('css');
+  scheduleTimeline('css');
 }
 
-/// 动画 WebP 加载失败 → 海报；海报也失败 → 现有 CSS / SVG 兜底。
+/// 视频 / poster 都失败 → 同主题 poster / CSS 兜底。
 function onMediaError() {
   if (!visible.value || leaving.value || timelineStarted) return;
   const next = fallbackStartupSplashLayer(activeLayer.value);
-  if (next === 'poster') fallbackToPoster();
+  if (next === 'poster') fallbackToPoster('media error');
   else if (next === 'css') fallbackToCss();
 }
 
-/// 给当前素材层挂加载等待：load 前不计时；1s 内没 load 就按层级回退。
-function armMedia() {
-  if (!visible.value || leaving.value || timelineStarted) return;
-  if (activeLayer.value === 'css') {
-    beginTimeline('css');
-    return;
-  }
+function armPoster() {
   if (startCompleteImage()) return;
   clearLoadTimeout();
   loadTimeoutTimer = setTimeout(() => {
     loadTimeoutTimer = null;
-    if (activeLayer.value === 'animated') {
-      fallbackToPoster();
-      return;
-    }
     if (activeLayer.value === 'poster') fallbackToCss();
   }, timing.mediaLoadTimeoutMs);
+}
+
+function armMedia() {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  if (activeLayer.value === 'video') {
+    tryPlayVideo();
+    return;
+  }
+  if (activeLayer.value === 'css') {
+    scheduleTimeline('css');
+    return;
+  }
+  armPoster();
 }
 
 onMounted(() => {
   if (!visible.value) return;
   window.addEventListener('pointerdown', skip, true);
   window.addEventListener('keydown', skip, true);
+  document.addEventListener('visibilitychange', onVisibilityChange);
   armMedia();
 });
 
 onBeforeUnmount(remove);
 </script>
+
 
 <template>
   <div
@@ -174,26 +321,30 @@ onBeforeUnmount(remove);
       'is-leaving': leaving,
       'is-skipping': skipping,
       'is-reduced': reducedMotion,
-      'is-static': activeLayer !== 'animated',
+      'is-static': activeLayer !== 'video',
     }"
     :data-layer="activeLayer"
     aria-hidden="true"
   >
     <div class="startup-splash__backdrop"></div>
 
-    <!-- 正常动效优先播放当前主题的动画 WebP；减少动效或动画图加载失败时
-         换成同主题的静态海报；两者都失败才落到下面的 CSS / SVG 兜底。 -->
-    <img
-      v-if="activeLayer === 'animated'"
-      ref="mediaEl"
+    <!-- 正常动效播当前主题的 MP4，ended 是唯一完成信号；减少动效、视频不可用
+         或播放被拒绝时换成同主题的静态海报；两者都失败才落到 CSS / SVG 兜底。 -->
+    <video
+      v-if="activeLayer === 'video'"
+      ref="videoEl"
       class="startup-splash__media"
-      :src="assets.animated"
-      :srcset="animatedSrcset"
-      alt=""
-      draggable="false"
-      @load="onMediaLoad('animated')"
+      :src="videoSrc"
+      :poster="assets.poster"
+      muted
+      autoplay
+      playsinline
+      preload="auto"
+      aria-hidden="true"
+      @playing="onVideoPlaying"
+      @ended="onVideoEnded"
       @error="onMediaError"
-    />
+    ></video>
     <img
       v-else-if="activeLayer === 'poster'"
       ref="mediaEl"
@@ -202,7 +353,7 @@ onBeforeUnmount(remove);
       :srcset="posterSrcset"
       alt=""
       draggable="false"
-      @load="onMediaLoad('poster')"
+      @load="onPosterLoad('poster')"
       @error="onMediaError"
     />
 
@@ -250,8 +401,8 @@ onBeforeUnmount(remove);
 </template>
 
 <style scoped>
-/* 驾驶舱启动序列：正常动效播放 M4 的亮 / 暗动画 WebP；这一层是 WebP 与
-   poster 都不可用时的 CSS / SVG 兜底。黄铜只出现在指针与基准刻度，背景保持
+/* 驾驶舱启动序列：正常动效播放 M4 的亮 / 暗 MP4；这一层是视频与 poster
+   都不可用时的 CSS / SVG 兜底。黄铜只出现在指针与基准刻度，背景保持
    平面，不做发光、粒子或视频。所有位移只有「字距收拢 / 文字上移 / 指针旋转」，
    全部走 transform / opacity / stroke-dashoffset。 */
 
