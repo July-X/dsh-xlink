@@ -54,8 +54,17 @@ const {
   useExternalSourceTabs,
   normalizeCoverage,
   coverageStatusLabel,
+  coverageDescription,
+  coverageSummary,
+  coverageMissingSummary,
+  usageCoverageItems,
+  formatExternalNote,
 } = await import('../src/usage/usage.js');
 
+const panelSource = readFileSync(
+  new URL('../src/usage/UsageAnalysisPanel.vue', import.meta.url),
+  'utf8'
+);
 const windowSource = readFileSync(new URL('../src/usage/UsageWindow.vue', import.meta.url), 'utf8');
 const statsSource = readFileSync(
   new URL('../src/usage/UsageSourceStats.vue', import.meta.url),
@@ -67,6 +76,10 @@ const coverageSource = readFileSync(
 );
 // 模板与样式都带大段解释「为什么这么写」的中文注释，注释里常原样引用被判据
 // 的词——按整份文件找会把自己写的解释当成命中。只取模板段。
+const panelTemplate = panelSource.slice(
+  panelSource.indexOf('<template>'),
+  panelSource.indexOf('<style')
+);
 const template = windowSource.slice(
   windowSource.indexOf('<template>'),
   windowSource.indexOf('<style')
@@ -373,7 +386,7 @@ test('页面说明保留按启动入口统计，每条会话只计一次，并�
   );
 });
 
-test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态都要显式写出', () => {
+test('来源覆盖：页面公共 chip + popover 用用户语言展示四态与缺口，不含路径和实现细节', () => {
   // 状态码 → 中文：中文只在 UI 这一层定，避免前后端各写一份。
   assert.deepEqual(
     ['exact', 'quota_only', 'no_data', 'not_installed'].map((status) =>
@@ -383,48 +396,107 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
   );
   assert.equal(coverageStatusLabel('something_else'), '未知');
 
-  const rows = normalizeCoverage([
-    { source: 'codex', label: 'ChatGPT', status: 'exact', detail: '本机 Codex' },
-    { source: 'gemini', label: 'Gemini', status: 'quota_only', detail: '只有额度' },
-    { source: 'copilot', label: 'Copilot', status: 'no_data', detail: '未接入' },
-    { source: 'claude', label: 'Claude', status: 'not_installed', detail: '未检测到 ~/.claude' },
-  ]);
+  // 即使后端 detail 携带本机绝对路径或内部文件名，归一化后也只产出用户语言。
+  const rawCoverage = [
+    { source: 'codex', label: 'ChatGPT', status: 'exact', detail: '检测到 Codex 数据目录：C:\\Users\\zxx\\.codex' },
+    { source: 'minimax', label: 'MiniMax', status: 'exact', detail: '检测到 MiniMax 用量库：C:\\Users\\zxx\\.minimax\\v2\\sqlite\\runtime-state.sqlite' },
+    { source: 'orca', label: 'Orca', status: 'exact', detail: '检测到 Orca 用量账：C:\\Users\\zxx\\AppData\\Roaming\\orca\\orca-opencode-usage.json' },
+    { source: 'gemini', label: 'Gemini', status: 'quota_only', detail: '检测到 Antigravity 数据：C:\\Users\\zxx\\agy.exe' },
+    { source: 'copilot', label: 'Copilot', status: 'no_data', detail: '检测到 Copilot 数据路径：~/.copilot' },
+    { source: 'claude', label: 'Claude', status: 'not_installed', detail: '未检测到 Claude Code 数据路径：~/.claude' },
+  ];
+  const rows = normalizeCoverage(rawCoverage);
   assert.deepEqual(
     rows.map((row) => row.statusLabel),
-    ['精确', '仅额度', '无数据', '未安装']
+    ['精确', '精确', '精确', '仅额度', '无数据', '未安装']
   );
   assert.deepEqual(
     rows.map((row) => row.detail),
-    ['本机 Codex', '只有额度', '未接入', '未检测到 ~/.claude'],
-    '缺什么必须原样保留，不能被归一化吞掉'
+    [
+      '计入合计',
+      '桌面端与 mcode CLI',
+      'Orca 内各 agent 用量',
+      '只有套餐额度，没有逐会话用量',
+      '尚无本机用量',
+      '',
+    ],
+    '覆盖说明必须使用用户语言，不能透传路径或内部库名'
   );
+  assert.equal(
+    coverageSummary(rows),
+    '3 精确 · 1 仅额度 · 1 无数据 · 1 未安装',
+    '公共 chip 摘要应一眼可见各状态数量'
+  );
+  assert.equal(
+    coverageMissingSummary(rows),
+    'Gemini 仅额度、Copilot 无数据、Claude 未安装',
+    '缺口行应简洁列出所有非精确来源'
+  );
+  assert.equal(coverageDescription('codex', 'exact'), '计入合计');
+  assert.equal(coverageDescription('claude', 'not_installed'), '');
   assert.deepEqual(normalizeCoverage(null), []);
   assert.deepEqual(
     normalizeCoverage([{ source: 'broken' }]),
     [],
     '缺 label 的条目无法展示，不能渲染成空行'
   );
+  assert.equal(
+    usageCoverageItems({ external_sources: { codex: true }, external: [{ source: 'codex', coverage: rawCoverage }] }).length,
+    6,
+    'usageCoverageItems 应从响应中提取页面级覆盖列表'
+  );
 
-  // 覆盖条在每个外部页签底部：面板里先正文、后覆盖条，且挂在当前页签下。
+  // note 清理：去掉正常归因实现说明与本机路径，保留真正的异常/缺口提示。
+  assert.equal(
+    formatExternalNote('已按启动入口排除 16 个由 Orca 启动的 Codex 会话（归 Orca 页签）。'),
+    '',
+    '正常的归因排除实现说明不应显示在正文'
+  );
+  assert.equal(
+    formatExternalNote(
+      '已按启动入口排除 16 个由 Orca 启动的 Codex 会话（归 Orca 页签）。 Orca 账中有 2 个 Codex 会话在本机原生账中未找到（可能已被清理或不在 90 天窗口），未排除。'
+    ),
+    'Orca 账中有 2 个 Codex 会话在本机原生账中未找到（可能已被清理或不在 90 天窗口），未排除。',
+    '真正的未匹配警告仍须保留'
+  );
+  const cleanedPathNote = formatExternalNote(
+    '未找到 Orca 的 OpenCode 用量文件：C:\\Users\\zxx\\AppData\\Roaming\\orca\\orca-opencode-usage.json（在 Orca 里打开一次用量页后才会生成）'
+  );
+  assert.doesNotMatch(cleanedPathNote, /C:\\Users|orca-opencode-usage\.json/);
+  assert.match(cleanedPathNote, /尚未生成 Orca 的 OpenCode 用量记录/);
+
+  // 位置契约：三方工具正文不再渲染覆盖块，改为页面公共页头 + 独立窗口页头。
   const extStart = template.search(/<section[^>]*class="usage-external-section"/);
   const extSection = template.slice(extStart);
-  assert.match(
+  assert.doesNotMatch(
     extSection,
-    /<ExternalCoverage[^>]*:items="coverageItems"/,
-    '外部面板必须挂覆盖条，数据从当前页签的来源结果来'
+    /<ExternalCoverage\b/,
+    '三方工具页签正文不再渲染原来的覆盖块'
   );
-  assert.ok(
-    extSection.indexOf('<ExternalCoverage') > extSection.indexOf('<UsageSourceStats'),
-    '覆盖条要在正文底部'
+  assert.match(
+    panelTemplate,
+    /<div class="page-head">[\s\S]*?<ExternalCoverage[^>]*:items="coverageItems"[\s\S]*?<\/div>\s*<!--/,
+    '用量分析页必须在页面公共页头渲染来源覆盖 chip，两个页签都可见'
   );
-  assert.match(coverageTemplate, /来源覆盖/, '覆盖条要有明确的标题');
-  assert.match(coverageTemplate, /缺口：/, '缺什么要单独写一行汇总，不能只放在 title 里');
+  const winHead = template.slice(template.indexOf('<header class="usagewin-head">'), template.indexOf('</header>'));
+  assert.match(
+    winHead,
+    /<ExternalCoverage[^>]*v-if="!inline && coverageItems\.length"[^>]*:items="coverageItems"/,
+    '独立窗口模式应在页头刷新按钮附近渲染来源覆盖 chip'
+  );
+
+  // 组件形态：紧凑 chip + popover + 用户语言状态样式。
+  assert.match(coverageTemplate, /class="usage-coverage-chip"/, '应渲染紧凑的来源覆盖 chip 按钮');
+  assert.match(coverageTemplate, /class="usage-coverage-popover"/, '点击或悬停应弹出 popover 列出各来源状态');
+  assert.match(coverageTemplate, /summaryText/, 'chip 必须展示覆盖率摘要');
+  assert.match(coverageTemplate, /仅精确来源计入合计/, 'popover 顶部须保留「仅精确来源计入合计」说明');
+  assert.match(coverageTemplate, /缺口：/, '缺口汇总行必须保留');
   assert.match(
     coverageTemplate,
     /row\.statusLabel/,
     '状态文案要读统一映射，不能在模板里写四种中文'
   );
-  assert.match(coverageScript, /normalizeCoverage\(props\.items\)/, '覆盖条要复用归一化函数');
+  assert.match(coverageScript, /normalizeCoverage\(props\.items\)/, '覆盖组件要复用归一化函数');
   assert.match(
     coverageSource,
     /\.coverage-quota_only \.usage-coverage-status/,
@@ -435,12 +507,16 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
     /\.coverage-not_installed \.usage-coverage-status/,
     '未安装状态要有独立样式'
   );
-  // 覆盖条之外，ChatGPT 的「N 个 Orca 会话未找到」「文件缺 uuid」等提示
-  // 走来源正文的 note，必须真的渲染出来，不能只留在后端字段里。
+  // 统计组件：不再渲染「N 个会话文件」和文件路径元信息，仅保留经清洗后的 note。
+  assert.doesNotMatch(
+    statsTemplate,
+    /usage-source-meta|个会话文件|sourcePath|trackedFiles/,
+    '统计正文不再显示会话文件数与本机路径'
+  );
   assert.match(
     statsTemplate,
     /v-if="note"[\s\S]{0,80}\{\{ note \}\}/,
-    '未匹配提示必须通过 note 显示在页签正文里'
+    '真正的异常/未匹配提示仍通过 note 显示'
   );
 });
 
@@ -542,12 +618,18 @@ test('模板读的每个外部字段，后端结构体里都得真有', () => {
         '字段对不上时界面渲染成 0 且不报任何错'
     );
   }
-  // 反向：后端给的关键字段，父模板 / 统计组件必须真的用上（否则多半是
-  // 模板写错了变量名，只是碰巧没崩）。tokens / requests / label 由统计组件
-  // 从 days 与页签名算，不再直接读后端那份 90 天合计。
-  for (const field of ['source', 'days', 'tracked_files', 'note', 'source_path']) {
+  // 反向：后端给的关键展示字段，父模板 / 脚本必须真的用上；source_path 与
+  // tracked_files 属于技术实现细节，刻意不在三方工具正文展示。
+  for (const field of ['source', 'days']) {
     assert.ok(accesses.has(field), `模板没读 activeExternal.${field}——后端给了却没用`);
   }
+  assert.ok(!accesses.has('source_path'), '三方工具正文不得再直接展示 activeExternal.source_path');
+  assert.ok(!accesses.has('tracked_files'), '三方工具正文不得再直接展示 activeExternal.tracked_files');
+  assert.match(
+    windowSource,
+    /formatExternalNote\(activeExternal\.value && activeExternal\.value\.note\)/,
+    'activeExternal.note 必须经 formatExternalNote 清洗后再传入正文'
+  );
 
   // 统计组件的行字段与后端结构体对齐（days → ExternalDayUsage，
   // models → ExternalModelUsage）。它们由 props 传入，模板里的变量名是 row/m。

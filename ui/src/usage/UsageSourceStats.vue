@@ -32,8 +32,6 @@ const props = defineProps({
   chipTitle: { type: String, default: '' },
   // 外部来源的提示（没装 / 读失败 / 数据可能不是最新）。
   note: { type: String, default: '' },
-  sourcePath: { type: String, default: '' },
-  trackedFiles: { type: Number, default: 0 },
   // 今日用量：内核那份取后端同一次日期命中的值；外部来源传 null，
   // 由这里的最后一天（Rust 恒把窗口补到今天）取。
   todayTokens: { type: Number, default: null },
@@ -294,12 +292,6 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
       </div>
     </div>
 
-    <div v-if="trackedFiles || sourcePath" class="usage-source-meta">
-      <span v-if="trackedFiles">{{ trackedFiles }} 个会话文件</span>
-      <span v-if="sourcePath" class="usage-source-path" :title="sourcePath">
-        {{ sourcePath }}
-      </span>
-    </div>
     <p v-if="note" class="usage-source-note">{{ note }}</p>
 
     <el-empty v-if="empty && !note" :description="emptyDescription" />
@@ -493,21 +485,6 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-/* 外部来源的路径 / 会话文件数：与旧的来源卡一致，只做一行元信息。 */
-.usage-source-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-top: 8px;
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
-}
-.usage-source-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
 }
 /* 有话要说（没装 / 读失败 / 数据可能不是最新的）：说清楚，别让 0 读成
    「用得少」。 */

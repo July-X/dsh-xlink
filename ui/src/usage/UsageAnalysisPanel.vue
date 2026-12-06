@@ -15,10 +15,11 @@
 // 内核状态。
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { InfoFilled } from '@element-plus/icons-vue';
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import SubscriptionUsageCard from '../subscription/SubscriptionUsageCard.vue';
+import ExternalCoverage from './ExternalCoverage.vue';
 import UsageWindow from './UsageWindow.vue';
-import { refreshUsage, tabKeyTarget } from './usage.js';
+import { refreshUsage, tabKeyTarget, usage, usageCoverageItems } from './usage.js';
 
 // 这一页的数据与内核无关，也不读内核选择。页头说明收进标题旁的 ⓘ（Kami §3.1）。
 const PAGE_DESC =
@@ -32,6 +33,8 @@ const PAGE_TABS = [
 
 const activeTab = ref(PAGE_TABS[0].id);
 const tablist = ref(null);
+// 来源覆盖挂在页面公共区（页头右侧），两个页签共享同一份本机覆盖摘要。
+const coverageItems = computed(() => usageCoverageItems(usage.data));
 
 function selectTab(id) {
   if (!PAGE_TABS.some((tab) => tab.id === id)) return;
@@ -65,6 +68,7 @@ onMounted(() => {
           <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="PAGE_DESC"><InfoFilled /></el-icon>
         </el-tooltip>
       </div>
+      <ExternalCoverage v-if="coverageItems.length" :items="coverageItems" />
     </div>
 
     <!-- 页面级页签：两块正文各自是一个 tabpanel，`v-show` 保证两个实例始终挂载。 -->

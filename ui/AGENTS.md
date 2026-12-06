@@ -623,10 +623,10 @@ ui/src/
   `loadUsageSummary` 显式传 `external: { codex: false, minimax: false, orca: false }`：概览不显示外部
   来源，不该付扫描成本；省略参数表示按已保存页签扫。外部来源在详情页是独立一块、不与工作台
   那份相加，数字跟时间范围走（`sliceDays` + `summarizeDays`，90 天合计只留 tooltip）。
-  每个外部页签底部挂 `ExternalCoverage.vue` 覆盖条（精确 / 仅额度 / 无数据 / 未安装），
-  状态必须由本机数据存在性得出（Codex 根、MiniMax 用量库、Orca 账、agy/Antigravity 数据、
-  `~/.copilot`、`~/.claude`），每项写出检测依据；缺什么要显式写出并汇总「缺口」，合计只覆盖
-  标为精确的来源。状态码 → 中文只在 `usage.js::coverageStatusLabel` / `normalizeCoverage` 一处。
+  页面公共页头右侧挂 `ExternalCoverage.vue` 紧凑 chip 与摘要（两个页签共享可见，独立窗口挂页头刷新旁），
+  点击 / 悬停弹出 popover 以用户语言展示精确 / 仅额度 / 无数据 / 未安装与「缺口」，不暴露本机路径、
+  内部库名、会话文件数或归因实现流水；状态由后端本机数据存在性得出，合计只覆盖标为精确的来源。
+  状态码 / 用户文案与摘要映射收在 `usage.js`（`coverageStatusLabel` / `normalizeCoverage` / `coverageSummary`）。
   另有 90s 新鲜度窗口：`refreshUsage(external, externalForce)` 的第二参数即 Rust 的
   `external_force`——进页面吃缓存（false），「刷新」与切换页签真重扫（true）。判据
   `usageExternal.test.js`。
