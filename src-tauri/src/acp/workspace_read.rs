@@ -173,10 +173,9 @@ mod windows {
             let canonical = super::super::native::display_path(project);
             let original = original.trim_end_matches('\\');
             let canonical = canonical.trim_end_matches('\\');
-            if original != canonical && original.to_uppercase() != canonical.to_uppercase() {
-                return None;
-            }
             let workspace = Self::pin_path(project, listing)?;
+            // A spelling difference (8.3 short name, case, a trailing `.`) is no evidence of a
+            // different directory, so only the handle identity below may reject it.
             if original != canonical {
                 let current = Self::pin_path(cwd, false)?;
                 // Confirm both safe handles identify the same directory, including on case-sensitive NTFS.
@@ -742,6 +741,64 @@ mod tests {
         assert!(read("nested/inside.txt").is_none());
         assert!(fs::rename(&root, outside.join("moved-workspace")).is_err());
         drop(workspace);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pinned_workspace_accepts_a_differently_spelled_working_directory() {
+        use std::ffi::OsString;
+        use std::fs;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::path::PathBuf;
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let temp = std::env::temp_dir().join(format!("acp-alias-{:016x}", rand::random::<u64>()));
+        let root = temp.join("workspace");
+        let outside = temp.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(root.join("inside.txt"), "inside fixture").unwrap();
+        let project = root.canonicalize().unwrap();
+
+        // Every volume resolves a trailing `.` to the same directory.
+        let dotted = root.join(".");
+        {
+            let workspace = Workspace::pin(&project, dotted.to_str().unwrap()).unwrap();
+            assert_eq!(
+                workspace
+                    .read(&RelativeFile::parse("inside.txt").unwrap())
+                    .as_deref(),
+                Some("inside fixture")
+            );
+        }
+        assert!(Workspace::pin_for_search(&project, dotted.to_str().unwrap()).is_some());
+
+        // The CI runner's TEMP is an 8.3 short name, so the working directory can arrive
+        // spelled differently than the canonical project path.
+        let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+        let mut buffer = [0u16; 260];
+        // SAFETY: both buffers are NUL-terminated UTF-16 and match the lengths passed in.
+        let written =
+            unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+        if written > 0 && written as usize <= buffer.len() {
+            let short = PathBuf::from(OsString::from_wide(&buffer[..written as usize]));
+            if short != root {
+                {
+                    let workspace = Workspace::pin(&project, short.to_str().unwrap()).unwrap();
+                    assert_eq!(
+                        workspace
+                            .read(&RelativeFile::parse("inside.txt").unwrap())
+                            .as_deref(),
+                        Some("inside fixture")
+                    );
+                }
+                assert!(Workspace::pin_for_search(&project, short.to_str().unwrap()).is_some());
+            }
+        }
+
+        // A different directory stays rejected.
+        assert!(Workspace::pin(&project, outside.to_str().unwrap()).is_none());
         fs::remove_dir_all(temp).unwrap();
     }
 }
