@@ -6,6 +6,32 @@ html[data-windows-text-rendering] {
   --fs-3: 13px;
 }
 
+/* 侧栏分组标签是 11px 等宽字 + 0.14em 字距。--fs-2 抬到 12px 后整行退回
+   灰度抗锯齿：实测 fringe 13.66 → 0.55、Tenengrad 1625 → 2273（A/B 实拍）；
+   把字距改成 0 / 1px / 1.5px / 2px 都得到同样的灰度结果，所以原因不是
+   「半像素字距」，而是这枚等宽字 + 中文回退在 12px 上不再走 LCD 网格。
+   12px 与 ClearType 不可兼得，按「清晰度优先」只给侧栏标签保留 11px；
+   其余 --fs-2 消费方（版本脚注等）仍走实验档的 12px。 */
+html[data-windows-text-rendering] .sidebar__section-label {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+}
+
+/* 版本脚注在 12px 时 118px 宽，加 13px 图标与 5px 缝刚好越过 157px 侧栏的
+   内容盒，末尾被省略号截断。实验档里收紧缝并允许折行：完整版本串优先于
+   单行观感（release 版本号放得下，只有带「（dev）」的长串会折成两行）。 */
+html[data-windows-text-rendering] .sidebar__footer .version-badge {
+  gap: 3px;
+}
+
+html[data-windows-text-rendering] .sidebar__footer .version-badge__text {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+  line-height: 1.35;
+}
+
 /* Keep the fade without animating the text through fractional screen positions. */
 html[data-windows-text-rendering] :is(.panel-enter-from, .panel-leave-to) {
   transform: none;
