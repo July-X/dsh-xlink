@@ -1032,3 +1032,135 @@ test('概览请求在详情刷新后发起，两个结果和加载状态各自�
     Date.now = now;
   }
 });
+
+// --- 三个来源页签的品牌手写体与品牌色 ------------------------------------------
+//
+// 2026-12-06 用户要求：ChatGPT / MiniMax / Orca 三个来源页签改用手写体，并各用
+// 厂商品牌色显示文字。只挂这三个页签，页面级「套餐与工作台 / 三方工具」不换。
+// 选中态不能再用深色主色底 + 白字——品牌色文字在深底上会失去对比；改成品牌色
+// 淡底 + 品牌色描边，亮暗两套主题的文字对比度都要 ≥ 4.5:1。
+test('三方工具来源页签用品牌手写体：三个来源各有标识类、品牌 token 与可读的选中态', () => {
+  // 模板：来源标识类由 tab.source 派生（codex / minimax / orca），active 仍在；
+  // 手写体只挂在这三个页签身上（全局 .source-brand-wordmark），页面级页签不换。
+  assert.match(
+    template,
+    /:class="\{[\s\S]{0,120}'source-brand-wordmark': true,[\s\S]{0,120}\['usage-source-tab--' \+ tab\.source\]: true,[\s\S]{0,120}active: activeSource === tab\.source,/,
+    '三个来源页签要有各自的来源标识类与手写体类，同时保留 active 选中态'
+  );
+
+  const rules = allRulesIncludingVue();
+  const wordmark = rules.find((rule) => rule.selector === '.source-brand-wordmark');
+  assert.ok(wordmark, '缺少来源页签手写体类');
+  assert.match(
+    wordmark.body,
+    /font-family:\s*var\(--font-hand\)/,
+    '页签文字要复用全局手写体 --font-hand'
+  );
+  assert.match(
+    wordmark.body,
+    /letter-spacing:\s*0\.02em/,
+    '手写体字距要与 MiniMax / DeepSeek / Gemini 品牌字标一致'
+  );
+
+  // 局部变量在无回退时会被门禁判成静默失效；生产 CSS 统一给 --text-secondary 回退。
+  const brandRef = String.raw`var\(--source-brand(?:, var\(--text-secondary\))?\)`;
+
+  const base = rules.find((rule) => rule.selector === '.usage-source-tab');
+  assert.ok(base, '缺少来源页签基础规则');
+  assert.match(base.body, /background:\s*transparent/, '未选中态保持透明底');
+  assert.match(base.body, new RegExp(`color:\\s*${brandRef}`), '未选中态文字用品牌色');
+
+  const sources = [
+    ['codex', '--brand-openai-text'],
+    ['minimax', '--brand-minimax-text'],
+    ['orca', '--brand-wordmark'],
+  ];
+  for (const [source, token] of sources) {
+    const rule = rules.find((item) => item.selector === `.usage-source-tab--${source}`);
+    assert.ok(rule, `缺少 ${source} 来源标识类的样式`);
+    assert.match(
+      rule.body,
+      new RegExp(`--source-brand:\\s*var\\(${token}\\)`),
+      `${source} 页签的文字色要读 ${token}`
+    );
+  }
+
+  const active = rules.find((rule) => rule.selector === '.usage-source-tab.active');
+  assert.ok(active, '缺少选中态规则');
+  assert.match(active.body, new RegExp(`color:\\s*${brandRef}`), '选中态文字仍是品牌色');
+  assert.match(
+    active.body,
+    new RegExp(`background:\\s*color-mix\\(in srgb, ${brandRef} 12%, var\\(--surface\\)\\)`),
+    '选中态底是品牌色 12% 淡底'
+  );
+  assert.match(
+    active.body,
+    new RegExp(`border-color:\\s*color-mix\\(in srgb, ${brandRef} 55%, transparent\\)`),
+    '选中态要用品牌色描边'
+  );
+  assert.doesNotMatch(
+    active.body,
+    /--primary-bg|--primary-text/,
+    '选中态不能退回深色主色底 + 白字，否则品牌色文字会失去对比'
+  );
+
+  const themeSource = readFileSync(new URL('../src/theme.css', import.meta.url), 'utf8');
+  const darkMatch = themeSource.match(/\nhtml\.dark\s*\{([\s\S]*?)\n\}/);
+  assert.ok(darkMatch, 'theme.css 缺少 html.dark 块');
+  const dark = darkMatch[1];
+  // 浅色档拆成两个 `:root` 块（基础 token 与 Element Plus 覆写），整段都算浅色。
+  const light = themeSource.slice(0, darkMatch.index);
+  const declaration = (block, name) => block.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1].trim();
+
+  // 两套主题都有品牌文字 token；Orca 复用既有的 --brand-wordmark。
+  for (const token of ['--brand-openai-text', '--brand-minimax-text', '--brand-wordmark']) {
+    assert.match(declaration(light, token) || '', /^#[0-9a-f]{6}$/i, `${token} 缺浅色定义`);
+    assert.match(declaration(dark, token) || '', /^#[0-9a-f]{6}$/i, `${token} 缺暗色定义`);
+  }
+
+  // 对比度：未选中是品牌色文字压在页签条的 --el-fill-color-light 上；选中态压在
+  // 12% 品牌色 + 88% --surface 的淡底上。亮 / 暗都必须 ≥ 4.5:1。
+  const rgb = (hex) => [1, 3, 5].map((index) => parseInt(hex.slice(index, index + 2), 16));
+  const channel = (value) => {
+    const v = value / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = (hex) => {
+    const [r, g, b] = rgb(hex).map(channel);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (a, b) => {
+    const la = luminance(a);
+    const lb = luminance(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const mix = (fg, bg, percent) =>
+    '#' +
+    rgb(fg)
+      .map((value, index) =>
+        Math.round(value * percent + rgb(bg)[index] * (1 - percent))
+          .toString(16)
+          .padStart(2, '0')
+      )
+      .join('');
+
+  for (const [label, block] of [
+    ['浅色', light],
+    ['暗色', dark],
+  ]) {
+    const fill = declaration(block, '--el-fill-color-light');
+    const surface = declaration(block, '--surface');
+    for (const token of ['--brand-openai-text', '--brand-minimax-text', '--brand-wordmark']) {
+      const fg = declaration(block, token);
+      assert.ok(
+        ratio(fg, fill) >= 4.5,
+        `${label} ${token} 未选中态对比度 ${ratio(fg, fill).toFixed(2)}:1 不足 4.5:1`
+      );
+      const selectedBg = mix(fg, surface, 0.12);
+      assert.ok(
+        ratio(fg, selectedBg) >= 4.5,
+        `${label} ${token} 选中态对比度 ${ratio(fg, selectedBg).toFixed(2)}:1 不足 4.5:1`
+      );
+    }
+  }
+});
