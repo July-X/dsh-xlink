@@ -282,7 +282,7 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   assert.equal(projects.actions[0].label, '查看授权项目');
 });
 
-test('登录结论跨重启显示上次验证时间，未知状态说明会记住结果', () => {
+test('登录结论跨重启显示上次验证时间，未知状态说明启动会自动检查', () => {
   const verifiedAt = Math.floor(new Date(2026, 11, 6, 18, 20).getTime() / 1000);
   const signed = byKey(buildAcpDiagnostics({
     status: { ...readyStatus, loginVerifiedAt: verifiedAt },
@@ -303,7 +303,10 @@ test('登录结论跨重启显示上次验证时间，未知状态说明会记�
   })).login;
   assert.equal(unknown.status, 'warning');
   assert.equal(unknown.summary, '登录状态待验证');
-  assert.match(unknown.detail, /记住登录结果/);
+  assert.equal(
+    unknown.detail,
+    '暂时无法确认登录状态；启动时会自动检查，也可以点“重新检测”重试。',
+  );
   assert.deepEqual(unknown.actions.map((item) => item.id), ['login', 'check']);
 
   const needsLogin = byKey(buildAcpDiagnostics({

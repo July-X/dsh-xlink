@@ -280,7 +280,7 @@ function loginCheck(status) {
     '登录状态',
     'warning',
     '登录状态待验证',
-    '还没有成功连接记录；启动工作台并完成一次 Gemini 连接后，这里会记住登录结果。',
+    '暂时无法确认登录状态；启动时会自动检查，也可以点“重新检测”重试。',
     [action('login'), action('check')],
   );
 }

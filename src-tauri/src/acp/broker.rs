@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,7 @@ use super::mcp::{self, GoalBridge, GoalTarget, ToolCall};
 use super::rpc::{AgentChild, Frame, Handler, Reply, RpcError};
 use super::store::{self, Entry, SessionRecord, ToolEntry};
 use super::verify;
+use crate::usage::subscription_antigravity::{self, LoginProbe};
 
 pub(crate) const EVENT: &str = "acp-event";
 /// 每个壳同时持有的 CLI 连接上限（设计稿 §4 建议初始 2）。
@@ -317,11 +318,11 @@ fn mark_login_state(inner: &mut Inner, signed_in: bool) {
     inner.signed_in = Some(signed_in);
     inner.login_verified_at = Some(at);
     inner.config.login_state = Some(
-        if signed_in {
+        (if signed_in {
             "signed_in"
         } else {
             "needs_login"
-        }
+        })
         .to_string(),
     );
     inner.config.login_verified_at = Some(at);
@@ -340,6 +341,90 @@ fn login_view(inner: &Inner) -> (&'static str, Option<u64>) {
         Some(true) => ("signed_in", inner.login_verified_at),
         Some(false) => ("needs_login", inner.login_verified_at),
         None => ("unknown", None),
+    }
+}
+
+/// 启动时只核对配置里的 CLI 是否仍可用；失效路径不触发探测。
+fn startup_probe_program(config: &store::Config) -> Option<PathBuf> {
+    config
+        .cli_path
+        .as_deref()
+        .and_then(|path| verify::check_program(path).ok())
+}
+
+/// 把一次 usage 登录探测写回内存与配置。只接受当前配置仍指向同一 CLI 的结果；
+/// Unknown 保留已有结论（包括持久化的上次结果），不清空也不误报。
+fn apply_login_probe(state: &AcpState, program: &Path, probe: LoginProbe) -> bool {
+    let signed_in = match probe {
+        LoginProbe::SignedIn => true,
+        LoginProbe::SignedOut => false,
+        LoginProbe::Unknown => return false,
+    };
+    let updated = with_inner(state, |inner| {
+        ensure_loaded(inner);
+        if inner.config.cli_path.as_deref().map(Path::new) != Some(program) {
+            return false;
+        }
+        mark_login_state(inner, signed_in);
+        true
+    });
+    if updated {
+        // 写盘失败只记 shell 日志；内存结论已经生效。
+        persist_config(state);
+    }
+    updated
+}
+
+/// 握手成功后的登录刷新。探测函数由调用方注入，`acp_check` 传真实 CLI 探测，
+/// 测试用假结果验证 StatusView 与持久化接线。
+fn refresh_login_after_handshake(
+    state: &AcpState,
+    program: &Path,
+    probe: impl FnOnce(&Path) -> LoginProbe,
+) -> bool {
+    apply_login_probe(state, program, probe(program))
+}
+
+/// 启动探测本体：每进程最多一次，且只有配置了有效 CLI 路径才运行。测试注入
+/// 假的 probe，生产由 `spawn_startup_login_probe` 在后台线程调用真实 CLI。
+fn startup_login_probe(
+    state: &AcpState,
+    config: &store::Config,
+    started: &AtomicBool,
+    probe: impl FnOnce(&Path) -> LoginProbe,
+) {
+    if started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(program) = startup_probe_program(config) else {
+        return;
+    };
+    apply_login_probe(state, &program, probe(&program));
+}
+
+/// 壳启动时后台核对一次登录状态，不阻塞 UI；结果 Unknown 时保留上次结论。
+pub(crate) fn spawn_startup_login_probe(app: &AppHandle) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    let config = store::load_config();
+    if startup_probe_program(&config).is_none() {
+        return;
+    }
+    let state = state_of(app);
+    let spawned = std::thread::Builder::new()
+        .name("dsh-acp-login-probe".to_string())
+        .spawn(move || {
+            startup_login_probe(
+                &state,
+                &config,
+                &STARTED,
+                subscription_antigravity::probe_login,
+            );
+        });
+    if spawned.is_err() {
+        crate::shell::shell_events::record(
+            "acp-login",
+            "启动登录状态探测线程未启动；保留上次验证结果",
+        );
     }
 }
 
@@ -1052,7 +1137,11 @@ pub(crate) fn set_cli_path(app: &AppHandle, path: Option<String>) -> Result<Stat
 
 pub(crate) fn check(app: &AppHandle, confirmed_path: Option<String>) -> Result<StatusView, String> {
     let state = state_of(app);
-    check_cli(&state, confirmed_path.as_deref(), verify::discover_program)?;
+    if let Some(program) = check_cli(&state, confirmed_path.as_deref(), verify::discover_program)? {
+        // 握手成功才用同一份 CLI 做一次只读登录探测，让「重新检测」刷新
+        // StatusView；握手失败沿用既有路径，不额外跑 usage。
+        refresh_login_after_handshake(&state, &program, subscription_antigravity::probe_login);
+    }
     Ok(status(app))
 }
 
@@ -1163,7 +1252,7 @@ fn check_cli(
     state: &AcpState,
     confirmed_path: Option<&str>,
     discover: impl FnOnce() -> Option<PathBuf>,
-) -> Result<(), String> {
+) -> Result<Option<PathBuf>, String> {
     let (allowed, saved) = with_inner(state, |inner| {
         ensure_loaded(inner);
         (
@@ -1172,7 +1261,7 @@ fn check_cli(
         )
     });
     if !allowed {
-        return Ok(());
+        return Ok(None);
     }
     let selected = confirmed_path.or(saved.as_deref()).unwrap_or_default();
     let mut checked = None;
@@ -1217,12 +1306,19 @@ fn check_cli(
             },
         },
     };
-    with_inner(state, |inner| {
+    let ready_program = if probe.state == "ready" {
+        checked.as_ref().map(|(path, _)| PathBuf::from(path))
+    } else {
+        None
+    };
+    let recorded = with_inner(state, |inner| -> Result<bool, String> {
         if !inner.accepts_check(confirmed_path) || inner.config.cli_path != saved {
-            return Ok(());
+            return Ok(false);
         }
-        record_cli_probe(inner, checked, probe)
-    })
+        record_cli_probe(inner, checked, probe)?;
+        Ok(true)
+    })?;
+    Ok(if recorded { ready_program } else { None })
 }
 
 fn record_cli_probe(
@@ -3948,6 +4044,18 @@ fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
+    fn write_stub_cli(home: &Path) -> PathBuf {
+        let program = home.join(if cfg!(windows) { "agy.exe" } else { "agy" });
+        std::fs::write(&program, b"stub").expect("stub cli");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+                .expect("executable stub cli");
+        }
+        program
+    }
+
     /// 诊断页的可切换列表只认「完整安装 + 能力预检通过」：旧版本保留失败码，
     /// 当前 active.txt 指向的版本单独标出。这里直接调生产同一份组装函数。
     #[test]
@@ -5235,6 +5343,132 @@ mod tests {
     }
 
     #[test]
+    fn startup_login_probe_needs_a_valid_cli_and_runs_once() {
+        let home =
+            std::env::temp_dir().join(format!("acp-startup-login-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let program = write_stub_cli(&home);
+        let state = AcpState::default();
+
+        let mut calls = 0;
+        startup_login_probe(
+            &state,
+            &store::Config::default(),
+            &AtomicBool::new(false),
+            |_| {
+                calls += 1;
+                LoginProbe::SignedIn
+            },
+        );
+        assert_eq!(calls, 0, "没有 CLI 路径时不探测");
+
+        let config = store::Config {
+            cli_path: Some(program.to_string_lossy().into_owned()),
+            ..store::Config::default()
+        };
+        store::save_config(&config).unwrap();
+        let started = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        startup_login_probe(&state, &config, &started, |path| {
+            calls += 1;
+            seen.push(path.to_path_buf());
+            LoginProbe::SignedIn
+        });
+        startup_login_probe(&state, &config, &started, |_| {
+            calls += 1;
+            LoginProbe::SignedOut
+        });
+        assert_eq!(calls, 1, "每个进程只探测一次");
+        assert_eq!(seen, vec![program]);
+        with_inner(&state, |inner| {
+            assert_eq!(inner.signed_in, Some(true));
+            assert!(inner.login_verified_at.is_some());
+            assert_eq!(inner.config.login_state.as_deref(), Some("signed_in"));
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn unknown_login_probe_keeps_the_persisted_result() {
+        let home =
+            std::env::temp_dir().join(format!("acp-login-unknown-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let program = write_stub_cli(&home);
+        let config = store::Config {
+            cli_path: Some(program.to_string_lossy().into_owned()),
+            ..store::Config::default()
+        };
+        store::save_config(&config).unwrap();
+
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            ensure_loaded(inner);
+            mark_login_state(inner, true);
+        });
+        assert!(persist_config(&state));
+
+        startup_login_probe(&state, &config, &AtomicBool::new(false), |_| {
+            LoginProbe::Unknown
+        });
+        with_inner(&state, |inner| {
+            assert_eq!(inner.signed_in, Some(true), "Unknown 不能覆盖已登录结论");
+            assert!(inner.login_verified_at.is_some());
+        });
+        assert_eq!(
+            store::load_config().login_state.as_deref(),
+            Some("signed_in"),
+            "Unknown 不落盘也不清空旧结论"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn login_probe_after_check_writes_status_and_config() {
+        let home =
+            std::env::temp_dir().join(format!("acp-login-check-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let program = write_stub_cli(&home);
+        let config = store::Config {
+            cli_path: Some(program.to_string_lossy().into_owned()),
+            ..store::Config::default()
+        };
+        store::save_config(&config).unwrap();
+
+        let state = AcpState::default();
+        assert!(refresh_login_after_handshake(&state, &program, |_| {
+            LoginProbe::SignedOut
+        }));
+        with_inner(&state, |inner| {
+            let (login_state, at) = login_view(inner);
+            assert_eq!(login_state, "needs_login");
+            assert!(at.is_some());
+        });
+        let saved = store::load_config();
+        assert_eq!(saved.login_state.as_deref(), Some("needs_login"));
+        assert!(saved.login_verified_at.is_some());
+
+        assert!(refresh_login_after_handshake(&state, &program, |_| {
+            LoginProbe::SignedIn
+        }));
+        with_inner(&state, |inner| {
+            let (login_state, at) = login_view(inner);
+            assert_eq!(login_state, "signed_in");
+            assert!(at.is_some());
+        });
+        assert!(
+            !refresh_login_after_handshake(&state, Path::new("/different/agy"), |_| {
+                LoginProbe::SignedOut
+            }),
+            "CLI 路径已变化时丢弃迟到的探测结果"
+        );
+        with_inner(&state, |inner| assert_eq!(inner.signed_in, Some(true)));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn fs_reads_stay_inside_the_project() {
         let root = std::env::temp_dir().join(format!("acp-fs-{:016x}", rand::random::<u64>()));
         std::fs::create_dir_all(root.join("inside")).unwrap();
@@ -5812,35 +6046,35 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let raw = path.to_str().unwrap();
-        check_cli(&state, None, || Some(path.clone())).unwrap();
+        let _ = check_cli(&state, None, || Some(path.clone())).unwrap();
         with_inner(&state, |inner| {
             assert_eq!(probe_state(inner).0, "detected");
             assert!(inner.accepts_check(Some(raw)));
             assert!(inner.config.cli_path.is_none());
         });
         assert!(store::load_config().cli_path.is_none());
-        check_cli(&state, Some("other"), no_scan).unwrap();
+        let _ = check_cli(&state, Some("other"), no_scan).unwrap();
         // 确认前文件消失：重扫并报告缺失，不记住失效路径。
         let moved = home.join("moved");
         std::fs::rename(&path, &moved).unwrap();
-        check_cli(&state, Some(raw), || None).unwrap();
+        let _ = check_cli(&state, Some(raw), || None).unwrap();
         assert_eq!(with_inner(&state, |inner| probe_state(inner).0), "missing");
-        check_cli(&state, Some(raw), no_scan).unwrap();
+        let _ = check_cli(&state, Some(raw), no_scan).unwrap();
 
         let stale = home.join("removed").to_string_lossy().into_owned();
         with_inner(&state, |inner| inner.config.cli_path = Some(stale.clone()));
         std::fs::rename(moved, &path).unwrap();
-        check_cli(&state, None, || Some(path.clone())).unwrap();
+        let _ = check_cli(&state, None, || Some(path.clone())).unwrap();
         with_inner(&state, |inner| {
             assert_eq!(inner.config.cli_path.as_ref(), Some(&stale))
         });
-        check_cli(&state, Some(raw), no_scan).unwrap();
+        let _ = check_cli(&state, Some(raw), no_scan).unwrap();
         assert_eq!(store::load_config().cli_path.as_deref(), Some(raw));
         assert_eq!(
             with_inner(&state, |inner| probe_state(inner).0),
             "incompatible"
         );
-        check_cli(&state, None, no_scan).unwrap();
+        let _ = check_cli(&state, None, no_scan).unwrap();
         std::fs::remove_dir_all(home).unwrap();
     }
 
