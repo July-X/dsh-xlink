@@ -420,6 +420,13 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
     /\.coverage-not_installed \.usage-coverage-status/,
     '未安装状态要有独立样式'
   );
+  // 覆盖条之外，ChatGPT 的「N 个 Orca 会话未找到」「文件缺 uuid」等提示
+  // 走来源正文的 note，必须真的渲染出来，不能只留在后端字段里。
+  assert.match(
+    statsTemplate,
+    /v-if="note"[\s\S]{0,80}\{\{ note \}\}/,
+    '未匹配提示必须通过 note 显示在页签正文里'
+  );
 });
 
 test('外部工具在详情页里是独立一块，只渲染当前页签，不与内核那份用量相加', () => {

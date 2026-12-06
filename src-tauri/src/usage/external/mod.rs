@@ -63,7 +63,7 @@ pub(crate) use super::attribution::{
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use time::format_description::FormatItem;
@@ -77,9 +77,11 @@ pub const RETENTION_DAYS: u64 = 90;
 
 /// 缓存文档的 schema 版本。结构变了就 +1，旧文档按「整体重扫」处理。
 ///
-/// v3（2026-12-06）：Codex 逐文件账增加 `session_id`，Orca 来源拆成两份账，
+/// v3（2026-12-06）：Codex 逐文件账增加会话 uuid，Orca 来源拆成两份账，
 /// 并多出「Orca 启动的 Codex 会话索引」。旧缓存没有这些字段，必须重扫。
-const STATE_SCHEMA: u32 = 3;
+/// v4（2026-12-06 复审）：会话 uuid 允许一个文件名里出现多个（fork 文件），
+/// 旧字段只能存末尾一个，继续用会漏排除 fork 文件。
+const STATE_SCHEMA: u32 = 4;
 
 /// 外部来源的**新鲜度窗口**（毫秒）。
 ///
@@ -193,6 +195,13 @@ pub struct ExternalToolUsage {
     /// 排除 Orca 启动的 Codex 会话（它们整条归 Orca 页签）。0 = 没有排除。
     #[serde(default)]
     pub excluded_sessions: u64,
+    /// Orca 账里有、但本机 Codex 会话文件里**找不到**的会话数。这些会话无法
+    /// 排除，界面必须说出来；不能静默当成「已归因」。
+    #[serde(default)]
+    pub unmatched_sessions: u64,
+    /// 文件名里解析不出 uuid 的 Codex 会话文件数。它们无法参与归因排除。
+    #[serde(default)]
+    pub unidentified_files: u64,
     /// 本机来源覆盖状态（精确 / 仅额度 / 无数据 / 未安装）。每个外部页签
     /// 底部都用它显式写出缺口，不让合计看起来像「全都统计到了」。
     #[serde(default)]
@@ -351,13 +360,14 @@ pub struct ExternalFileEntry {
     /// 带响应 ID 的请求在合并所有文件时才去重；分支文件可以单独新增或删除。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub responses: BTreeMap<String, (String, String, ExternalModelDay)>,
-    /// rollout 文件名末尾的会话 uuid（例：`rollout-2026-10-18T18-52-59-<uuid>.jsonl.zst`）。
+    /// rollout 文件名里的会话 uuid（可能不止一个）。
     ///
-    /// Orca 的 Codex 账用同一个 uuid 作 `sessionId`，ChatGPT 页签据此把
-    /// 「Orca 启动的会话」整条排除。旧缓存没有这个字段，`STATE_SCHEMA` 升级后
-    /// 会整体重扫补上。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
+    /// 例：`rollout-2026-10-18T18-52-59-<uuid>.jsonl.zst`；fork / 继续会话的
+    /// 文件名可能同时带两个 uuid（`<父uuid>_<子uuid>`）。Orca 的 Codex 账用
+    /// `sessionId` 标记它启动的会话，ChatGPT 页签只要在文件名里看到**任意一个**
+    /// 命中就整条排除。旧缓存没有这个字段，`STATE_SCHEMA` 升级后会整体重扫补上。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_ids: Vec<String>,
     /// **这一份账没读全**（读失败 / 解压中途坏帧）。
     ///
     /// 标记为真的条目**下一轮一定会重扫**：它带着上一次读到的账（别让用户
@@ -745,6 +755,8 @@ pub(crate) fn derive_view(
         cache_write: totals.cache_write,
         active_days,
         excluded_sessions: 0,
+        unmatched_sessions: 0,
+        unidentified_files: 0,
         coverage: Vec::new(),
         models,
         projects: Vec::new(),
@@ -1070,81 +1082,245 @@ fn stamp(
 /// 我们到底读得到哪些来源」，不是当前页签自己的能力。
 ///
 /// 状态只有四种（前端映射成中文）：`exact` 精确、`quota_only` 仅额度、
-/// `no_data` 无数据、`not_installed` 未安装。`detail` 必须说清缺什么——合计
-/// 只覆盖列出来的来源，不允许让用户以为「没列出来 = 已经统计了」。
+/// `no_data` 无数据、`not_installed` 未安装。**状态必须由本机实际数据得出**：
+/// 哪个根目录 / 账 / 数据库 / CLI 存在，才给对应的档位；`detail` 里同时写出
+/// 检测到的路径或「未检测到」的依据。合计只覆盖标为「精确」的来源。
 fn coverage_items() -> Vec<ExternalCoverage> {
-    coverage_items_for(claude_installed())
+    coverage_items_for(coverage_probe())
 }
 
-fn coverage_items_for(claude_installed: bool) -> Vec<ExternalCoverage> {
-    let mut items = vec![
-        ExternalCoverage {
-            source: "codex".into(),
-            label: "ChatGPT".into(),
-            status: "exact".into(),
-            detail: "本机 ~/.codex 会话；Orca 启动的会话归 Orca 页签，不重复计。".into(),
-        },
-        ExternalCoverage {
-            source: "minimax".into(),
-            label: "MiniMax".into(),
-            status: "exact".into(),
-            detail: "本机 MiniMax 运行时库，含 Orca 启动的 mcode；不含本壳另起的实例。".into(),
-        },
-        ExternalCoverage {
-            source: "orca".into(),
-            label: "Orca".into(),
-            status: "exact".into(),
-            detail: "Orca 的 OpenCode 账与 Orca 启动的 Codex 账。".into(),
-        },
-        ExternalCoverage {
-            source: "gemini".into(),
-            label: "Gemini".into(),
-            status: "quota_only".into(),
-            detail: "只有 Antigravity 套餐额度，没有逐会话 token。".into(),
-        },
-        ExternalCoverage {
-            source: "copilot".into(),
-            label: "Copilot".into(),
-            status: "no_data".into(),
-            detail: "未接入本机用量记录。".into(),
-        },
-    ];
-    items.push(if claude_installed {
-        ExternalCoverage {
-            source: "claude".into(),
-            label: "Claude".into(),
-            status: "no_data".into(),
-            detail: "本机已安装 Claude Code，但尚未接入 token 统计。".into(),
-        }
-    } else {
-        ExternalCoverage {
-            source: "claude".into(),
-            label: "Claude".into(),
-            status: "not_installed".into(),
-            detail: "未检测到本机 Claude Code 数据目录（~/.claude）。".into(),
-        }
-    });
-    items
+/// 覆盖判定需要探测的本机位置。生产路径由 [`coverage_probe`] 填；测试可以用
+/// 临时目录构造，绝不碰用户真实数据目录。
+#[derive(Default)]
+struct CoverageProbe {
+    codex_root: Option<PathBuf>,
+    minimax_root: Option<PathBuf>,
+    orca_root: Option<PathBuf>,
+    /// `Some(依据)` = 检测到 agy 配置或 Antigravity 数据目录。
+    antigravity: Option<String>,
+    /// Copilot 数据目录（`~/.copilot`）；是否真的存在在判定时查。
+    copilot_root: Option<PathBuf>,
+    /// Claude Code 数据目录（`CLAUDE_CONFIG_DIR` 或 `~/.claude`）。
+    claude_root: Option<PathBuf>,
 }
 
-/// 本机是否装了 Claude Code。只认数据目录，不读内容：
-/// `CLAUDE_CONFIG_DIR`（绝对路径）优先，否则 `~/.claude`。
-fn claude_installed() -> bool {
-    claude_installed_from(std::env::var_os("CLAUDE_CONFIG_DIR"), paths::dirs_home())
+fn coverage_probe() -> CoverageProbe {
+    let home = paths::dirs_home();
+    CoverageProbe {
+        codex_root: codex_root(),
+        minimax_root: minimax_root(),
+        orca_root: orca::user_data_root(),
+        antigravity: antigravity_evidence(&home),
+        copilot_root: Some(home.join(".copilot")),
+        claude_root: claude_config_root(),
+    }
 }
 
-fn claude_installed_from(config_dir: Option<OsString>, home: PathBuf) -> bool {
-    let root = match config_dir.filter(|value| !value.is_empty()) {
+fn coverage_items_for(probe: CoverageProbe) -> Vec<ExternalCoverage> {
+    let codex_path = probe
+        .codex_root
+        .clone()
+        .unwrap_or_else(|| paths::dirs_home().join(".codex"));
+    let codex = ExternalCoverage {
+        source: "codex".into(),
+        label: "ChatGPT".into(),
+        status: if codex_path.is_dir() {
+            "exact".into()
+        } else {
+            "not_installed".into()
+        },
+        detail: if codex_path.is_dir() {
+            format!(
+                "检测到 Codex 数据目录：{}；读取本机会话，Orca 启动的会话归 Orca 页签。",
+                codex_path.display()
+            )
+        } else {
+            format!("未检测到 Codex 数据目录：{}。", codex_path.display())
+        },
+    };
+
+    let minimax_root = probe
+        .minimax_root
+        .clone()
+        .unwrap_or_else(|| paths::dirs_home().join(".minimax"));
+    let minimax_db = minimax_usage_db(&minimax_root);
+    let minimax = ExternalCoverage {
+        source: "minimax".into(),
+        label: "MiniMax".into(),
+        status: if minimax_db.is_some() {
+            "exact".into()
+        } else if minimax_root.is_dir() {
+            "no_data".into()
+        } else {
+            "not_installed".into()
+        },
+        detail: match &minimax_db {
+            Some(db) => format!(
+                "检测到 MiniMax 用量库：{}；含 Orca 启动的 mcode，不含本壳另起的实例。",
+                db.display()
+            ),
+            None if minimax_root.is_dir() => format!(
+                "检测到 MiniMax 数据目录：{}；但未找到用量库（v2/sqlite/runtime-state.sqlite 或 sqlite.db）。",
+                minimax_root.display()
+            ),
+            None => format!("未检测到 MiniMax 数据目录：{}。", minimax_root.display()),
+        },
+    };
+
+    let orca_root = probe
+        .orca_root
+        .clone()
+        .unwrap_or_else(|| "Orca userData".into());
+    let orca_files = orca_usage_files(&orca_root);
+    let orca = ExternalCoverage {
+        source: "orca".into(),
+        label: "Orca".into(),
+        status: if !orca_files.is_empty() {
+            "exact".into()
+        } else if orca_root.is_dir() {
+            "no_data".into()
+        } else {
+            "not_installed".into()
+        },
+        detail: if !orca_files.is_empty() {
+            format!(
+                "检测到 Orca 用量账：{}；OpenCode 与 Orca 启动的 Codex。",
+                orca_files
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )
+        } else if orca_root.is_dir() {
+            format!(
+                "检测到 Orca 数据目录：{}；但未找到 OpenCode / Codex 用量账（在 Orca 里打开一次用量页后才会生成）。",
+                orca_root.display()
+            )
+        } else {
+            format!("未检测到 Orca 数据目录：{}。", orca_root.display())
+        },
+    };
+
+    let gemini = ExternalCoverage {
+        source: "gemini".into(),
+        label: "Gemini".into(),
+        status: if probe.antigravity.is_some() {
+            "quota_only".into()
+        } else {
+            "not_installed".into()
+        },
+        detail: match &probe.antigravity {
+            Some(basis) => {
+                format!("检测到 Antigravity 数据：{basis}；只有套餐额度，没有逐会话 token。")
+            }
+            None => "未检测到 agy / Antigravity 数据。".into(),
+        },
+    };
+
+    let copilot_path = probe
+        .copilot_root
+        .clone()
+        .unwrap_or_else(|| paths::dirs_home().join(".copilot"));
+    let copilot = ExternalCoverage {
+        source: "copilot".into(),
+        label: "Copilot".into(),
+        status: if copilot_path.exists() {
+            "no_data".into()
+        } else {
+            "not_installed".into()
+        },
+        detail: if copilot_path.exists() {
+            format!(
+                "检测到 Copilot 数据路径：{}；尚未接入本机用量记录。",
+                copilot_path.display()
+            )
+        } else {
+            format!("未检测到 Copilot 数据路径：{}。", copilot_path.display())
+        },
+    };
+
+    let claude_path = probe
+        .claude_root
+        .clone()
+        .unwrap_or_else(|| paths::dirs_home().join(".claude"));
+    let claude = ExternalCoverage {
+        source: "claude".into(),
+        label: "Claude".into(),
+        status: if claude_path.exists() {
+            "no_data".into()
+        } else {
+            "not_installed".into()
+        },
+        detail: if claude_path.exists() {
+            format!(
+                "检测到 Claude Code 数据路径：{}；尚未接入 token 统计。",
+                claude_path.display()
+            )
+        } else {
+            format!("未检测到 Claude Code 数据路径：{}。", claude_path.display())
+        },
+    };
+
+    vec![codex, minimax, orca, gemini, copilot, claude]
+}
+
+/// MiniMax 用量库：当前版本与老版本二选一，存在即可读。
+fn minimax_usage_db(root: &Path) -> Option<PathBuf> {
+    ["v2/sqlite/runtime-state.sqlite", "sqlite.db"]
+        .into_iter()
+        .map(|relative| root.join(relative))
+        .find(|path| path.is_file())
+}
+
+fn orca_usage_files(root: &Path) -> Vec<PathBuf> {
+    [orca::OPENCODE_USAGE_FILE, orca::CODEX_USAGE_FILE]
+        .into_iter()
+        .map(|name| root.join(name))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// Claude Code 的数据目录：`CLAUDE_CONFIG_DIR`（绝对路径）优先，否则 `~/.claude`。
+/// 只认目录存在性，不读内容。
+fn claude_config_root() -> Option<PathBuf> {
+    claude_config_root_from(std::env::var_os("CLAUDE_CONFIG_DIR"), paths::dirs_home())
+}
+
+fn claude_config_root_from(config_dir: Option<OsString>, home: PathBuf) -> Option<PathBuf> {
+    match config_dir.filter(|value| !value.is_empty()) {
         Some(value) => {
             let path = PathBuf::from(value);
-            if !path.is_absolute() {
-                return false;
-            }
-            path
+            path.is_absolute().then_some(path)
         }
-        None => home.join(".claude"),
-    };
-    root.is_dir()
+        None => Some(home.join(".claude")),
+    }
+}
+
+/// agy / Antigravity 的可读依据：用户确认过的 CLI 配置，或本机 Antigravity
+/// 数据目录。两者都没有就按「未安装」处理，不假装有额度可读。
+fn antigravity_evidence(home: &Path) -> Option<String> {
+    if let Some(credential) = crate::usage::subscription_antigravity::resolved() {
+        if let Some(program) = credential.value {
+            return Some(format!("已确认 agy CLI：{program}"));
+        }
+    }
+    let mut candidates = vec![
+        home.join(".gemini").join("antigravity"),
+        home.join(".antigravity"),
+    ];
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(app_data) = std::env::var_os("APPDATA") {
+            candidates.push(PathBuf::from(app_data).join("Antigravity"));
+        }
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local_app_data).join("Antigravity"));
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|path| path.is_dir())
+        .map(|path| path.display().to_string())
 }
 
 /// 设置用户选中的外部来源。
@@ -1242,49 +1418,119 @@ mod tests {
         }
     }
 
-    /// 覆盖条：四个状态都要说清楚，缺什么必须显式写出。
+    fn coverage_item<'a>(items: &'a [ExternalCoverage], source: &str) -> &'a ExternalCoverage {
+        items
+            .iter()
+            .find(|item| item.source == source)
+            .unwrap_or_else(|| panic!("覆盖条缺 {source}"))
+    }
+
+    /// 覆盖条：状态必须由本机实际数据得出，数据不存在时显示未安装 / 无数据。
     ///
-    /// Gemini 只有额度、Copilot 没有本机数据、Claude 未安装（或已装但未接入）
-    /// 都不能被藏起来；合计只覆盖已列来源，不能让用户以为「全都统计到了」。
+    /// 这是复审指出的关键：不能把 ChatGPT / MiniMax / Orca / Gemini / Copilot
+    /// 写死成精确或仅额度。测试用临时目录构造 probe，不碰用户真实数据。
     #[test]
-    fn coverage_bar_spells_out_exact_quota_only_no_data_and_not_installed() {
-        let items = coverage_items_for(false);
-        let find = |source: &str| {
-            items
-                .iter()
-                .find(|item| item.source == source)
-                .unwrap_or_else(|| panic!("覆盖条缺 {source}"))
+    fn coverage_bar_is_derived_from_local_data_presence() {
+        let home = std::env::temp_dir().join(format!(
+            "dsh-xlink-usage-coverage-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+
+        let probe = |home: &Path| CoverageProbe {
+            codex_root: Some(home.join(".codex")),
+            minimax_root: Some(home.join(".minimax")),
+            orca_root: Some(home.join("orca")),
+            antigravity: None,
+            copilot_root: Some(home.join(".copilot")),
+            claude_root: Some(home.join(".claude")),
         };
-        assert_eq!(find("codex").status, "exact");
-        assert_eq!(find("minimax").status, "exact");
-        assert_eq!(find("orca").status, "exact");
-        assert_eq!(find("gemini").status, "quota_only");
-        assert_eq!(find("copilot").status, "no_data");
-        assert_eq!(find("claude").status, "not_installed");
+
+        // 什么都没装：六项都必须是未安装，且依据里写出探测位置。
+        let empty = coverage_items_for(probe(&home));
+        for source in ["codex", "minimax", "orca", "gemini", "copilot", "claude"] {
+            assert_eq!(
+                coverage_item(&empty, source).status,
+                "not_installed",
+                "{source} 数据不存在时不能假装已安装"
+            );
+            assert!(
+                coverage_item(&empty, source).detail.contains("未检测到"),
+                "{source} 要写出未检测到的依据：{}",
+                coverage_item(&empty, source).detail
+            );
+        }
+
+        // 把 data source 逐个造出来：每个状态都必须跟着实际存在性变化。
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(home.join(".minimax/v2/sqlite")).unwrap();
+        std::fs::write(home.join(".minimax/v2/sqlite/runtime-state.sqlite"), b"").unwrap();
+        std::fs::create_dir_all(home.join("orca")).unwrap();
+        std::fs::write(home.join("orca").join(orca::OPENCODE_USAGE_FILE), b"{}").unwrap();
+        std::fs::write(home.join("orca").join(orca::CODEX_USAGE_FILE), b"{}").unwrap();
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+
+        let installed = coverage_items_for(CoverageProbe {
+            antigravity: Some("测试 Antigravity 数据目录".into()),
+            ..probe(&home)
+        });
+        assert_eq!(coverage_item(&installed, "codex").status, "exact");
+        assert_eq!(coverage_item(&installed, "minimax").status, "exact");
+        assert_eq!(coverage_item(&installed, "orca").status, "exact");
+        assert_eq!(coverage_item(&installed, "gemini").status, "quota_only");
+        assert_eq!(coverage_item(&installed, "copilot").status, "no_data");
+        assert_eq!(coverage_item(&installed, "claude").status, "not_installed");
+        assert!(coverage_item(&installed, "codex")
+            .detail
+            .contains("检测到 Codex 数据目录"));
         assert!(
-            find("minimax").detail.contains("含 Orca 启动的 mcode"),
+            coverage_item(&installed, "minimax")
+                .detail
+                .contains("含 Orca 启动的 mcode"),
             "MiniMax 口径要明确包含 Orca 启动的 mcode"
         );
-        assert!(
-            find("gemini").detail.contains("没有逐会话 token"),
-            "Gemini 仅额度要说清缺什么"
-        );
-        assert!(
-            find("copilot").detail.contains("未接入"),
-            "Copilot 无数据要说清未接入"
-        );
-        assert!(
-            find("claude").detail.contains("未检测到"),
-            "Claude 未安装要写出来"
-        );
+        assert!(coverage_item(&installed, "orca")
+            .detail
+            .contains("检测到 Orca 用量账"));
+        assert!(coverage_item(&installed, "gemini")
+            .detail
+            .contains("没有逐会话 token"));
+        assert!(coverage_item(&installed, "copilot")
+            .detail
+            .contains("尚未接入"));
 
-        let installed = coverage_items_for(true);
-        let claude = installed
-            .iter()
-            .find(|item| item.source == "claude")
-            .expect("Claude 仍要在覆盖条里");
-        assert_eq!(claude.status, "no_data");
-        assert!(claude.detail.contains("尚未接入 token 统计"));
+        // 已装 Claude、但未接入：已安装目录存在 ⇒ 无数据；不是未安装。
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let claude = coverage_items_for(probe(&home));
+        assert_eq!(coverage_item(&claude, "claude").status, "no_data");
+        assert!(coverage_item(&claude, "claude")
+            .detail
+            .contains("尚未接入 token 统计"));
+
+        // 数据目录在、但用量库 / 账本不在：无数据，不能报「精确」。
+        let no_data_home = home.join("no-data");
+        std::fs::create_dir_all(no_data_home.join(".minimax")).unwrap();
+        std::fs::create_dir_all(no_data_home.join("orca")).unwrap();
+        let no_data = coverage_items_for(CoverageProbe {
+            codex_root: Some(no_data_home.join(".codex")),
+            minimax_root: Some(no_data_home.join(".minimax")),
+            orca_root: Some(no_data_home.join("orca")),
+            antigravity: None,
+            copilot_root: Some(no_data_home.join(".copilot")),
+            claude_root: Some(no_data_home.join(".claude")),
+        });
+        assert_eq!(coverage_item(&no_data, "minimax").status, "no_data");
+        assert_eq!(coverage_item(&no_data, "orca").status, "no_data");
+        assert!(coverage_item(&no_data, "minimax")
+            .detail
+            .contains("未找到用量库"));
+        assert!(coverage_item(&no_data, "orca")
+            .detail
+            .contains("未找到 OpenCode / Codex 用量账"));
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Orca Codex 会话索引：按大小 + mtime 缓存；读失败沿用上一轮排除集合；
@@ -1765,6 +2011,8 @@ mod tests {
             cache_write: 7,
             active_days: 8,
             excluded_sessions: 1,
+            unmatched_sessions: 1,
+            unidentified_files: 1,
             coverage: vec![ExternalCoverage {
                 source: "gemini".into(),
                 label: "Gemini".into(),
@@ -1803,6 +2051,8 @@ mod tests {
                 "source_path",
                 "tokens",
                 "tracked_files",
+                "unidentified_files",
+                "unmatched_sessions",
             ],
             "ExternalToolUsage 的字段名是对外契约，改名要连前端一起改"
         );

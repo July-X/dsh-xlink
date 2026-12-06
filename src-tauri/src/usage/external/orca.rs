@@ -128,9 +128,11 @@ impl Ledger {
 
     /// 会话列表与日聚合对不上：说明有日账来自不在 `sessions` 里的旧会话，
     /// 那些会话无法按 sessionId 从 ChatGPT 页签排除。
+    ///
+    /// **任一非零且不相等**就判定：`sessions` 为空、日聚合非空同样是漏报
+    /// 场景，不能要求 `sessions_total_tokens > 0`。
     pub fn has_unattributed_tokens(&self) -> bool {
-        self.sessions_total_tokens > 0
-            && self.daily_total_tokens > 0
+        (self.sessions_total_tokens > 0 || self.daily_total_tokens > 0)
             && self.sessions_total_tokens != self.daily_total_tokens
     }
 }
@@ -631,7 +633,10 @@ fn build_view(root: &Path, state: &State, cutoff: &str, today: &str) -> External
     view.projects = derive_projects(&projects, cutoff);
 
     let mut notes: Vec<String> = Vec::new();
-    for ledger in [&state.opencode, &state.codex] {
+    for (kind, ledger) in [
+        (LedgerKind::OpenCode, &state.opencode),
+        (LedgerKind::Codex, &state.codex),
+    ] {
         if let Some(note) = ledger.note.clone() {
             if !note.is_empty() {
                 notes.push(note);
@@ -639,8 +644,10 @@ fn build_view(root: &Path, state: &State, cutoff: &str, today: &str) -> External
         }
         if ledger.has_unattributed_tokens() {
             notes.push(format!(
-                "Orca 的 Codex 会话列表与日聚合合计不一致（会话 {} / 日聚合 {} tokens）；部分旧会话无法按 sessionId 排除。",
-                ledger.sessions_total_tokens, ledger.daily_total_tokens
+                "Orca 的 {} 会话列表与日聚合合计不一致（会话 {} / 日聚合 {} tokens）；部分旧会话无法按 sessionId 排除。",
+                kind.label(),
+                ledger.sessions_total_tokens,
+                ledger.daily_total_tokens
             ));
         }
     }
@@ -1263,8 +1270,52 @@ mod tests {
 
         let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
         let note = scanned.view.note.as_deref().unwrap_or_default();
-        assert!(note.contains("会话列表与日聚合合计不一致"), "{note}");
+        assert!(
+            note.contains("Orca 的 Codex 会话列表与日聚合合计不一致"),
+            "{note}"
+        );
         assert!(scanned.state.orca.codex.has_unattributed_tokens());
+    }
+
+    #[test]
+    fn empty_session_list_with_daily_aggregates_is_still_unattributed() {
+        let dir = TempDir::new("sessions-empty");
+        let mut value = codex_fixture();
+        value["sessions"] = serde_json::json!([]);
+        write_opencode_only(dir.path());
+        write_json(&codex_file(dir.path()), &value);
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        assert!(
+            scanned.state.orca.codex.has_unattributed_tokens(),
+            "sessions 为空而日聚合非空也必须判定为不一致"
+        );
+        assert!(scanned
+            .view
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Orca 的 Codex 会话列表与日聚合合计不一致"));
+    }
+
+    #[test]
+    fn opencode_mismatch_names_opencode_not_codex() {
+        let dir = TempDir::new("opencode-mismatch");
+        let mut value = opencode_fixture();
+        value["dailyAggregates"][0]["totalTokens"] = serde_json::json!(1200);
+        write_json(&opencode_file(dir.path()), &value);
+        write_json(&codex_file(dir.path()), &codex_fixture());
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        let note = scanned.view.note.as_deref().unwrap_or_default();
+        assert!(
+            note.contains("Orca 的 OpenCode 会话列表与日聚合合计不一致"),
+            "{note}"
+        );
+        assert!(
+            !note.contains("Orca 的 Codex 会话列表与日聚合合计不一致"),
+            "Codex 账本身一致，不能把 OpenCode 的差额写成 Codex：{note}"
+        );
     }
 
     #[test]

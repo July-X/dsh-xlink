@@ -623,7 +623,8 @@ ui/src/
   来源，不该付扫描成本；省略参数表示按已保存页签扫。外部来源在详情页是独立一块、不与工作台
   那份相加，数字跟时间范围走（`sliceDays` + `summarizeDays`，90 天合计只留 tooltip）。
   每个外部页签底部挂 `ExternalCoverage.vue` 覆盖条（精确 / 仅额度 / 无数据 / 未安装），
-  Gemini 仅额度、Copilot 无数据、Claude 未安装或未接入都要显式写出并汇总「缺口」，合计只覆盖
+  状态必须由本机数据存在性得出（Codex 根、MiniMax 用量库、Orca 账、agy/Antigravity 数据、
+  `~/.copilot`、`~/.claude`），每项写出检测依据；缺什么要显式写出并汇总「缺口」，合计只覆盖
   标为精确的来源。状态码 → 中文只在 `usage.js::coverageStatusLabel` / `normalizeCoverage` 一处。
   另有 90s 新鲜度窗口：`refreshUsage(external, externalForce)` 的第二参数即 Rust 的
   `external_force`——进页面吃缓存（false），「刷新」与切换页签真重扫（true）。判据

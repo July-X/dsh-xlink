@@ -47,21 +47,23 @@ MiniMax 页签沿用 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runt
 按启动入口归因：**每条 Codex 会话只归一个页签**。Orca 启动的会话整条归 Orca，其余归 ChatGPT，避免同一段用量数两遍。
 
 - **Orca 页签读两份账**：`orca-opencode-usage.json`（`schemaVersion` 8）与 `orca-codex-usage.json`（`schemaVersion` 7），都位于 Orca 的 userData 目录（Windows `%APPDATA%\orca`，macOS `~/Library/Application Support/orca`，Linux `$XDG_CONFIG_HOME/orca`）。`dailyAggregates` 已由 Orca 按「日 × 模型 × 项目」聚合，项目名取 `projectLabel`，模型键取 `model`；Codex 账的模型没有 provider 前缀时补 `openai/`，所以 Orca 页签会同时出现 OpenCode 与 OpenAI 模型。`estimatedCostUsd` 为 `null` 时保留空值，不由本壳估算。
-- **ChatGPT 页签排除 Orca 启动的会话**：join 键是 rollout 文件名末尾的 uuid（形如 `rollout-2026-10-18T18-52-59-<uuid>.jsonl[.zst]`），与 Orca Codex 账的 `sessions[].sessionId` 同构。排除只发生在建视图时，Codex 逐文件缓存原样保留；Orca 账更新后只换排除集合，不重扫 `~/.codex`。本机 2026-12-06 核对：`sessions/` + `archived_sessions/` 共 54 个会话文件 / 53 个唯一 uuid，Orca 账 16 个 sessionId，16 个全部命中，0 个 join 不上；剩余 37 个会话归 ChatGPT。Orca 的日聚合合计与会话列表合计相等（1,174,063,555 tokens），没有无法归因的旧账。
+- **ChatGPT 页签排除 Orca 启动的会话**：join 键是 rollout 文件名里的 uuid（形如 `rollout-2026-10-18T18-52-59-<uuid>.jsonl[.zst]`；fork / 继续会话的文件名可能同时带父、子两个 uuid），与 Orca Codex 账的 `sessions[].sessionId` 同构。文件名里**任意一个** uuid 命中 Orca 账，整个会话文件就归 Orca；排除只发生在建视图时，Codex 逐文件缓存原样保留，Orca 账更新后只换排除集合，不重扫 `~/.codex`。本机 2026-12-06 核对：`sessions/` + `archived_sessions/` 共 54 个会话文件、54 个唯一 uuid，Orca 账 16 个 sessionId 全部命中，0 个 join 不上；按 uuid 计剩余 38 个归 ChatGPT（1 个 fork 文件的文件名同时带 Orca 父 uuid，整条归 Orca）。Orca 的日聚合合计与会话列表合计相等（1,174,063,555 tokens），没有无法归因的旧账；若 Orca 账里有本机原生账找不到的会话，或文件名解析不出 uuid，ChatGPT 页签会显示未匹配数，不静默跳过。
 - **join 不上时不猜**：Orca 的 `sessions` 列表与日聚合合计不一致时，ChatGPT 页签与 Orca 页签都会提示「部分旧会话无法按 sessionId 排除」；Orca Codex 索引读失败时沿用上一轮排除集合并提示，不把「读不到」当成「没有 Orca 会话」。差额数字只来自这两份账的对账，不用文件名或时间猜。
 - **更新时机与稳定性**：Orca 在它自己的用量视图请求时刷新，正常路径有 5 分钟节流，显式刷新才越过；`scanState.lastScanCompletedAt` / `lastScanStartedAt` / `lastScanError` 记录 Orca 侧扫描状态。`schemaVersion` 是 Orca 的内部缓存契约而非稳定 API，版本不匹配时本壳不猜字段，保留上一份账并提示。Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
 - **增量**：每份 JSON 都整体重写，按各自的文件大小 + mtime 复用；变了就整份重读并替换。读失败保留那一份的上一轮账并标 `stale`，下一轮强制重读；一份失败不影响另一份。
 
 ### 来源覆盖条
 
-每个外部页签底部都显示本机来源覆盖，状态只有四种：**精确 / 仅额度 / 无数据 / 未安装**。至少覆盖：
+每个外部页签底部都显示本机来源覆盖，状态只有四种：**精确 / 仅额度 / 无数据 / 未安装**。状态**由本机实际数据存在性得出**，每项都写出检测到的路径或「未检测到」的依据，不写死：
 
-- **Gemini**：仅额度（Antigravity 套餐），没有逐会话 token。
-- **Copilot**：无数据（未接入本机用量记录）。
-- **Claude**：未安装（未检测到 `CLAUDE_CONFIG_DIR` 或 `~/.claude`）；已安装但尚未接入时标「无数据」并写明未接入。
-- ChatGPT / MiniMax / Orca：精确。MiniMax 的说明明确「含 Orca 启动的 mcode」，并保留「本壳另起的 MiniMax 工作台实例不在本库」这条边界。
+- **ChatGPT**：`CODEX_HOME` / `~/.codex` 目录存在才精确。
+- **MiniMax**：`v2/sqlite/runtime-state.sqlite` 或老版 `sqlite.db` 存在才精确；只有数据目录没有用量库时标「无数据」。
+- **Orca**：`orca-opencode-usage.json` / `orca-codex-usage.json` 至少一份存在才精确；只有目录没有账时标「无数据」。
+- **Gemini**：检测到已确认的 agy CLI 或 Antigravity 数据目录时标「仅额度」（Antigravity 套餐，没有逐会话 token）；否则「未安装」。
+- **Copilot**：`~/.copilot` 存在时标「无数据」（未接入本机用量记录）；否则「未安装」。
+- **Claude**：`CLAUDE_CONFIG_DIR` 或 `~/.claude` 存在时标「无数据」（尚未接入 token 统计）；否则「未安装」。
 
-覆盖条的条目不参与合计；合计只覆盖标为「精确」的来源。缺什么必须显示在页面上（含一行「缺口」汇总），不能只藏在 tooltip 里，也不能给假完整的总数。
+MiniMax 的说明明确「含 Orca 启动的 mcode」，并保留「本壳另起的 MiniMax 工作台实例不在本库」这条边界。覆盖条的条目不参与合计；合计只覆盖标为「精确」的来源。缺什么必须显示在页面上（含一行「缺口」汇总），不能只藏在 tooltip 里，也不能给假完整的总数。
 
 ## 文件收集与失败语义
 
