@@ -5,6 +5,7 @@
 // 避免两套模板各写一遍后口径慢慢分叉。数据只走 props，来源切换由父组件
 // 负责；这里不读 store，也不触发扫描。
 import { computed, onUnmounted, ref, watch } from 'vue';
+import { InfoFilled } from '@element-plus/icons-vue';
 import { bindScrollAutoHide } from '../logs/logs.js';
 import {
   donutSlices,
@@ -56,6 +57,8 @@ const today = computed(() => {
   return { tokens: last ? last.tokens : 0, requests: last ? last.requests : 0 };
 });
 
+const TREND_TIP = '柱体按模型堆叠展示每日 tokens 用量，悬停柱体可查看当日各模型明细。';
+
 const summaries = computed(() => {
   const s = rangeSummary.value;
   const top = s.models[0];
@@ -63,7 +66,7 @@ const summaries = computed(() => {
     {
       label: '今日用量',
       value: formatTokens(today.value.tokens),
-      title: `今天 ${today.value.tokens} tokens · ${today.value.requests} 次`,
+      title: `今日 ${today.value.tokens} tokens · ${today.value.requests} 次请求`,
     },
     {
       label: '日均用量',
@@ -73,12 +76,12 @@ const summaries = computed(() => {
     {
       label: '请求次数',
       value: String(s.requests),
-      title: `${props.rangeText}共 ${s.requests} 次`,
+      title: `${props.rangeText}共 ${s.requests} 次请求`,
     },
     {
       label: '活跃天数',
       value: String(s.activeDays),
-      title: `选定范围共 ${props.rangeDays} 天`,
+      title: `当前范围共 ${props.rangeDays} 天`,
     },
     {
       label: '最常用模型',
@@ -261,7 +264,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
             较多
           </span>
         </div>
-        <div class="usage-heatmap" role="img" :aria-label="`${sourceLabel}按天的用量热力图`">
+        <div class="usage-heatmap" role="img" :aria-label="`${sourceLabel}活跃热力图`">
           <div v-for="(column, ci) in heatmap" :key="ci" class="usage-heat-column">
             <template v-for="(cell, ri) in column" :key="ri">
               <i
@@ -284,7 +287,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
             <span class="usage-heat-tip-value">{{ formatTokens(heatTipCell.tokens) }} tokens</span>
           </div>
           <div class="usage-heat-tip-row">
-            <span class="usage-heat-tip-label">请求</span>
+            <span class="usage-heat-tip-label">请求次数</span>
             <span class="usage-heat-tip-value">{{ heatTipCell.requests }} 次</span>
           </div>
         </div>
@@ -302,14 +305,16 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
     <el-empty v-if="empty && !note" :description="emptyDescription" />
 
     <template v-if="!empty">
-      <!-- 按天 Token 趋势 -->
+      <!-- 按天用量趋势 -->
       <section class="usage-section">
         <div class="usage-section-head">
-          <h3>按天 Token 趋势</h3>
+          <h3>按天用量趋势</h3>
           <span class="usage-source-chip" :title="chipTitle">
             {{ sourceLabel }}
           </span>
-          <span class="usage-section-hint">按模型堆叠；悬停查看当日各模型明细</span>
+          <el-tooltip placement="bottom-start" :show-after="80" :content="TREND_TIP">
+            <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="TREND_TIP"><InfoFilled /></el-icon>
+          </el-tooltip>
         </div>
         <div class="usage-trend">
           <div class="usage-trend-y">
@@ -345,7 +350,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
             <div v-if="hoverRow" ref="tipEl" class="usage-tip" :style="tipStyle">
               <div class="usage-tip-head">
                 <span>{{ hoverRow.date }}</span>
-                <span class="usage-tip-total">{{ formatTokens(hoverRow.tokens) }} · {{ hoverRow.requests }} 次</span>
+                <span class="usage-tip-total">{{ formatTokens(hoverRow.tokens) }} tokens · {{ hoverRow.requests }} 次</span>
               </div>
               <template v-if="hoverRow.parts.length">
                 <div v-for="part in hoverRow.parts" :key="part.key" class="usage-tip-row">
@@ -356,7 +361,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                 </div>
               </template>
               <div v-else class="usage-tip-row">
-                <span class="usage-tip-model">当天无用量记录</span>
+                <span class="usage-tip-model">当日无用量记录</span>
               </div>
             </div>
             <div class="usage-trend-x">
@@ -399,7 +404,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                 />
               </g>
               <text x="60" y="57" class="usage-donut-total">{{ formatTokens(rangeSummary.tokens) }}</text>
-              <text x="60" y="72" class="usage-donut-label">Tokens 用量</text>
+              <text x="60" y="72" class="usage-donut-label">tokens</text>
             </svg>
           </div>
           <div ref="listEl" class="usage-model-list">
@@ -536,7 +541,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 }
 .usage-section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   margin-bottom: 10px;
 }

@@ -45,6 +45,12 @@ const instanceLabel = computed(() => {
   const info = subscription.data && subscription.data.instance;
   return info ? `${info.family}/${info.id} · profile ${info.profile}` : '';
 });
+const cardInfoTip = computed(() => {
+  const base =
+    '展示已配置服务商的套餐额度与账户余额，复用工作台模型密钥并缓存 5 分钟。' +
+    'OpenAI / Codex 额度需先启用 OpenAI-OAuth-Plugin。';
+  return instanceLabel.value ? `${base}当前查询环境：${instanceLabel.value}。` : base;
+});
 // Codex 额度入口（开关 + 它的整宽说明句）是 OpenAI 插件的功能面，与 Rust 侧
 // 分区门禁同源：插件停用时一并收起（2026-10-10）。开关组件自己按
 // openaiBuiltin 收起，这里的说明句在卡头下面另起一行，得跟着同一个判据。
@@ -131,9 +137,8 @@ watch(
       markFailurePrompted(provider.id);
       const reason = providerShortState(provider) || '查询失败';
       const hide = await confirmDialog(
-        '套餐用量',
-        `${provider.label} 暂无法获取额度（${reason}）。是否先隐藏它？` +
-          '隐藏后不再提示报错，恢复正常查询后会自动重新显示。',
+        '套餐额度',
+        `${provider.label} 暂无法获取套餐额度（${reason}）。是否暂时隐藏？恢复正常后会自动重新显示。`,
         '隐藏',
         '保留'
       );
@@ -148,27 +153,18 @@ watch(
     <div class="card-head">
       <h2>
         <span class="card-title-icon" aria-hidden="true"><el-icon><Coin /></el-icon></span>
-        套餐用量
-        <el-tooltip placement="bottom-start" :show-after="80">
-          <template #content>
-            <div class="card-info-tooltip">
-              展示已配置服务商的套餐剩余额度或账户余额（使用工作台中的模型密钥，未配置的服务商不显示）。
-              数据缓存 5 分钟，点击「刷新」可立即更新，失败时保留上次结果。
-              OpenAI / Codex 额度需先启用 OpenAI-OAuth-Plugin 才会显示。
-              <template v-if="instanceLabel">
-                当前查询环境：{{ instanceLabel }}。
-              </template>
-            </div>
-          </template>
-          <el-icon class="card-info-icon"><InfoFilled /></el-icon>
+        套餐额度
+        <el-tooltip placement="bottom-start" :show-after="80" :content="cardInfoTip">
+          <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="cardInfoTip"><InfoFilled /></el-icon>
         </el-tooltip>
       </h2>
-      <!-- Codex 额度开关进卡头：标题在左，开关与「刷新」同排。原先它独占卡头
-           下面一整行，把「默认关闭…」那句许可说明顶到卡片中间、说明与开关之间
-           隔着一段空白——而开关只有一个 `active-text`，脱离说明之后它读起来像
-           「一个和额度有关的开关」，不知道开启意味着只读登录文件。许可句改由
-           下面的整宽一行给出。 -->
-      <CodexUsageConsent inline />
+      <!-- Codex 额度开关进卡头：说明收进开关旁的 ⓘ tooltip，开关本体与许可文案共享同一常量。 -->
+      <span v-if="codexConsentVisible" class="plan-consent">
+        <CodexUsageConsent inline />
+        <el-tooltip placement="bottom-start" :show-after="80" :content="CODEX_USAGE_CONSENT_TIP">
+          <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="CODEX_USAGE_CONSENT_TIP"><InfoFilled /></el-icon>
+        </el-tooltip>
+      </span>
       <span v-if="anyKeyConfigured || subscription.initialLoading || subscription.errors.length" class="plan-head-actions">
         <el-button
           class="btn-action"
@@ -176,7 +172,7 @@ watch(
           size="small"
           :icon="Refresh"
           :loading="subscription.loading || subscription.initialLoading"
-          title="立即重新查询最新额度"
+          title="立即重新查询最新套餐额度"
           @click="onRefreshPlan"
         >
           刷新
@@ -188,13 +184,12 @@ watch(
         size="small"
         type="primary"
         :icon="Setting"
-        title="请在工作台的模型设置中配置 API Key（本应用不会单独保存密钥）"
+        title="前往工作台「模型设置」配置 API Key"
         @click="openHarnessWindow"
       >
         前往模型设置
       </el-button>
     </div>
-    <p v-if="codexConsentVisible" class="muted usage-consent-tip">{{ CODEX_USAGE_CONSENT_TIP }}</p>
     <el-alert
       v-for="(error, index) in subscription.errors"
       :key="index"
@@ -212,7 +207,7 @@ watch(
         key="skeleton"
         class="plan-table plan-skeleton"
         aria-busy="true"
-        aria-label="正在加载套餐用量"
+        aria-label="正在加载套餐额度"
       >
         <div v-for="i in 3" :key="i" class="plan-provider plan-skeleton-cell">
           <span class="plan-skel-line plan-skel-title"></span>
@@ -222,7 +217,7 @@ watch(
       </div>
       <div v-else-if="!anyKeyConfigured" key="empty" class="plan-empty">
         <p v-if="!subscription.errors.length" class="muted" style="margin: 0">
-          尚未配置模型 API Key，请前往工作台的「模型设置」添加后查看额度与余额。
+          尚未配置模型 API Key，请前往工作台「模型设置」添加后查看套餐额度与余额。
         </p>
       </div>
       <div v-else key="body" class="plan-body">
@@ -311,9 +306,9 @@ watch(
         </div>
       </div>
       <p v-if="allHidden" class="muted" style="margin: 0">
-        异常项已按你的选择隐藏；待密钥恢复有效并重新查询成功后，会自动恢复显示。
+        异常项已隐藏；密钥恢复有效并重新查询后会自动显示。
       </p>
-      <p v-else-if="!planRows.length" class="muted" style="margin: 0">尚未查询，点击右上角「刷新」获取。</p>
+      <p v-else-if="!planRows.length" class="muted" style="margin: 0">尚未查询，点击「刷新」获取。</p>
     </div>
     </Transition>
   </div>
@@ -346,13 +341,10 @@ watch(
   align-items: center;
   gap: 4px;
 }
-/* 卡头下面整宽一行的许可说明。字号 11px（辅助说明档，规范 §2），与下面
-   provider 卡片之间留 4px——它解释的是上面那个开关，不是下面这些读数，
-   不该与读数共享一段纵向间距。行高 1.6 → 1.4（2026-10-10 收间距）。 */
-.usage-consent-tip {
-  margin: 0;
-  font-size: var(--fs-5);
-  line-height: 1.4;
+.plan-consent {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 /* 套餐用量卡内容：横幅 + provider 分区的纵向间距。8 → 6（2026-10-10 收间距）。 */
 .plan-body {

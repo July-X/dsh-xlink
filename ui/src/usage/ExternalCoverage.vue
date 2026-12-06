@@ -5,7 +5,11 @@
 // 未接入）都必须写出来，合计才不会看起来像「所有工具都统计到了」。状态码由
 // Rust 给，中文映射与展示留在这里。
 import { computed } from 'vue';
+import { InfoFilled } from '@element-plus/icons-vue';
 import { normalizeCoverage } from './usage.js';
+
+const COVERAGE_TIP =
+  '按启动入口统计，每条会话只计一次。仅标为「精确」的来源计入统计，其余或未列出的来源未计入。';
 
 const props = defineProps({
   items: { type: Array, default: () => [] },
@@ -19,9 +23,9 @@ const missing = computed(() => rows.value.filter((row) => row.status !== 'exact'
   <section v-if="rows.length" class="usage-coverage" aria-label="来源覆盖">
     <div class="usage-coverage-head">
       <span class="usage-coverage-title">来源覆盖</span>
-      <span class="usage-coverage-hint">
-        按启动入口统计，每条会话只计一次；未列出的来源没有计入合计。
-      </span>
+      <el-tooltip placement="bottom-start" :show-after="80" :content="COVERAGE_TIP">
+        <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="COVERAGE_TIP"><InfoFilled /></el-icon>
+      </el-tooltip>
     </div>
     <ul class="usage-coverage-list">
       <li
@@ -36,7 +40,7 @@ const missing = computed(() => rows.value.filter((row) => row.status !== 'exact'
       </li>
     </ul>
     <p v-if="missing.length" class="usage-coverage-missing">
-      缺口：{{ missing.map((row) => `${row.label} ${row.statusLabel}`).join('、') }}。合计只覆盖「精确」来源，其余来源未计入。
+      缺口：{{ missing.map((row) => `${row.label} ${row.statusLabel}`).join('、') }}
     </p>
   </section>
 </template>
@@ -49,18 +53,14 @@ const missing = computed(() => rows.value.filter((row) => row.status !== 'exact'
 }
 .usage-coverage-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  gap: 6px;
   margin-bottom: 6px;
 }
 .usage-coverage-title {
   font-size: var(--fs-5);
   font-weight: 600;
-}
-.usage-coverage-hint {
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
 }
 .usage-coverage-list {
   display: flex;

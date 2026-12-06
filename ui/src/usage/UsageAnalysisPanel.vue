@@ -22,7 +22,7 @@ import { refreshUsage, tabKeyTarget } from './usage.js';
 
 // 这一页的数据与内核无关，也不读内核选择。页头说明收进标题旁的 ⓘ（Kami §3.1）。
 const PAGE_DESC =
-  '云端套餐剩余额度、本机工作台用量与三方工具用量：套餐与工作台一个页签，ChatGPT / MiniMax / Orca 在另一个页签，各自按来源统计，互不相加。';
+  '查看云端套餐额度、工作台用量与三方工具（ChatGPT / MiniMax / Orca）用量。各来源独立统计，互不相加。';
 
 // 顺序即页签顺序；默认第一个「套餐与工作台」。
 const PAGE_TABS = [
@@ -61,7 +61,7 @@ onMounted(() => {
     <div class="page-head">
       <div class="page-head__text"><PageHeadIcon :page="'usage'" />
         <h1 class="page-title">用量分析</h1>
-        <el-tooltip placement="bottom-start" effect="dark" :content="PAGE_DESC">
+        <el-tooltip placement="bottom-start" :show-after="80" :content="PAGE_DESC">
           <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="PAGE_DESC"><InfoFilled /></el-icon>
         </el-tooltip>
       </div>

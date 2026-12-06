@@ -352,8 +352,9 @@ test('套餐卡整体迁入 SubscriptionUsageCard.vue：「查看详情」已删
   // 但卡片自身的两个既有能力保留：刷新（数据仍要能更新）与前往模型设置。
   assert.match(code, /@click="onRefreshPlan"/, '刷新按钮必须保留');
   assert.match(code, /@click="openHarnessWindow"/, '「前往模型设置」入口必须保留');
-  // 抬头文案仍是「套餐用量」，与调用页的「用量分析」页头不是同一个名字。
-  assert.match(code, /套餐用量/);
+  // 抬头文案统一为「套餐额度」，与调用页的「用量分析」页头不是同一个名字。
+  assert.match(code, /套餐额度/);
+  assert.doesNotMatch(templateOf(card), /套餐用量/, '套餐卡可见文案应统一为「套餐额度」');
 });
 
 // 首次进入会连着打几个云端接口（DeepSeek / MiniMax / opencode / 2api…），
@@ -509,10 +510,60 @@ test('套餐卡并入独立窗口的两处信息：查询实例 tooltip 与「�
     /const instanceLabel = computed\(\(\) => \{[\s\S]{0,220}?subscription\.data\.instance[\s\S]{0,200}?profile \$\{info\.profile\}/,
     '卡必须从 subscription.data.instance 拼出实例 / profile 标识',
   );
-  assert.match(card, /<template v-if="instanceLabel">[\s\S]{0,160}?当前查询环境/);
+  assert.match(
+    card,
+    /const cardInfoTip = computed\([\s\S]{0,260}?当前查询环境：\$\{instanceLabel\.value\}/,
+    '卡头 ⓘ tooltip 文案必须在存在实例信息时带出当前查询环境',
+  );
+  assert.match(
+    templateOf(card),
+    /:content="cardInfoTip"[\s\S]{0,160}:aria-label="cardInfoTip"/,
+    '卡头 ⓘ 的 tooltip 与 aria-label 必须共用 cardInfoTip',
+  );
   assert.match(card, /\{\{ row\.queriedCompact \|\| '尚未查询' \}\}/, '从未查询成功时要写「尚未查询」，不能空白');
   assert.match(card, /function agePillTitle\(row\)/, '年龄胶囊的悬停说明要走同一个判据');
   assert.match(card, /尚未获取到数据，点击重试/, '悬停说明要覆盖从未查询成功的情形');
+});
+
+test('用量分析页 tooltip 图标与核心术语全页一致，解释性长文案已收敛到 ⓘ', () => {
+  const files = [
+    'usage/UsageAnalysisPanel.vue',
+    'usage/UsageWindow.vue',
+    'usage/UsageSourceStats.vue',
+    'usage/ExternalCoverage.vue',
+    'subscription/SubscriptionUsageCard.vue',
+  ];
+  for (const rel of files) {
+    const tpl = templateOf(read(rel));
+    const tooltips = [...tpl.matchAll(/<el-tooltip\b[^>]*>[\s\S]*?<\/el-tooltip>/g)];
+    assert.ok(tooltips.length >= 1, `${rel} 应包含统一规范的 ⓘ tooltip`);
+    for (const [block] of tooltips) {
+      assert.match(block, /placement="bottom-start"/, `${rel} 的 tooltip 方向须统一为 bottom-start`);
+      assert.match(block, /:show-after="80"/, `${rel} 的 tooltip show-after 须统一为 80`);
+      assert.match(
+        block,
+        /<el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="[^"]+"><InfoFilled \/><\/el-icon>/,
+        `${rel} 的 ⓘ 图标须统一使用 .head-tip-icon、tabindex="0"、role="note" 与 :aria-label`,
+      );
+    }
+  }
+  // 套餐卡登录说明收进开关旁的 ⓘ，开关本体与错误/空态仍常驻可见。
+  const cardTpl = templateOf(read('subscription/SubscriptionUsageCard.vue'));
+  assert.doesNotMatch(cardTpl, /usage-consent-tip/, '套餐卡登录说明应已收进 ⓘ，不再占整行段落');
+  assert.match(cardTpl, /<CodexUsageConsent inline \/>[\s\S]{0,220}:content="CODEX_USAGE_CONSENT_TIP"/);
+  assert.match(cardTpl, /<el-alert\b/, '套餐卡错误横幅必须保持常驻可见');
+  // 统计组件：按天趋势说明收进 ⓘ，单位与标签统一为 tokens / 请求次数。
+  const statsTpl = templateOf(read('usage/UsageSourceStats.vue'));
+  assert.match(statsTpl, /<h3>按天用量趋势<\/h3>/);
+  assert.doesNotMatch(statsTpl, /按天 Token 趋势|Tokens 用量|按模型堆叠；悬停查看当日各模型明细/);
+  assert.match(statsTpl, /class="usage-donut-label">tokens<\/text>/);
+  assert.match(statsTpl, /class="usage-heat-tip-label">请求次数<\/span>/);
+  assert.match(statsTpl, /:content="TREND_TIP"/);
+  // 来源覆盖：大段说明收进 ⓘ，缺口汇总行保持常驻可见。
+  const covTpl = templateOf(read('usage/ExternalCoverage.vue'));
+  assert.doesNotMatch(covTpl, /usage-coverage-hint|合计只覆盖「精确」来源/);
+  assert.match(covTpl, /:content="COVERAGE_TIP"/);
+  assert.match(covTpl, /缺口：/);
 });
 
 // --- 反向验：断言真的能命中它要拦的回归 --------------------------------------
