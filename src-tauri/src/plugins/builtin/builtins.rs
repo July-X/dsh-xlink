@@ -107,6 +107,16 @@ pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     peers: &[
         PeerSpec::required("dsh-llm"),
         PeerSpec::required("dsh-session"),
+        // `0.2.3-alpha.4` 把 appendPluginRecord 从 `dsh-session` 迁到
+        // `dsh-session-store`。旧内核没有这个包，host 动态 import 失败后回退
+        // `dsh-session`，能力不降级——所以它是可选 peer，不能写成必需（否则
+        // alpha.3 上整个 Gemini 插件都装不进去）。现有可选 peer 机制会在物化
+        // 前尝试从 npm 补它；alpha.3 没有同版本发布，补不到只记一行日志并
+        // 节流 30 分钟，不阻断接线。
+        PeerSpec::optional(
+            "dsh-session-store",
+            "当前内核把会话记录写入接口留在 dsh-session；缺少 dsh-session-store 是旧布局，Gemini 照常启用。",
+        ),
     ],
     entry: "host/index.js",
     display_name: "Gemini · Antigravity",
@@ -398,6 +408,36 @@ mod tests {
         assert!(spec.summary.contains("Antigravity CLI"));
         assert!(spec.note.contains("实验性"));
         assert!(spec.note.contains("Antigravity CLI"));
+    }
+
+    /// `appendPluginRecord` 在 `0.2.3-alpha.4` 迁到 `dsh-session-store`；alpha.3
+    /// 没有这个包。**它必须是可选 peer**：写成必需后旧内核上物化直接失败，
+    /// 整个 Gemini 插件（含角色跟随、记忆与工具）都装不进去。
+    #[test]
+    fn antigravity_session_store_peer_stays_optional_for_old_kernels() {
+        let spec = &ANTIGRAVITY_NATIVE;
+        let store = spec
+            .peers
+            .iter()
+            .find(|peer| peer.package == "dsh-session-store")
+            .expect("必须登记 dsh-session-store，物化才会在新内核上建链接");
+        assert!(
+            !store.required,
+            "alpha.3 没有 dsh-session-store；必需 peer 缺失会让物化失败"
+        );
+        assert!(
+            store.missing_note.len() > 20,
+            "可选 peer 的缺失说明要给用户看，且要说清旧布局不影响启用"
+        );
+        let session = spec
+            .peers
+            .iter()
+            .find(|peer| peer.package == "dsh-session")
+            .expect("两种布局都要能回退到 dsh-session");
+        assert!(
+            session.required,
+            "dsh-session 在 alpha.3 / alpha.4 都在，host 的回退 import 要靠物化建这条链接"
+        );
     }
 
     /// 四个内置插件是 OpenAI OAuth、Ponytail、本地记忆与官网对话引用——新增第五个时

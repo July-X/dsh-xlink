@@ -255,14 +255,18 @@ mod tests {
     }
 
     /// 按**全部内置插件**的 peer 摆内核包：夹具不该因为登记表多了一个插件
-    /// 就失败——那会让「加第二个内置插件」先撞上一个无关的红。
+    /// 就失败——那会让「加第二个内置插件」先撞上一个无关的红。Gemini 不走
+    /// `BUILTINS` 开关列表，但它的物化同样按 peers 建链接，所以一起摆。
     fn write_kernel(kernel: &Path) {
         for package in ["dsh", "cordis"] {
             let dir = kernel.join("node_modules/@deepseek-ai").join(package);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("package.json"), r#"{"version":"1.0.0"}"#).unwrap();
         }
-        for builtin in builtins::BUILTINS {
+        for builtin in builtins::BUILTINS
+            .iter()
+            .chain(std::iter::once(&builtins::ANTIGRAVITY_NATIVE))
+        {
             for peer in builtin.peers {
                 let dir = kernel.join("node_modules/@deepseek-ai").join(peer.package);
                 fs::create_dir_all(&dir).unwrap();

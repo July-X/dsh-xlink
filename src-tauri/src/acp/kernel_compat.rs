@@ -64,7 +64,13 @@ fn entry_target<'a>(value: &'a Value, conditions: &[&str]) -> Option<&'a str> {
     }
 }
 
-fn read_entry(kernel: &Path, package: &str, subpath: &str) -> Result<String, String> {
+struct Entry {
+    /// 清单里选中的入口相对路径（报错时给用户看是哪一份文件）。
+    target: String,
+    source: String,
+}
+
+fn read_entry(kernel: &Path, package: &str, subpath: &str) -> Result<Entry, String> {
     let root = package_path(kernel, package);
     let manifest = std::fs::read(root.join("package.json"))
         .ok()
@@ -93,8 +99,12 @@ fn read_entry(kernel: &Path, package: &str, subpath: &str) -> Result<String, Str
     {
         return Err(format!("{package} 的入口导出 {subpath} 无效"));
     }
-    std::fs::read_to_string(root.join(relative))
-        .map_err(|_| format!("{package} 的入口导出 {subpath} 不可读取"))
+    let source = std::fs::read_to_string(root.join(relative))
+        .map_err(|_| format!("{package} 的入口导出 {subpath} 不可读取"))?;
+    Ok(Entry {
+        target: target.to_string(),
+        source,
+    })
 }
 
 fn has_export(source: &str, name: &str) -> bool {
@@ -131,24 +141,50 @@ pub(crate) fn probe(kernel: &Path) -> Result<(), IncompatibleKernel> {
     let version = package_version(kernel, "dsh").map_err(|_| IncompatibleKernel::InvalidVersion)?;
     check_version(&version)?;
     for (package, subpath, exports, markers) in CAPABILITIES {
-        let source =
+        let entry =
             read_entry(kernel, package, subpath).map_err(IncompatibleKernel::MissingCapability)?;
         for name in *exports {
-            if !has_export(&source, name) {
+            if !has_export(&entry.source, name) {
                 return Err(IncompatibleKernel::MissingCapability(format!(
-                    "{package} 缺少导出 {name}"
+                    "{package} 的入口 {} 缺少导出 {name}",
+                    entry.target
                 )));
             }
         }
         for marker in *markers {
-            if !source.contains(marker) {
+            if !entry.source.contains(marker) {
                 return Err(IncompatibleKernel::MissingCapability(format!(
                     "{package} 缺少能力 {marker}"
                 )));
             }
         }
     }
+    check_plugin_record(kernel)?;
     Ok(())
+}
+
+/// `appendPluginRecord` 的两种内核布局：`0.2.3-alpha.3` 在 `dsh-session`，
+/// `0.2.3-alpha.4` 迁到 `dsh-session-store`。**按能力探测，不按版本号分支**：
+/// 同一版本号的两棵树可能各带一种布局，而后续版本还可能再移动。顺序与
+/// `plugins/antigravity-native/host/session-record.js` 一致（先新后旧）。
+const PLUGIN_RECORD_PACKAGES: [&str; 2] = ["dsh-session-store", "dsh-session"];
+
+fn check_plugin_record(kernel: &Path) -> Result<(), IncompatibleKernel> {
+    let mut attempts = Vec::with_capacity(PLUGIN_RECORD_PACKAGES.len());
+    for package in PLUGIN_RECORD_PACKAGES {
+        match read_entry(kernel, package, ".") {
+            Ok(entry) if has_export(&entry.source, "appendPluginRecord") => return Ok(()),
+            Ok(entry) => attempts.push(format!(
+                "{package}（入口 {}）缺少导出 appendPluginRecord",
+                entry.target
+            )),
+            Err(reason) => attempts.push(format!("{package}（入口 .）：{reason}")),
+        }
+    }
+    Err(IncompatibleKernel::MissingCapability(format!(
+        "dsh-session 与 dsh-session-store 都没有提供 appendPluginRecord：{}",
+        attempts.join("；")
+    )))
 }
 
 // Inspect entry points selected by the manifests. Avoid running installed package code during
@@ -182,7 +218,8 @@ const CAPABILITIES: &[Capability] = &[
         &["LlmAdapter", "LlmError"],
         &["registerAdapter"],
     ),
-    ("dsh-session", ".", &["appendPluginRecord"], &[]),
+    // `appendPluginRecord` 不在这张表里：它的落点随内核布局变化（见
+    // `PLUGIN_RECORD_PACKAGES`），按「任一导出即可」单独探测。
     (
         "dsh-api-session-controller",
         ".",
@@ -259,29 +296,42 @@ const CAPABILITIES: &[Capability] = &[
 ];
 
 #[cfg(test)]
+fn write_package_fixture(kernel: &Path, package: &str, subpath: &str, source: &str) {
+    let root = package_path(kernel, package);
+    std::fs::create_dir_all(&root).unwrap();
+    let manifest_path = root.join("package.json");
+    let mut manifest = std::fs::read(&manifest_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .unwrap_or_else(|| serde_json::json!({"version":"1.0.0"}));
+    let entry = if subpath == "." {
+        "./host.js"
+    } else {
+        "./client.js"
+    };
+    manifest["exports"][subpath] = serde_json::json!({"default": entry});
+    std::fs::write(manifest_path, manifest.to_string()).unwrap();
+    std::fs::write(root.join(entry), source).unwrap();
+}
+
+#[cfg(test)]
 pub(crate) fn write_capability_fixture(kernel: &Path) {
     for (package, subpath, exports, markers) in CAPABILITIES {
-        let root = package_path(kernel, package);
-        std::fs::create_dir_all(&root).unwrap();
-        let manifest_path = root.join("package.json");
-        let mut manifest = std::fs::read(&manifest_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or_else(|| serde_json::json!({"version":"1.0.0"}));
-        let entry = if *subpath == "." {
-            "./host.js"
-        } else {
-            "./client.js"
-        };
-        manifest["exports"][subpath] = serde_json::json!({"default": entry});
-        std::fs::write(manifest_path, manifest.to_string()).unwrap();
         let source = format!(
             "export {{ {} }};\n{}",
             exports.join(", "),
             markers.join("\n")
         );
-        std::fs::write(root.join(entry), source).unwrap();
+        write_package_fixture(kernel, package, subpath, &source);
     }
+    // 会话记录接口按 `0.2.3-alpha.3` 的旧布局生成（`dsh-session`）。需要新布局
+    // 的用例会改写这个包并补 `dsh-session-store`；这不是版本分支，只是夹具。
+    write_package_fixture(
+        kernel,
+        "dsh-session",
+        ".",
+        "export function appendPluginRecord() {}\n",
+    );
 }
 
 #[cfg(test)]
@@ -355,5 +405,129 @@ mod tests {
             "exports.DisclosureRowV2 = Widget",
             "DisclosureRow"
         ));
+    }
+
+    fn probe_fixture(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("kernel-compat-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dsh = package_path(&root, "dsh");
+        std::fs::create_dir_all(&dsh).unwrap();
+        std::fs::write(dsh.join("package.json"), r#"{"version":"0.2.3-alpha.3"}"#).unwrap();
+        write_capability_fixture(&root);
+        root
+    }
+
+    #[test]
+    fn plugin_record_probe_accepts_the_old_layout_in_dsh_session() {
+        let root = probe_fixture("old-layout");
+        assert!(
+            probe(&root).is_ok(),
+            "dsh-session 导出 appendPluginRecord 时（0.2.3-alpha.3）必须通过：{:?}",
+            probe(&root).unwrap_err()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plugin_record_probe_accepts_the_new_layout_in_dsh_session_store() {
+        let root = probe_fixture("new-layout");
+        // 0.2.3-alpha.4：dsh-session 不再导出，迁移到 dsh-session-store。
+        write_package_fixture(
+            &root,
+            "dsh-session",
+            ".",
+            "export function sessionType() {}\n",
+        );
+        write_package_fixture(
+            &root,
+            "dsh-session-store",
+            ".",
+            "export function appendPluginRecord() {}\n",
+        );
+        assert!(
+            probe(&root).is_ok(),
+            "dsh-session-store 导出 appendPluginRecord 时（0.2.3-alpha.4）必须通过：{:?}",
+            probe(&root).unwrap_err()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plugin_record_probe_names_both_packages_and_entries_when_neither_exports() {
+        let root = probe_fixture("neither");
+        write_package_fixture(
+            &root,
+            "dsh-session",
+            ".",
+            "export function sessionType() {}\n",
+        );
+        write_package_fixture(
+            &root,
+            "dsh-session-store",
+            ".",
+            "export function storeType() {}\n",
+        );
+        let error = probe(&root).unwrap_err();
+        assert_eq!(error.code(), "capability_missing");
+        let message = error.to_string();
+        for needle in ["dsh-session", "dsh-session-store", "appendPluginRecord"] {
+            assert!(message.contains(needle), "缺少 {needle}：{message}");
+        }
+        assert_eq!(
+            message.matches("入口 ./host.js").count(),
+            2,
+            "两个包各自的入口都要点名：{message}"
+        );
+
+        // 两个包整个缺失时同样要点名，而不是只说「缺少能力」。
+        std::fs::remove_dir_all(package_path(&root, "dsh-session")).unwrap();
+        std::fs::remove_dir_all(package_path(&root, "dsh-session-store")).unwrap();
+        let message = probe(&root).unwrap_err().to_string();
+        for needle in [
+            "缺少或无法读取内核包 dsh-session",
+            "缺少或无法读取内核包 dsh-session-store",
+        ] {
+            assert!(message.contains(needle), "缺少 {needle}：{message}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 手动驱动：对本机真实内核树跑一遍**生产同一份** probe，确认旧布局与新
+    /// 布局都通过。`#[ignore]`：路径是本机的，CI 不该跑。
+    ///
+    /// 用法（PowerShell，多个根用 `;` 分隔）：
+    /// ```powershell
+    /// $env:DSH_XLINK_PROBE_KERNEL_ROOTS = "C:\...\0.2.3-alpha.3;C:\...\0.2.3-alpha.4"
+    /// cargo test --manifest-path src-tauri/Cargo.toml --lib kernel_compat -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "手动驱动：读取本机真实内核树，CI 不跑"]
+    fn probes_real_kernel_roots() {
+        let roots = std::env::var("DSH_XLINK_PROBE_KERNEL_ROOTS")
+            .expect("必须给 DSH_XLINK_PROBE_KERNEL_ROOTS（多个内核根用 ; 分隔）");
+        let mut failures = Vec::new();
+        for root in roots
+            .split(';')
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+        {
+            let root = Path::new(root);
+            let version = package_version(root, "dsh").unwrap_or_else(|_| "unknown".into());
+            match probe(root) {
+                Ok(()) => println!("KERNEL-PROBE ok version={version} root={}", root.display()),
+                Err(reason) => {
+                    println!(
+                        "KERNEL-PROBE fail version={version} code={} reason={reason} root={}",
+                        reason.code(),
+                        root.display()
+                    );
+                    failures.push(root.display().to_string());
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "以下内核根未通过能力探测：{failures:?}"
+        );
     }
 }

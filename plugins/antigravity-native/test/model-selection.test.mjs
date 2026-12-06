@@ -8,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import { captureTextSurface, contextForModel, fitRenderedParentContext } from "../../side-chat/host/context.js";
 
 const host = new URL("../host/index.js", import.meta.url);
+const sessionRecord = new URL("../host/session-record.js", import.meta.url);
 // 壳侧只读缓存响应。
 const cachedCatalog = {
   models: [{ id: "cached" }, { id: "explicit" }], modes: [{ id: "plan" }, { id: "auto" }], mode: "default",
@@ -33,7 +34,8 @@ const mocks = {
   "@deepseek-ai/dsh-session": "export const appendPluginRecord = (session, type, data) => session.record(type, data)",
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
-  if (context.parentURL === host.href && Object.hasOwn(mocks, specifier)) {
+  if ((context.parentURL === host.href || context.parentURL === sessionRecord.href)
+    && Object.hasOwn(mocks, specifier)) {
     return { url: `data:text/javascript,${encodeURIComponent(mocks[specifier])}`, shortCircuit: true };
   }
   return next(specifier, context);

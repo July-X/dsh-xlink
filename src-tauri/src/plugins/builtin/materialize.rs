@@ -1287,6 +1287,52 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// 真实登记表上的 Alpha.3 形状：内核树只有 `dsh-session`，没有
+    /// `dsh-session-store`。物化必须成功——`appendPluginRecord` 从旧包回退，
+    /// 缺新包不能被当成能力缺口拦下整个 Gemini 插件。
+    #[test]
+    fn the_antigravity_spec_materializes_on_a_kernel_without_the_store_package() {
+        let root = temp_dir("antigravity-alpha3");
+        let spec = &crate::plugins::builtin::builtins::ANTIGRAVITY_NATIVE;
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        for entry in spec.entries {
+            if *entry == "package.json" {
+                fs::write(
+                    source.join("package.json"),
+                    r#"{"name":"xlink-antigravity-native","version":"0.1.0"}"#,
+                )
+                .unwrap();
+            } else {
+                fs::create_dir_all(source.join(entry)).unwrap();
+                fs::write(source.join(entry).join("keep.js"), "// keep").unwrap();
+            }
+        }
+        let kernel = root.join("kernel");
+        for package in ["dsh", "cordis", "dsh-llm", "dsh-session"] {
+            let dir = kernel.join("node_modules/@deepseek-ai").join(package);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("package.json"), r#"{"version":"0.2.3-alpha.3"}"#).unwrap();
+        }
+        let target =
+            root.join("instance/extensions/builtin/antigravity-native/0.1.0/fp-1/compat-a");
+        materialize(
+            spec, &source, None, &target, &kernel, &root, "0.1.0", "fp-1",
+        )
+        .expect("alpha.3 没有 dsh-session-store 不能算缺");
+        let mut linked: Vec<String> = fs::read_dir(target.join("node_modules/@deepseek-ai"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        linked.sort();
+        assert_eq!(
+            linked,
+            vec!["dsh-llm", "dsh-session"],
+            "缺的可选 peer 跳过、其余 peer 照链"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// 壳补下来的可选 peer 要**复制**进物化目录（不是链接），而且它自己的 peer
     /// 也要一起摆好——Node 按真实路径解析 import，链接过去的那份会在
     /// `<DSH_HOME>/plugins/builtin/<id>/peers/` 下找不到 `node_modules`，症状是

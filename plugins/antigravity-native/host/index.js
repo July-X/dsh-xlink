@@ -1,15 +1,19 @@
 import { LlmAdapter, LlmError } from "@deepseek-ai/dsh-llm";
-import { appendPluginRecord } from "@deepseek-ai/dsh-session";
 import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { contextPrefix } from "./context-prefix.js";
+import { loadAppendPluginRecord } from "./session-record.js";
 import { explicitSkillContext } from "./skill-context.js";
 import { openGoalBridge, presetToolGuard } from "./goal-bridge.js";
 import { currentPersona } from "./persona.js";
 import { userText } from "./user-text.js";
+
+// 内核 0.2.3-alpha.4 迁移了会话记录入口。顶层 await 让两个同步写入点拿到
+// 已解析的实现；缺包与新旧的取舍在 `session-record.js` 里。
+const appendPluginRecord = await loadAppendPluginRecord();
 
 export const name = "xlink-antigravity-native";
 export const inject = ["llm", "agentPresets", "connection", "sessionController", "sessions", "attachments"];
