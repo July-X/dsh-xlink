@@ -5,19 +5,20 @@
 // 播放权在 setup 阶段领取（见 startupSplash.js），所以首帧就是遮罩，不会先
 // 露出一帧面板再盖上。路由切换只换 App 里的动态组件，App 本身不重挂；窗口
 // 收起 / 恢复也不销毁 webview，因此都不会重播。
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   claimStartupSplash,
   fallbackStartupSplashLayer,
   initialStartupSplashLayer,
-  startupSplashTimeline,
+  startupSplashDeadline,
   STARTUP_SPLASH_SLOGAN,
+  STARTUP_SPLASH_TIMING,
 } from './startupSplash.js';
 import { startupSplashAssets } from './startupSplashAssets.js';
 import { resolvedTheme } from './theme.js';
 
 const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-const timing = startupSplashTimeline(prefersReducedMotion);
+const timing = STARTUP_SPLASH_TIMING;
 
 let storage = null;
 try {
@@ -33,20 +34,27 @@ const reducedMotion = ref(prefersReducedMotion);
 // 正常动效先播当前主题的动画 WebP；减少动效直接停在海报。
 const activeLayer = ref(initialStartupSplashLayer(prefersReducedMotion));
 // 主题在挂载时取一次：system 档的原生主题校正可能晚几十毫秒返回，跟随
-// resolvedTheme 会让动画 WebP 换 src、从第一帧重播。启动画面只有 2.2s，
+// resolvedTheme 会让动画 WebP 换 src、从第一帧重播。启动画面只有几秒，
 // 期间没有可操作的侧栏入口，固定在启动时的主题即可。
 const splashTheme = resolvedTheme.value;
 const assets = startupSplashAssets(splashTheme);
 
-/// 动画 WebP 加载失败 → 海报；海报也失败 → 现有 CSS / SVG 兜底。
-function onMediaError() {
-  activeLayer.value = fallbackStartupSplashLayer(activeLayer.value);
-}
+// 当前 <img> 节点：load / complete 的检查都要落在真正在渲染的那一层。
+const mediaEl = ref(null);
 
+let loadTimeoutTimer = null;
 let fadeTimer = null;
 let removeTimer = null;
+// 时间线已经在走（load 已触发或 CSS 兜底已显示），后续 load / error 不再改档。
+let timelineStarted = false;
+
+function clearLoadTimeout() {
+  if (loadTimeoutTimer) clearTimeout(loadTimeoutTimer);
+  loadTimeoutTimer = null;
+}
 
 function clearTimers() {
+  clearLoadTimeout();
   if (fadeTimer) clearTimeout(fadeTimer);
   if (removeTimer) clearTimeout(removeTimer);
   fadeTimer = null;
@@ -69,14 +77,86 @@ function skip() {
   removeTimer = setTimeout(remove, timing.skipFadeMs);
 }
 
+/// 素材真正可见的起点：load 事件，或挂载时已经 complete 的缓存图。
+/// 淡出计时只从这里开始，挂载本身不计时。
+function beginTimeline(layer) {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  timelineStarted = true;
+  clearLoadTimeout();
+  const startedAt = performance.now();
+  const deadline = startupSplashDeadline(layer, startedAt);
+  fadeTimer = setTimeout(() => {
+    if (!visible.value || leaving.value) return;
+    leaving.value = true;
+  }, deadline.fadeOutAt - startedAt);
+  removeTimer = setTimeout(remove, deadline.removeAt - startedAt);
+}
+
+function onMediaLoad(layer) {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  // 回退换层后旧 <img> 的 load 可能才到；只认当前层，避免静态计时提前开跑。
+  if (layer !== activeLayer.value) return;
+  beginTimeline(layer);
+}
+
+/// 图片已在缓存里时 load 可能在监听器挂上之前就完成了，挂载后补一次检查。
+function startCompleteImage() {
+  const image = mediaEl.value;
+  if (!image?.complete || !image.naturalWidth) return false;
+  onMediaLoad(activeLayer.value);
+  return true;
+}
+
+function fallbackToPoster() {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  if (activeLayer.value !== 'animated') return;
+  clearLoadTimeout();
+  activeLayer.value = 'poster';
+  nextTick(() => {
+    if (activeLayer.value !== 'poster' || leaving.value || timelineStarted) return;
+    if (!startCompleteImage()) armMedia();
+  });
+}
+
+function fallbackToCss() {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  clearLoadTimeout();
+  activeLayer.value = 'css';
+  beginTimeline('css');
+}
+
+/// 动画 WebP 加载失败 → 海报；海报也失败 → 现有 CSS / SVG 兜底。
+function onMediaError() {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  const next = fallbackStartupSplashLayer(activeLayer.value);
+  if (next === 'poster') fallbackToPoster();
+  else if (next === 'css') fallbackToCss();
+}
+
+/// 给当前素材层挂加载等待：load 前不计时；1s 内没 load 就按层级回退。
+function armMedia() {
+  if (!visible.value || leaving.value || timelineStarted) return;
+  if (activeLayer.value === 'css') {
+    beginTimeline('css');
+    return;
+  }
+  if (startCompleteImage()) return;
+  clearLoadTimeout();
+  loadTimeoutTimer = setTimeout(() => {
+    loadTimeoutTimer = null;
+    if (activeLayer.value === 'animated') {
+      fallbackToPoster();
+      return;
+    }
+    if (activeLayer.value === 'poster') fallbackToCss();
+  }, timing.mediaLoadTimeoutMs);
+}
+
 onMounted(() => {
   if (!visible.value) return;
   window.addEventListener('pointerdown', skip, true);
   window.addEventListener('keydown', skip, true);
-  fadeTimer = setTimeout(() => {
-    leaving.value = true;
-  }, timing.fadeOutAt);
-  removeTimer = setTimeout(remove, timing.removeAt);
+  armMedia();
 });
 
 onBeforeUnmount(remove);
@@ -90,6 +170,7 @@ onBeforeUnmount(remove);
       'is-leaving': leaving,
       'is-skipping': skipping,
       'is-reduced': reducedMotion,
+      'is-static': activeLayer !== 'animated',
     }"
     :data-layer="activeLayer"
     aria-hidden="true"
@@ -100,18 +181,22 @@ onBeforeUnmount(remove);
          换成同主题的静态海报；两者都失败才落到下面的 CSS / SVG 兜底。 -->
     <img
       v-if="activeLayer === 'animated'"
+      ref="mediaEl"
       class="startup-splash__media"
       :src="assets.animated"
       alt=""
       draggable="false"
+      @load="onMediaLoad('animated')"
       @error="onMediaError"
     />
     <img
       v-else-if="activeLayer === 'poster'"
+      ref="mediaEl"
       class="startup-splash__media"
       :src="assets.poster"
       alt=""
       draggable="false"
+      @load="onMediaLoad('poster')"
       @error="onMediaError"
     />
 
@@ -181,7 +266,8 @@ onBeforeUnmount(remove);
   transition-duration: 200ms;
 }
 
-.startup-splash.is-reduced.is-leaving {
+/* poster / CSS 静态层与 reduced-motion 都按 200ms 淡出；只有动画层保留 300ms。 */
+.startup-splash.is-static.is-leaving {
   transition-duration: 200ms;
 }
 

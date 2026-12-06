@@ -9,9 +9,11 @@ import {
   claimStartupSplash,
   fallbackStartupSplashLayer,
   initialStartupSplashLayer,
+  startupSplashDeadline,
   startupSplashTimeline,
   STARTUP_SPLASH_SLOGAN,
   STARTUP_SPLASH_STORAGE_KEY,
+  STARTUP_SPLASH_TIMING,
 } from '../src/shell/startupSplash.js';
 import {
   startupSplashAssets,
@@ -49,17 +51,46 @@ test('存储不可用时不阻断启动，也不重复播放', () => {
   assert.equal(claimStartupSplash(throwing), true, '存储读写抛错不能把启动流程带崩');
 });
 
-test('正常动效 2.2s 结束，reduced-motion 为 800ms 静态 + 200ms 淡出', () => {
-  assert.deepEqual(startupSplashTimeline(false), {
-    fadeOutAt: 1900,
-    removeAt: 2200,
-    skipFadeMs: 200,
+test('动画从 load 起算：至少等满 2178ms + 100–200ms 缓冲才淡出', () => {
+  assert.equal(STARTUP_SPLASH_TIMING.animatedDurationMs, 2178);
+  const timeline = startupSplashTimeline('animated');
+  assert.ok(timeline.holdMs >= 2178 + 100, '动画播完前不能开始淡出');
+  assert.ok(timeline.holdMs <= 2178 + 200, '缓冲不能拖过用户可接受的范围');
+  assert.equal(timeline.removeMs, timeline.holdMs + timeline.fadeMs);
+  assert.equal(timeline.skipFadeMs, 200);
+});
+
+test('load 前没有截止时间，load 后才开始倒计时', () => {
+  assert.deepEqual(startupSplashDeadline('animated', null), {
+    started: false,
+    startedAt: null,
+    fadeOutAt: null,
+    removeAt: null,
   });
-  assert.deepEqual(startupSplashTimeline(true), {
-    fadeOutAt: 800,
-    removeAt: 1000,
-    skipFadeMs: 200,
-  });
+  const timeline = startupSplashTimeline('animated');
+  const loaded = startupSplashDeadline('animated', 1000);
+  assert.equal(loaded.started, true);
+  assert.equal(loaded.startedAt, 1000);
+  assert.equal(loaded.fadeOutAt, 1000 + timeline.holdMs);
+  assert.equal(loaded.removeAt, 1000 + timeline.removeMs);
+});
+
+test('慢加载整体后移，不会被挂载时刻提前移除', () => {
+  const normal = startupSplashDeadline('animated', 0);
+  const delayed = startupSplashDeadline('animated', 800);
+  assert.equal(delayed.fadeOutAt - normal.fadeOutAt, 800);
+  assert.equal(delayed.removeAt - normal.removeAt, 800);
+  assert.ok(delayed.removeAt >= 800 + 2178, '800ms 才 load 的动画仍要完整播完');
+});
+
+test('poster / CSS 静态层 800ms + 200ms 淡出，reduced-motion 直接走 poster', () => {
+  const expected = { holdMs: 800, fadeMs: 200, removeMs: 1000, skipFadeMs: 200 };
+  assert.deepEqual(startupSplashTimeline('poster'), expected);
+  assert.deepEqual(startupSplashTimeline('css'), expected);
+  const reduced = startupSplashDeadline('poster', 500);
+  assert.equal(reduced.fadeOutAt, 1300);
+  assert.equal(reduced.removeAt, 1500);
+  assert.equal(initialStartupSplashLayer(true), 'poster', '减少动效不播动画 WebP');
 });
 
 test('slogan 固定为两行英文原文', () => {
@@ -130,6 +161,47 @@ test('正常播动画、减少动效或失败时逐级回退 poster / CSS', () =
   assert.match(component, /v-else-if="activeLayer === 'poster'"/);
   assert.match(component, /@error="onMediaError"/, '两层图片失败都要有回退入口');
   assert.match(component, /:data-layer="activeLayer"/, '保留可观测的当前素材层');
+});
+
+test('动画计时只从 img load / complete 开始，挂载时只挂加载等待', () => {
+  assert.match(component, /@load="onMediaLoad\('animated'\)"/, '动画层 load 要带上自己的层级');
+  assert.match(component, /@load="onMediaLoad\('poster'\)"/, 'poster 层 load 要带上自己的层级');
+  assert.match(component, /!image\?\.complete \|\| !image\.naturalWidth/, '缓存命中要补一次 complete 检查');
+  assert.match(component, /layer !== activeLayer\.value/, '回退换层后旧图的 load 不能启动新层计时');
+  assert.match(
+    component,
+    /function beginTimeline\(layer\)[\s\S]*?const startedAt = performance\.now\(\)[\s\S]*?startupSplashDeadline\(layer, startedAt\)/,
+    'load 时刻要作为 startedAt 传给截止时间计算'
+  );
+  assert.match(
+    component,
+    /onMounted\(\(\) => \{[\s\S]*?armMedia\(\)/,
+    '挂载时只 arm 加载等待，不能直接启动淡出计时'
+  );
+  assert.doesNotMatch(
+    component,
+    /onMounted\(\(\) => \{[\s\S]*?beginTimeline/,
+    'onMounted 里直接 beginTimeline 会退回「从挂载开始计时」的旧 bug'
+  );
+});
+
+test('1s 内不 load 回退 poster，poster 再失败回退 CSS', () => {
+  assert.match(component, /timing\.mediaLoadTimeoutMs/);
+  assert.match(
+    component,
+    /function fallbackToPoster\(\)[\s\S]*?activeLayer\.value = 'poster'[\s\S]*?armMedia\(\)/,
+    '动画超时要换成同主题 poster 并等待 poster 的 load'
+  );
+  assert.match(
+    component,
+    /function fallbackToCss\(\)[\s\S]*?activeLayer\.value = 'css'[\s\S]*?beginTimeline\('css'\)/,
+    'poster 失败后 CSS 兜底要按静态时长启动'
+  );
+  assert.match(
+    component,
+    /function onMediaError\(\)[\s\S]*?fallbackToPoster\(\)[\s\S]*?fallbackToCss\(\)/,
+    'error 事件也要走同一套逐级回退'
+  );
 });
 
 test('只挂在主壳 App，且点击 / 任意键可跳过', () => {
