@@ -17,6 +17,7 @@ import {
 } from '../src/shell/startupSplash.js';
 import {
   startupSplashAssets,
+  startupSplashSrcset,
   STARTUP_SPLASH_ASSETS,
 } from '../src/shell/startupSplashAssets.js';
 
@@ -111,30 +112,77 @@ test('v3 手写体视觉：字标 / slogan 读 --font-hand，状态只留琥珀�
   assert.doesNotMatch(component, /SYSTEMS READY/, 'v3 已去掉状态字，只保留琥珀状态点');
 });
 
-test('主题素材齐全：动画 WebP 多帧，poster 单帧', () => {
+function webpCanvasSize(bytes) {
+  const chunk = bytes.toString('ascii', 12, 16);
+  if (chunk === 'VP8X') {
+    return {
+      width: bytes.readUIntLE(24, 3) + 1,
+      height: bytes.readUIntLE(27, 3) + 1,
+    };
+  }
+  if (chunk === 'VP8 ') {
+    assert.equal(bytes.toString('hex', 23, 26), '9d012a', 'VP8 关键帧起始码缺失');
+    return {
+      width: bytes.readUInt16LE(26) & 0x3fff,
+      height: bytes.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  throw new Error(`不支持的 WebP chunk: ${chunk}`);
+}
+
+test('主题素材齐全：1x / 2x 动画多帧、poster 单帧，画布尺寸正确', () => {
   assert.notEqual(STARTUP_SPLASH_ASSETS.light.animated, STARTUP_SPLASH_ASSETS.light.poster);
   assert.notEqual(STARTUP_SPLASH_ASSETS.dark.animated, STARTUP_SPLASH_ASSETS.dark.poster);
   for (const [theme, assets] of Object.entries(STARTUP_SPLASH_ASSETS)) {
-    for (const [kind, url] of Object.entries(assets)) {
+    const expected = [
+      [assets.animated, 'animated', 1600, 1000, true],
+      [assets.animated2x, 'animated2x', 3200, 2000, true],
+      [assets.poster, 'poster', 1600, 1000, false],
+      [assets.poster2x, 'poster2x', 3200, 2000, false],
+    ];
+    for (const [url, kind, width, height, animated] of expected) {
       const path = fileURLToPath(url);
       assert.ok(existsSync(path), `${theme} 的 ${kind} 素材不存在：${path}`);
       const bytes = readFileSync(path);
       assert.equal(bytes.toString('ascii', 0, 4), 'RIFF', `${theme}/${kind} 不是 RIFF`);
       assert.equal(bytes.toString('ascii', 8, 12), 'WEBP', `${theme}/${kind} 不是 WebP`);
+      assert.deepEqual(
+        webpCanvasSize(bytes),
+        { width, height },
+        `${theme}/${kind} 画布尺寸必须是 ${width}×${height}`
+      );
+      assert.equal(
+        bytes.indexOf(Buffer.from('ANMF')) !== -1,
+        animated,
+        animated ? `${theme}/${kind} 必须包含 ANMF 多帧块` : `${theme}/${kind} 必须是单帧`
+      );
     }
-    const animated = readFileSync(fileURLToPath(assets.animated));
-    const poster = readFileSync(fileURLToPath(assets.poster));
-    assert.notEqual(
-      animated.indexOf(Buffer.from('ANMF')),
-      -1,
-      `${theme} 动画 WebP 必须包含 ANMF 多帧块`
-    );
-    assert.equal(
-      poster.indexOf(Buffer.from('ANMF')),
-      -1,
-      `${theme} poster 必须是单帧，不能误用动画文件`
-    );
   }
+});
+
+test('DPR >= 1.5 用 2x：srcset 同时给出 1x / 2x，CSS 尺寸不变', () => {
+  assert.equal(
+    startupSplashSrcset('startup-light.webp', 'startup-light@2x.webp'),
+    'startup-light.webp 1x, startup-light@2x.webp 2x'
+  );
+  assert.match(component, /:srcset="animatedSrcset"/);
+  assert.match(component, /:srcset="posterSrcset"/);
+  assert.match(
+    component,
+    /startupSplashSrcset\(assets\.animated, assets\.animated2x\)/,
+    '动画层必须把 1x 与 2x 一起交给浏览器按 DPR 选择'
+  );
+  assert.match(
+    component,
+    /startupSplashSrcset\(assets\.poster, assets\.poster2x\)/,
+    'poster 回退也要有 2x 源'
+  );
+  assert.match(
+    component,
+    /\.startup-splash__media\s*\{[\s\S]*?width: 100%;[\s\S]*?height: 100%;/,
+    '2x 只换资源，不允许改 CSS 尺寸'
+  );
+  assert.doesNotMatch(component, /width:\s*3200px|height:\s*2000px/, '不能把原生像素写进 CSS');
 });
 
 test('按解析后的主题选亮 / 暗素材，未知值回退浅色', () => {

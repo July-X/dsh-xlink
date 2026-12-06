@@ -14,7 +14,7 @@ import {
   STARTUP_SPLASH_SLOGAN,
   STARTUP_SPLASH_TIMING,
 } from './startupSplash.js';
-import { startupSplashAssets } from './startupSplashAssets.js';
+import { startupSplashAssets, startupSplashSrcset } from './startupSplashAssets.js';
 import { resolvedTheme } from './theme.js';
 
 const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -38,6 +38,10 @@ const activeLayer = ref(initialStartupSplashLayer(prefersReducedMotion));
 // 期间没有可操作的侧栏入口，固定在启动时的主题即可。
 const splashTheme = resolvedTheme.value;
 const assets = startupSplashAssets(splashTheme);
+// 2x 只影响浏览器选哪份资源，不改 CSS 尺寸：DPR >= 1.5 由 srcset 的
+// x 描述符自动取 2x，1x 仍保留给普通 DPR。两份素材同构图、同 2178ms。
+const animatedSrcset = startupSplashSrcset(assets.animated, assets.animated2x);
+const posterSrcset = startupSplashSrcset(assets.poster, assets.poster2x);
 
 // 当前 <img> 节点：load / complete 的检查都要落在真正在渲染的那一层。
 const mediaEl = ref(null);
@@ -184,6 +188,7 @@ onBeforeUnmount(remove);
       ref="mediaEl"
       class="startup-splash__media"
       :src="assets.animated"
+      :srcset="animatedSrcset"
       alt=""
       draggable="false"
       @load="onMediaLoad('animated')"
@@ -194,6 +199,7 @@ onBeforeUnmount(remove);
       ref="mediaEl"
       class="startup-splash__media"
       :src="assets.poster"
+      :srcset="posterSrcset"
       alt=""
       draggable="false"
       @load="onMediaLoad('poster')"
