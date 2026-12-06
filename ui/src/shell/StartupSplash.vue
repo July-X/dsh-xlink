@@ -19,6 +19,7 @@ import {
   startupSplashSrcset,
   startupSplashVideoSource,
 } from './startupSplashAssets.js';
+import { beginStartupSlogan } from './startupSlogan.js';
 import { resolvedTheme } from './theme.js';
 
 const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -32,6 +33,8 @@ try {
 }
 
 const visible = ref(claimStartupSplash(storage));
+// 遮罩已在本会话播过（页面在启动过程中被刷新）：slogan 不补播，直接静态落位。
+if (!visible.value) beginStartupSlogan('static', storage);
 const leaving = ref(false);
 const skipping = ref(false);
 const reducedMotion = ref(prefersReducedMotion);
@@ -111,15 +114,18 @@ function skip() {
   if (!visible.value || leaving.value) return;
   leaving.value = true;
   skipping.value = true;
+  beginStartupSlogan('static', storage);
   clearTimers();
   removeTimer = setTimeout(remove, timing.skipFadeMs);
 }
 
 /// 视频播完后淡出；视频不再用「load 后固定时长」猜，ended 是唯一完成信号。
+/// 遮罩开始淡出的同一时刻放行 slogan：正常动效飞入，减少动效直接落位。
 function fadeOut(fadeMs) {
   if (!visible.value || leaving.value) return;
   clearTimers();
   leaving.value = true;
+  beginStartupSlogan(reducedMotion.value ? 'static' : 'fly', storage);
   removeTimer = setTimeout(remove, fadeMs);
 }
 
@@ -233,6 +239,8 @@ function beginTimeline(layer) {
   fadeTimer = setTimeout(() => {
     if (!visible.value || leaving.value) return;
     leaving.value = true;
+    // 静态层（poster / CSS / reduced-motion）没有可对齐的视频时刻，直接落位。
+    beginStartupSlogan('static', storage);
   }, deadline.fadeOutAt - startedAt);
   removeTimer = setTimeout(remove, deadline.removeAt - startedAt);
 }
