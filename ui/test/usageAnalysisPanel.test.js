@@ -187,7 +187,7 @@ test('页面级两页签：默认「套餐与工作台」，tab/tabpanel 语义�
   );
   assert.match(script, /const activeTab = ref\(PAGE_TABS\[0\]\.id\)/, '默认打开第一个页签');
   // 页签条在页头之后、两个正文之前：页面级页签，不是卡片内子页签。
-  const tabsAt = tpl.indexOf('class="usage-page-tabs"');
+  const tabsAt = tpl.indexOf('class="page-tabs"');
   const firstPanelAt = tpl.indexOf('id="usage-page-panel-workbench"');
   assert.ok(tabsAt > tpl.indexOf('class="page-head"'), '页签条必须在页头之后');
   assert.ok(tabsAt < firstPanelAt, '页签条必须在正文之前');
@@ -210,6 +210,32 @@ test('页面级两页签：默认「套餐与工作台」，tab/tabpanel 语义�
     assert.match(tpl, new RegExp(`aria-labelledby="usage-page-tab-${id}"`));
   }
   assert.equal((tpl.match(/role="tabpanel"/g) || []).length, 2, '两个页面级页签各一个 tabpanel');
+});
+
+test('页面级页签条复用全局 .page-tabs 原语，不与 Hook 页各写一份', () => {
+  const panel = read('usage/UsageAnalysisPanel.vue');
+  const hooks = read('hooks/HooksPanel.vue');
+  assert.match(templateOf(panel), /class="page-tabs"/, '用量分析页签条要挂共享类');
+  assert.match(templateOf(hooks), /class="page-tabs"/, 'Hook 页签条也要挂共享类');
+  // 容器分隔线、间距与 hover 底色只有 theme.css 一份。
+  const theme = read('theme.css');
+  const base = theme.match(/^\.page-tabs \{([^}]*)\}/m);
+  assert.ok(base, 'theme.css 缺少 .page-tabs 基线规则');
+  assert.match(base[1], /display:\s*flex/);
+  assert.match(base[1], /gap:\s*2px/);
+  assert.match(base[1], /border-bottom:\s*1px solid var\(--border\)/);
+  assert.match(theme, /^\.page-tabs \.plugin-tab:not\(\.is-active\):hover \{/m, '共享 hover 规则必须存在');
+  // 组件里不许再各自保留一份容器规则（那正是复审指出的重复与体积来源）。
+  assert.doesNotMatch(
+    panel.slice(panel.indexOf('<style scoped>')),
+    /\.page-tabs/,
+    '用量分析页不应再抄一份页签条样式'
+  );
+  assert.doesNotMatch(
+    hooks.slice(hooks.indexOf('<style scoped>')),
+    /\.hook-tabs/,
+    'Hook 页签条样式应已移到共享原语'
+  );
 });
 
 test('内容分离：套餐卡 + 工作台只在一页，三方工具页不长套餐卡与工作台块', () => {

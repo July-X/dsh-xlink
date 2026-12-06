@@ -1706,6 +1706,20 @@ main {
   cursor: default;
 }
 
+/* 页签条容器：Hook 与用量分析等页面级页签共用。页签自身仍走 `.plugin-tab`
+   （底线 + accent 活动态），这里只补容器分隔线与非活动态悬停底色。 */
+.page-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-tabs .plugin-tab:not(.is-active):hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+
 /* 页签（记忆页的视图切换）。 */
 .plugin-tab {
   display: flex;

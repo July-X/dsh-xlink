@@ -447,7 +447,7 @@ test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态�
 });
 
 test('外部工具在详情页里是独立一块，只渲染当前页签，不与内核那份用量相加', () => {
-  assert.match(template, /<h3>外部工具<\/h3>/, '独立一块');
+  assert.match(template, /<h3[^>]*>外部工具<\/h3>/, '独立一块');
   // 只把当前页签的 days 交给统计组件；不合并多个来源，也不把内核的
   // `rangeSummary` 传进来——两套口径相加没有意义。
   const extStart = template.search(/<section[^>]*class="usage-external-section"/);
@@ -785,9 +785,20 @@ test('外部页签沿用工作台的指标卡、活跃热力图与按天趋势',
   assert.match(statsTemplate, /class="usage-tip"/, '趋势 hover 浮层仍在');
 });
 
-test('外部来源标题行有独立的立即刷新入口', () => {
+test('独立窗口的外部来源标题行有独立的立即刷新入口（页面页签由外层页头刷新）', () => {
   const externalPart = template.slice(template.search(/<section[^>]*class="usage-external-section"/));
-  assert.match(externalPart, /class="usage-external-refresh"/, '刷新按钮要落在外部来源标题行');
+  assert.match(externalPart, /class="usage-external-refresh"/, '独立窗口的刷新按钮要落在外部来源标题行');
+  // external 页签已经有外层「三方工具」刷新按钮：内部这颗必须收起，避免双刷新。
+  const refreshAt = externalPart.indexOf('class="usage-external-refresh"');
+  const refreshTag = externalPart.slice(
+    externalPart.lastIndexOf('<el-button', refreshAt),
+    externalPart.indexOf('>', refreshAt) + 1
+  );
+  assert.match(
+    refreshTag,
+    /v-if="part !== 'external'"/,
+    'external 下内部刷新按钮必须收起，页面只保留外层页头那一颗'
+  );
   assert.match(
     externalPart,
     /title="立即重新扫描所选外部工具的最新记录"/,
@@ -798,6 +809,18 @@ test('外部来源标题行有独立的立即刷新入口', () => {
     externalPart,
     /withLoading\('usageRefresh', \(\) => refreshUsage\(null, true\)\)/,
     '外部刷新必须强制重扫，不能吃 90s 新鲜度缓存'
+  );
+  // 两颗刷新按钮（外层页头 / 独立窗口的外部标题行）读同一个 loading 真值，
+  // 不许一个用 usage.loading、另一个用 isLoading('usageRefresh')。
+  assert.match(
+    windowSource,
+    /const refreshBusy = computed\(\(\) => usage\.loading \|\| isLoading\('usageRefresh'\)\)/,
+    '刷新 button 的 loading 必须先归一到同一个真值'
+  );
+  assert.equal(
+    (template.match(/:loading="refreshBusy"/g) || []).length,
+    2,
+    '外层与外部标题行的刷新按钮都要绑定 refreshBusy'
   );
 });
 

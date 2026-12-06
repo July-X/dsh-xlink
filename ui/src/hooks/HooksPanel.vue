@@ -314,7 +314,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="hook-tabs" role="tablist" aria-label="Hook 页签" @keydown="onTabKeydown($event)">
+    <div class="page-tabs" role="tablist" aria-label="Hook 页签" @keydown="onTabKeydown($event)">
       <button
         type="button"
         class="plugin-tab"
@@ -685,16 +685,6 @@ button.hook-flow__action:hover {
 .hook-advanced summary, .hook-more summary { cursor: pointer; color: var(--text-secondary); font-size: var(--fs-3); }
 .hook-setting-row .el-select { flex: 1; min-width: 0; }
 
-.hook-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-bottom: 1px solid var(--border);
-}
-.hook-tabs .plugin-tab:not(.is-active):hover {
-  background: var(--surface-subtle);
-  color: var(--text);
-}
 .hook-new-message {
   padding: 1px 6px;
   border-radius: 6px;

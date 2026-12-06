@@ -70,7 +70,7 @@ onMounted(() => {
     <!-- 页面级页签：两块正文各自是一个 tabpanel，`v-show` 保证两个实例始终挂载。 -->
     <div
       ref="tablist"
-      class="usage-page-tabs"
+      class="page-tabs"
       role="tablist"
       aria-label="用量分析页签"
       aria-orientation="horizontal"
@@ -123,18 +123,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-/* 页签条沿用记忆页 / Hook 页的 `.plugin-tab` 原语（底线 + accent 活动态），
-   只补容器分隔线与悬停底色。 */
-.usage-page-tabs {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-bottom: 1px solid var(--border);
-}
-.usage-page-tabs .plugin-tab:not(.is-active):hover {
-  background: var(--surface-subtle);
-  color: var(--text);
-}
 /* 页签正文：两个页签各自排成纵向账页段，段间距与 `.panel` 的 16px 一致。 */
 .usage-page-panel {
   display: flex;

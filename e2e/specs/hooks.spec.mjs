@@ -109,7 +109,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
   });
 
   it('在界面上创建接入点，令牌只显示一次', async () => {
-    expect(await clickByText('.hook-tabs [role="tab"]', '接入点')).toBe(true);
+    expect(await clickByText('.page-tabs [role="tab"]', '接入点')).toBe(true);
     await browser.waitUntil(
       async () => (await clickByText('.hook-pane button', '新建接入点')) === true,
       { timeout: 20_000, timeoutMsg: '接入点页没有出现「新建接入点」按钮' }
@@ -156,7 +156,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
     expect(saved?.__error).toBeUndefined();
     expect(saved.config.port).toBe(port);
 
-    expect(await clickByText('.hook-tabs [role="tab"]', '设置')).toBe(true);
+    expect(await clickByText('.page-tabs [role="tab"]', '设置')).toBe(true);
     await browser.waitUntil(
       async () =>
         (await runAsync(
@@ -194,7 +194,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
       throw new Error('创建文本事件失败：' + created.status + ' ' + JSON.stringify(created.body));
     }
 
-    expect(await clickByText('.hook-tabs [role="tab"]', '收件箱')).toBe(true);
+    expect(await clickByText('.page-tabs [role="tab"]', '收件箱')).toBe(true);
     await waitForText('.hook-inbox', '存储', '收件箱没有挂载');
     expect(await clickByText('.hook-filters button', '刷新')).toBe(true);
     await waitForText('.hook-list', textTitle, '刷新后列表里没有这条事件');
@@ -276,7 +276,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
     });
     expect(commit.status).toBe(200);
 
-    expect(await clickByText('.hook-tabs [role="tab"]', '收件箱')).toBe(true);
+    expect(await clickByText('.page-tabs [role="tab"]', '收件箱')).toBe(true);
     expect(await clickByText('.hook-filters button', '刷新')).toBe(true);
     await waitForText('.hook-list', imageTitle, '刷新后列表里没有图片事件');
     expect(await clickByText('.hook-row', imageTitle)).toBe(true);
@@ -293,7 +293,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
   });
 
   it('Jenkins 通知：独立 Basic 密码入箱，reported_result 不被当成已核验', async () => {
-    await clickVisibleText(browser, '.hook-tabs [role="tab"]', /^接入点（/);
+    await clickVisibleText(browser, '.page-tabs [role="tab"]', /^接入点（/);
     const row = await findEndpointRow('E2E 接入点 ' + suffix);
     const more = await row.$('.hook-more');
     await clickVisibleText(more, 'summary', '更多');
@@ -344,7 +344,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
       throw new Error('通知入箱失败：' + response.status + ' ' + (await response.text()));
     }
 
-    expect(await clickByText('.hook-tabs [role="tab"]', '收件箱')).toBe(true);
+    expect(await clickByText('.page-tabs [role="tab"]', '收件箱')).toBe(true);
     expect(await clickByText('.hook-filters button', '刷新')).toBe(true);
     const title = 'Build App #' + number + ' SUCCESS';
     await waitForText('.hook-list', title, '通知事件没有出现在收件箱');
@@ -358,7 +358,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
   });
 
   it('Jenkins 模板通过可见单选框创建，直接得到通知凭据而非通用 Bearer', async () => {
-    await clickVisibleText(browser, '.hook-tabs [role="tab"]', /^接入点（/);
+    await clickVisibleText(browser, '.page-tabs [role="tab"]', /^接入点（/);
     await clickVisibleText(browser, '.hook-pane button', '新建接入点');
     const createDialog = await browser.$('.el-dialog input[placeholder*="Jenkins"]');
     await createDialog.waitForDisplayed({ timeout: 10_000 });
@@ -391,7 +391,7 @@ describe('Hook 收件箱（真实 IPC + HTTP）', function () {
   it('无效的未保存网段不阻止关闭服务，草稿可明确恢复', async () => {
     const before = await invoke('hooks_status');
     expect(before.running).toBe(true);
-    await clickVisibleText(browser, '.hook-tabs [role="tab"]', '设置');
+    await clickVisibleText(browser, '.page-tabs [role="tab"]', '设置');
     const advanced = await browser.$('.hook-advanced');
     await advanced.waitForDisplayed({ timeout: 10_000 });
     if ((await advanced.getAttribute('open')) === null) {

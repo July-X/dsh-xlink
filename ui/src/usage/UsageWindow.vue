@@ -172,6 +172,21 @@ const scannedAt = computed(() => {
   if (!ms) return '尚未扫描';
   return new Date(ms).toLocaleString();
 });
+
+// 两颗刷新按钮共用同一个 loading 真值：外层 refreshUsage 会置 usage.loading，
+// 按钮自己的 withLoading 会置 usageRefresh。两者任一在途都该转圈，不能一个转
+// 一个不转（2026-12-06 复审：external 下两个按钮的绑定不一致）。
+const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
+
+// 页脚只描述当前页签真正展示的账。`data.tracked_files` 是**本地工作台**的会话
+// 文件数，挂在「三方工具」页签下就是串数据；外部来源自己的文件数由
+// `UsageSourceStats` 的元信息行展示，不再从本地字段借一个数。独立窗口（all）
+// 与工作台页签（workbench）仍保留这句。
+const footerSummary = computed(() => {
+  const tracked = (data.value && data.value.tracked_files) || 0;
+  const localSessions = props.part === 'external' ? '' : ` · 已统计 ${tracked} 个会话`;
+  return `统计范围：${rangeText.value} · 上次更新：${scannedAt.value}${localSessions} · 仅保留最近 ${RETENTION_DAYS} 天数据`;
+});
 </script>
 
 <template>
@@ -207,7 +222,7 @@ const scannedAt = computed(() => {
       <el-button
         text
         :icon="Refresh"
-        :loading="usage.loading"
+        :loading="refreshBusy"
         title="重新扫描会话记录"
         @click="withLoading('usageRefresh', () => refreshUsage(null, true))"
       >
@@ -235,16 +250,19 @@ const scannedAt = computed(() => {
              工作台那套指标卡、活跃热力图、按天趋势与模型用量。 -->
         <section v-if="showExternal" class="usage-external-section">
           <div class="usage-external-head">
-            <h3>外部工具</h3>
+            <!-- external 页签已经有外层「三方工具」标题与刷新按钮：这里只保留
+                 口径提示与说明，避免双标题 / 双刷新。独立窗口（all）两个都留着。 -->
+            <h3 v-if="part !== 'external'">外部工具</h3>
             <el-tooltip :content="EXTERNAL_TIP" placement="bottom-start">
               <el-icon class="usagewin-info"><InfoFilled /></el-icon>
             </el-tooltip>
             <span class="usage-section-hint">按启动入口统计，每条会话只计一次</span>
             <el-button
+              v-if="part !== 'external'"
               class="usage-external-refresh"
               text
               :icon="Refresh"
-              :loading="isLoading('usageRefresh')"
+              :loading="refreshBusy"
               title="立即重新扫描所选外部工具的最新记录"
               @click="withLoading('usageRefresh', () => refreshUsage(null, true))"
             >
@@ -317,10 +335,7 @@ const scannedAt = computed(() => {
 
     <!-- 窗口状态条：永远吸附在最底部，不随内容区滚动。 -->
     <footer class="usage-footer">
-      <template v-if="data">
-        统计范围：{{ rangeText }} · 上次更新：{{ scannedAt }} · 已统计 {{ data.tracked_files }} 个会话 ·
-        仅保留最近 {{ RETENTION_DAYS }} 天数据
-      </template>
+      <template v-if="data">{{ footerSummary }}</template>
       <template v-else>正在扫描会话记录…</template>
     </footer>
   </ViewerShell>
