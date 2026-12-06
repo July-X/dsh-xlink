@@ -321,7 +321,8 @@ export function installVersion(version, options = {}) {
   );
 }
 
-export function activateVersion(version) {
+export function activateVersion(version, options = {}) {
+  const onError = typeof options.onError === 'function' ? options.onError : null;
   if (workbenchActiveNow()) {
     toast(VERSION_SWITCH_BLOCKED_MESSAGE, VERSION_SWITCH_BLOCKED_TOAST_MS, 'warning');
     return Promise.resolve(false);
@@ -335,8 +336,15 @@ export function activateVersion(version) {
       await invoke('activate_version', { version });
       toastSuccess('已切换到 ' + version + '，下次启动工作台时生效');
       await refreshAll();
+      return true;
     } catch (e) {
-      toastActionError('切换内核版本失败', e, '请先停止工作台再重试');
+      onError?.(e);
+      toastActionError(
+        '切换内核版本失败',
+        e,
+        '请确认工作台已停止、实例未被其他壳占用且内核目录可写后重试',
+      );
+      return false;
     }
   });
 }

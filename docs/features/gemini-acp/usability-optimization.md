@@ -30,7 +30,7 @@ flowchart TD
 | 连接忙、超时或断开 | 显示具体状态。保留草稿，允许重试连接。已提交给 CLI 的一轮若断开，提示执行结果可能未知，由用户决定是否重发。 |
 | 模型目录为空或原模型失效 | 提供「刷新模型」。显式选择的模型失效时请用户在当前会话重选。 |
 
-设置页分别显示「内核支持」「CLI 连接」「账号登录」。握手成功只能更新连接状态，账号状态由实际会话响应确认。已知「需登录」在普通重检后继续显示，直至同一 CLI 成功建立会话。扫描候选路径只读文件元数据。官方 agy 管理登录和凭据。 [官方安装说明](https://antigravity.google/docs/getting-started?tab=cli) · [官方登录说明](https://antigravity.google/docs/ide/extensions/acp#authentication)
+设置页分别显示「内核支持」「CLI 连接」「账号登录」。握手成功只能更新连接状态，账号状态由实际会话响应确认。已知「需登录」在普通重检后继续显示，直至同一 CLI 成功建立会话。扫描候选路径只读文件元数据。官方 agy 管理登录和凭据。DSH `0.2.3-alpha.3` / `alpha.4` 的版本矩阵、`appendPluginRecord` 落点差异、兼容版本回退入口与 CLI 版本限制见[设计与验收合同](design.md) §11。 [官方安装说明](https://antigravity.google/docs/getting-started?tab=cli) · [官方登录说明](https://antigravity.google/docs/ide/extensions/acp#authentication)
 
 ### 选模后的上下文
 

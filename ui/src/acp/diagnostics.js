@@ -28,6 +28,23 @@ export const ACP_FAILURE_KIND_LABELS = Object.freeze({
   other: '其他错误',
 });
 
+/// CLI 版本只做展示，不设最低版本门槛：是否能连由 ACP v1 握手结果决定。
+/// `verified` 是本项目实际完成过握手 / 部分实机验证的版本，不是允许区间。
+export const ACP_CLI_SUPPORT = Object.freeze({
+  range: '未设最低版本',
+  verified: '1.5.21–1.5.24',
+});
+
+function cliSupportDetail() {
+  return `支持区间：${ACP_CLI_SUPPORT.range}；已在 ${ACP_CLI_SUPPORT.verified} 完成握手 / 部分实机验证。`
+    + '不按版本号拒绝，能否使用以本次握手为准。';
+}
+
+function withCliSupport(detail = '') {
+  const text = String(detail || '').trim();
+  return text ? `${text} ${cliSupportDetail()}` : cliSupportDetail();
+}
+
 function formatFailureTime(at) {
   const seconds = Number(at);
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
@@ -54,7 +71,6 @@ const ACTION_LABELS = Object.freeze({
   confirm: '确认路径',
   chooseCli: '选择 CLI',
   login: '打开工作台完成登录',
-  kernel: '切换内核',
   projects: '查看授权项目',
 });
 
@@ -62,8 +78,8 @@ function action(id, label = ACTION_LABELS[id]) {
   return { id, label };
 }
 
-function check(key, label, status, summary, detail = '', actions = []) {
-  return { key, label, status, summary, detail, actions };
+function check(key, label, status, summary, detail = '', actions = [], extra = {}) {
+  return { key, label, status, summary, detail, actions, ...extra };
 }
 
 function loadingChecks() {
@@ -154,14 +170,14 @@ function cliVersionCheck(status) {
   // 或握手失败时，旧版本号不能把这一项染成绿色。
   if (status.state === 'ready') {
     if (version) {
-      return check('cliVersion', 'CLI 版本', 'pass', version);
+      return check('cliVersion', 'CLI 版本', 'pass', version, withCliSupport());
     }
     return check(
       'cliVersion',
       'CLI 版本',
       'warning',
       '已连接，但未读取到版本号',
-      '重新检测后会再次尝试读取 CLI 版本。',
+      withCliSupport('重新检测后会再次尝试读取 CLI 版本。'),
     );
   }
   if (status.candidatePath || status.state === 'detected') {
@@ -170,9 +186,11 @@ function cliVersionCheck(status) {
       'CLI 版本',
       'warning',
       '确认 CLI 后可读取版本',
-      version
-        ? `后端记录的版本是 ${version}；确认并检测后会以实际 CLI 为准。`
-        : '候选路径尚未确认；确认并检测后会显示版本号。',
+      withCliSupport(
+        version
+          ? `后端记录的版本是 ${version}；确认并检测后会以实际 CLI 为准。`
+          : '候选路径尚未确认；确认并检测后会显示版本号。',
+      ),
     );
   }
   if (status.state === 'incompatible') {
@@ -181,7 +199,9 @@ function cliVersionCheck(status) {
       'CLI 版本',
       'warning',
       '握手失败，版本未通过检测',
-      version ? `后端记录的版本是 ${version}，但本次握手未通过。` : '本次握手失败，未能读取 CLI 版本。',
+      withCliSupport(version
+        ? `后端记录的版本是 ${version}，但本次握手未通过。`
+        : '本次握手失败，未能读取 CLI 版本。'),
     );
   }
   if (status.state === 'missing') {
@@ -190,7 +210,7 @@ function cliVersionCheck(status) {
       'CLI 版本',
       'warning',
       'CLI 路径失效，未读取版本',
-      version ? `后端保留了 ${version}，当前路径不可用。` : '当前没有可用的 CLI 路径。',
+      withCliSupport(version ? `后端保留了 ${version}，当前路径不可用。` : '当前没有可用的 CLI 路径。'),
     );
   }
   if (status.state === 'unchecked') {
@@ -199,7 +219,9 @@ function cliVersionCheck(status) {
       'CLI 版本',
       'warning',
       '已保存路径，待检测版本',
-      version ? `上次记录的版本是 ${version}；重新检测后确认。` : '重新检测后会显示 CLI 版本。',
+      withCliSupport(version
+        ? `上次记录的版本是 ${version}；重新检测后确认。`
+        : '重新检测后会显示 CLI 版本。'),
     );
   }
   if (version) {
@@ -208,7 +230,7 @@ function cliVersionCheck(status) {
       'CLI 版本',
       'warning',
       '版本未通过本次检测',
-      `后端记录了 ${version}，请重新检测确认。`,
+      withCliSupport(`后端记录了 ${version}，请重新检测确认。`),
     );
   }
   return check(
@@ -216,7 +238,7 @@ function cliVersionCheck(status) {
     'CLI 版本',
     'warning',
     '检测到 CLI 后显示版本',
-    '当前没有可用的 CLI 路径。',
+    withCliSupport('当前没有可用的 CLI 路径。'),
   );
 }
 
@@ -245,7 +267,52 @@ function loginCheck(status) {
   );
 }
 
-function kernelCheck(status) {
+// InstanceRecord 没有 rename_all，线上字段就是 snake_case 的 kernel_version。
+// 这里显式解构，避免通用 IPC 字段判据把它误认成 camelCase DTO 的同名字段。
+function instanceKernelVersion(record) {
+  const { kernel_version: version = '' } = record || {};
+  return String(version).trim();
+}
+
+function instanceLabel(item) {
+  const record = item && typeof item.record === 'object' ? item.record : null;
+  if (!record) return '';
+  if (record.kernel_family && record.kernel_family !== 'dsh') return '';
+  return String(record.label || record.id || '').trim();
+}
+
+/// 诊断卡只列本机已安装、且与接线使用同一份能力预检通过的版本。
+/// 实例名来自既有 list_instances 结果，用来告诉用户哪个实例正指向该版本；
+/// 切换动作仍走「内核版本」页同一条 activate_version 流程。
+export function compatibleKernelVersions(status, instances = []) {
+  const instanceNames = new Map();
+  for (const item of Array.isArray(instances) ? instances : []) {
+    const version = instanceKernelVersion(item?.record);
+    const label = instanceLabel(item);
+    if (!version || !label) continue;
+    if (!instanceNames.has(version)) instanceNames.set(version, []);
+    instanceNames.get(version).push(label);
+  }
+  const seen = new Set();
+  const versions = Array.isArray(status?.kernelVersions) ? status.kernelVersions : [];
+  return versions
+    .filter((item) => item && item.compatible === true && String(item.version || '').trim())
+    .map((item) => {
+      const version = String(item.version).trim();
+      return {
+        version,
+        active: item.active === true,
+        instances: instanceNames.get(version) || [],
+      };
+    })
+    .filter((item) => {
+      if (seen.has(item.version)) return false;
+      seen.add(item.version);
+      return true;
+    });
+}
+
+function kernelCheck(status, instances) {
   if (status.kernelCompatible) {
     return check(
       'kernel',
@@ -260,9 +327,23 @@ function kernelCheck(status) {
     : status.kernelCompatibilityCode === 'capability_missing'
       ? '内核能力缺失'
       : '暂无法确认兼容性';
-  const detail = String(status.kernelCompatibilityReason || '').trim()
-    || '请切换到支持 Gemini 的 DSH 内核版本后重新检测。';
-  return check('kernel', '内核兼容', 'fail', summary, detail, [action('kernel')]);
+  const reason = String(status.kernelCompatibilityReason || '').trim()
+    || '当前 DSH 内核不满足 Gemini 的接线条件。';
+  const candidates = compatibleKernelVersions(status, instances);
+  const minimum = String(status.kernelMinVersion || '').trim();
+  const detail = candidates.length
+    ? `${reason} 下方列出本机已安装且通过预检的版本。`
+    : `${reason} 本机没有已安装的兼容版本，请到「内核版本」页安装`
+      + `${minimum ? ` ${minimum} 或更高版本` : '兼容版本'}。`;
+  return check(
+    'kernel',
+    '内核兼容',
+    'fail',
+    summary,
+    detail,
+    [action('kernel', candidates.length ? '内核版本页' : '升级内核')],
+    { candidates },
+  );
 }
 
 function projectsCheck(status) {
@@ -303,7 +384,7 @@ function summarize(checks, headline = '') {
   };
 }
 
-export function buildAcpDiagnostics({ status = null, statusError = '' } = {}) {
+export function buildAcpDiagnostics({ status = null, statusError = '', instances = [] } = {}) {
   if (statusError) {
     return {
       ...summarize([
@@ -324,18 +405,23 @@ export function buildAcpDiagnostics({ status = null, statusError = '' } = {}) {
       cliPathCheck(status),
       cliVersionCheck(status),
       loginCheck(status),
-      kernelCheck(status),
+      kernelCheck(status, instances),
       projectsCheck(status),
     ]),
     lastFailure: describeAcpLastFailure(status.lastFailure),
   };
 }
 
-export function useAcpDiagnostics(statusSource, statusErrorSource = () => '') {
+export function useAcpDiagnostics(
+  statusSource,
+  statusErrorSource = () => '',
+  instancesSource = () => [],
+) {
   const open = ref(false);
   const model = computed(() => buildAcpDiagnostics({
     status: statusSource(),
     statusError: statusErrorSource(),
+    instances: instancesSource(),
   }));
   // 默认收起；一出现待处理项就展开。问题全部解除后跟着收起，用户手动展开
   // 全部就绪的明细不受影响（firstIssueKey 没有变化时 watcher 不会运行）。

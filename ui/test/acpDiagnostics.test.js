@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { effectScope, nextTick, ref } from 'vue';
+import { computed, effectScope, nextTick, reactive, ref } from 'vue';
 import {
+  ACP_CLI_SUPPORT,
   ACP_DIAGNOSTIC_STATUS_LABELS,
   ACP_FAILURE_KIND_LABELS,
   approvedProjectName,
   buildAcpDiagnostics,
+  compatibleKernelVersions,
   describeAcpLastFailure,
   useAcpDiagnostics,
 } from '../src/acp/diagnostics.js';
@@ -38,6 +40,59 @@ const readyStatus = {
 };
 
 const byKey = (model) => Object.fromEntries(model.checks.map((item) => [item.key, item]));
+
+// 执行真实组件脚本，保留 ref / computed 语义；依赖替换成计数桩，用来验证
+// 「切换失败不刷新、不吞错误」和「成功后重新读诊断与实例列表」。
+function setupKernelSwitch({
+  status = readyStatus,
+  instances = [],
+  activated = true,
+  activateError = null,
+} = {}) {
+  const acpStore = reactive({ status, statusError: '', projectsError: '' });
+  const instanceStore = reactive({ list: instances });
+  const pageFamilies = reactive({ versions: 'dsh' });
+  const store = reactive({ activePanel: 'overview', view: null });
+  const running = ref(false);
+  const loadingKeys = reactive(new Set());
+  const calls = { activate: [], refresh: 0, loadInstances: 0 };
+  const js = script.replace(/^import[\s\S]*?;\s*$/gm, '');
+  const run = new Function(
+    'computed', 'nextTick', 'ref', 'onMounted',
+    'acpStore', 'checkAcp', 'chooseCliPath', 'forgetAllProjects', 'forgetProject', 'refreshAcpSettings',
+    'ACP_DIAGNOSTIC_STATUS_LABELS', 'approvedProjectName', 'useAcpDiagnostics',
+    'confirmDialog', 'isExclusiveBusy', 'isLoading',
+    'instanceStore', 'loadInstances', 'pageFamilies', 'selectPageFamily',
+    'activateVersion', 'openHarnessWindow', 'startWorkbench', 'store', 'workbenchActiveNow',
+    `${js}\nreturn {
+      switchKernelVersion,
+      kernelSwitchError,
+      kernelSwitchBlocked,
+      kernelCandidateDisabled,
+    };`,
+  );
+  const api = run(
+    computed, nextTick, ref, () => {},
+    acpStore, async () => true, async () => true, async () => true, async () => true,
+    async () => { calls.refresh += 1; return acpStore.status; },
+    ACP_DIAGNOSTIC_STATUS_LABELS, approvedProjectName, useAcpDiagnostics,
+    async () => true, () => false, (key) => loadingKeys.has(key),
+    instanceStore,
+    async () => { calls.loadInstances += 1; return instances; },
+    pageFamilies,
+    async () => true,
+    async (version, options) => {
+      calls.activate.push(version);
+      if (activateError) {
+        options?.onError?.(activateError);
+        return false;
+      }
+      return activated;
+    },
+    async () => true, async () => true, store, () => running.value,
+  );
+  return { ...api, calls, acpStore, instanceStore, running, loadingKeys };
+}
 
 test('五项检查全部通过时显示全部就绪，默认收起', () => {
   const model = buildAcpDiagnostics({ status: readyStatus });
@@ -227,6 +282,156 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   assert.equal(projects.actions[0].label, '查看授权项目');
 });
 
+test('内核不兼容时只列本机已安装且兼容的版本，实例名来自 list_instances', () => {
+  const status = {
+    ...readyStatus,
+    kernelCompatible: false,
+    kernelCompatibilityCode: 'version_too_old',
+    kernelCompatibilityReason: 'DSH 内核 0.2.2 低于最低版本 0.2.3-alpha.3。',
+    kernelMinVersion: '0.2.3-alpha.3',
+    kernelVersions: [
+      { version: '0.2.3-alpha.4', active: false, compatible: true },
+      { version: '0.2.3-alpha.3', active: false, compatible: true },
+      { version: '0.2.2', active: true, compatible: false, code: 'version_too_old', reason: '过旧' },
+    ],
+  };
+  const instances = [
+    {
+      record: { id: 'default', label: '默认实例', kernel_family: 'dsh', kernel_version: '0.2.3-alpha.4' },
+      is_default: true,
+    },
+    { record: { id: 'old', kernel_family: 'dsh', kernel_version: '0.2.2' } },
+    { record: { id: 'mini', kernel_family: 'mcode', kernel_version: '0.9.0' } },
+    { record: { id: 'empty', kernel_family: 'dsh' } },
+  ];
+  const kernel = byKey(buildAcpDiagnostics({ status, instances })).kernel;
+  assert.equal(kernel.status, 'fail');
+  assert.deepEqual(kernel.candidates.map((item) => item.version), [
+    '0.2.3-alpha.4', '0.2.3-alpha.3',
+  ]);
+  assert.deepEqual(kernel.candidates[0].instances, ['默认实例']);
+  assert.deepEqual(kernel.candidates[1].instances, []);
+  assert.deepEqual(kernel.actions.map((item) => item.id), ['kernel']);
+  assert.equal(kernel.actions[0].label, '内核版本页');
+  assert.match(kernel.detail, /下方/);
+
+  const direct = compatibleKernelVersions(status, instances);
+  assert.deepEqual(direct.map((item) => item.version), ['0.2.3-alpha.4', '0.2.3-alpha.3']);
+  assert.deepEqual(compatibleKernelVersions({ kernelVersions: [] }), []);
+});
+
+test('没有已安装兼容版本时给出升级内核入口，并带出最低版本', () => {
+  const status = {
+    ...readyStatus,
+    kernelCompatible: false,
+    kernelCompatibilityCode: 'capability_missing',
+    kernelCompatibilityReason: 'DSH 内核缺少 Gemini 所需的 Agent 预设能力。',
+    kernelMinVersion: '0.2.3-alpha.3',
+    kernelVersions: [
+      {
+        version: '0.2.3-alpha.4',
+        active: true,
+        compatible: false,
+        code: 'capability_missing',
+        reason: '缺少能力',
+      },
+    ],
+  };
+  const kernel = byKey(buildAcpDiagnostics({ status })).kernel;
+  assert.deepEqual(kernel.candidates, []);
+  assert.deepEqual(kernel.actions.map((item) => item.id), ['kernel']);
+  assert.equal(kernel.actions[0].label, '升级内核');
+  assert.match(kernel.detail, /0\.2\.3-alpha\.3/);
+  assert.match(kernel.detail, /内核版本/);
+  assert.match(script, /store\.activePanel = 'versions'/);
+});
+
+test('CLI 版本显示检测值与未设最低版本时的已验证区间', () => {
+  const cli = byKey(buildAcpDiagnostics({ status: readyStatus })).cliVersion;
+  assert.equal(cli.status, 'pass');
+  assert.equal(cli.summary, '1.5.21');
+  assert.match(cli.detail, /支持区间/);
+  assert.equal(ACP_CLI_SUPPORT.range, '未设最低版本');
+  assert.ok(cli.detail.includes(ACP_CLI_SUPPORT.verified));
+  assert.match(cli.detail, /握手/);
+
+  // 旧版本号只能作为记录展示，不拿它把未通过检测的项染绿。
+  const missing = byKey(buildAcpDiagnostics({
+    status: { ...readyStatus, state: 'missing', cliPath: null, cliVersion: '1.5.21' },
+  })).cliVersion;
+  assert.equal(missing.status, 'warning');
+  assert.match(missing.detail, /支持区间/);
+  assert.match(missing.detail, /1\.5\.21/);
+});
+
+test('兼容版本切换失败保留可见错误，成功后重新读诊断与实例列表', async () => {
+  const status = {
+    ...readyStatus,
+    kernelCompatible: false,
+    kernelCompatibilityCode: 'version_too_old',
+    kernelCompatibilityReason: 'DSH 内核 0.2.2 低于最低版本 0.2.3-alpha.3。',
+    kernelMinVersion: '0.2.3-alpha.3',
+    kernelVersions: [
+      { version: '0.2.3-alpha.4', active: false, compatible: true },
+    ],
+  };
+
+  const failed = setupKernelSwitch({ status, activated: false });
+  await failed.switchKernelVersion('0.2.3-alpha.4');
+  assert.deepEqual(failed.calls.activate, ['0.2.3-alpha.4']);
+  assert.equal(failed.calls.refresh, 0, '失败不能假装已经刷新到新状态');
+  assert.equal(failed.calls.loadInstances, 0);
+  assert.match(failed.kernelSwitchError.value, /未完成/);
+
+  const switched = setupKernelSwitch({ status, activated: true });
+  await switched.switchKernelVersion('0.2.3-alpha.4');
+  assert.deepEqual(switched.calls.activate, ['0.2.3-alpha.4']);
+  assert.equal(switched.calls.refresh, 1);
+  assert.equal(switched.calls.loadInstances, 1);
+  assert.equal(switched.kernelSwitchError.value, '');
+
+  const blocked = setupKernelSwitch({ status, activated: true });
+  blocked.running.value = true;
+  await blocked.switchKernelVersion('0.2.3-alpha.4');
+  assert.deepEqual(blocked.calls.activate, [], '工作台运行或忙时不允许发起切换');
+
+  const failedWithReason = setupKernelSwitch({
+    status,
+    activateError: new Error('实例 default 正被另一个壳占用，拒绝切换内核'),
+  });
+  await failedWithReason.switchKernelVersion('0.2.3-alpha.4');
+  assert.match(failedWithReason.kernelSwitchError.value, /实例 default 正被另一个壳占用/);
+  assert.doesNotMatch(
+    failedWithReason.kernelSwitchError.value,
+    /请先停止工作台后再试/,
+    '非「工作台未停」类错误不能套用停止工作台的提示',
+  );
+});
+
+test('切换中的按钮只保留 loading，不再叠 disabled', () => {
+  const state = setupKernelSwitch({ status: readyStatus });
+  state.running.value = true;
+  state.loadingKeys.add('activate:0.2.3-alpha.4');
+  assert.equal(state.kernelCandidateDisabled('0.2.3-alpha.4'), false, '当前切换项只显示 loading');
+  assert.equal(state.kernelCandidateDisabled('0.2.3-alpha.3'), true, '其它候选仍禁用');
+  state.running.value = false;
+  assert.equal(state.kernelCandidateDisabled('0.2.3-alpha.3'), false);
+});
+
+test('模板渲染兼容版本与切换错误，切换按钮带 loading 并复用现有动作', () => {
+  assert.match(template, /check\.candidates/);
+  assert.match(template, /@click="switchKernelVersion\(candidate\.version\)"/);
+  assert.match(template, /:loading="isLoading\('activate:' \+ candidate\.version\)"/);
+  assert.match(template, /:disabled="kernelCandidateDisabled\(candidate\.version\)"/);
+  assert.match(template, /kernelSwitchError/);
+  assert.match(template, /role="alert"/);
+  assert.match(template, /candidate\.instances\.join\('、'\)/);
+  assert.match(script, /activateVersion\(version, \{/);
+  assert.match(script, /onError:/);
+  assert.match(script, /loadInstances/);
+  assert.match(script, /await refreshAcpSettings\(\)/);
+});
+
 test('状态读取失败时给出重试入口，而不是把五项画成通过', () => {
   const model = buildAcpDiagnostics({ status: null, statusError: '读取 Gemini 状态失败：连接已断开' });
   assert.equal(model.headline, '状态读取失败');
@@ -259,7 +464,7 @@ test('模板按 firstIssueKey 高亮，折叠头与授权入口接真实状态�
   for (const label of ['CLI 路径', 'CLI 版本', '登录状态', '内核兼容', '授权项目']) {
     assert.ok(logic.includes(label), `缺少检查项：${label}`);
   }
-  for (const label of ['选择 CLI', '重新检测', '确认路径', '打开工作台完成登录', '切换内核', '查看授权项目']) {
+  for (const label of ['选择 CLI', '重新检测', '确认路径', '打开工作台完成登录', '升级内核', '内核版本页', '查看授权项目']) {
     assert.ok(logic.includes(label), `缺少动作：${label}`);
   }
 });

@@ -243,6 +243,16 @@ pub(crate) struct FailureView {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct KernelVersionView {
+    version: String,
+    active: bool,
+    compatible: bool,
+    code: Option<&'static str>,
+    reason: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct StatusView {
     enabled: bool,
     cli_path: Option<String>,
@@ -253,6 +263,11 @@ pub(crate) struct StatusView {
     kernel_compatible: bool,
     kernel_compatibility_code: Option<&'static str>,
     kernel_compatibility_reason: Option<String>,
+    /// 能力探测用的最低 DSH 版本；由 `kernel_compat` 维护，前端不另写一份。
+    kernel_min_version: &'static str,
+    /// 本机每个已安装内核版本的兼容结果。诊断页据此列出可一键切换的版本；
+    /// 失败项保留机器码和原因，便于解释为什么不能选。
+    kernel_versions: Vec<KernelVersionView>,
     state: String,
     detail: Option<String>,
     agent: Option<AgentInfoView>,
@@ -748,9 +763,34 @@ fn project_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// 列出本机已安装内核版本并逐个跑与接线相同的能力预检。
+///
+/// 版本来自 `kernel::lifecycle::list_installed`（完整安装才计入），预检复用
+/// `kernel_compat::probe`，不按版本号猜能力。`active` 由调用方传入
+/// `active.txt` 的当前值：诊断页要区分「已安装」与「这次启动会用的版本」。
+fn kernel_version_views(data_dir: &Path, active: Option<&str>) -> Vec<KernelVersionView> {
+    crate::kernel::lifecycle::list_installed(data_dir)
+        .into_iter()
+        .map(|installed| {
+            let is_active = active == Some(installed.version.as_str());
+            let root = crate::kernel::lifecycle::kernel_dir(data_dir, &installed.version);
+            let error = super::kernel_compat::probe(&root).err();
+            KernelVersionView {
+                version: installed.version,
+                active: is_active,
+                compatible: error.is_none(),
+                code: error.as_ref().map(|error| error.code()),
+                reason: error.map(|error| error.to_string()),
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn status(app: &AppHandle) -> StatusView {
     let (family, instance) = crate::shell::instance::resolve_default();
     let selected = crate::kernel::lifecycle::instance_active_version(family, instance);
+    let data_dir = crate::kernel::lifecycle::data_dir(family);
+    let active = crate::kernel::lifecycle::read_active(&data_dir);
     let kernel = crate::plugins::builtin::cmd::resolve_kernel_root(family, selected.as_deref());
     let kernel_version = kernel
         .as_deref()
@@ -764,6 +804,13 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
         .ok_or(super::kernel_compat::IncompatibleKernel::MissingKernel)
         .and_then(super::kernel_compat::probe)
         .err();
+    // 兼容时不需要可切换列表；只有不兼容才逐个预检已安装版本，避免每次
+    // 打开设置都扫一遍全部内核树。
+    let kernel_versions = if kernel_incompatibility.is_some() {
+        kernel_version_views(&data_dir, active.as_deref())
+    } else {
+        Vec::new()
+    };
     let state = state_of(app);
     with_inner(&state, |inner| {
         ensure_loaded(inner);
@@ -801,6 +848,8 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             kernel_compatible: kernel_incompatibility.is_none(),
             kernel_compatibility_code: kernel_incompatibility.as_ref().map(|error| error.code()),
             kernel_compatibility_reason: kernel_incompatibility.map(|error| error.to_string()),
+            kernel_min_version: super::kernel_compat::MIN_VERSION,
+            kernel_versions,
             state: state_name,
             detail,
             agent,
@@ -3824,6 +3873,60 @@ fn collect_select_values(raw: Option<&Value>) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 诊断页的可切换列表只认「完整安装 + 能力预检通过」：旧版本保留失败码，
+    /// 当前 active.txt 指向的版本单独标出。这里直接调生产同一份组装函数。
+    #[test]
+    fn installed_kernel_versions_report_capability_and_active_state() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "acp-kernel-versions-{:016x}",
+            rand::random::<u64>()
+        ));
+        let write_kernel = |version: &str, fixture: bool| {
+            let root = crate::kernel::lifecycle::kernel_dir(&data_dir, version);
+            let dsh = crate::plugins::builtin::peers::package_path(&root, "dsh");
+            std::fs::create_dir_all(dsh.join("lib")).unwrap();
+            std::fs::write(
+                dsh.join("package.json"),
+                format!(r#"{{"version":"{version}"}}"#),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join(crate::kernel::lifecycle::KERNEL_BIN_REL),
+                "// kernel entry",
+            )
+            .unwrap();
+            if fixture {
+                crate::acp::kernel_compat::write_capability_fixture(&root);
+            }
+        };
+        write_kernel("0.2.3-alpha.4", true);
+        write_kernel("0.2.2-alpha.9", false);
+
+        let views = kernel_version_views(&data_dir, Some("0.2.3-alpha.4"));
+        let current = views
+            .iter()
+            .find(|view| view.version == "0.2.3-alpha.4")
+            .expect("新版必须出现在列表里");
+        assert!(current.active);
+        assert!(current.compatible, "{:?}", current.reason);
+        assert_eq!(current.code, None);
+
+        let old = views
+            .iter()
+            .find(|view| view.version == "0.2.2-alpha.9")
+            .expect("旧版也必须列出，供诊断解释");
+        assert!(!old.active);
+        assert!(!old.compatible);
+        assert_eq!(old.code, Some("version_too_old"));
+        assert!(old
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("0.2.3-alpha.3"));
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
 
     #[test]
     fn goal_mcp_is_fixed_for_new_resume_and_load_only_when_enabled() {
