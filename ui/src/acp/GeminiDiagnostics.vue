@@ -36,6 +36,11 @@ const kernelSwitchHint = computed(() => (workbenchActiveNow()
   ? '工作台正在运行：请先停止工作台再切换。停止会中止正在生成的回复，已保存的会话在重启后仍保留。'
   : '切换只改变下一次启动使用的内核，不影响已保存的会话；重新启动工作台后生效。'));
 
+function kernelCandidateDisabled(version) {
+  // 正在切换的这一枚保留 loading 视觉，不再叠 disabled；其它候选仍受忙碌态约束。
+  return !isLoading('activate:' + version) && kernelSwitchBlocked.value;
+}
+
 onMounted(() => {
   // 诊断页只在不可兼容时展示实例名；先拿一份与 list_instances 相同的注册表视图。
   loadInstances().catch(() => {});
@@ -92,15 +97,29 @@ async function switchKernelVersion(version) {
   kernelSwitchError.value = '';
   kernelSwitching.value = version;
   try {
-    const switched = await activateVersion(version);
+    const switched = await activateVersion(version, {
+      // 真实失败（跨壳占用、权限、内核树不完整）原样摘要到卡片里；
+      // 不能把每一类错误都写成「请先停止工作台」。
+      onError: (error) => {
+        const detail = String(error?.message ?? error ?? '').trim();
+        kernelSwitchError.value = detail
+          ? `切换到 ${version} 失败：${detail}`
+          : `切换到 ${version} 失败，请查看提示后重试。`;
+      },
+    });
     if (!switched) {
-      kernelSwitchError.value = `切换到 ${version} 未完成。请先停止工作台后再试；失败原因见提示。`;
+      if (!kernelSwitchError.value) {
+        kernelSwitchError.value = `切换到 ${version} 未完成。请先停止工作台后再试。`;
+      }
       return;
     }
     await refreshAcpSettings();
     await loadInstances().catch(() => {});
   } catch (error) {
-    kernelSwitchError.value = `切换到 ${version} 失败：${error?.message || error}`;
+    const detail = String(error?.message ?? error ?? '').trim();
+    kernelSwitchError.value = detail
+      ? `切换到 ${version} 失败：${detail}`
+      : `切换到 ${version} 失败，请查看提示后重试。`;
   } finally {
     kernelSwitching.value = '';
   }
@@ -243,7 +262,7 @@ function runAction(id) {
                 text
                 size="small"
                 :loading="isLoading('activate:' + candidate.version)"
-                :disabled="kernelSwitchBlocked"
+                :disabled="kernelCandidateDisabled(candidate.version)"
                 @click="switchKernelVersion(candidate.version)"
               >切换</el-button>
             </div>

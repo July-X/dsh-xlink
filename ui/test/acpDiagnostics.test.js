@@ -43,12 +43,18 @@ const byKey = (model) => Object.fromEntries(model.checks.map((item) => [item.key
 
 // 执行真实组件脚本，保留 ref / computed 语义；依赖替换成计数桩，用来验证
 // 「切换失败不刷新、不吞错误」和「成功后重新读诊断与实例列表」。
-function setupKernelSwitch({ status = readyStatus, instances = [], activated = true } = {}) {
+function setupKernelSwitch({
+  status = readyStatus,
+  instances = [],
+  activated = true,
+  activateError = null,
+} = {}) {
   const acpStore = reactive({ status, statusError: '', projectsError: '' });
   const instanceStore = reactive({ list: instances });
   const pageFamilies = reactive({ versions: 'dsh' });
   const store = reactive({ activePanel: 'overview', view: null });
   const running = ref(false);
+  const loadingKeys = reactive(new Set());
   const calls = { activate: [], refresh: 0, loadInstances: 0 };
   const js = script.replace(/^import[\s\S]*?;\s*$/gm, '');
   const run = new Function(
@@ -58,22 +64,34 @@ function setupKernelSwitch({ status = readyStatus, instances = [], activated = t
     'confirmDialog', 'isExclusiveBusy', 'isLoading',
     'instanceStore', 'loadInstances', 'pageFamilies', 'selectPageFamily',
     'activateVersion', 'openHarnessWindow', 'startWorkbench', 'store', 'workbenchActiveNow',
-    `${js}\nreturn { switchKernelVersion, kernelSwitchError, kernelSwitchBlocked };`,
+    `${js}\nreturn {
+      switchKernelVersion,
+      kernelSwitchError,
+      kernelSwitchBlocked,
+      kernelCandidateDisabled,
+    };`,
   );
   const api = run(
     computed, nextTick, ref, () => {},
     acpStore, async () => true, async () => true, async () => true, async () => true,
     async () => { calls.refresh += 1; return acpStore.status; },
     ACP_DIAGNOSTIC_STATUS_LABELS, approvedProjectName, useAcpDiagnostics,
-    async () => true, () => false, () => false,
+    async () => true, () => false, (key) => loadingKeys.has(key),
     instanceStore,
     async () => { calls.loadInstances += 1; return instances; },
     pageFamilies,
     async () => true,
-    async (version) => { calls.activate.push(version); return activated; },
+    async (version, options) => {
+      calls.activate.push(version);
+      if (activateError) {
+        options?.onError?.(activateError);
+        return false;
+      }
+      return activated;
+    },
     async () => true, async () => true, store, () => running.value,
   );
-  return { ...api, calls, acpStore, instanceStore, running };
+  return { ...api, calls, acpStore, instanceStore, running, loadingKeys };
 }
 
 test('五项检查全部通过时显示全部就绪，默认收起', () => {
@@ -376,16 +394,40 @@ test('兼容版本切换失败保留可见错误，成功后重新读诊断与�
   blocked.running.value = true;
   await blocked.switchKernelVersion('0.2.3-alpha.4');
   assert.deepEqual(blocked.calls.activate, [], '工作台运行或忙时不允许发起切换');
+
+  const failedWithReason = setupKernelSwitch({
+    status,
+    activateError: new Error('实例 default 正被另一个壳占用，拒绝切换内核'),
+  });
+  await failedWithReason.switchKernelVersion('0.2.3-alpha.4');
+  assert.match(failedWithReason.kernelSwitchError.value, /实例 default 正被另一个壳占用/);
+  assert.doesNotMatch(
+    failedWithReason.kernelSwitchError.value,
+    /请先停止工作台后再试/,
+    '非「工作台未停」类错误不能套用停止工作台的提示',
+  );
+});
+
+test('切换中的按钮只保留 loading，不再叠 disabled', () => {
+  const state = setupKernelSwitch({ status: readyStatus });
+  state.running.value = true;
+  state.loadingKeys.add('activate:0.2.3-alpha.4');
+  assert.equal(state.kernelCandidateDisabled('0.2.3-alpha.4'), false, '当前切换项只显示 loading');
+  assert.equal(state.kernelCandidateDisabled('0.2.3-alpha.3'), true, '其它候选仍禁用');
+  state.running.value = false;
+  assert.equal(state.kernelCandidateDisabled('0.2.3-alpha.3'), false);
 });
 
 test('模板渲染兼容版本与切换错误，切换按钮带 loading 并复用现有动作', () => {
   assert.match(template, /check\.candidates/);
   assert.match(template, /@click="switchKernelVersion\(candidate\.version\)"/);
   assert.match(template, /:loading="isLoading\('activate:' \+ candidate\.version\)"/);
+  assert.match(template, /:disabled="kernelCandidateDisabled\(candidate\.version\)"/);
   assert.match(template, /kernelSwitchError/);
   assert.match(template, /role="alert"/);
   assert.match(template, /candidate\.instances\.join\('、'\)/);
-  assert.match(script, /activateVersion/);
+  assert.match(script, /activateVersion\(version, \{/);
+  assert.match(script, /onError:/);
   assert.match(script, /loadInstances/);
   assert.match(script, /await refreshAcpSettings\(\)/);
 });
