@@ -43,6 +43,8 @@ import SnapshotRestoreDialog from './diagnostics/SnapshotRestoreDialog.vue';
 import DiagnosisShell from './diagnostics/DiagnosisShell.vue';
 import DebugPanel from './shell/DebugPanel.vue';
 import SessionSurfacePanel from './shell/SessionSurfacePanel.vue';
+import StartupSplash from './shell/StartupSplash.vue';
+import StartupSloganTagline from './shell/StartupSloganTagline.vue';
 import { applyWindowsTextRendering, windowsTextRendering } from './shell/windowsTextRendering.js';
 import { applySessionPlacement, closeSessionSurface, openSessionSurface, visibleSessions } from './shell/sessionSurfaces.js';
 
@@ -392,6 +394,9 @@ onUnmounted(() => {
       <!-- 面板的像素鲸鱼背景：每个菜单页都能点空白触发，位置与图层在 theme.css 的 `.home-whale`。 -->
       <HomeWhale ref="whale" />
     </div>
+    <!-- 概览页底部 slogan：启动视频结束后从画面中心飞入并常驻；只随概览页
+         挂载，切页隐藏、切回静态显示，不重播。fixed 定位不跟 main 滚动。 -->
+    <StartupSloganTagline v-if="store.activePanel === 'overview'" />
     <ProgressOverlay />
     <LogModal />
     <IncidentModal />
@@ -402,5 +407,8 @@ onUnmounted(() => {
          另开窗口会让这些动作变成跨窗口来回拖。放在最后，z-index 高于
          进度浮层与事故弹窗——用户点它就是要压住那些。 -->
     <DiagnosisShell v-if="diagnosticStore.active" />
+    <!-- 启动序列叠在整棵面板之上但不参与挂载：内容按原顺序初始化、在遮罩下加载。
+         只在主壳 App 里挂载，日志 / 用量 / 套餐副窗与官网页签栏不会出现。 -->
+    <StartupSplash />
   </div>
 </template>

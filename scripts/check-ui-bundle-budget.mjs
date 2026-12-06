@@ -71,7 +71,11 @@ const JS_BUDGET = 1_544_000;
 // 本轮 CSS 272,149 字节（gzip 后约多 4 KB），没有新增前端依赖。与之前几次同一条
 // 理由：这是一整块真实功能的重量，预算的职责是拦住「整包拖进来」，不是逐字节
 // 抠样式。
-const CSS_BUDGET = 276_000;
+// 276000 → 282000（2026-12，启动驾驶舱动画）：M4 交付的亮 / 暗动画 WebP 与 poster
+// 接入主壳启动遮罩，原 CSS / SVG 序列保留为两级兜底；本轮 CSS 280,265 字节
+//（+5.5 KB），仍远低于「整包 Element Plus」级别的膨胀。预算职责是拦住大依赖
+// 误入，不是逐字节抠一次真实启动视觉；余量按下一处真实样式需求留。
+const CSS_BUDGET = 282_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

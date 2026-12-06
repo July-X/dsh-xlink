@@ -24,7 +24,7 @@
 //! | --- | --- | --- |
 //! | ChatGPT → Codex | `$CODEX_HOME`（默认 `~/.codex`）的 `sessions/**/*.jsonl.zst` 与 `archived_sessions/*.jsonl.zst` | zstd 压的 JSONL，每行一个 JSON |
 //! | MiniMax | `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表；老版本另有 `~/.minimax/sqlite.db` 的 `token_usage` 表。桌面端与 mcode CLI 共用，本壳单独启动的 MiniMax 工作台实例另有实例目录，不在这一份里 | SQLite |
-//! | Orca | Orca 的 userData 目录（Windows `%APPDATA%\orca`、macOS `~/Library/Application Support/orca`、Linux `$XDG_CONFIG_HOME/orca`）下的 `orca-opencode-usage.json` 与 `orca-codex-usage.json` | Orca 自己聚合好的 JSON（OpenCode `schemaVersion` 8、Codex `schemaVersion` 7） |
+//! | Orca | Orca 的 userData 目录（Windows `%APPDATA%\orca`、macOS `~/Library/Application Support/orca`、Linux `$XDG_CONFIG_HOME/orca`）下的 `orca-opencode-usage.json` 与 `orca-codex-usage.json` | Orca 自己聚合好的 JSON（OpenCode `schemaVersion` 7 / 8、Codex `schemaVersion` 7） |
 //!
 //! 三个来源的**扫描实现各自独立**（`codex.rs` / `minimax.rs` / `orca.rs`）：文件格式、
 //! 增量策略、失败语义都不同，硬塞进一个模块只会互相迁就。

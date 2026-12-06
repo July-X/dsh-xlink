@@ -8,7 +8,7 @@
 // 窗口打开即强制重扫（usage.js 的 refreshUsage）；ℹ️ tooltip 是 90 天保留
 // 策略的告知位。
 import ViewerShell from '../shell/ViewerShell.vue';
-import { computed, onMounted, ref, watch, watchEffect } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { Refresh, InfoFilled, Histogram } from '@element-plus/icons-vue';
 import { ioActive, isLoading, withLoading } from '../shell/loading.js';
 import { toastActionError } from '../shell/notify.js';
@@ -20,8 +20,12 @@ import {
   todayUsage,
   usageCoverageItems,
   formatExternalNote,
+  formatUsageScannedAt,
+  formatUsageUpdatedAt,
   EXTERNAL_SOURCE_TABS,
   externalSourceKeyTarget,
+  installedExternalTabs,
+  nextAutoReselectSource,
   useExternalSourceTabs,
   RANGE_OPTIONS,
   RETENTION_DAYS,
@@ -57,6 +61,11 @@ const EXTERNAL_TIP =
   'ChatGPT 排除 Orca 启动的 Codex 会话；Orca 合并 OpenCode 与自启 Codex；' +
   'MiniMax 统计桌面端与 mcode CLI 共用的本机运行时（含 Orca 启动的 mcode，不含本壳独立工作台实例）。' +
   `按所选范围统计，最多保留最近 ${RETENTION_DAYS} 天。`;
+
+// 三个来源都没装时的整块空态。页签本身被整组隐藏，这里必须说清支持范围与
+// 下一步（刷新会重新探测本机目录）。
+const NO_EXTERNAL_SOURCES_TIP =
+  'dsh-xlink 当前只支持 ChatGPT / MiniMax / Orca 三个工具；安装后点刷新即可。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。内嵌在「用量分析」
 // 面板里时脉冲由主壳的 App.vue 统一接线，这里不再重复 toggle body 类——
@@ -106,15 +115,28 @@ watch(
   { immediate: true, deep: true }
 );
 
+// 页签只列本机探测到已安装的来源；加载中 / 扫描失败时 fail open 保留三个。
+// 顺序仍由 EXTERNAL_SOURCE_TABS 决定（ChatGPT → MiniMax → Orca）。
+const availableSourceTabs = computed(() => installedExternalTabs(data.value));
+
+// 展示层的选中来源：后端保存的来源可能在本机未安装（页签已隐藏），此时回退到
+// 第一个可用页签。它与 activeSource 的区别只在「等待落盘」的那一帧；页签、
+// 面板、aria 全部读这一个值，避免出现「没有选中页签的面板」。
+const effectiveSource = computed(() => {
+  const tabs = availableSourceTabs.value;
+  if (!tabs.length) return activeSource.value;
+  return tabs.some((tab) => tab.source === activeSource.value) ? activeSource.value : tabs[0].source;
+});
+
 const activeTab = computed(
-  () => EXTERNAL_SOURCE_TABS.find((tab) => tab.source === activeSource.value) || EXTERNAL_SOURCE_TABS[0]
+  () => EXTERNAL_SOURCE_TABS.find((tab) => tab.source === effectiveSource.value) || EXTERNAL_SOURCE_TABS[0]
 );
 
 // 本次扫到的外部来源。页签单选 ⇒ 正常情况下最多只有一项；只渲染当前页签，
 // 其余来源即使出现在旧响应里也不叠加。
 const externalList = computed(() => (usage.data && usage.data.external) || []);
 const activeExternal = computed(
-  () => externalList.value.find((src) => src.source === activeSource.value) || null
+  () => externalList.value.find((src) => src.source === effectiveSource.value) || null
 );
 // 独立窗口（!inline）下在页头刷新按钮旁展示同一份本机来源覆盖；
 // 内嵌到「用量分析」页时改由页面公共页头统一承载，正文不再渲染覆盖块。
@@ -143,14 +165,58 @@ async function onTabSelect(source) {
 
 // WAI-ARIA tabs 的 roving tabindex：左右循环，Home / End 到首尾。焦点先移过去，
 // 再按自动激活语义切换来源；切换失败时 store 会把 activeSource 退回原页签。
+// 可见页签可能不足三个，键位映射按当前可见数量算。
 function onTabKeydown(event, index) {
-  const target = externalSourceKeyTarget(event.key, index, EXTERNAL_SOURCE_TABS.length);
+  const tabs = availableSourceTabs.value;
+  const target = externalSourceKeyTarget(event.key, index, tabs.length);
   if (target === null) return;
   event.preventDefault();
   const buttons = tablist.value ? tablist.value.querySelectorAll('[role="tab"]') : [];
   buttons[target]?.focus();
-  onTabSelect(EXTERNAL_SOURCE_TABS[target].source);
+  onTabSelect(tabs[target].source);
 }
+
+// 数据到达后如果后端保存的来源本机未安装（对应页签已隐藏），把选择落到第一个
+// 可用来源并重扫，避免下次打开仍扫一个本机不存在的来源。只给有外部正文的实例
+// 注册：用量分析页同时挂载 workbench / external 两个 UsageWindow（v-show），
+// 工作台实例不该抢外部页签的自动校正。
+//
+// `autoReselectFor` 是一次性守卫：切换失败时 store 会把 activeSource 退回原来
+// 不可用的来源，watch 会再次触发；没有它就会无限重试并连续弹 toast。loading
+// 也进 watch 依赖：切换成功后 activeSource 先乐观改到可用页签，等 loading 结束
+// 还要再看一次，才能把守卫复位。
+let autoReselectFor = null;
+let stopReselectWatch = null;
+
+onMounted(() => {
+  if (!showExternal.value) return;
+  stopReselectWatch = watch(
+    [availableSourceTabs, activeSource, () => isLoading('usageExternal')],
+    ([tabs, selected, loading]) => {
+      const next = nextAutoReselectSource({
+        tabs,
+        selected,
+        loading,
+        attempted: autoReselectFor,
+      });
+      autoReselectFor = next.attempted;
+      if (next.action === 'reselect') onTabSelect(next.source);
+    },
+    // onMounted 只在客户端运行，SSR 不会触发；immediate 处理「数据已就绪后
+    // 才挂载」的实例，否则首次没有依赖变化就不会校正。
+    { immediate: true }
+  );
+});
+
+// 用户主动刷新是一轮新的探测：清掉守卫，允许在新数据上再自动校正一次。
+function onRefresh() {
+  autoReselectFor = null;
+  return withLoading('usageRefresh', () => refreshUsage(null, true));
+}
+
+onBeforeUnmount(() => {
+  if (stopReselectWatch) stopReselectWatch();
+});
 
 // 时间范围：Rust 恒返回完整 90 天，这里只做展示层切片；默认落在 7 天。
 const rangeDays = ref(7);
@@ -171,26 +237,30 @@ const kernelStats = computed(() => {
   };
 });
 
-const scannedAt = computed(() => {
-  const ms = data.value && data.value.last_scanned_at_ms;
-  if (!ms) return '尚未扫描';
-  return new Date(ms).toLocaleString();
+// 页头紧凑更新时间：同一天只给「时:分 更新」，跨天补月日。原页脚整行删除后，
+// 这条文本紧挨刷新按钮；完整时间与会话数放 tooltip。时间读后端每次扫描推进的
+// `data.last_scanned_at_ms`，刷新完成后自动重算。
+const updatedText = computed(() => {
+  if (!data.value) return '扫描中…';
+  return formatUsageUpdatedAt(data.value.last_scanned_at_ms);
+});
+
+// Tooltip 只描述当前页签真正展示的账。`data.tracked_files` 是**本地工作台**的
+// 会话文件数，挂在「三方工具」页签下就是串数据；external 不显示，独立窗口（all）
+// 与工作台页签（workbench）仍保留这句。
+const updatedTitle = computed(() => {
+  if (!data.value) return '正在扫描会话记录…';
+  const ms = data.value.last_scanned_at_ms;
+  const tracked = data.value.tracked_files || 0;
+  const localSessions = props.part === 'external' ? '' : ` · 已统计 ${tracked} 个会话`;
+  if (!ms) return `尚未更新${localSessions}`;
+  return `上次更新：${formatUsageScannedAt(ms)}${localSessions}`;
 });
 
 // 两颗刷新按钮共用同一个 loading 真值：外层 refreshUsage 会置 usage.loading，
 // 按钮自己的 withLoading 会置 usageRefresh。两者任一在途都该转圈，不能一个转
 // 一个不转（2026-12-06 复审：external 下两个按钮的绑定不一致）。
 const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
-
-// 页脚只描述当前页签真正展示的账。`data.tracked_files` 是**本地工作台**的会话
-// 文件数，挂在「三方工具」页签下就是串数据；外部来源自己的文件数由
-// `UsageSourceStats` 的元信息行展示，不再从本地字段借一个数。独立窗口（all）
-// 与工作台页签（workbench）仍保留这句。
-const footerSummary = computed(() => {
-  const tracked = (data.value && data.value.tracked_files) || 0;
-  const localSessions = props.part === 'external' ? '' : ` · 已统计 ${tracked} 个会话`;
-  return `上次更新：${scannedAt.value}${localSessions}`;
-});
 </script>
 
 <template>
@@ -224,12 +294,15 @@ const footerSummary = computed(() => {
       </div>
       <span class="usagewin-spacer"></span>
       <ExternalCoverage v-if="!inline && coverageItems.length" :items="coverageItems" />
+      <el-tooltip placement="bottom-start" :show-after="80" :content="updatedTitle">
+        <span class="usage-updated" tabindex="0" :aria-label="updatedTitle">{{ updatedText }}</span>
+      </el-tooltip>
       <el-button
         text
         :icon="Refresh"
         :loading="refreshBusy"
         title="重新扫描会话记录"
-        @click="withLoading('usageRefresh', () => refreshUsage(null, true))"
+        @click="onRefresh"
       >
         刷新
       </el-button>
@@ -268,75 +341,74 @@ const footerSummary = computed(() => {
               :icon="Refresh"
               :loading="refreshBusy"
               title="立即重新扫描当前三方工具的最新记录"
-              @click="withLoading('usageRefresh', () => refreshUsage(null, true))"
+              @click="onRefresh"
             >
               刷新
             </el-button>
           </div>
 
-          <div
-            ref="tablist"
-            class="usage-source-tabs"
-            role="tablist"
-            aria-label="三方工具来源"
-            aria-orientation="horizontal"
-          >
-            <button
-              v-for="(tab, index) in EXTERNAL_SOURCE_TABS"
-              :id="`usage-external-tab-${tab.source}`"
-              :key="tab.source"
-              type="button"
-              role="tab"
-              class="usage-source-tab"
-              :class="{
-                'source-brand-wordmark': true,
-                ['usage-source-tab--' + tab.source]: true,
-                active: activeSource === tab.source,
-              }"
-              :aria-selected="activeSource === tab.source ? 'true' : 'false'"
-              aria-controls="usage-external-panel"
-              :tabindex="activeSource === tab.source ? 0 : -1"
-              :disabled="isLoading('usageExternal')"
-              @click="onTabSelect(tab.source)"
-              @keydown="onTabKeydown($event, index)"
+          <template v-if="availableSourceTabs.length">
+            <div
+              ref="tablist"
+              class="usage-source-tabs"
+              role="tablist"
+              aria-label="三方工具来源"
+              aria-orientation="horizontal"
             >
-              {{ tab.label }}
-            </button>
-          </div>
+              <button
+                v-for="(tab, index) in availableSourceTabs"
+                :id="`usage-external-tab-${tab.source}`"
+                :key="tab.source"
+                type="button"
+                role="tab"
+                class="usage-source-tab"
+                :class="{
+                  'source-brand-wordmark': true,
+                  ['usage-source-tab--' + tab.source]: true,
+                  active: effectiveSource === tab.source,
+                }"
+                :aria-selected="effectiveSource === tab.source ? 'true' : 'false'"
+                aria-controls="usage-external-panel"
+                :tabindex="effectiveSource === tab.source ? 0 : -1"
+                :disabled="isLoading('usageExternal')"
+                @click="onTabSelect(tab.source)"
+                @keydown="onTabKeydown($event, index)"
+              >
+                {{ tab.label }}
+              </button>
+            </div>
 
-          <div
-            id="usage-external-panel"
-            class="usage-external-panel"
-            role="tabpanel"
-            :aria-labelledby="`usage-external-tab-${activeSource}`"
-          >
-            <UsageSourceStats
-              v-if="activeExternal"
-              :key="activeExternal.source"
-              :days="activeExternal.days"
-              :range-days="rangeDays"
-              :range-text="rangeText"
-              :source-label="activeTab.label"
-              :chip-title="externalChipTitle"
-              :note="externalNote"
-              :today-tokens="null"
-              :today-requests="null"
-              :empty-description="`${rangeText}暂无 ${activeTab.label} 用量记录。`"
-            />
-            <el-empty
-              v-if="!activeExternal && !externalBusy"
-              :description="`未读到 ${activeTab.label} 的本机用量记录。`"
-            />
-          </div>
+            <div
+              id="usage-external-panel"
+              class="usage-external-panel"
+              role="tabpanel"
+              :aria-labelledby="`usage-external-tab-${effectiveSource}`"
+            >
+              <UsageSourceStats
+                v-if="activeExternal"
+                :key="activeExternal.source"
+                :days="activeExternal.days"
+                :range-days="rangeDays"
+                :range-text="rangeText"
+                :source-label="activeTab.label"
+                :chip-title="externalChipTitle"
+                :note="externalNote"
+                :today-tokens="null"
+                :today-requests="null"
+                :empty-description="`${rangeText}暂无 ${activeTab.label} 用量记录。`"
+              />
+              <el-empty
+                v-if="!activeExternal && !externalBusy"
+                :description="`未读到 ${activeTab.label} 的本机用量记录。`"
+              />
+            </div>
+          </template>
+
+          <!-- 三个来源都没安装：整组页签与统计面板都不渲染，只说明支持范围。 -->
+          <el-empty v-else :description="NO_EXTERNAL_SOURCES_TIP" />
         </section>
       </template>
     </main>
-
-    <!-- 窗口状态条：永远吸附在最底部，不随内容区滚动。 -->
-    <footer class="usage-footer">
-      <template v-if="data">{{ footerSummary }}</template>
-      <template v-else>正在扫描会话记录…</template>
-    </footer>
   </ViewerShell>
 </template>
 
@@ -373,6 +445,15 @@ const footerSummary = computed(() => {
 }
 .usagewin-spacer {
   flex: 1;
+}
+/* 页头紧凑更新时间：窄窗下优先让这行省略，刷新按钮和它同一行保持可见。 */
+.usage-updated {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
 }
 /* 时间范围切换：紧凑分段控件（header 空间有限，不用大按钮组）。 */
 .usagewin-ranges {
@@ -501,15 +582,5 @@ const footerSummary = computed(() => {
 .usage-source-tab:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-/* 窗口状态条：flex 布局的最后一个子项，永远吸附在窗口最底部；
-   内容区滚动时它保持不动。 */
-.usage-footer {
-  flex: none;
-  padding: 7px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--overlay-faint);
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
 }
 </style>

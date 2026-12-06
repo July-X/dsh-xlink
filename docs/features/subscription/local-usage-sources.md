@@ -16,9 +16,13 @@
 
 三个来源页签的文字用与品牌字标同一手写体，并按厂商品牌色显示：ChatGPT 与 MiniMax 各有亮 / 暗两套文本色 token，Orca 复用 `--brand-wordmark`。选中态是品牌色淡底加同色描边，亮暗两套主题下文字对比度都不低于 4.5:1；只作用于这三个页签，页面级页签不换字体与颜色。
 
+三个来源页签按本机安装情况显示：`coverage` 状态不是 `not_installed` 的来源才出现（`no_data` 也算已安装，显示空态），顺序仍是 ChatGPT → MiniMax → Orca；三个都未安装时不渲染页签与统计面板，只显示支持范围提示并保留刷新与时间范围。没有 coverage（加载中 / 扫描失败）时 fail open 保留全部三个；后端保存的选中来源在本机不可用时，展示层回退到第一个可用页签，并在数据到达后把选择落盘、重扫。
+
 旧版文件里是三个布尔值（可多选）。读取时按固定顺序 **ChatGPT → MiniMax → Orca** 取第一个 `true` 的来源作为选中页签；三个都为 `false` 时默认 ChatGPT。迁移结果直接落盘，升级不丢用户原来的选择。单次刷新只可缩小扫描范围，不可越过当前已保存的选中来源。后端持久化的单选值是唯一真值，前端每次拉取后以返回值为准。
 
 外部来源和工作台用量独立展示，不能混合序列。两类卡片的汇总数字与图表共同跟随时间范围，用同一套 `sliceDays` + `summarizeDays`，不能将 90 天总数配在 7 天图表旁。
+
+页头刷新按钮左侧显示精简更新时间（当天 `18:15 更新`，跨天 `12月5日 18:15 更新`；扫描中 / 无时间戳分别显示「扫描中…」「尚未更新」），完整时间与会话数放 tooltip；不再有底部状态条。会话数只属于工作台账，external 页签不带。
 
 | 页签 | 后端来源 | 统计口径 |
 | --- | --- | --- |
@@ -48,10 +52,10 @@ MiniMax 页签沿用 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runt
 
 按启动入口归因：**每条 Codex 会话只归一个页签**。Orca 启动的会话整条归 Orca，其余归 ChatGPT，避免同一段用量数两遍。
 
-- **Orca 页签读两份账**：`orca-opencode-usage.json`（`schemaVersion` 8）与 `orca-codex-usage.json`（`schemaVersion` 7），都位于 Orca 的 userData 目录（Windows `%APPDATA%\orca`，macOS `~/Library/Application Support/orca`，Linux `$XDG_CONFIG_HOME/orca`）。`dailyAggregates` 已由 Orca 按「日 × 模型 × 项目」聚合，项目名取 `projectLabel`，模型键取 `model`；Codex 账的模型没有 provider 前缀时补 `openai/`，所以 Orca 页签会同时出现 OpenCode 与 OpenAI 模型。`estimatedCostUsd` 为 `null` 时保留空值，不由本壳估算。
+- **Orca 页签读两份账**：`orca-opencode-usage.json`（`schemaVersion` 7 / 8）与 `orca-codex-usage.json`（`schemaVersion` 7），都位于 Orca 的 userData 目录（Windows `%APPDATA%\orca`，macOS `~/Library/Application Support/orca`，Linux `$XDG_CONFIG_HOME/orca`）。`dailyAggregates` 已由 Orca 按「日 × 模型 × 项目」聚合，项目名取 `projectLabel`，模型键取 `model`；Codex 账的模型没有 provider 前缀时补 `openai/`，所以 Orca 页签会同时出现 OpenCode 与 OpenAI 模型。`estimatedCostUsd` 为 `null` 时保留空值，不由本壳估算。
 - **ChatGPT 页签排除 Orca 启动的会话**：join 键是 rollout 文件名里的 uuid（形如 `rollout-2026-10-18T18-52-59-<uuid>.jsonl[.zst]`；fork / 继续会话的文件名可能同时带父、子两个 uuid），与 Orca Codex 账的 `sessions[].sessionId` 同构。文件名里**任意一个** uuid 命中 Orca 账，整个会话文件就归 Orca；排除只发生在建视图时，Codex 逐文件缓存原样保留，Orca 账更新后只换排除集合，不重扫 `~/.codex`。本机 2026-12-06 核对：`sessions/` + `archived_sessions/` 共 54 个会话文件、54 个唯一 uuid，Orca 账 16 个 sessionId 全部命中，0 个 join 不上；按 uuid 计剩余 38 个归 ChatGPT（1 个 fork 文件的文件名同时带 Orca 父 uuid，整条归 Orca）。Orca 的日聚合合计与会话列表合计相等（1,174,063,555 tokens），没有无法归因的旧账；若 Orca 账里有本机原生账找不到的会话，或文件名解析不出 uuid，ChatGPT 页签会显示未匹配数，不静默跳过。
 - **join 不上时不猜**：Orca 的 `sessions` 列表与日聚合合计不一致时，ChatGPT 页签与 Orca 页签都会提示「部分旧会话无法按 sessionId 排除」；Orca Codex 索引读失败时沿用上一轮排除集合并提示，不把「读不到」当成「没有 Orca 会话」。差额数字只来自这两份账的对账，不用文件名或时间猜。
-- **更新时机与稳定性**：Orca 在它自己的用量视图请求时刷新，正常路径有 5 分钟节流，显式刷新才越过；`scanState.lastScanCompletedAt` / `lastScanStartedAt` / `lastScanError` 记录 Orca 侧扫描状态。`schemaVersion` 是 Orca 的内部缓存契约而非稳定 API，版本不匹配时本壳不猜字段，保留上一份账并提示。Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
+- **更新时机与稳定性**：Orca 在它自己的用量视图请求时刷新，正常路径有 5 分钟节流，显式刷新才越过；`scanState.lastScanCompletedAt` / `lastScanStartedAt` / `lastScanError` 记录 Orca 侧扫描状态。`schemaVersion` 是 Orca 的内部缓存契约而非稳定 API，版本不匹配时本壳不猜字段，保留上一份账并提示。本壳目前接受 OpenCode 账 v7 / v8（两版的 `dailyAggregates` / `sessions` 字段同构），更高版本仍然拒绝。Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
 - **增量**：每份 JSON 都整体重写，按各自的文件大小 + mtime 复用；变了就整份重读并替换。读失败保留那一份的上一轮账并标 `stale`，下一轮强制重读；一份失败不影响另一份。
 
 ### 来源覆盖
