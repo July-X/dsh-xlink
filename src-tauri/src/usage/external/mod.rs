@@ -22,12 +22,20 @@
 //! | --- | --- | --- |
 //! | Codex | `$CODEX_HOME`（默认 `~/.codex`）的 `sessions/**/*.jsonl.zst` 与 `archived_sessions/*.jsonl.zst` | zstd 压的 JSONL，每行一个 JSON |
 //! | MiniMax Desktop | `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表；老版本另有 `~/.minimax/sqlite.db` 的 `token_usage` 表 | SQLite |
+//! | Orca | Orca 的 userData 目录（Windows `%APPDATA%\orca`、macOS `~/Library/Application Support/orca`、Linux `$XDG_CONFIG_HOME/orca`）下的 `orca-opencode-usage.json` | Orca 自己聚合好的 JSON（`schemaVersion` 8） |
 //!
-//! 两个来源的**扫描实现各自独立**（`codex.rs` / `minimax.rs`）：文件格式、增量
-//! 策略、失败语义都不同，硬塞进一个模块只会互相迁就。
+//! 三个来源的**扫描实现各自独立**（`codex.rs` / `minimax.rs` / `orca.rs`）：文件格式、
+//! 增量策略、失败语义都不同，硬塞进一个模块只会互相迁就。
+//!
+//! **Orca 只收它的 OpenCode 账，不读 `orca-codex-usage.json`**：Orca 的 Codex
+//! 用量与 `codex.rs` 直扫的是**同一批** `~/.codex/sessions` 会话；Orca 的日聚合
+//! 没有 `response_id`，而 `codex.rs` 的请求级去重键正是响应 ID，两者无法可靠
+//! 对齐。两边都收就会把同一段 Codex 用量数两遍，所以 Codex 仍只由 `codex.rs`
+//! 统计，Orca 来源只读 OpenCode 那一个文件。详见 `orca.rs` 模块文档。
 
 pub(crate) mod codex;
 pub(crate) mod minimax;
+pub(crate) mod orca;
 
 // 日归属口径是**两份账目共用**的机制（内核那份与外部这份）：口径版本、
 // 「哪几天的归属变过」的判定、旧口径的取法都在 `usage::attribution`。
@@ -83,6 +91,9 @@ pub struct ExternalSources {
     /// MiniMax Desktop 的会话用量。
     #[serde(default)]
     pub minimax: bool,
+    /// Orca 的 OpenCode 会话用量（不读 Orca 的 Codex 账，见模块文档）。
+    #[serde(default)]
+    pub orca: bool,
 }
 
 impl ExternalSources {
@@ -91,30 +102,32 @@ impl ExternalSources {
         Self {
             codex: self.codex && limit.codex,
             minimax: self.minimax && limit.minimax,
+            orca: self.orca && limit.orca,
         }
     }
 
     /// 有没有勾选任何来源。
     pub fn any(self) -> bool {
-        self.codex || self.minimax
+        self.codex || self.minimax || self.orca
     }
 }
 
 /// 一个外部来源的用量汇总（详情页里一张卡）。
 #[derive(Serialize, Clone, Default)]
 pub struct ExternalToolUsage {
-    /// 来源 id：`codex` / `minimax`。前端拿它做 key，别拿界面名。
+    /// 来源 id：`codex` / `minimax` / `orca`。前端拿它做 key，别拿界面名。
     pub source: String,
-    /// 界面名：「Codex」/「MiniMax Desktop」。
+    /// 界面名：「Codex」/「MiniMax Desktop」/「Orca」。
     pub label: String,
     /// 读的是哪儿（目录或文件）。**空串** = 没找到这个来源的数据。
     pub source_path: String,
     /// 扫到的**会话文件**数。
     ///
-    /// **MiniMax Desktop 恒为 0**：它是一份 SQLite，没有「文件」这个概念
-    /// （2026-10-24 评审发现此前这里塞的是数据库行数，界面却按「个会话文件」
-    /// 渲染——行数与请求次数本来就是同一个数，等于把同一个数字换个名字再显示
-    /// 一遍）。前端据此**不显示这一项**。
+    /// **MiniMax Desktop 与 Orca 恒为 0**：前者是一份 SQLite，后者是一份
+    /// Orca 自己聚合好的 JSON，都没有「一个会话一个文件」这个概念（2026-10-24
+    /// 评审发现此前这里塞的是数据库行数，界面却按「个会话文件」渲染——行数与
+    /// 请求次数本来就是同一个数，等于把同一个数字换个名字再显示一遍）。前端
+    /// 据此**不显示这一项**。
     pub tracked_files: usize,
     /// 窗口内的总 token。**各来源按自己的口径算**（见模块文档）。
     pub tokens: u64,
@@ -129,6 +142,10 @@ pub struct ExternalToolUsage {
     pub active_days: u64,
     /// 按 tokens 降序。
     pub models: Vec<ExternalModelUsage>,
+    /// 按 tokens 降序的项目明细。目前只有 Orca 提供（Orca 的日聚合带
+    /// `projectLabel`）；其他来源为空，序列化时整项省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ExternalProjectUsage>,
     /// 升序，恒覆盖整个窗口（零日补零）——与内核那份的日序列同构。
     pub days: Vec<ExternalDayUsage>,
     /// 要告诉用户的一句话（没装 / 读失败 / 数据可能不是最新的 / 窗口内没有
@@ -152,6 +169,29 @@ pub struct ExternalModelUsage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
+    /// 来源自己报的费用（美元）。`None` = 来源没报；**绝不由本壳估算**。
+    /// 目前只有 Orca 的 OpenCode 账会带，Codex / MiniMax 恒为空
+    /// （序列化时省略，前端契约不变）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
+}
+
+/// 单个项目的合计（目前只有 Orca 提供）。字段与 [`ExternalModelUsage`]
+/// 同形，只是 `provider/model` 换成 Orca 的 `projectKey` / `projectLabel`。
+#[derive(Serialize, Clone, Default)]
+pub struct ExternalProjectUsage {
+    /// Orca 的 `projectKey`（`worktree:<id>` / `cwd:<path>` / `unscoped`）。
+    pub key: String,
+    /// Orca 的 `projectLabel`（界面上的项目名）。
+    pub label: String,
+    pub requests: u64,
+    pub tokens: u64,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
 }
 
 /// 单日用量。与 [`crate::usage::local::DayUsageView`] 同构，好让前端复用同一
@@ -188,6 +228,9 @@ pub struct ExternalModelDay {
     pub cache_read: u64,
     #[serde(default)]
     pub cache_write: u64,
+    /// 来源自己报的费用（美元）。`None` = 来源没报，绝不估算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
 }
 
 impl ExternalModelDay {
@@ -198,6 +241,18 @@ impl ExternalModelDay {
         self.output += other.output;
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
+        // 与 Orca 自己的合并规则一致：两边都没报费用时保持空；有一边报了
+        // 就只加报出来的部分，**不补估算值**。
+        self.estimated_cost_usd = merge_cost(self.estimated_cost_usd, other.estimated_cost_usd);
+    }
+}
+
+/// 费用合计：`None + None = None`，否则把已知部分相加（与 Orca 的
+/// `estimatedCostUsd` 合并语义一致）。
+fn merge_cost(left: Option<f64>, right: Option<f64>) -> Option<f64> {
+    match (left, right) {
+        (None, None) => None,
+        (left, right) => Some(left.unwrap_or(0.0) + right.unwrap_or(0.0)),
     }
 }
 
@@ -249,6 +304,12 @@ pub struct ExternalSourceState {
     /// 是「文件」，MiniMax 是「表」），硬塞进同一个字段只会互相迁就。
     #[serde(default)]
     pub tables: BTreeMap<String, MinimaxTableState>,
+    /// **Orca 专用**：一份聚合 JSON 的文件状态 + 日/项目账。
+    ///
+    /// 与 `files` / `tables` 并存而不合并：Orca 的增量单元是「一份整体重写的
+    /// 聚合 JSON」，且需要同时保留模型与项目两个维度。
+    #[serde(default, skip_serializing_if = "orca::State::is_empty")]
+    pub orca: orca::State,
     /// 新鲜度凭据：这份状态什么时候扫出来的、扫全了没有。
     #[serde(default)]
     pub freshness: SourceFreshness,
@@ -508,12 +569,16 @@ pub(crate) fn derive_view(
             model.output += model_day.output;
             model.cache_read += model_day.cache_read;
             model.cache_write += model_day.cache_write;
+            model.estimated_cost_usd =
+                merge_cost(model.estimated_cost_usd, model_day.estimated_cost_usd);
             totals.requests += model_day.requests;
             totals.tokens += model_day.tokens;
             totals.input += model_day.input;
             totals.output += model_day.output;
             totals.cache_read += model_day.cache_read;
             totals.cache_write += model_day.cache_write;
+            totals.estimated_cost_usd =
+                merge_cost(totals.estimated_cost_usd, model_day.estimated_cost_usd);
             day_bucket.0 += model_day.tokens;
             day_bucket.1 += model_day.requests;
             *day_bucket.2.entry(key.clone()).or_insert(0) += model_day.tokens;
@@ -548,6 +613,7 @@ pub(crate) fn derive_view(
         cache_write: totals.cache_write,
         active_days,
         models,
+        projects: Vec::new(),
         days,
         note: None,
     }
@@ -626,6 +692,20 @@ pub(crate) fn scan(sources: ExternalSources, now_ms: u64, force: bool) -> Vec<Ex
             }
         }
     }
+    if sources.orca {
+        match cached_view(&doc, orca::SOURCE_ID, &cutoff, &today, now_ms, force) {
+            Some(view) => out.push(view),
+            None => {
+                let scanned = orca::scan(&cutoff, &today, doc.sources.get(orca::SOURCE_ID));
+                out.push(scanned.view);
+                doc.sources.insert(
+                    orca::SOURCE_ID.to_string(),
+                    stamp(scanned.state, now_ms, &today, scanned.complete),
+                );
+                dirty = true;
+            }
+        }
+    }
 
     if dirty {
         doc.schema = STATE_SCHEMA;
@@ -662,6 +742,7 @@ fn cached_view(
     match source {
         codex::SOURCE_ID => Some(codex::view_from_state(state, cutoff, today)),
         minimax::SOURCE_ID => Some(minimax::view_from_state(state, cutoff, today)),
+        orca::SOURCE_ID => Some(orca::view_from_state(state, cutoff, today)),
         _ => None,
     }
 }
@@ -743,6 +824,7 @@ mod tests {
                 output: 50,
                 cache_read: 150,
                 cache_write: 0,
+                estimated_cost_usd: None,
             },
         );
         ExternalStateDoc {
@@ -763,6 +845,7 @@ mod tests {
                         },
                     )]),
                     tables: BTreeMap::new(),
+                    orca: Default::default(),
                     freshness: SourceFreshness {
                         scanned_at_ms: now_ms,
                         scanned_date: today.to_string(),
@@ -778,13 +861,29 @@ mod tests {
         let saved = ExternalSources {
             codex: false,
             minimax: true,
+            orca: false,
         };
         assert_eq!(saved.allowed_for(None), saved);
         assert!(!saved
             .allowed_for(Some(ExternalSources {
                 codex: true,
-                minimax: false
+                minimax: false,
+                orca: true,
             }))
+            .any());
+        // Orca 也受同一道许可闸约束：已保存里没勾，请求里勾了也不能扫。
+        let orca_only = ExternalSources {
+            codex: false,
+            minimax: false,
+            orca: true,
+        };
+        assert_eq!(
+            orca_only.allowed_for(Some(orca_only)),
+            orca_only,
+            "用户显式勾选 Orca 后才允许扫"
+        );
+        assert!(!ExternalSources::default()
+            .allowed_for(Some(orca_only))
             .any());
     }
 
@@ -935,6 +1034,49 @@ mod tests {
         );
     }
 
+    /// Orca 也走同一道新鲜度窗口：窗口内从缓存建视图，不碰它的 JSON。
+    #[test]
+    fn a_fresh_orca_cache_serves_the_orca_view() {
+        let mut doc = fresh_doc(NOW, "2026-10-24");
+        doc.sources.insert(
+            orca::SOURCE_ID.to_string(),
+            ExternalSourceState {
+                root: "/tmp/orca".to_string(),
+                orca: orca::State {
+                    days: BTreeMap::from([(
+                        "2026-10-24".to_string(),
+                        BTreeMap::from([(
+                            "opencode-go/deepseek".to_string(),
+                            ExternalModelDay {
+                                requests: 1,
+                                tokens: 42,
+                                ..Default::default()
+                            },
+                        )]),
+                    )]),
+                    ..Default::default()
+                },
+                freshness: SourceFreshness {
+                    scanned_at_ms: NOW,
+                    scanned_date: "2026-10-24".to_string(),
+                    complete: true,
+                },
+                ..Default::default()
+            },
+        );
+        let view = cached_view(
+            &doc,
+            orca::SOURCE_ID,
+            "2026-10-01",
+            "2026-10-24",
+            NOW,
+            false,
+        )
+        .expect("窗口内的 Orca 缓存应当直接建视图");
+        assert_eq!(view.tokens, 42);
+        assert_eq!(view.source, "orca");
+    }
+
     /// 没有缓存的那个来源：不能拿别的来源的缓存凑数。
     #[test]
     fn a_source_without_a_cache_is_never_served() {
@@ -973,6 +1115,7 @@ mod tests {
                 output: 50,
                 cache_read: 150,
                 cache_write: 0,
+                estimated_cost_usd: None,
             },
         );
         let view = derive_view(
@@ -1042,6 +1185,7 @@ mod tests {
             cache_write: 7,
             active_days: 8,
             models: Vec::new(),
+            projects: Vec::new(),
             days: Vec::new(),
             note: None,
         })
@@ -1084,6 +1228,7 @@ mod tests {
             output: 4,
             cache_read: 5,
             cache_write: 6,
+            estimated_cost_usd: None,
         })
         .expect("序列化成 JSON");
         let mut model_keys: Vec<&str> = model

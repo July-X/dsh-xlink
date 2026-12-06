@@ -48,7 +48,7 @@ test('正常请求与响应通过契约（含空数据）', () => {
   });
   validateRequest(contract, 'get_model_usage', {
     force: true,
-    external: { codex: false, minimax: false },
+    external: { codex: false, minimax: false, orca: false },
     externalForce: false,
   });
 

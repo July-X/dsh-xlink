@@ -172,7 +172,7 @@ pub struct UsageView {
     pub models: Vec<ModelUsageView>,
     /// 升序，恒为 [`RETENTION_DAYS`] 个元素。
     pub days: Vec<DayUsageView>,
-    /// 用户勾选的**外部来源**（Codex / MiniMax Desktop）。
+    /// 用户勾选的**外部来源**（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。
     ///
     /// 这一项**恒在**视图里，即使本次没扫外部来源——前端要靠它回填
     /// checkbox 的勾选状态。取值来自持久化的偏好，不是本次请求的参数。
@@ -290,7 +290,7 @@ fn remember_save_ms(family: &str, id: &str, at: u64) {
 /// 事件里刷人话行，采样关闭时零开销。`items=` 是本轮规划出的待解文件数，
 /// `saved=` 记本轮是否落了盘。
 ///
-/// `external` 是本次**要扫**的外部来源（Codex / MiniMax Desktop）。
+/// `external` 是本次**要扫**的外部来源（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。
 /// `None` = **按已保存的偏好扫**（窗口首次打开走这条：一次调用既拿到勾选
 /// 状态又拿到数据）；显式给出 = 只扫给定的那些（概览卡片传全 `false`，
 /// 它不显示外部来源，也不该为它付扫描成本）。
@@ -1034,7 +1034,7 @@ fn derive_view(doc: &UsageStateDoc, now_ms: u64) -> UsageView {
 /// 重活在 `spawn_blocking` 里做：首次全量扫描要解全部 session 文件
 /// （数百 MB 级），绝不能占 Tauri 主线程。
 ///
-/// `external` 是本次**要扫**的外部来源（Codex / MiniMax Desktop）。省略或
+/// `external` 是本次**要扫**的外部来源（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。省略或
 /// 传 `null` = **按已保存的偏好扫**（窗口首次打开走这条）；显式给出 = 只扫
 /// 给定的那些（概览卡片显式传全 `false`，它不显示外部来源）。视图里的
 /// `external_sources` 恒给出**已保存的勾选状态**，前端靠它回填 checkbox。

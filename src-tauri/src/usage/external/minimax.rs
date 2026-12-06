@@ -1555,6 +1555,7 @@ mod tests {
                 output: 20,
                 cache_read: 300,
                 cache_write: 0,
+                estimated_cost_usd: None,
             },
         );
         days.entry("2025-06-14".to_string()).or_default().insert(
@@ -1566,6 +1567,7 @@ mod tests {
                 output: 5,
                 cache_read: 0,
                 cache_write: 0,
+                estimated_cost_usd: None,
             },
         );
         let cached = super::super::ExternalSourceState {

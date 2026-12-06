@@ -12,7 +12,7 @@
 
 ## 外部工具来源与展示
 
-Codex CLI / Codex Desktop、MiniMax Desktop 默认均不勾选；未勾选就不扫描对应目录。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好。勾选与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
+Codex CLI / Codex Desktop、MiniMax Desktop、Orca 默认均不勾选；未勾选就不扫描对应目录。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好。勾选与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
 
 单次刷新只可缩小扫描范围，不可越过当前已保存的许可。后端持久化偏好是唯一真值，前端每次拉取后以返回值为准。外部来源和内核用量独立展示，不能混合序列：
 
@@ -20,8 +20,16 @@ Codex CLI / Codex Desktop、MiniMax Desktop 默认均不勾选；未勾选就不
 | --- | --- |
 | Codex | `cached_input_tokens` 是 `input_tokens` 的子集，总量取来源自报 `total_tokens` |
 | MiniMax | `input` 不含 `cache_read`，总量为四个分量相加 |
+| Orca | 只读 Orca 的 **OpenCode** 账；`inputTokens` 含缓存读写，总量取来源自报 `totalTokens` |
 
-外部卡片的汇总数字与图表共同跟随窗口时间范围，用同一套 `sliceDays` + `summarizeDays`，不能将 90 天总数配在 7 天图表旁。
+外部卡片的汇总数字与图表共同跟随时间范围，用同一套 `sliceDays` + `summarizeDays`，不能将 90 天总数配在 7 天图表旁。
+
+### Orca 来源的边界（2026-12-06 本机核对）
+
+- **只读 `orca-opencode-usage.json`**：位于 Orca 的 userData 目录（Windows `%APPDATA%\orca`，macOS `~/Library/Application Support/orca`，Linux `$XDG_CONFIG_HOME/orca`），`schemaVersion` 为 8。`dailyAggregates` 已由 Orca 按「日 × 模型 × 项目」聚合，项目名取 `projectLabel`，模型键取 `model`，`estimatedCostUsd` 为 `null` 时保留空值，不由本壳估算。
+- **不读 `orca-codex-usage.json`**：Orca 的 Codex 账来自 `~/.codex/sessions`，与本仓 `usage/external/codex.rs` 直扫的是**同一批会话**（本机 19 个来源路径全部位于 `~/.codex/sessions`）。Orca 的日聚合没有 `response_id`，逐文件缓存里只有 `turnId|timestamp + total/last` 形式的 `ownedEventKeys`；Codex 来源的请求级去重键是响应 ID，两者没有可靠共同键，不能请求级去重。两边同时收会把同一段 Codex 用量数两遍，因此 Orca 来源只收 OpenCode，Codex 仍只由现有 Codex 来源统计。
+- **更新时机与稳定性**：Orca 在它自己的用量视图请求时刷新，正常路径有 5 分钟节流，显式刷新才越过；`scanState.lastScanCompletedAt` / `lastScanStartedAt` / `lastScanError` 记录 Orca 侧扫描状态。`schemaVersion` 是 Orca 的内部缓存契约而非稳定 API，版本不匹配时本壳不猜字段，保留上一份账并提示。Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
+- **增量**：这份 JSON 每次整体重写，按文件大小 + mtime 复用；变了就整份重读并替换。读失败保留上一份账并标 `stale`，下一轮强制重读。`scanState` 生成的提示（统计关闭 / 上次扫描失败）也随聚合计入缓存，命中新鲜度或 size+mtime 时保留，避免提示与柱图交替闪。
 
 ## 文件收集与失败语义
 
@@ -39,6 +47,7 @@ Codex 会话收集同时支持 `.jsonl` 和 `.jsonl.zst`；同一逻辑会话两
 
 - Codex 按文件 `size` + `mtime` 复用；带响应 ID 的记录在汇总新旧文件时统一去重。缓存仅额外保留去重所需的响应 ID、日期、模型与数值，不保存会话正文；旧 schema 升级后重扫一次。没读全的文件下轮重扫。
 - MiniMax 按 `ts` 高水位只取新增行，同时核对日志总行数与新增行数；不符合只增不改的身份条件（换库、重写等）时整表重扫，不能只依赖时间戳。
+- Orca 按聚合 JSON 的 `size` + `mtime` 复用；变了就整份重读并替换（不做加法）。读失败保留上一份账并标 `stale`，下一轮强制重读。
 
 日历归属按记录发生时的本地时区偏移计算，不用当前夏令时偏移套历史记录。**平台边界**：Unix 走 tzdata 的逐年历史规则；Windows 走 `GetTimeZoneInformationForYear`，取**当年**的规则与当年的 UTC 偏移——系统自带的 `SystemTimeToTzSpecificLocalTime` 按**当前生效**的规则换算，跨年与规则变更过的年份会算错（MSDN 明写），因此不采用。Windows 侧只知道该时区「现行规则的形状」与「历年偏移变更」：当年若改过切换日本身，仍按现行形状算。用量窗口 90 天，暴露面集中在每年 1 月初与夏令时切换错位的那一周。内核账目因写盘节流未保存时，下次请求须从旧 offset 重扫，不能拿进程内的新鲜度跳过而返回旧数。
 

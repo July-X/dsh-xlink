@@ -45,9 +45,12 @@ const RETENTION_TIP =
 
 // 外部来源的说明（挂在标题旁的 ⓘ 上）。**默认不勾**：不勾就不读那些工具
 // 留在本机的目录；勾上之后壳**只读**它们，不写、不改、不刷新凭据。
+// Orca 只读它的 OpenCode 账；Orca 里的 Codex 记录与 Codex 来源是同一批会话，
+// 不再重复读取，避免同一段用量被数两遍。
 const EXTERNAL_TIP =
-  '勾选后可一并查看 Codex、MiniMax Desktop 在本机的对话用量（仅只读，不修改原工具数据）。' +
-  '由于各工具统计方式不同，数据会单独展示，不与上方合并。';
+  '勾选后可一并查看 Codex、MiniMax Desktop 与 Orca（OpenCode）在本机的对话用量' +
+  '（仅只读，不修改原工具数据）。由于各工具统计方式不同，数据会单独展示，不与上方合并。' +
+  'Orca 只统计它的 OpenCode 记录；Codex 记录仍由 Codex 来源统计。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。内嵌在「用量分析」
 // 面板里时脉冲由主壳的 App.vue 统一接线，这里不再重复 toggle body 类——
@@ -64,13 +67,14 @@ onMounted(() => {
 
 const data = computed(() => usage.data);
 
-// --- 外部来源（Codex / MiniMax Desktop）------------------------------------
+// --- 外部来源（Codex / MiniMax Desktop / Orca）-------------------------------
 //
 // **默认都不勾**：不勾就不读那些工具留在本机的目录。真值在 Rust 侧（按壳
 // 模式持久化），这里只是镜像——每次拉取都以后端返回的 `external_sources`
 // 为准，前端不另存一份，免得两边分叉。
 const codexChecked = ref(false);
 const minimaxChecked = ref(false);
+const orcaChecked = ref(false);
 
 watch(
   () => usage.data && usage.data.external_sources,
@@ -78,6 +82,7 @@ watch(
     if (!saved) return;
     codexChecked.value = !!saved.codex;
     minimaxChecked.value = !!saved.minimax;
+    orcaChecked.value = !!saved.orca;
   },
   { immediate: true, deep: true }
 );
@@ -88,6 +93,7 @@ async function onSourceToggle() {
     setExternalSources({
       codex: codexChecked.value,
       minimax: minimaxChecked.value,
+      orca: orcaChecked.value,
     })
   );
 }
@@ -423,6 +429,12 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
         :disabled="isLoading('usageExternal')"
         @change="onSourceToggle"
       />
+      <el-checkbox
+        v-model="orcaChecked"
+        label="Orca"
+        :disabled="isLoading('usageExternal')"
+        @change="onSourceToggle"
+      />
       <el-tooltip :content="EXTERNAL_TIP" placement="bottom-start">
         <el-icon class="usagewin-info"><InfoFilled /></el-icon>
       </el-tooltip>
@@ -652,7 +664,8 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                   <span>{{ card.summary.requests }} 次请求</span>
                   <span>{{ card.summary.activeDays }} 个活跃日</span>
                   <!-- 会话文件数只有 Codex 那种「一个会话一个文件」的来源才有；
-                       MiniMax 是一份 SQLite，没有文件概念（后端给 0，前端不显示）。 -->
+                       MiniMax 是一份 SQLite、Orca 是一份聚合 JSON，都没有逐会话
+                       文件概念（后端给 0，前端不显示）。 -->
                   <span v-if="card.src.tracked_files">{{ card.src.tracked_files }} 个会话文件</span>
                   <span v-if="card.src.source_path" class="usage-external-path" :title="card.src.source_path">
                     {{ card.src.source_path }}

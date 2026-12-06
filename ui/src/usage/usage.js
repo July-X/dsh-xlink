@@ -18,12 +18,12 @@ export const usage = reactive({
   loading: false,
   // get_model_usage 的返回；null = 尚未拉到过。
   data: null,
-  // 用户勾选的**外部来源**（Codex / MiniMax Desktop）。
+  // 用户勾选的**外部来源**（Codex / MiniMax Desktop / Orca 的 OpenCode 账）。
   //
   // **默认一个都不勾**：不勾就不读那些工具留在本机的目录。持久化的真值在
   // Rust 侧（按壳模式存），这里是它的一份镜像——后端每次返回的
   // `external_sources` 都是最新的，勾选状态从那里回填，不在前端另存一份。
-  externalSources: { codex: false, minimax: false },
+  externalSources: { codex: false, minimax: false, orca: false },
 });
 
 // 概览只请求内核用量，不改写详情或外部来源。
@@ -271,7 +271,7 @@ export const loadUsageSummary = singleFlight(async () => {
     // 显式传全 `false` 而不是省略——省略的语义是「按已保存的偏好扫」。
     usageSummary.data = await ipcCall('get_model_usage', {
       force: false,
-      external: { codex: false, minimax: false },
+      external: { codex: false, minimax: false, orca: false },
     });
     summaryLoadedAt = Date.now();
   } catch {
@@ -329,7 +329,11 @@ export async function refreshUsage(external, externalForce = false) {
 // **必须真重扫**（`externalForce = true`）：刚勾上的来源在缓存里还没有账，
 // 吃缓存的话界面上会是一张空卡。
 export async function setExternalSources(sources) {
-  const next = { codex: !!sources.codex, minimax: !!sources.minimax };
+  const next = {
+    codex: !!sources.codex,
+    minimax: !!sources.minimax,
+    orca: !!sources.orca,
+  };
   usage.externalSources = next;
   await invoke('set_usage_external_sources', { sources: next });
   await refreshUsage(next, true);
@@ -342,7 +346,11 @@ export async function setExternalSources(sources) {
 function syncExternalSources(data) {
   const saved = (data && data.external_sources) || null;
   if (!saved) return;
-  usage.externalSources = { codex: !!saved.codex, minimax: !!saved.minimax };
+  usage.externalSources = {
+    codex: !!saved.codex,
+    minimax: !!saved.minimax,
+    orca: !!saved.orca,
+  };
 }
 
 /// 「今日」的唯一口径。概览卡片与独立窗口**都走这里**。

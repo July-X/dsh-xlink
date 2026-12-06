@@ -587,6 +587,7 @@ fn contribution(
             cache_read,
             cache_write,
             tokens,
+            estimated_cost_usd: None,
         },
     ))
 }
@@ -1334,6 +1335,7 @@ mod tests {
                     output: 10,
                     cache_read: 0,
                     cache_write: 0,
+                    estimated_cost_usd: None,
                 },
             );
             ExternalFileEntry {

@@ -1,5 +1,5 @@
 // 「模型用量」窗口的**外部来源**能力：勾选哪些外部 Agent 工具（Codex、
-// MiniMax Desktop）的对话 token 用量也算进来。
+// MiniMax Desktop、Orca 的 OpenCode 账）的对话 token 用量也算进来。
 //
 // 这条链路上有三件事单测能钉住、别处钉不住：
 //  ① **默认不勾**——不勾就不读那些工具留在本机的目录（后端按参数决定读什么，
@@ -60,55 +60,55 @@ function reset() {
 
 test('默认不勾选：概览卡片与窗口首读都不带任何外部来源', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: false, minimax: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] });
   await loadUsageSummary();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, 'get_model_usage');
   assert.deepEqual(
     calls[0].args.external,
-    { codex: false, minimax: false },
+    { codex: false, minimax: false, orca: false },
     '概览卡片显式传全 false：它不显示外部来源，也不该为它付扫描成本'
   );
 
   reset();
-  nextData = usageView({ external_sources: { codex: false, minimax: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] });
   await refreshUsage();
   assert.equal(calls[0].args.external, null, '省略 = 用后端已保存的偏好');
 });
 
 test('勾选状态的真值在 Rust 侧：前端那份只是镜像', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
   await refreshUsage();
   assert.deepEqual(
     usage.externalSources,
-    { codex: true, minimax: false },
+    { codex: true, minimax: false, orca: false },
     '勾选状态从后端返回的 external_sources 回填，不在前端另存一份'
   );
 });
 
 test('勾选后先持久化再重扫，两步的顺序不能反', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: false }, external: [] });
-  await setExternalSources({ codex: true, minimax: false });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
+  await setExternalSources({ codex: true, minimax: false, orca: false });
   assert.equal(calls.length, 2);
   assert.equal(calls[0].cmd, 'set_usage_external_sources');
-  assert.deepEqual(calls[0].args.sources, { codex: true, minimax: false });
+  assert.deepEqual(calls[0].args.sources, { codex: true, minimax: false, orca: false });
   assert.equal(calls[1].cmd, 'get_model_usage');
   assert.deepEqual(
     calls[1].args.external,
-    { codex: true, minimax: false },
+    { codex: true, minimax: false, orca: false },
     '重扫时只扫刚勾上的那些来源'
   );
 });
 
 test('取消勾选也要落盘，并让重扫不再带那个来源', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: false, minimax: false }, external: [] });
-  await setExternalSources({ codex: false, minimax: false });
+  nextData = usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] });
+  await setExternalSources({ codex: false, minimax: false, orca: false });
   assert.equal(calls[0].cmd, 'set_usage_external_sources');
-  assert.deepEqual(calls[0].args.sources, { codex: false, minimax: false });
-  assert.deepEqual(calls[1].args.external, { codex: false, minimax: false });
+  assert.deepEqual(calls[0].args.sources, { codex: false, minimax: false, orca: false });
+  assert.deepEqual(calls[1].args.external, { codex: false, minimax: false, orca: false });
 });
 
 // ④（2026-10-25 新增）**外部来源有自己的新鲜度窗口**，与内核那份账的
@@ -120,7 +120,7 @@ test('取消勾选也要落盘，并让重扫不再带那个来源', async () =>
 // 必须带上它、概览卡片压根不扫外部（既有判据）。
 test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切勾选必须真重扫', async () => {
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
 
   // ① 开窗：默认不强制——后端可以在新鲜度窗口内直接用缓存。
   await refreshUsage();
@@ -133,7 +133,7 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切勾�
 
   // ② 显式刷新：必须强制。
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: false }, external: [] });
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
   await refreshUsage(null, true);
   assert.equal(
     calls[0].args.externalForce,
@@ -143,8 +143,8 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切勾�
 
   // ③ 切勾选框：必须强制——刚勾上的来源在缓存里还没有账。
   reset();
-  nextData = usageView({ external_sources: { codex: true, minimax: true }, external: [] });
-  await setExternalSources({ codex: true, minimax: true });
+  nextData = usageView({ external_sources: { codex: true, minimax: true, orca: false }, external: [] });
+  await setExternalSources({ codex: true, minimax: true, orca: false });
   const last = calls[calls.length - 1];
   assert.equal(last.cmd, 'get_model_usage');
   assert.equal(
@@ -169,17 +169,19 @@ test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () =>
   );
 });
 
-test('窗口模板上有两个 checkbox，且都接了勾选变化后的重扫', () => {
+test('窗口模板上有三个 checkbox，且都接了勾选变化后的重扫', () => {
   const boxes = template.match(/<el-checkbox\b[\s\S]*?\/>/g) || [];
-  assert.equal(boxes.length, 2, 'Codex 与 MiniMax Desktop 各一个');
+  assert.equal(boxes.length, 3, 'Codex、MiniMax Desktop 与 Orca 各一个');
   assert.ok(boxes.some((b) => b.includes('codexChecked')), 'Codex 的 checkbox');
   assert.ok(boxes.some((b) => b.includes('minimaxChecked')), 'MiniMax Desktop 的 checkbox');
-  // 两个都必须在变化时触发重扫——只改本地状态不落盘，关掉窗口就丢。
+  assert.ok(boxes.some((b) => b.includes('orcaChecked')), 'Orca 的 checkbox');
+  // 三个都必须在变化时触发重扫——只改本地状态不落盘，关掉窗口就丢。
   for (const box of boxes) {
     assert.match(box, /@change="onSourceToggle"/, '勾选变化必须走 onSourceToggle');
   }
   assert.match(template, /v-model="codexChecked"/);
   assert.match(template, /v-model="minimaxChecked"/);
+  assert.match(template, /v-model="orcaChecked"/);
 });
 
 test('外部来源在详情页里是独立一块，不与内核那份用量相加', () => {
@@ -419,7 +421,7 @@ test('每块数据都标了来源：工作台那几块挂「工作台」，外�
   assert.match(
     externalPart,
     /class="usage-external-name"[^>]*>\s*\{\{\s*card\.src\.label\s*\}\}/,
-    '外部那张卡的标题必须读工具名（Codex / MiniMax Desktop）'
+    '外部那张卡的标题必须读工具名（Codex / MiniMax Desktop / Orca）'
   );
 
   // 行的悬停说明也要带来源：外部的行说明是哪个工具的，内核的行说明是内核的
@@ -452,7 +454,7 @@ test('每块数据都标了来源：工作台那几块挂「工作台」，外�
 // --- 几个外部工具合在一张卡里，模型明细合成一张表 ------------------------------
 //
 // 2026-10-25 用户提的：「数据多了会撑出去，把两个 agent 工具整合在一个里面显示」。
-// 起因是实测的截图：勾上 Codex 与 MiniMax Desktop 两个来源、90 天的范围下，
+// 起因是实测的截图：勾上多个外部来源、90 天的范围下，
 // 那两块**并排**放在 760px 的窗口里，每块只剩 340px——90 天那条柱状图每根柱
 // 不到 2px、模型名被截成「MiniMax-M3.1-Fla…」、百分比贴着卡片边缘。
 //
@@ -638,16 +640,16 @@ test('并发刷新：后到的旧响应不能覆盖新结果，也不能把勾�
   core.invoke = (cmd) => new Promise((resolve) => pending.push(resolve));
   try {
     const first = refreshUsage(); // 旧偏好（窗口首刷）
-    const second = refreshUsage({ codex: true, minimax: false }, true);
+    const second = refreshUsage({ codex: true, minimax: false, orca: false }, true);
     assert.equal(pending.length, 2, '两次请求都应发出');
     // 后发起的先回，先发起的后回：结果必须是后发起那份。
-    pending[1](usageView({ external_sources: { codex: true, minimax: false }, external: [] }));
+    pending[1](usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] }));
     await second;
-    pending[0](usageView({ external_sources: { codex: false, minimax: false }, external: [] }));
+    pending[0](usageView({ external_sources: { codex: false, minimax: false, orca: false }, external: [] }));
     await first;
     assert.deepEqual(
       usage.externalSources,
-      { codex: true, minimax: false },
+      { codex: true, minimax: false, orca: false },
       '旧响应不得把勾选状态冲回去（没有请求序号时这里会退回 false）'
     );
     assert.equal(usage.data.external_sources.codex, true, '数据也必须是新请求那份');
@@ -668,8 +670,8 @@ test('概览请求在详情刷新后发起，两个结果和加载状态各自�
     const summary = loadUsageSummary();
     await Promise.resolve();
     assert.equal(pending.length, 2);
-    assert.deepEqual(pending[1].args.external, { codex: false, minimax: false });
-    pending[0].resolve(usageView({ today_tokens: 12, external_sources: { codex: true, minimax: false } }));
+    assert.deepEqual(pending[1].args.external, { codex: false, minimax: false, orca: false });
+    pending[0].resolve(usageView({ today_tokens: 12, external_sources: { codex: true, minimax: false, orca: false } }));
     await detail;
     assert.equal(usage.loading, false, '摘要仍在途也要结束详情加载');
     pending[1].resolve(usageView({ today_tokens: 9 }));
