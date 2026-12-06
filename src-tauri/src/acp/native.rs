@@ -511,6 +511,11 @@ pub(crate) fn serve(
     if replace_binding && (turn.resume || turn.promotion_source.is_some()) {
         return reply(stream, 400, json!({"error":"invalid_request"}));
     }
+    if replace_binding {
+        broker::clear_failure(app);
+    } else {
+        broker::note_session_activity(app, &binding);
+    }
     let source = turn
         .promotion_source
         .as_deref()
@@ -596,8 +601,9 @@ pub(crate) fn serve(
     let result = (|| {
         let open_failure = |error: broker::OpenError| {
             let code = error.code();
-            crate::shell::shell_events::record("acp-native", &error.into_message());
-            json!({"error":code})
+            let message = error.into_message();
+            crate::shell::shell_events::record("acp-native", &message);
+            json!({"error":code,"message":broker::sanitize_failure_message(&message)})
         };
         let state = broker::state_of(app);
         let project_path = project.to_string_lossy();
@@ -666,8 +672,7 @@ pub(crate) fn serve(
                     structured: turn.protocol == Some(2),
                 },
                 shutdown,
-            )
-            .map(|stop| json!({"stop": stop})),
+            ),
             Action::Models {} | Action::NewBinding {} => {
                 Some(model_request(stream, app, &binding, shutdown))
             }
@@ -833,6 +838,14 @@ fn model_request(
     json!({"error":if Instant::now() >= deadline {"connection_timeout"} else {"cannot_open"}})
 }
 
+fn stop_value(stop: &str, message: Option<String>) -> Value {
+    let mut value = json!({ "stop": stop });
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        value["message"] = json!(message);
+    }
+    value
+}
+
 fn run_turn(
     stream: &mut TcpStream,
     app: &AppHandle,
@@ -840,7 +853,7 @@ fn run_turn(
     text: &str,
     choice: TurnChoice<'_>,
     shutdown: &AtomicBool,
-) -> Option<String> {
+) -> Option<Value> {
     http::write_stream_start(stream, "application/x-ndjson").ok()?;
     let id = active.binding;
     let mut started = false;
@@ -848,7 +861,7 @@ fn run_turn(
     // 工具型模型（Orchestrator 等）会连续读取/搜索项目，单轮放宽到 10 分钟；用户可随时停止。
     let deadline = Instant::now() + Duration::from_secs(600);
     while !disconnected(stream, shutdown) && Instant::now() < deadline {
-        let (status, frames, reason) = broker::native_state(app, id, Some(&mut sent));
+        let (status, frames, reason, detail) = broker::native_state(app, id, Some(&mut sent));
         if frames
             .iter()
             .any(|frame| writeln!(stream, "{frame}").is_err())
@@ -869,13 +882,13 @@ fn run_turn(
                     Ok(updates) => updates,
                     Err(error) => {
                         crate::shell::shell_events::record("acp-native", &error);
-                        return Some("model_unavailable".into());
+                        return Some(stop_value("model_unavailable", None));
                     }
                 };
                 for (config_id, value) in updates {
                     if let Err(error) = broker::set_config(app, id, &config_id, &value) {
                         crate::shell::shell_events::record("acp-native", &error);
-                        return Some("model_unavailable".into());
+                        return Some(stop_value("model_unavailable", None));
                     }
                 }
                 if disconnected(stream, shutdown) {
@@ -888,13 +901,20 @@ fn run_turn(
                 }
                 started = true;
             }
-            "idle" => return Some(reason.unwrap_or_else(|| "error".into())),
+            "idle" => {
+                let stop = reason.unwrap_or_else(|| "error".into());
+                return Some(stop_value(&stop, detail));
+            }
             "needs_login" | "resume_failed" | "interrupted" | "error" | "incompatible"
-            | "missing" => return Some(reason.unwrap_or(status)),
+            | "missing" => {
+                let stop = reason.unwrap_or(status);
+                return Some(stop_value(&stop, detail));
+            }
             _ => break,
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+    let timed_out = Instant::now() >= deadline;
     active.stopping();
     if started && broker::stop(app, id).is_ok() {
         let deadline = Instant::now() + broker::STOP_GRACE;
@@ -902,7 +922,11 @@ fn run_turn(
             std::thread::sleep(Duration::from_millis(40));
         }
     }
-    Some("error".into())
+    if timed_out {
+        broker::note_turn_failure(app, id, "connection_timeout");
+        return Some(stop_value("connection_timeout", None));
+    }
+    Some(stop_value("error", None))
 }
 
 #[cfg(test)]

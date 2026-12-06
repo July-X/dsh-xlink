@@ -26,7 +26,7 @@ pub(crate) struct Config {
     pub(crate) cli_version: Option<String>,
     /// 用户在项目确认框里明确选择“记住”的项目；只用于免去重复确认。
     pub(crate) approved_projects: Vec<String>,
-    /// 最近一次 Gemini 会话失败；只存分类与时间，不存 CLI 原文。
+    /// 最近一次 Gemini 会话失败；只存分类、时间与本地绑定，不存 CLI 原文。
     pub(crate) last_failure: Option<FailureRecord>,
 }
 
@@ -37,7 +37,13 @@ pub(crate) struct FailureRecord {
     pub(crate) kind: String,
     /// Unix 时间戳（秒），前端按本地时区展示。
     pub(crate) at: u64,
+    /// 记录失败的本地绑定；用于在切换到其他会话时清掉陈旧提示。
+    #[serde(default)]
+    pub(crate) binding: Option<String>,
 }
+
+/// 重启后最多保留一天的最近失败；更早的提示视为过期。
+const FAILURE_TTL_SECS: u64 = 24 * 60 * 60;
 
 impl Default for Config {
     fn default() -> Self {
@@ -160,6 +166,10 @@ pub(crate) fn load_config() -> Config {
     match serde_json::from_str::<Config>(&raw) {
         Ok(mut config) => {
             config.schema_version = SCHEMA_VERSION;
+            let now = crate::shell::process::epoch_secs();
+            config.last_failure = config.last_failure.filter(|failure| {
+                failure.at > 0 && now.saturating_sub(failure.at) <= FAILURE_TTL_SECS
+            });
             config
         }
         Err(error) => {
@@ -298,12 +308,14 @@ mod tests {
     fn config_round_trips_under_the_scoped_home() {
         let home = temp_home("config");
         let _guard = crate::tests::scoped_xlink_home(&home);
+        let at = crate::shell::process::epoch_secs();
         let config = Config {
             enabled: true,
             cli_path: Some("/opt/agy".to_string()),
             last_failure: Some(FailureRecord {
                 kind: "connection".to_string(),
-                at: 1_700_000_000,
+                at,
+                binding: Some("native-test".to_string()),
             }),
             ..Config::default()
         };
@@ -315,10 +327,26 @@ mod tests {
             loaded.last_failure,
             Some(FailureRecord {
                 kind: "connection".to_string(),
-                at: 1_700_000_000,
+                at,
+                binding: Some("native-test".to_string()),
             })
         );
         assert_eq!(loaded.schema_version, SCHEMA_VERSION);
+
+        save_config(&Config {
+            last_failure: Some(FailureRecord {
+                kind: "quota".to_string(),
+                at: at.saturating_sub(FAILURE_TTL_SECS + 1),
+                binding: None,
+            }),
+            ..Config::default()
+        })
+        .expect("save stale config");
+        assert_eq!(
+            load_config().last_failure,
+            None,
+            "启动时丢弃超过保留期的最近失败"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

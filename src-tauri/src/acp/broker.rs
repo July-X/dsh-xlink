@@ -450,6 +450,23 @@ fn message_has(message: &str, needles: &[&str]) -> bool {
 /// 从 CLI 返回的错误文案分类。只在消息文本层面归因；未知错误不猜。
 fn classify_failure_message(message: &str) -> &'static str {
     let message = message.to_lowercase();
+    // 额度优先于限流：Google 会把两者写成 "RESOURCE_EXHAUSTED: Quota exceeded"，
+    // 先判 rate limit 会把额度耗尽误开放成「继续生成」。
+    if message_has(
+        &message,
+        &[
+            "quota",
+            "insufficient balance",
+            "insufficient credit",
+            "out of credits",
+            "credit balance",
+            "额度",
+            "余额",
+            "配额",
+        ],
+    ) {
+        return "quota";
+    }
     if message_has(
         &message,
         &[
@@ -467,21 +484,6 @@ fn classify_failure_message(message: &str) -> &'static str {
         ],
     ) {
         return "rate_limit";
-    }
-    if message_has(
-        &message,
-        &[
-            "quota",
-            "insufficient balance",
-            "insufficient credit",
-            "out of credits",
-            "credit balance",
-            "额度",
-            "余额",
-            "配额",
-        ],
-    ) {
-        return "quota";
     }
     if message_has(&message, &["timeout", "timed out", "超时"]) {
         return "connection_timeout";
@@ -548,21 +550,134 @@ fn failure_code_for_stop(stop: &str) -> &'static str {
     }
 }
 
-fn record_last_failure(inner: &mut Inner, code: &str) {
+fn record_last_failure(inner: &mut Inner, code: &str, binding: &str) {
     inner.config.last_failure = Some(store::FailureRecord {
         kind: failure_category(code).to_string(),
         at: now(),
+        binding: Some(binding.to_string()),
     });
 }
 
-fn push_native_failure(live: &mut Live, code: &str) {
+fn clear_last_failure(inner: &mut Inner) -> bool {
+    inner.config.last_failure.take().is_some()
+}
+
+/// 切换到另一个 Gemini 会话时，旧会话的失败提示不再适用。
+fn clear_failure_for_other_session(inner: &mut Inner, binding: &str) -> bool {
+    if inner
+        .config
+        .last_failure
+        .as_ref()
+        .is_some_and(|failure| failure.binding.as_deref() != Some(binding))
+    {
+        return clear_last_failure(inner);
+    }
+    false
+}
+
+/// 工作台打开/核对另一个会话时调用；只清其他会话留下的提示。
+pub(super) fn note_session_activity(app: &AppHandle, binding: &str) {
+    let state = state_of(app);
+    let cleared = with_inner(&state, |inner| {
+        clear_failure_for_other_session(inner, binding)
+    });
+    if cleared {
+        persist_config(&state);
+    }
+}
+
+/// 工作台显式新建绑定：历史失败不再属于当前会话。
+pub(super) fn clear_failure(app: &AppHandle) {
+    let state = state_of(app);
+    let cleared = with_inner(&state, clear_last_failure);
+    if cleared {
+        persist_config(&state);
+    }
+}
+
+/// native 轮次在 broker 之外结束（例如 600s 桥超时）时补记一次失败。
+pub(super) fn note_turn_failure(app: &AppHandle, binding: &str, code: &str) {
+    let state = state_of(app);
+    with_inner(&state, |inner| record_last_failure(inner, code, binding));
+    persist_config(&state);
+}
+
+/// 把 CLI 错误原文压成可展示的一行；去掉控制字符、授权 URL 查询串和常见凭据。
+pub(super) fn sanitize_failure_message(message: &str) -> String {
+    const MAX_CHARS: usize = 300;
+    let mut tokens: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for token in message.split_whitespace() {
+        if redact_next {
+            redact_next = false;
+            tokens.push("<已隐藏>".to_string());
+            continue;
+        }
+        let lower = token.to_ascii_lowercase();
+        if lower == "bearer" || lower == "basic" {
+            tokens.push(token.to_string());
+            redact_next = true;
+            continue;
+        }
+        if token.starts_with("http://") || token.starts_with("https://") {
+            let cut = token.find(['?', '#']).unwrap_or(token.len());
+            let visible = &token[..cut];
+            tokens.push(if cut < token.len() {
+                format!("{visible}?<已隐藏>")
+            } else {
+                visible.to_string()
+            });
+            continue;
+        }
+        let redacted = [
+            "token=",
+            "secret=",
+            "password=",
+            "access_token=",
+            "refresh_token=",
+            "api_key=",
+        ]
+        .iter()
+        .find_map(|key| {
+            lower
+                .find(key)
+                .map(|index| format!("{}<已隐藏>", &token[..index + key.len()]))
+        });
+        if let Some(value) = redacted {
+            tokens.push(value);
+            continue;
+        }
+        let secret_like = token.chars().count() >= 32
+            && token.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '+' | '=')
+            });
+        if secret_like {
+            tokens.push("<已隐藏>".to_string());
+            continue;
+        }
+        tokens.push(token.to_string());
+    }
+    let mut text = tokens.join(" ");
+    text.retain(|ch| ch == ' ' || !ch.is_control());
+    if text.chars().count() > MAX_CHARS {
+        text = text.chars().take(MAX_CHARS).collect::<String>() + "…";
+    }
+    text
+}
+
+fn push_native_failure(live: &mut Live, code: &str, message: &str) {
     let Some(output) = &mut live.native_output else {
         return;
     };
+    let message = sanitize_failure_message(message);
+    let mut failure = json!({ "code": code, "at": now() });
+    if !message.is_empty() {
+        failure["message"] = json!(message);
+    }
     let frame = json!({
         "v": 2,
         "type": "failure",
-        "failure": { "code": code, "at": now() },
+        "failure": failure,
     })
     .to_string();
     if output.bytes + frame.len() < NATIVE_OUTPUT_BYTES {
@@ -1678,11 +1793,11 @@ fn set_failure(
             live.updated_at = now();
             if native {
                 live.stop_reason = Some(code.to_string());
-                push_native_failure(live, code);
+                push_native_failure(live, code, "");
             }
         }
         if native {
-            record_last_failure(inner, code);
+            record_last_failure(inner, code, id);
         }
         sync_record(inner, id);
         (view_of(inner, id), native)
@@ -2692,10 +2807,10 @@ pub(super) fn native_state(
     app: &AppHandle,
     id: &str,
     cursor: Option<&mut usize>,
-) -> (String, Vec<String>, Option<String>) {
+) -> (String, Vec<String>, Option<String>, Option<String>) {
     with_inner(&state_of(app), |inner| {
         let Some(live) = inner.live.get(id) else {
-            return ("closed".into(), Vec::new(), None);
+            return ("closed".into(), Vec::new(), None, None);
         };
         let frames = cursor.map_or_else(Vec::new, |sent| {
             if let Some(output) = &live.native_output {
@@ -2721,7 +2836,12 @@ pub(super) fn native_state(
             .stop_reason
             .clone()
             .or_else(|| (live.status == "needs_login").then(|| "needs_login".into()));
-        (live.status.clone(), frames, stop)
+        let detail = live
+            .error
+            .as_deref()
+            .map(sanitize_failure_message)
+            .filter(|message| !message.is_empty());
+        (live.status.clone(), frames, stop, detail)
     })
 }
 
@@ -2979,7 +3099,8 @@ pub(crate) fn prompt_with_images(
             );
             let mut view = None;
             let mut cancelled = Vec::new();
-            let mut failure_recorded = false;
+            let mut config_changed = false;
+            let mut failure_message = None;
             with_inner(&state_for_thread, |inner| {
                 let Some(live) = inner.live.get_mut(&id_for_thread) else {
                     return;
@@ -2993,7 +3114,7 @@ pub(crate) fn prompt_with_images(
                 if live.agent.is_some() {
                     cancelled = take_cancelled_pending(live);
                 }
-                let failure_code = match &outcome {
+                let (failure_code, successful) = match &outcome {
                     Ok(response) => {
                         let reason = response
                             .get("stopReason")
@@ -3020,16 +3141,19 @@ pub(crate) fn prompt_with_images(
                         } else {
                             None
                         };
-                        if native
+                        let failure = if native
                             && !matches!(
                                 stop.as_str(),
                                 "end_turn" | "max_tokens" | "cancelled" | "permission_rejected"
-                            )
-                        {
+                            ) {
                             Some(failure_code_for_stop(&stop))
                         } else {
                             None
-                        }
+                        };
+                        (
+                            failure,
+                            native && matches!(stop.as_str(), "end_turn" | "max_tokens"),
+                        )
                     }
                     Err(error) => {
                         live.status = "interrupted".to_string();
@@ -3038,9 +3162,10 @@ pub(crate) fn prompt_with_images(
                         if native {
                             let code = classify_rpc_failure(error);
                             live.stop_reason = Some(code.to_string());
-                            Some(code)
+                            failure_message = Some(error.message.clone());
+                            (Some(code), false)
                         } else {
-                            None
+                            (None, false)
                         }
                     }
                 };
@@ -3049,10 +3174,12 @@ pub(crate) fn prompt_with_images(
                 sync_record(inner, &id_for_thread);
                 if let Some(code) = failure_code {
                     if let Some(live) = inner.live.get_mut(&id_for_thread) {
-                        push_native_failure(live, code);
+                        push_native_failure(live, code, failure_message.as_deref().unwrap_or(""));
                     }
-                    record_last_failure(inner, code);
-                    failure_recorded = true;
+                    record_last_failure(inner, code, &id_for_thread);
+                    config_changed = true;
+                } else if successful && clear_last_failure(inner) {
+                    config_changed = true;
                 }
                 view = view_of(inner, &id_for_thread);
             });
@@ -3060,7 +3187,7 @@ pub(crate) fn prompt_with_images(
                 let _ = agent.respond(&request_id, reply);
             }
             persist(&state_for_thread);
-            if failure_recorded {
+            if config_changed {
                 persist_config(&state_for_thread);
             }
             if let Some(view) = view {
@@ -4811,6 +4938,14 @@ mod tests {
             "rate_limit"
         );
         assert_eq!(classify(-32603, "QUOTA exceeded"), "quota");
+        assert_eq!(
+            classify(-32603, "RESOURCE_EXHAUSTED: Quota exceeded"),
+            "quota"
+        );
+        assert_eq!(
+            classify(-32603, "RESOURCE_EXHAUSTED: rate limit"),
+            "rate_limit"
+        );
         assert_eq!(classify(0, "connection reset by peer"), "connection_lost");
         assert_eq!(classify(-32603, "ECONNRESET"), "connection_lost");
         assert_eq!(classify(-32603, "request timed out"), "connection_timeout");
@@ -4832,6 +4967,23 @@ mod tests {
     }
 
     #[test]
+    fn failure_previews_drop_control_secrets_urls_and_bound_length() {
+        assert_eq!(sanitize_failure_message("plain failure"), "plain failure");
+        let text = sanitize_failure_message(
+            "connect https://auth.example/cb?code=secret&state=x Bearer abc123 token=abcdef",
+        );
+        assert!(!text.contains("code=secret"));
+        assert!(!text.contains("state=x"));
+        assert!(!text.contains("abc123"));
+        assert!(!text.contains("abcdef"));
+        assert!(text.contains("<已隐藏>"));
+        assert!(!sanitize_failure_message("\u{1b}[31mred\u{7}").contains('\u{1b}'));
+        let long = sanitize_failure_message(&"ax ".repeat(200));
+        assert_eq!(long.chars().count(), 301);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
     fn native_refusal_stays_distinct_and_failure_frames_record_the_classification() {
         let state = restored_connection(Vec::new());
         with_inner(&state, |inner| {
@@ -4842,15 +4994,41 @@ mod tests {
                 live.native_output = Some(NativeOutput::default());
                 live.error = Some("模型拒绝了本轮请求".into());
                 assert_eq!(native_stop_reason(live, "refusal"), "content_refused");
-                push_native_failure(live, "content_refused");
+                push_native_failure(live, "content_refused", "model refused");
                 let frame = live.native_output.as_ref().unwrap().frames.last().unwrap();
                 assert!(frame.contains("\"type\":\"failure\""));
                 assert!(frame.contains("\"code\":\"content_refused\""));
+                assert!(frame.contains("\"message\":\"model refused\""));
             }
-            record_last_failure(inner, "content_refused");
+            record_last_failure(inner, "content_refused", "native-s1");
             let failure = inner.config.last_failure.as_ref().unwrap();
             assert_eq!(failure.kind, "content_refused");
+            assert_eq!(failure.binding.as_deref(), Some("native-s1"));
             assert!(failure.at > 0);
+            assert!(!clear_failure_for_other_session(inner, "native-s1"));
+            assert!(clear_failure_for_other_session(inner, "native-s2"));
+            assert!(inner.config.last_failure.is_none());
+        });
+    }
+
+    #[test]
+    fn last_failure_is_cleared_by_success_and_other_sessions() {
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            record_last_failure(inner, "connection_lost", "native-s1");
+            assert!(clear_last_failure(inner), "成功轮次清空最近失败");
+            assert!(inner.config.last_failure.is_none());
+            record_last_failure(inner, "quota", "native-s1");
+            assert!(
+                !clear_failure_for_other_session(inner, "native-s1"),
+                "同一会话的后续检查不能清掉刚发生的失败"
+            );
+            assert_eq!(inner.config.last_failure.as_ref().unwrap().kind, "quota");
+            assert!(
+                clear_failure_for_other_session(inner, "native-s2"),
+                "切到其他会话时清掉旧提示"
+            );
+            assert!(inner.config.last_failure.is_none());
         });
     }
 
