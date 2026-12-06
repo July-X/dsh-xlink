@@ -1,9 +1,9 @@
 <script setup>
-// 概览页底部常驻 slogan：启动视频结束后从画面中心偏下飞入，落位后不再播。
+// 所有功能页底部常驻 slogan：启动视频结束后从画面中心偏下飞入，落位后不再播。
 //
-// 只挂在概览页（App 按 activePanel 控制挂载）：切到其他页时整层隐藏，切回来
-// 按模块状态直接静态显示。飞入的起点由 StartupSplash 触发，终点在这一层量
-// 实际落位，两者都只经 startupSlogan.js 的模块单例通信。
+// 挂在 App 的 `.main-view` 里、动态面板之外：切页只换面板组件，这一层不重挂，
+// 因此不会重复飞入、不会闪烁。绝对定位相对 `.main-view`，不跟 `main` 滚动；
+// 横向由 CSS 的 50% 居中，不依赖侧栏宽度。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   STARTUP_SLOGAN_PHASES,
@@ -24,35 +24,24 @@ const visible = computed(() => startupSloganState.phase !== STARTUP_SLOGAN_PHASE
 const sloganSrc = computed(() => startupSloganAsset(resolvedTheme.value));
 
 let fallbackTimer = null;
-let resizeObserver = null;
 let disposed = false;
 let animationStarted = false;
-
-/// 终点在概览内容区底部中央：`.main-view` 的宽度不含侧栏，不能拿视口 50%。
-/// fixed 让 tagline 不跟 main 滚动；侧栏收起 / 窗口缩放由 ResizeObserver 跟。
-function updatePosition() {
-  const el = host.value;
-  if (!el) return;
-  const view = document.querySelector('.main-view') || document.documentElement;
-  const rect = view.getBoundingClientRect();
-  el.style.setProperty('--tagline-center-x', `${rect.left + rect.width / 2}px`);
-  positioned.value = true;
-  if (!resizeObserver && typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(updatePosition);
-    resizeObserver.observe(view);
-  }
-}
 
 function clearFallback() {
   if (fallbackTimer) clearTimeout(fallbackTimer);
   fallbackTimer = null;
 }
 
-function finishFly() {
-  if (!animationStarted) return;
-  clearFallback();
+/// 静态落位：reduced-motion、跳过、页面刷新或量不到终点时都停在这里。
+function settle() {
+  positioned.value = true;
   flying.value = false;
   landStartupSlogan();
+}
+
+function finishFly() {
+  clearFallback();
+  settle();
 }
 
 /// 飞入起点按启动视频里 slogan 的实际位置换算：视频铺满整窗（cover），
@@ -63,29 +52,36 @@ async function startFly() {
   await nextTick();
   const el = host.value;
   if (!el || disposed) return;
-  updatePosition();
 
   const imageEl = image.value;
   if (imageEl && typeof imageEl.decode === 'function') {
     await imageEl.decode().catch(() => {});
   }
+  // 图片解码期间状态可能已经落位（例如页面被刷新 / 外部强制落位），不能补播。
   if (disposed) return;
-  updatePosition();
+  if (startupSloganState.phase !== STARTUP_SLOGAN_PHASES.flying) {
+    settle();
+    return;
+  }
 
   const rect = el.getBoundingClientRect();
   const start = startupSloganStartBox(window.innerWidth, window.innerHeight);
   if (!rect.width || !rect.height || !Number.isFinite(start.height)) {
     // 目标量不到（布局未就绪）就给静态结果，不能把 slogan 丢掉。
-    landStartupSlogan();
+    settle();
     return;
   }
 
   const centerX = rect.left + rect.width / 2;
   const centerY = rect.top + rect.height / 2;
+  const heightScale = Math.max(1, start.height / rect.height);
+  // 宽窗口按高度匹配启动画面的字号；窄窗口再按可用宽度收住，避免起点横向出界。
+  const widthScale = Math.max(1, (window.innerWidth - 32) / rect.width);
   el.style.setProperty('--tagline-dx', `${start.x - centerX}px`);
   el.style.setProperty('--tagline-dy', `${start.y - centerY}px`);
-  el.style.setProperty('--tagline-scale', String(Math.max(1, start.height / rect.height)));
+  el.style.setProperty('--tagline-scale', String(Math.min(heightScale, widthScale)));
   animationStarted = true;
+  positioned.value = true;
   flying.value = true;
   // animationend 在窗口被遮挡 / reduce 下不一定来，超时直接落位。
   fallbackTimer = setTimeout(finishFly, STARTUP_SLOGAN_TIMING.flyMs + 400);
@@ -98,9 +94,9 @@ function onAnimationEnd(event) {
 
 function startIfNeeded() {
   if (startupSloganState.phase !== STARTUP_SLOGAN_PHASES.flying) return;
-  // 页面被刷新 / 切走再回来时飞入窗口已经过去，直接静态落位，不补播。
+  // 页面被刷新时飞入窗口已经过去，直接静态落位，不补播。
   if (Date.now() - startupSloganState.startedAt > STARTUP_SLOGAN_TIMING.flyMs + 800) {
-    landStartupSlogan();
+    settle();
     return;
   }
   startFly();
@@ -114,25 +110,15 @@ watch(
   }
 );
 
-watch(visible, async (on) => {
-  if (!on) return;
-  await nextTick();
-  updatePosition();
-});
-
 onMounted(() => {
-  updatePosition();
+  if (startupSloganState.phase === STARTUP_SLOGAN_PHASES.landed) positioned.value = true;
   startIfNeeded();
-  window.addEventListener('resize', updatePosition);
 });
 
 onBeforeUnmount(() => {
   disposed = true;
   clearFallback();
-  window.removeEventListener('resize', updatePosition);
-  if (resizeObserver) resizeObserver.disconnect();
-  resizeObserver = null;
-  // 飞入途中切走页面：落位标记已经写过，切回来直接静态显示。
+  // 飞入途中整页卸载：落位标记已经写过，下次挂载直接静态显示。
   landStartupSlogan();
 });
 </script>
@@ -161,15 +147,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* 概览页底部中央：fixed 不跟 main 滚动；横向中心由 JS 量 `.main-view`
-   写入（侧栏宽度不算进视口 50%）。pointer-events: none 保证不挡内容；
-   首帧量到中心前不显示，避免从视口中线闪到内容区中线。 */
+/* 所有功能页底部中央：绝对定位在 `.main-view` 内，不跟 `main` 滚动；横向居中
+   由 CSS 完成，不依赖侧栏宽度。bottom 留出窗口下缘，panel 的底部内边距保证
+   内容滚到底也不会被压住；首帧量到落位前不显示，避免先闪在目标位置。 */
 .overview-tagline {
-  position: fixed;
-  left: var(--tagline-center-x, 50vw);
-  bottom: 30px;
+  position: absolute;
+  left: 50%;
+  bottom: var(--startup-tagline-inset);
   z-index: 3;
   display: block;
+  max-width: 60vw;
   pointer-events: none;
   opacity: var(--tagline-opacity, 0.75);
   transform: translateX(-50%);
@@ -184,7 +171,8 @@ onBeforeUnmount(() => {
 .overview-tagline__image {
   display: block;
   width: auto;
-  height: 26px;
+  height: var(--startup-tagline-height);
+  max-width: 60vw;
   user-select: none;
   -webkit-user-drag: none;
 }
