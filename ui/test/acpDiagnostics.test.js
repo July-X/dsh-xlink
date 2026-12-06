@@ -491,6 +491,7 @@ test('模板按 firstIssueKey 高亮，折叠头与授权入口接真实状态�
   assert.match(script, /store\.activePanel = 'versions'/);
   assert.match(script, /confirmDialog/);
   assert.match(script, /checkAcp/);
+  assert.match(script, /checkAcp\(path \|\| acpStore\.status\?\.cliPath\)/);
   assert.match(script, /chooseCliPath/);
   assert.match(script, /refreshAcpSettings/);
   for (const id of ['retry', 'check', 'chooseCli', 'login', 'kernel', 'projects']) {
