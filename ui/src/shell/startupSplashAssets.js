@@ -20,6 +20,9 @@ const darkPoster = new URL('../assets/startup/startup-dark-poster.webp', import.
 const lightPoster2x = new URL('../assets/startup/startup-light-poster@2x.webp', import.meta.url).href;
 const darkPoster2x = new URL('../assets/startup/startup-dark-poster@2x.webp', import.meta.url).href;
 
+const lightSlogan = new URL('../assets/startup/slogan-light.webp', import.meta.url).href;
+const darkSlogan = new URL('../assets/startup/slogan-dark.webp', import.meta.url).href;
+
 export const STARTUP_SPLASH_ASSETS = Object.freeze({
   light: Object.freeze({
     video: lightVideo,
@@ -33,6 +36,13 @@ export const STARTUP_SPLASH_ASSETS = Object.freeze({
     poster: darkPoster,
     poster2x: darkPoster2x,
   }),
+});
+
+// 概览页底部常驻的两行 slogan：从 2x poster 抠掉纸色 / 夜色底，只有文字。
+// 与启动视频同一份字形与位置，飞入落位后不会换一种排版。
+export const STARTUP_SLOGAN_ASSETS = Object.freeze({
+  light: lightSlogan,
+  dark: darkSlogan,
 });
 
 /**
@@ -62,4 +72,12 @@ export function startupSplashVideoSource(assets, dpr) {
  */
 export function startupSplashAssets(theme) {
   return theme === 'dark' ? STARTUP_SPLASH_ASSETS.dark : STARTUP_SPLASH_ASSETS.light;
+}
+
+/**
+ * 概览页底部 slogan 的透明图。与启动画面同一主题判定：未知值按浅色。
+ * @param {'light' | 'dark'} theme
+ */
+export function startupSloganAsset(theme) {
+  return theme === 'dark' ? STARTUP_SLOGAN_ASSETS.dark : STARTUP_SLOGAN_ASSETS.light;
 }

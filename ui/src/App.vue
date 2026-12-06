@@ -44,6 +44,7 @@ import DiagnosisShell from './diagnostics/DiagnosisShell.vue';
 import DebugPanel from './shell/DebugPanel.vue';
 import SessionSurfacePanel from './shell/SessionSurfacePanel.vue';
 import StartupSplash from './shell/StartupSplash.vue';
+import StartupSloganTagline from './shell/StartupSloganTagline.vue';
 import { applyWindowsTextRendering, windowsTextRendering } from './shell/windowsTextRendering.js';
 import { applySessionPlacement, closeSessionSurface, openSessionSurface, visibleSessions } from './shell/sessionSurfaces.js';
 
@@ -393,6 +394,9 @@ onUnmounted(() => {
       <!-- 面板的像素鲸鱼背景：每个菜单页都能点空白触发，位置与图层在 theme.css 的 `.home-whale`。 -->
       <HomeWhale ref="whale" />
     </div>
+    <!-- 概览页底部 slogan：启动视频结束后从画面中心飞入并常驻；只随概览页
+         挂载，切页隐藏、切回静态显示，不重播。fixed 定位不跟 main 滚动。 -->
+    <StartupSloganTagline v-if="store.activePanel === 'overview'" />
     <ProgressOverlay />
     <LogModal />
     <IncidentModal />
