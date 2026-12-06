@@ -390,7 +390,7 @@ function bridgeFailure(code, confirmation, message) {
   const known = Object.hasOwn(errors, code) ? code : "cannot_open";
   const detail = typeof message === "string" ? message.trim().slice(0, 300) : "";
   const base = errors[known];
-  const detailed = ["connection_lost", "connection_timeout", "rate_limit", "quota", "content_refused", "error"];
+  const detailed = ["connection_lost", "connection_timeout", "rate_limit", "quota", "content_refused", "error", "cannot_open"];
   const showDetail = detail && !base.includes(detail) && detailed.includes(known);
   const text = showDetail ? `${base}（CLI：${detail}）` : base;
   const failure = new LlmError(text, llmFailureCode(known));

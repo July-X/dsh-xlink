@@ -938,6 +938,18 @@ test("停止行里的脱敏 CLI 摘要也进入提示", async (t) => {
     && error.message.includes("connection reset by peer"));
 });
 
+test("开会话失败的脱敏摘要进入 cannot_open 提示", async (t) => {
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog)
+    : Response.json({ error: "cannot_open", message: "CLI 退出码 1" }, { status: 409 }));
+  const session = agent("cannot-open-detail");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), (error) => error.bridgeCode === "cannot_open"
+    && error.message.includes("无法打开 Antigravity 会话")
+    && error.message.includes("CLI 退出码 1"));
+});
+
 test("工具进展后断连不自动重放，避免重复工具副作用", async (t) => {
   let prompts = 0;
   const encoder = new TextEncoder();

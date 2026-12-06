@@ -846,6 +846,14 @@ fn stop_value(stop: &str, message: Option<String>) -> Value {
     value
 }
 
+fn timeout_stop(timed_out: bool) -> Value {
+    if timed_out {
+        stop_value("connection_timeout", None)
+    } else {
+        stop_value("error", None)
+    }
+}
+
 fn run_turn(
     stream: &mut TcpStream,
     app: &AppHandle,
@@ -924,9 +932,8 @@ fn run_turn(
     }
     if timed_out {
         broker::note_turn_failure(app, id, "connection_timeout");
-        return Some(stop_value("connection_timeout", None));
     }
-    Some(stop_value("error", None))
+    Some(timeout_stop(timed_out))
 }
 
 #[cfg(test)]
@@ -942,6 +949,12 @@ mod tests {
             .set_read_timeout(Some(Duration::from_millis(25)))
             .unwrap();
         (peer, server)
+    }
+
+    #[test]
+    fn bridge_timeout_is_reported_as_connection_timeout() {
+        assert_eq!(timeout_stop(true)["stop"], "connection_timeout");
+        assert_eq!(timeout_stop(false)["stop"], "error");
     }
 
     #[test]

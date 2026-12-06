@@ -575,11 +575,26 @@ fn clear_failure_for_other_session(inner: &mut Inner, binding: &str) -> bool {
     false
 }
 
+fn clear_failure_for_other_session_loaded(inner: &mut Inner, binding: &str) -> bool {
+    ensure_loaded(inner);
+    clear_failure_for_other_session(inner, binding)
+}
+
+fn clear_failure_loaded(inner: &mut Inner) -> bool {
+    ensure_loaded(inner);
+    clear_last_failure(inner)
+}
+
+fn record_turn_failure_loaded(inner: &mut Inner, code: &str, binding: &str) {
+    ensure_loaded(inner);
+    record_last_failure(inner, code, binding);
+}
+
 /// 工作台打开/核对另一个会话时调用；只清其他会话留下的提示。
 pub(super) fn note_session_activity(app: &AppHandle, binding: &str) {
     let state = state_of(app);
     let cleared = with_inner(&state, |inner| {
-        clear_failure_for_other_session(inner, binding)
+        clear_failure_for_other_session_loaded(inner, binding)
     });
     if cleared {
         persist_config(&state);
@@ -589,7 +604,7 @@ pub(super) fn note_session_activity(app: &AppHandle, binding: &str) {
 /// 工作台显式新建绑定：历史失败不再属于当前会话。
 pub(super) fn clear_failure(app: &AppHandle) {
     let state = state_of(app);
-    let cleared = with_inner(&state, clear_last_failure);
+    let cleared = with_inner(&state, clear_failure_loaded);
     if cleared {
         persist_config(&state);
     }
@@ -598,7 +613,9 @@ pub(super) fn clear_failure(app: &AppHandle) {
 /// native 轮次在 broker 之外结束（例如 600s 桥超时）时补记一次失败。
 pub(super) fn note_turn_failure(app: &AppHandle, binding: &str, code: &str) {
     let state = state_of(app);
-    with_inner(&state, |inner| record_last_failure(inner, code, binding));
+    with_inner(&state, |inner| {
+        record_turn_failure_loaded(inner, code, binding);
+    });
     persist_config(&state);
 }
 
@@ -647,11 +664,26 @@ pub(super) fn sanitize_failure_message(message: &str) -> String {
             tokens.push(value);
             continue;
         }
-        let secret_like = token.chars().count() >= 32
-            && token.chars().all(|ch| {
-                ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '+' | '=')
-            });
-        if secret_like {
+        let path_like = token.contains('/') || token.contains('\\') || token.contains(":\\");
+        let known_prefix = [
+            "sk-",
+            "ghp_",
+            "github_pat_",
+            "xoxb-",
+            "xoxp-",
+            "AIza",
+            "eyJ",
+            "ya29.",
+            "1//",
+        ]
+        .iter()
+        .any(|prefix| token.starts_with(prefix));
+        let has_lower = token.chars().any(|ch| ch.is_ascii_lowercase());
+        let has_upper = token.chars().any(|ch| ch.is_ascii_uppercase());
+        let has_digit = token.chars().any(|ch| ch.is_ascii_digit());
+        let hex = token.len() >= 32 && token.chars().all(|ch| ch.is_ascii_hexdigit());
+        let mixed_secret = token.chars().count() >= 32 && has_lower && has_upper && has_digit;
+        if !path_like && (known_prefix || hex || mixed_secret) {
             tokens.push("<已隐藏>".to_string());
             continue;
         }
@@ -4978,6 +5010,18 @@ mod tests {
         assert!(!text.contains("abcdef"));
         assert!(text.contains("<已隐藏>"));
         assert!(!sanitize_failure_message("\u{1b}[31mred\u{7}").contains('\u{1b}'));
+        let windows_path = r"C:\Users\tester\projects\very-long-project-name\src\main.rs";
+        assert_eq!(sanitize_failure_message(windows_path), windows_path);
+        let unix_path = "/home/tester/projects/very-long-project-name/src/main.rs";
+        assert_eq!(sanitize_failure_message(unix_path), unix_path);
+        assert_eq!(
+            sanitize_failure_message("sk-1234567890abcdefghijklmnopqrstuv"),
+            "<已隐藏>"
+        );
+        assert_eq!(
+            sanitize_failure_message("AbCdEf0123456789AbCdEf0123456789"),
+            "<已隐藏>"
+        );
         let long = sanitize_failure_message(&"ax ".repeat(200));
         assert_eq!(long.chars().count(), 301);
         assert!(long.ends_with('…'));
@@ -5030,6 +5074,47 @@ mod tests {
             );
             assert!(inner.config.last_failure.is_none());
         });
+    }
+
+    #[test]
+    fn cold_start_failure_helpers_load_persisted_state_before_clearing() {
+        let home =
+            std::env::temp_dir().join(format!("acp-cold-failure-{:016x}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let persisted = || store::Config {
+            last_failure: Some(store::FailureRecord {
+                kind: "quota".to_string(),
+                at: now(),
+                binding: Some("native-a".to_string()),
+            }),
+            ..store::Config::default()
+        };
+        store::save_config(&persisted()).unwrap();
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            assert!(!inner.loaded, "冷启动时还没有读过磁盘配置");
+            assert!(clear_failure_for_other_session_loaded(inner, "native-b"));
+            assert!(inner.loaded);
+            assert!(inner.config.last_failure.is_none());
+        });
+
+        store::save_config(&persisted()).unwrap();
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            assert!(clear_failure_loaded(inner));
+            assert!(inner.config.last_failure.is_none());
+        });
+
+        store::save_config(&persisted()).unwrap();
+        let state = AcpState::default();
+        with_inner(&state, |inner| {
+            record_turn_failure_loaded(inner, "connection_timeout", "native-b");
+            let failure = inner.config.last_failure.as_ref().unwrap();
+            assert_eq!(failure.kind, "connection");
+            assert_eq!(failure.binding.as_deref(), Some("native-b"));
+        });
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
