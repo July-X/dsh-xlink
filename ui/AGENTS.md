@@ -609,7 +609,9 @@ ui/src/
   （`usage.js::todayUsage` / `todayTopModels`），不许前端按 `days` 找「最后一天」；
   `check-invariants` 第 ⑦ 项之五钉住接线。
 - 外部 agent 工具的用量来源是显式许可，默认不扫（另一半见根 `AGENTS.md`）：模型用量顶部
-  一行 checkbox 勾「Codex」与「MiniMax Desktop」，默认一个都不勾。勾选状态只有一份真值
+  一行 checkbox 勾「Codex」「MiniMax Desktop」与「Orca」，默认一个都不勾。Orca 只统计它的
+  OpenCode 账（`orca-opencode-usage.json`），不读 `orca-codex-usage.json`：后者与 Codex
+  来源扫的是同一批会话，且无法请求级去重。勾选状态只有一份真值
   （Rust 侧 `shell/<mode>/usage-external-sources.json`），前端只是镜像，每次拉取以后端
   返回的 `external_sources` 回填；变化时先落盘再重扫（`usage.js::setExternalSources`）。
   `loadUsageSummary` 显式传 `external: { codex: false, minimax: false }`：概览不显示外部

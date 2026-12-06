@@ -65,7 +65,7 @@ export function usageView(overrides = {}) {
       top_model: null,
       models: [],
       days: [],
-      external_sources: { codex: false, minimax: false },
+      external_sources: { codex: false, minimax: false, orca: false },
       external: [],
     },
     overrides

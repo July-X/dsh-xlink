@@ -524,6 +524,10 @@
               "minimax": {
                 "type": "boolean",
                 "optional": true
+              },
+              "orca": {
+                "type": "boolean",
+                "optional": true
               }
             }
           },
@@ -613,7 +617,8 @@
             "type": "object",
             "required": [
               "codex",
-              "minimax"
+              "minimax",
+              "orca"
             ],
             "additionalProperties": false,
             "properties": {
@@ -621,6 +626,9 @@
                 "type": "boolean"
               },
               "minimax": {
+                "type": "boolean"
+              },
+              "orca": {
                 "type": "boolean"
               }
             }
