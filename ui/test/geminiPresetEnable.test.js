@@ -86,26 +86,12 @@ test('开关始终可见，warning 与 recoverable 恢复入口在开启态之�
   assert.equal(hints.length, 1, '工作台入口提示只有一句');
 });
 
-test('开启态保留 CLI / 内核 / 登录 / 授权摘要与刷新、选择 CLI 动作', () => {
-  const summary = findAll(enabledBranch, (node) => (node.props || []).some((prop) => prop.name === 'class'
-    && prop.value?.content === 'gemini-preset__summary'));
-  assert.equal(summary.length, 1, '状态摘要只有一处');
-  for (const label of ['CLI', '内核', '登录', '授权项目']) {
-    assert.ok(summary[0].node.loc.source.includes(label), `状态摘要缺少「${label}」`);
-  }
-  const kernelReason = findAll(enabledBranch, (node) => node.tag === 'p'
-    && (node.props || []).some((prop) => prop.name === 'class'
-      && String(prop.value?.content ?? '').includes('gemini-preset__kernel-reason')));
-  assert.equal(kernelReason.length, 1, '内核能力缺失的具体原因必须回到状态摘要');
-  assert.match(kernelReason[0].node.loc.source, /kernelCompatibilityReason/);
-  const actions = findAll(ast, (node) => (node.props || []).some((prop) => prop.name === 'class'
-    && prop.value?.content === 'gemini-preset__actions'));
-  const actionText = actions.map(({ node }) => node.loc.source).join('\n');
-  assert.match(actionText, /重试/);
-  assert.match(actionText, /选择 CLI/);
-  assert.match(script, /refreshAcpSettings/, '状态读取失败时仍可重试');
-  assert.match(script, /checkAcp/, '重新检测 / 确认路径仍然可用');
-  assert.match(script, /chooseCliPath/, '选择 CLI 仍然可用');
+test('开启态把 CLI / 内核 / 登录 / 授权检查交给 GeminiDiagnostics', () => {
+  const diagnostics = findAll(enabledBranch, (node) => node.tag === 'GeminiDiagnostics');
+  assert.equal(diagnostics.length, 1, '开启态必须渲染诊断组件');
+  assert.match(script, /import GeminiDiagnostics from '.\/GeminiDiagnostics.vue'/);
+  assert.doesNotMatch(descriptor.template.content, /gemini-preset__summary/, '状态摘要只在诊断组件里保留一份');
+  assert.doesNotMatch(descriptor.template.content, />重试<|>确认路径<|>重新检测<|>选择 CLI</, 'CLI 动作由诊断组件统一提供');
   assert.match(script, /onMounted\(loadPreset\)/, '进入设置页仍要读取预设启用位与 warning');
 });
 

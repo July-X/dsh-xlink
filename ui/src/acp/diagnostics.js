@@ -1,0 +1,265 @@
+// ACP 设置页的五项环境检查：只读 acp_status 已有字段，不新增状态源。
+// 状态卡的全部 / 待处理判定与「第一项问题」都在这里算，组件只负责渲染与
+// 调用既有动作（CLI 检测、选择 CLI、打开工作台、内核版本页、授权区）。
+import { computed, ref, watch } from 'vue';
+import { tildePath } from '../shell/labels.js';
+
+export const ACP_DIAGNOSTIC_STATUS_LABELS = Object.freeze({
+  pass: '通过',
+  warning: '警告',
+  fail: '失败',
+  loading: '检测中',
+});
+
+const ACTION_LABELS = Object.freeze({
+  retry: '重试',
+  check: '重新检测',
+  confirm: '确认路径',
+  chooseCli: '选择 CLI',
+  login: '打开工作台完成登录',
+  kernel: '切换内核',
+  projects: '查看授权项目',
+});
+
+function action(id, label = ACTION_LABELS[id]) {
+  return { id, label };
+}
+
+function check(key, label, status, summary, detail = '', actions = []) {
+  return { key, label, status, summary, detail, actions };
+}
+
+function loadingChecks() {
+  return [
+    check('cliPath', 'CLI 路径', 'loading', '正在读取…'),
+    check('cliVersion', 'CLI 版本', 'loading', '正在读取…'),
+    check('login', '登录状态', 'loading', '正在读取…'),
+    check('kernel', '内核兼容', 'loading', '正在读取…'),
+    check('projects', '授权项目', 'loading', '正在读取…'),
+  ];
+}
+
+function cliPathCheck(status) {
+  const { state, cliPath, candidatePath, detail } = status;
+  if (candidatePath) {
+    return check(
+      'cliPath',
+      'CLI 路径',
+      'warning',
+      '发现候选 CLI，待确认',
+      tildePath(candidatePath),
+      [action('check', ACTION_LABELS.confirm), action('chooseCli')],
+    );
+  }
+  if (!cliPath) {
+    return check(
+      'cliPath',
+      'CLI 路径',
+      'fail',
+      '未检测到 Antigravity CLI',
+      detail || '安装官方 CLI 后重新检测，或手动选择可执行文件。',
+      [action('check'), action('chooseCli')],
+    );
+  }
+  if (state === 'unchecked') {
+    return check(
+      'cliPath',
+      'CLI 路径',
+      'warning',
+      '已保存路径，待检测',
+      tildePath(cliPath),
+      [action('check'), action('chooseCli')],
+    );
+  }
+  if (state === 'incompatible') {
+    return check(
+      'cliPath',
+      'CLI 路径',
+      'fail',
+      'CLI 握手不兼容',
+      detail || '重新检测或更换 Google 官方 CLI 后重试。',
+      [action('check'), action('chooseCli')],
+    );
+  }
+  if (state === 'missing') {
+    return check(
+      'cliPath',
+      'CLI 路径',
+      'fail',
+      '已保存的 CLI 路径不可用',
+      tildePath(cliPath),
+      [action('check'), action('chooseCli')],
+    );
+  }
+  if (state === 'detected') {
+    return check(
+      'cliPath',
+      'CLI 路径',
+      'warning',
+      '发现候选 CLI，待确认',
+      tildePath(candidatePath || cliPath),
+      [action('check', ACTION_LABELS.confirm), action('chooseCli')],
+    );
+  }
+  return check(
+    'cliPath',
+    'CLI 路径',
+    'pass',
+    'CLI 已连接',
+    tildePath(cliPath),
+    [action('check'), action('chooseCli')],
+  );
+}
+
+function cliVersionCheck(status) {
+  if (status.cliVersion) {
+    return check('cliVersion', 'CLI 版本', 'pass', `v${status.cliVersion}`);
+  }
+  if (status.state === 'detected') {
+    return check(
+      'cliVersion',
+      'CLI 版本',
+      'warning',
+      '确认 CLI 后可读取版本',
+      '候选路径尚未确认；确认并检测后会显示版本号。',
+    );
+  }
+  if (status.cliPath) {
+    return check(
+      'cliVersion',
+      'CLI 版本',
+      'warning',
+      '尚未读取到版本号',
+      '重新检测后会显示检测到的 CLI 版本。',
+    );
+  }
+  return check(
+    'cliVersion',
+    'CLI 版本',
+    'warning',
+    '检测到 CLI 后显示版本',
+    '当前没有可用的 CLI 路径。',
+  );
+}
+
+function loginCheck(status) {
+  if (status.loginState === 'signed_in') {
+    return check('login', '登录状态', 'pass', '已登录');
+  }
+  if (status.loginState === 'needs_login') {
+    return check(
+      'login',
+      '登录状态',
+      'fail',
+      '需要登录',
+      '登录由官方 agy 管理；打开工作台，在模型菜单选择 Gemini 时会引导完成登录。',
+      [action('login')],
+    );
+  }
+  return check(
+    'login',
+    '登录状态',
+    'warning',
+    '登录状态待验证',
+    '打开工作台并完成一次 Gemini 连接后，这里会显示登录结果。',
+    [action('login')],
+  );
+}
+
+function kernelCheck(status) {
+  if (status.kernelCompatible) {
+    return check(
+      'kernel',
+      '内核兼容',
+      'pass',
+      '兼容',
+      status.kernelVersion ? `当前 DSH 内核 ${status.kernelVersion} 支持 Gemini。` : '当前 DSH 内核支持 Gemini。',
+    );
+  }
+  const summary = status.kernelCompatibilityCode === 'version_too_old'
+    ? '内核版本过旧'
+    : status.kernelCompatibilityCode === 'capability_missing'
+      ? '内核能力缺失'
+      : '暂无法确认兼容性';
+  const detail = String(status.kernelCompatibilityReason || '').trim()
+    || '请切换到支持 Gemini 的 DSH 内核版本后重新检测。';
+  return check('kernel', '内核兼容', 'fail', summary, detail, [action('kernel')]);
+}
+
+function projectsCheck(status) {
+  const count = Array.isArray(status.approvedProjects) ? status.approvedProjects.length : 0;
+  if (count > 0) {
+    return check(
+      'projects',
+      '授权项目',
+      'pass',
+      `${count} 个项目已授权`,
+      '',
+      [action('projects')],
+    );
+  }
+  return check(
+    'projects',
+    '授权项目',
+    'warning',
+    '尚未记住授权项目',
+    '首次在工作台选择项目时会请求授权；选择「允许并记住」后即可在这里查看。',
+    [action('projects')],
+  );
+}
+
+function summarize(checks, headline = '') {
+  const issueCount = checks.filter((item) => item.status === 'fail' || item.status === 'warning').length;
+  const allReady = checks.every((item) => item.status === 'pass');
+  const loading = checks.every((item) => item.status === 'loading');
+  const firstIssue = checks.find((item) => item.status === 'fail' || item.status === 'warning');
+  return {
+    checks,
+    allReady,
+    issueCount,
+    loading,
+    firstIssueKey: firstIssue ? firstIssue.key : '',
+    headline: headline || (allReady ? '全部就绪' : loading ? '正在检测…' : `${issueCount} 项待处理`),
+  };
+}
+
+export function buildAcpDiagnostics({ status = null, statusError = '' } = {}) {
+  if (statusError) {
+    return summarize([
+      check('cliPath', 'CLI 路径', 'fail', '状态读取失败', statusError, [action('retry'), action('chooseCli')]),
+      check('cliVersion', 'CLI 版本', 'warning', '暂不可读取', '恢复状态读取后会显示已检测到的版本。'),
+      check('login', '登录状态', 'warning', '暂不可读取', '恢复状态读取后会显示登录结果。'),
+      check('kernel', '内核兼容', 'warning', '暂不可读取', '恢复状态读取后会显示内核兼容结果。'),
+      check('projects', '授权项目', 'warning', '暂不可读取', '恢复状态读取后会显示授权数量。'),
+    ], '状态读取失败');
+  }
+  if (!status || typeof status !== 'object') {
+    return summarize(loadingChecks());
+  }
+  return summarize([
+    cliPathCheck(status),
+    cliVersionCheck(status),
+    loginCheck(status),
+    kernelCheck(status),
+    projectsCheck(status),
+  ]);
+}
+
+export function useAcpDiagnostics(statusSource, statusErrorSource = () => '') {
+  const open = ref(false);
+  const model = computed(() => buildAcpDiagnostics({
+    status: statusSource(),
+    statusError: statusErrorSource(),
+  }));
+  // 默认收起；一出现待处理项就展开。问题全部解除后跟着收起，用户手动展开
+  // 全部就绪的明细不受影响（firstIssueKey 没有变化时 watcher 不会运行）。
+  watch(
+    () => model.value.firstIssueKey,
+    (key, previous) => {
+      if (key) open.value = true;
+      else if (previous) open.value = false;
+    },
+    { immediate: true, flush: 'sync' },
+  );
+  return { open, model };
+}
