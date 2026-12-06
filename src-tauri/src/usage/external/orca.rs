@@ -6,7 +6,7 @@
 //! / `orca-codex-usage.json` / `orca-opencode-usage.json` / `orca-muse-usage.json`）。
 //! 本模块读其中两份：
 //!
-//! - `orca-opencode-usage.json`（`schemaVersion` 8）：Orca 汇总的 OpenCode 用量。
+//! - `orca-opencode-usage.json`（`schemaVersion` 7 / 8）：Orca 汇总的 OpenCode 用量。
 //! - `orca-codex-usage.json`（`schemaVersion` 7）：Orca 启动的 Codex 会话用量。
 //!
 //! 旧版规则是「只读 OpenCode」：Orca 的 Codex 账来自 `~/.codex/sessions`，与
@@ -78,11 +78,51 @@ pub const OPENCODE_USAGE_FILE: &str = "orca-opencode-usage.json";
 /// Orca userData 目录下的 Codex 用量文件。
 pub const CODEX_USAGE_FILE: &str = "orca-codex-usage.json";
 
-/// 本壳能读的 OpenCode `schemaVersion`。
-pub const OPENCODE_SCHEMA_VERSION: u32 = 8;
+/// 本壳能读的 OpenCode `schemaVersion` 区间（含端点）。
+///
+/// Orca 旧版写 v7（本机 2026-12-06 的真实账就是 v7），当前版本写 v8；
+/// 两版的 `dailyAggregates` 与 `sessions` 字段对得上（v8 的差异只在
+/// Orca 自己的扫描记账，如 `processedDatabases`），所以同一套解析器读两版。
+/// 更高版本不猜字段。
+pub const OPENCODE_SCHEMA_VERSION_MIN: u32 = 7;
+pub const OPENCODE_SCHEMA_VERSION_MAX: u32 = 8;
 
 /// 本壳能读的 Codex `schemaVersion`。
 pub const CODEX_SCHEMA_VERSION: u32 = 7;
+
+/// 一份账接受的 `schemaVersion` 区间。端点都包含；`min == max` 表示只认这一版。
+#[derive(Clone, Copy)]
+struct SchemaRange {
+    min: u32,
+    max: u32,
+}
+
+impl SchemaRange {
+    const fn accepts(self, version: u32) -> bool {
+        version >= self.min && version <= self.max
+    }
+
+    /// 报错文案里的「本壳读取 …」。
+    fn describe(self) -> String {
+        if self.min == self.max {
+            self.min.to_string()
+        } else {
+            format!("{}–{}", self.min, self.max)
+        }
+    }
+}
+
+/// OpenCode 账接受 v7 / v8。
+const OPENCODE_SCHEMA: SchemaRange = SchemaRange {
+    min: OPENCODE_SCHEMA_VERSION_MIN,
+    max: OPENCODE_SCHEMA_VERSION_MAX,
+};
+
+/// Codex 账目前只写过 v7，仍然只认这一版。
+const CODEX_SCHEMA: SchemaRange = SchemaRange {
+    min: CODEX_SCHEMA_VERSION,
+    max: CODEX_SCHEMA_VERSION,
+};
 
 /// 一份 Orca 账的增量状态。两份账各存一份，互不覆盖对方的失败与提示。
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
@@ -238,7 +278,7 @@ pub(crate) struct CodexIndex {
 }
 
 pub(crate) fn read_codex_session_index(path: &Path) -> Result<CodexIndex, String> {
-    let doc = read_doc(path, CODEX_SCHEMA_VERSION)?;
+    let doc = read_doc(path, CODEX_SCHEMA)?;
     let Some(rows) = doc.daily_aggregates else {
         return Err("缺少 dailyAggregates 数组".to_string());
     };
@@ -284,10 +324,10 @@ impl LedgerKind {
         }
     }
 
-    fn schema(self) -> u32 {
+    fn schema(self) -> SchemaRange {
         match self {
-            Self::OpenCode => OPENCODE_SCHEMA_VERSION,
-            Self::Codex => CODEX_SCHEMA_VERSION,
+            Self::OpenCode => OPENCODE_SCHEMA,
+            Self::Codex => CODEX_SCHEMA,
         }
     }
 
@@ -519,14 +559,15 @@ fn read_usage_file(path: &Path, kind: LedgerKind, cutoff: &str) -> Result<Parsed
     })
 }
 
-fn read_doc(path: &Path, schema: u32) -> Result<UsageDoc, String> {
+fn read_doc(path: &Path, schema: SchemaRange) -> Result<UsageDoc, String> {
     let bytes = fs::read(path).map_err(|error| format!("文件不可读：{error}"))?;
     let doc: UsageDoc =
         serde_json::from_slice(&bytes).map_err(|error| format!("JSON 解析失败：{error}"))?;
-    if doc.schema_version != schema {
+    if !schema.accepts(doc.schema_version) {
         return Err(format!(
-            "schemaVersion {} 不受支持（本壳读取 {schema}）",
-            doc.schema_version
+            "schemaVersion {} 不受支持（本壳读取 {}）",
+            doc.schema_version,
+            schema.describe()
         ));
     }
     Ok(doc)
@@ -881,6 +922,60 @@ mod tests {
 
     const CODEX_SESSION_ID: &str = "01a24429-109e-7900-8d57-b5b34c6ce2d9";
 
+    /// 本机 2026-12-06 实测到的 Orca v7 形状：会话行带 `primary*` /
+    /// `locationBreakdown`，日聚合行带 `repoId` / `worktreeId`，顶层没有
+    /// `processedDatabases`。字段值已脱敏。
+    fn opencode_v7_fixture() -> serde_json::Value {
+        serde_json::json!({
+            "schemaVersion": 7,
+            "worktreeFingerprint": "[]",
+            "sessions": [{
+                "sessionId": "ses_v7_sample",
+                "firstTimestamp": "2026-12-04T09:00:00.000Z",
+                "lastTimestamp": "2026-12-05T12:00:00.000Z",
+                "primaryModel": "opencode-go/deepseek-v4.1-flash",
+                "hasMixedModels": false,
+                "primaryProjectLabel": "xlink-opencode-v7",
+                "hasMixedLocations": false,
+                "primaryWorktreeId": "worktree-v7",
+                "primaryRepoId": "repo-v7",
+                "eventCount": 2,
+                "totalInputTokens": 1000,
+                "totalCachedInputTokens": 800,
+                "totalOutputTokens": 50,
+                "totalReasoningOutputTokens": 20,
+                "totalTokens": 1070,
+                "estimatedCostUsd": 0.12,
+                "cacheWriteInputTokens": 10,
+                "locationBreakdown": [],
+                "modelBreakdown": [],
+                "locationModelBreakdown": []
+            }],
+            "dailyAggregates": [{
+                "day": "2026-12-05",
+                "model": "opencode-go/deepseek-v4.1-flash",
+                "projectKey": "worktree:v7-alpha",
+                "projectLabel": "xlink-opencode-v7",
+                "repoId": "repo-v7",
+                "worktreeId": "worktree-v7",
+                "eventCount": 2,
+                "inputTokens": 1000,
+                "cachedInputTokens": 800,
+                "outputTokens": 50,
+                "reasoningOutputTokens": 20,
+                "totalTokens": 1070,
+                "estimatedCostUsd": 0.12,
+                "cacheWriteInputTokens": 10
+            }],
+            "scanState": {
+                "enabled": true,
+                "lastScanStartedAt": 1796459906968u64,
+                "lastScanCompletedAt": 1796459907870u64,
+                "lastScanError": null
+            }
+        })
+    }
+
     fn codex_fixture() -> serde_json::Value {
         serde_json::json!({
             "schemaVersion": 7,
@@ -986,6 +1081,97 @@ mod tests {
             !scanned.complete,
             "Codex 账缺失时整源未读全，但 OpenCode 账仍然要展示"
         );
+    }
+
+    #[test]
+    fn opencode_schema_v7_is_supported_and_maps_like_v8() {
+        let dir = TempDir::new("schema-v7");
+        write_json(&opencode_file(dir.path()), &opencode_v7_fixture());
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        assert!(
+            !scanned.state.orca.opencode.days.is_empty(),
+            "v7 的 OpenCode 账必须被接受"
+        );
+        assert_eq!(scanned.state.orca.opencode.daily_total_tokens, 1070);
+        let view = &scanned.view;
+        assert_eq!(view.tokens, 1070);
+        assert_eq!(view.requests, 2);
+        assert_eq!(view.input, 1000);
+        assert_eq!(view.output, 50);
+        assert_eq!(view.cache_read, 800);
+        assert_eq!(view.cache_write, 10);
+
+        let model = view
+            .models
+            .iter()
+            .find(|m| m.key == "opencode-go/deepseek-v4.1-flash")
+            .expect("v7 的模型键要按 v8 同一套规则拆分");
+        assert_eq!(model.provider, "opencode-go");
+        assert_eq!(model.tokens, 1070);
+        assert_eq!(model.estimated_cost_usd, Some(0.12));
+
+        let project = view
+            .projects
+            .iter()
+            .find(|p| p.key == "worktree:v7-alpha")
+            .expect("v7 的项目账要展示");
+        assert_eq!(project.label, "xlink-opencode-v7");
+        assert_eq!(project.tokens, 1070);
+
+        let note = view.note.as_deref().unwrap_or_default();
+        assert!(!note.contains("不受支持"), "{note}");
+        assert!(
+            !scanned.state.orca.opencode.has_unattributed_tokens(),
+            "v7 样本的会话合计与日聚合一致"
+        );
+    }
+
+    #[test]
+    fn opencode_schema_v7_missing_fields_fall_back_explicitly() {
+        let dir = TempDir::new("schema-v7-sparse");
+        write_json(
+            &opencode_file(dir.path()),
+            &serde_json::json!({
+                "schemaVersion": 7,
+                "sessions": [{ "sessionId": "ses_v7_sparse", "totalTokens": 125 }],
+                "dailyAggregates": [{
+                    "day": "2026-12-05",
+                    "eventCount": 1,
+                    "inputTokens": 100,
+                    "outputTokens": 20,
+                    "reasoningOutputTokens": 5
+                }]
+            }),
+        );
+
+        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+        let view = &scanned.view;
+        assert_eq!(
+            view.tokens, 125,
+            "缺 totalTokens 时按输入 + 输出 + 推理兜底，不是 0"
+        );
+        assert_eq!(view.requests, 1);
+        assert_eq!(view.cache_write, 0, "来源没报缓存写就按 0，不估算");
+
+        let model = view
+            .models
+            .iter()
+            .find(|m| m.key == "unknown")
+            .expect("缺 model 时归到 unknown，不能丢掉这条账");
+        assert_eq!(model.estimated_cost_usd, None, "没报费用就保持空");
+        let project = view
+            .projects
+            .iter()
+            .find(|p| p.key == "unscoped")
+            .expect("缺 projectKey 时归到 unscoped");
+        assert_eq!(project.label, "unscoped", "缺 projectLabel 时退回 key");
+        assert_eq!(project.estimated_cost_usd, None);
+        assert!(!view
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("不受支持"));
     }
 
     #[test]
@@ -1142,17 +1328,23 @@ mod tests {
 
     #[test]
     fn unsupported_schema_is_not_misread_as_zero() {
-        let dir = TempDir::new("schema");
-        let mut value = opencode_fixture();
-        value["schemaVersion"] = serde_json::json!(9);
-        write_json(&opencode_file(dir.path()), &value);
+        for version in [6, 9] {
+            let dir = TempDir::new(&format!("schema-{version}"));
+            let mut value = opencode_fixture();
+            value["schemaVersion"] = serde_json::json!(version);
+            write_json(&opencode_file(dir.path()), &value);
 
-        let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
-        assert!(!scanned.complete);
-        assert_eq!(scanned.view.tokens, 0);
-        let note = scanned.view.note.as_deref().unwrap_or_default();
-        assert!(note.contains("schemaVersion 9"), "{note}");
-        assert!(note.contains("不受支持"), "{note}");
+            let scanned = scan_root(dir.path(), CUTOFF, TODAY, None);
+            assert!(!scanned.complete, "v{version} 不在 7–8 内，不能当读全");
+            assert_eq!(scanned.view.tokens, 0, "未知版本不能当 0 账解析");
+            let note = scanned.view.note.as_deref().unwrap_or_default();
+            assert!(note.contains(&format!("schemaVersion {version}")), "{note}");
+            assert!(note.contains("不受支持"), "{note}");
+            assert!(
+                note.contains("本壳读取 7–8"),
+                "报错要说清本壳接受的区间：{note}"
+            );
+        }
     }
 
     #[test]
