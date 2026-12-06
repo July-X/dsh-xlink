@@ -127,6 +127,11 @@
   /* 实验内核标记：粉色描边与文字在两套主题分别保持可读。 */
   --experimental: #ad3b73;
   --experimental-fill: rgba(173, 59, 115, 0.08);
+  /* 三方工具来源页签的品牌文字色：OpenAI 官方绿在暖纸底上偏浅，取深绿；
+     MiniMax 的实验粉直接当小字偏亮，取同色相更深一档；暗色各有一份浅色档。
+     Orca 页签直接复用 --brand-wordmark。 */
+  --brand-openai-text: #0e5f3e;
+  --brand-minimax-text: #a32e68;
   /* 与 MiniMax 粉对称的内核品牌色：DSH 的品牌字样用 DeepSeek 官方蓝（2026-11-08
      用户要求「和 DeepSeek 蓝色配色保持一致」，取色对齐官网对话页签的品牌色
      #4D6BFE——Rust 侧 `harness/official_chat.rs::OFFICIAL_CHAT_BRAND_COLORS`
@@ -443,6 +448,9 @@ html.dark {
   --danger-line: rgba(241, 166, 159, 0.45);
   --experimental: #d4b6bd;
   --experimental-fill: rgba(212, 182, 189, 0.12);
+  /* 三方工具来源页签的品牌文字色：暗色取浅绿 / 浅粉，小字对蓝墨底可读。 */
+  --brand-openai-text: #9ad9b8;
+  --brand-minimax-text: #d4b6bd;
   /* 深色档同用 DeepSeek 官方蓝：品牌图形不按主题分档；
      品牌词文字改用雾银蓝，保证小字号可读。 */
   --brand-deepseek: #4D6BFE;
@@ -2689,6 +2697,13 @@ main {
   font-family: var(--font-hand);
   letter-spacing: 0.02em;
   color: var(--brand-gemini);
+}
+
+/* 三方工具的三个来源页签（ChatGPT / MiniMax / Orca）与品牌字标同一手写体。
+   字族只挂在这三个页签文字上；颜色由页签自身按来源品牌给出，页面级页签不换。 */
+.source-brand-wordmark {
+  font-family: var(--font-hand);
+  letter-spacing: 0.02em;
 }
 
 /* 内置插件（随应用交付的那几个）的来源 chip：放大一档 + 紫色。2026-10-13 用户定，

@@ -288,7 +288,11 @@ const footerSummary = computed(() => {
               type="button"
               role="tab"
               class="usage-source-tab"
-              :class="{ active: activeSource === tab.source }"
+              :class="{
+                'source-brand-wordmark': true,
+                ['usage-source-tab--' + tab.source]: true,
+                active: activeSource === tab.source,
+              }"
               :aria-selected="activeSource === tab.source ? 'true' : 'false'"
               aria-controls="usage-external-panel"
               :tabindex="activeSource === tab.source ? 0 : -1"
@@ -445,7 +449,9 @@ const footerSummary = computed(() => {
 .usage-external-panel {
   min-width: 0;
 }
-/* 三个来源页签：分段控件，与时间范围切换同一套视觉；切换只换来源，不叠加。 */
+/* 三个来源页签：分段控件，与时间范围切换同一套视觉；切换只换来源，不叠加。
+   文字用与 MiniMax / DeepSeek / Gemini 品牌字标同一手写体，颜色按来源品牌。
+   品牌色只挂在这三个页签上，页面级页签（.plugin-tab）不跟着换。 */
 .usage-source-tabs {
   display: inline-flex;
   gap: 2px;
@@ -456,21 +462,36 @@ const footerSummary = computed(() => {
   border-radius: 8px;
 }
 .usage-source-tab {
-  border: none;
+  /* 三个来源各自的品牌文字色；Orca 直接复用侧栏品牌字标红。 */
+  --source-brand: var(--text-secondary);
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--source-brand, var(--text-secondary));
   font-size: var(--fs-5);
   line-height: 1;
-  padding: 6px 12px;
+  padding: 5px 11px;
   border-radius: 6px;
   cursor: pointer;
 }
-.usage-source-tab:hover {
-  color: var(--text);
+.usage-source-tab--codex {
+  --source-brand: var(--brand-openai-text);
 }
+.usage-source-tab--minimax {
+  --source-brand: var(--brand-minimax-text);
+}
+.usage-source-tab--orca {
+  --source-brand: var(--brand-wordmark);
+}
+.usage-source-tab:hover {
+  background: color-mix(in srgb, var(--source-brand, var(--text-secondary)) 7%, transparent);
+  color: var(--source-brand, var(--text-secondary));
+}
+/* 选中态用品牌色淡底 + 品牌色描边：文字仍是品牌色，深色主色底会把它压没。
+   底色混入 --surface 得到不透明淡底，文字对它的对比度在亮 / 暗两套主题都过 4.5:1。 */
 .usage-source-tab.active {
-  background: var(--primary-bg);
-  color: var(--primary-text);
+  background: color-mix(in srgb, var(--source-brand, var(--text-secondary)) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--source-brand, var(--text-secondary)) 55%, transparent);
+  color: var(--source-brand, var(--text-secondary));
   font-weight: 600;
 }
 .usage-source-tab:disabled {

@@ -42,7 +42,9 @@ test('外部工具页签行保持紧凑，不再被 EP 的 32px 勾选框撑高'
   );
   assert.equal(
     eff(['usage-source-tab'], 'padding'),
-    '6px 12px',
+    '5px 11px',
+    // 选中态改用 1px 品牌色描边（基础态是 1px 透明边框防跳动），内外边距
+    // 各减 1px 抵掉边框，页签外盒仍与旧的 6px 12px 一样高，不把这一行撑大。
     '页签自身内边距回到更大档，会把这一行撑高'
   );
   assert.equal(eff(['usage-source-tab'], 'line-height'), '1', '页签行高必须压到 1');
