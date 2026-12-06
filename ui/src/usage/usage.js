@@ -296,6 +296,37 @@ export function weekdayLabel(date) {
   return WEEKDAY_LABELS[(new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7];
 }
 
+function pad2(value) {
+  return String(value).padStart(2, '0');
+}
+
+// 上次扫描时间 → 页头紧凑文案。同一天只给「时:分 更新」，跨天补「月日」。
+// `nowMs` 可注入，跨天分支才测得住；日期按运行环境本地时区解释。
+export function formatUsageUpdatedAt(ms, nowMs = Date.now()) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return '尚未更新';
+  const date = new Date(value);
+  const now = new Date(Number(nowMs) || Date.now());
+  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return sameDay ? `${time} 更新` : `${date.getMonth() + 1}月${date.getDate()}日 ${time} 更新`;
+}
+
+// 上次扫描时间 → tooltip 里的完整本地时间：`2026/12/6 18:15:06`。
+// 不用 toLocaleString：输出形状会随系统区域设置漂移，判据与截图都钉不住。
+export function formatUsageScannedAt(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  const date = new Date(value);
+  return (
+    `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ` +
+    `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+  );
+}
+
 // `provider/model` 键 → 模型名（只留斜杠后的部分）。展示位一律只出模型名：
 // provider 前缀太长会把名字挤成「zai-coding-cn/glm-5…」，而模型名才是用户
 // 认得出的东西；provider 在模型列表里另有单独一列。拿不到斜杠时（趋势图里

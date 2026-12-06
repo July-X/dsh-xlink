@@ -20,6 +20,8 @@ import {
   todayUsage,
   usageCoverageItems,
   formatExternalNote,
+  formatUsageScannedAt,
+  formatUsageUpdatedAt,
   EXTERNAL_SOURCE_TABS,
   externalSourceKeyTarget,
   useExternalSourceTabs,
@@ -171,26 +173,30 @@ const kernelStats = computed(() => {
   };
 });
 
-const scannedAt = computed(() => {
-  const ms = data.value && data.value.last_scanned_at_ms;
-  if (!ms) return '尚未扫描';
-  return new Date(ms).toLocaleString();
+// 页头紧凑更新时间：同一天只给「时:分 更新」，跨天补月日。原页脚整行删除后，
+// 这条文本紧挨刷新按钮；完整时间与会话数放 tooltip。时间读后端每次扫描推进的
+// `data.last_scanned_at_ms`，刷新完成后自动重算。
+const updatedText = computed(() => {
+  if (!data.value) return '扫描中…';
+  return formatUsageUpdatedAt(data.value.last_scanned_at_ms);
+});
+
+// Tooltip 只描述当前页签真正展示的账。`data.tracked_files` 是**本地工作台**的
+// 会话文件数，挂在「三方工具」页签下就是串数据；external 不显示，独立窗口（all）
+// 与工作台页签（workbench）仍保留这句。
+const updatedTitle = computed(() => {
+  if (!data.value) return '正在扫描会话记录…';
+  const ms = data.value.last_scanned_at_ms;
+  const tracked = data.value.tracked_files || 0;
+  const localSessions = props.part === 'external' ? '' : ` · 已统计 ${tracked} 个会话`;
+  if (!ms) return `尚未更新${localSessions}`;
+  return `上次更新：${formatUsageScannedAt(ms)}${localSessions}`;
 });
 
 // 两颗刷新按钮共用同一个 loading 真值：外层 refreshUsage 会置 usage.loading，
 // 按钮自己的 withLoading 会置 usageRefresh。两者任一在途都该转圈，不能一个转
 // 一个不转（2026-12-06 复审：external 下两个按钮的绑定不一致）。
 const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
-
-// 页脚只描述当前页签真正展示的账。`data.tracked_files` 是**本地工作台**的会话
-// 文件数，挂在「三方工具」页签下就是串数据；外部来源自己的文件数由
-// `UsageSourceStats` 的元信息行展示，不再从本地字段借一个数。独立窗口（all）
-// 与工作台页签（workbench）仍保留这句。
-const footerSummary = computed(() => {
-  const tracked = (data.value && data.value.tracked_files) || 0;
-  const localSessions = props.part === 'external' ? '' : ` · 已统计 ${tracked} 个会话`;
-  return `上次更新：${scannedAt.value}${localSessions}`;
-});
 </script>
 
 <template>
@@ -224,6 +230,9 @@ const footerSummary = computed(() => {
       </div>
       <span class="usagewin-spacer"></span>
       <ExternalCoverage v-if="!inline && coverageItems.length" :items="coverageItems" />
+      <el-tooltip placement="bottom-start" :show-after="80" :content="updatedTitle">
+        <span class="usage-updated" tabindex="0" :aria-label="updatedTitle">{{ updatedText }}</span>
+      </el-tooltip>
       <el-button
         text
         :icon="Refresh"
@@ -331,12 +340,6 @@ const footerSummary = computed(() => {
         </section>
       </template>
     </main>
-
-    <!-- 窗口状态条：永远吸附在最底部，不随内容区滚动。 -->
-    <footer class="usage-footer">
-      <template v-if="data">{{ footerSummary }}</template>
-      <template v-else>正在扫描会话记录…</template>
-    </footer>
   </ViewerShell>
 </template>
 
@@ -373,6 +376,15 @@ const footerSummary = computed(() => {
 }
 .usagewin-spacer {
   flex: 1;
+}
+/* 页头紧凑更新时间：窄窗下优先让这行省略，刷新按钮和它同一行保持可见。 */
+.usage-updated {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
 }
 /* 时间范围切换：紧凑分段控件（header 空间有限，不用大按钮组）。 */
 .usagewin-ranges {
@@ -501,15 +513,5 @@ const footerSummary = computed(() => {
 .usage-source-tab:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-/* 窗口状态条：flex 布局的最后一个子项，永远吸附在窗口最底部；
-   内容区滚动时它保持不动。 */
-.usage-footer {
-  flex: none;
-  padding: 7px 14px;
-  border-top: 1px solid var(--border);
-  background: var(--overlay-faint);
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
 }
 </style>
