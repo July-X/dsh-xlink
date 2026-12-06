@@ -335,8 +335,10 @@ export function activateVersion(version) {
       await invoke('activate_version', { version });
       toastSuccess('已切换到 ' + version + '，下次启动工作台时生效');
       await refreshAll();
+      return true;
     } catch (e) {
       toastActionError('切换内核版本失败', e, '请先停止工作台再重试');
+      return false;
     }
   });
 }

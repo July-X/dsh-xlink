@@ -1,8 +1,8 @@
 <script setup>
 // Gemini · Antigravity 的状态卡：CLI 路径、CLI 版本、登录、DSH 内核兼容与
-// 授权项目五项合成一张诊断。只读 acpStore.status 的现有字段；动作复用既有
-// 命令与入口，不另造登录或内核切换流程。
-import { computed, nextTick, ref } from 'vue';
+// 授权项目五项合成一张诊断。检查只读 acpStore.status；兼容版本列表复用
+// list_instances 的实例名，动作复用既有 CLI / 内核切换入口，不另造一套。
+import { computed, nextTick, onMounted, ref } from 'vue';
 import { ArrowRight } from '@element-plus/icons-vue';
 import {
   acpStore,
@@ -18,14 +18,28 @@ import {
   useAcpDiagnostics,
 } from './diagnostics.js';
 import { confirmDialog } from '../shell/notify.js';
-import { isLoading } from '../shell/loading.js';
-import { pageFamilies, selectPageFamily } from '../kernel/instance.js';
-import { openHarnessWindow, startWorkbench, store } from '../store.js';
+import { isExclusiveBusy, isLoading } from '../shell/loading.js';
+import { instanceStore, loadInstances, pageFamilies, selectPageFamily } from '../kernel/instance.js';
+import { activateVersion, openHarnessWindow, startWorkbench, store, workbenchActiveNow } from '../store.js';
 
 const { open: diagnosticsOpen, model: diagnostics } = useAcpDiagnostics(
   () => acpStore.status,
   () => acpStore.statusError,
+  () => instanceStore.list,
 );
+const kernelSwitching = ref('');
+const kernelSwitchError = ref('');
+const kernelSwitchBlocked = computed(
+  () => workbenchActiveNow() || Boolean(kernelSwitching.value) || isExclusiveBusy(),
+);
+const kernelSwitchHint = computed(() => (workbenchActiveNow()
+  ? '工作台正在运行：请先停止工作台再切换。停止会中止正在生成的回复，已保存的会话在重启后仍保留。'
+  : '切换只改变下一次启动使用的内核，不影响已保存的会话；重新启动工作台后生效。'));
+
+onMounted(() => {
+  // 诊断页只在不可兼容时展示实例名；先拿一份与 list_instances 相同的注册表视图。
+  loadInstances().catch(() => {});
+});
 const approvedProjects = computed(() => (
   Array.isArray(acpStore.status?.approvedProjects) ? acpStore.status.approvedProjects : []
 ));
@@ -69,6 +83,27 @@ async function goKernelVersions() {
   // Gemini 只接 DSH；版本页若还停在 MiniMax，先拨回 DSH 再跳转。
   if (pageFamilies.versions !== 'dsh') await selectPageFamily('versions', 'dsh');
   store.activePanel = 'versions';
+}
+
+// 兼容版本切换复用「内核版本」页同一条 activate_version 动作；成功后重新读
+// 诊断与实例列表，失败保留当前卡片并给出可见错误，不假装已经切过。
+async function switchKernelVersion(version) {
+  if (kernelSwitching.value || kernelSwitchBlocked.value) return;
+  kernelSwitchError.value = '';
+  kernelSwitching.value = version;
+  try {
+    const switched = await activateVersion(version);
+    if (!switched) {
+      kernelSwitchError.value = `切换到 ${version} 未完成。请先停止工作台后再试；失败原因见提示。`;
+      return;
+    }
+    await refreshAcpSettings();
+    await loadInstances().catch(() => {});
+  } catch (error) {
+    kernelSwitchError.value = `切换到 ${version} 失败：${error?.message || error}`;
+  } finally {
+    kernelSwitching.value = '';
+  }
 }
 
 async function showProjects() {
@@ -187,6 +222,35 @@ function runAction(id) {
               :loading="actionLoading(item.id)"
               @click="runAction(item.id)"
             >{{ item.label }}</el-button>
+          </div>
+          <div
+            v-if="check.candidates && check.candidates.length"
+            class="gemini-diag__candidates"
+            role="group"
+            aria-label="已安装的兼容内核版本"
+          >
+            <div
+              v-for="candidate in check.candidates"
+              :key="candidate.version"
+              class="gemini-diag__candidate"
+            >
+              <span class="gemini-diag__candidate-version">{{ candidate.version }}</span>
+              <span
+                v-if="candidate.instances.length"
+                class="gemini-diag__candidate-instance"
+              >实例 {{ candidate.instances.join('、') }}</span>
+              <el-button
+                text
+                size="small"
+                :loading="isLoading('activate:' + candidate.version)"
+                :disabled="kernelSwitchBlocked"
+                @click="switchKernelVersion(candidate.version)"
+              >切换</el-button>
+            </div>
+            <p class="gemini-diag__candidate-hint">{{ kernelSwitchHint }}</p>
+            <p v-if="kernelSwitchError" class="gemini-diag__candidate-error" role="alert">
+              {{ kernelSwitchError }}
+            </p>
           </div>
         </div>
       </div>
@@ -343,6 +407,52 @@ function runAction(id) {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 4px;
+}
+/* 兼容版本列表：每行一个已安装版本，切换按钮与版本页同一条动作。 */
+.gemini-diag__candidates {
+  grid-column: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+}
+.gemini-diag__candidate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.gemini-diag__candidate-version {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-4);
+}
+.gemini-diag__candidate-instance {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-4);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gemini-diag__candidate .el-button {
+  flex: none;
+  margin-left: auto;
+}
+.gemini-diag__candidate-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-4);
+  overflow-wrap: anywhere;
+}
+.gemini-diag__candidate-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-4);
+  overflow-wrap: anywhere;
 }
 /* 授权区：逐项显示可读项目名，完整路径留在 title；移除动作走 danger tone。 */
 .gemini-projects {

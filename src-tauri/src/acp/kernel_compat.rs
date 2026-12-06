@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::plugins::builtin::peers::{package_path, package_version};
 
-const MIN_VERSION: &str = "0.2.3-alpha.3";
+pub(crate) const MIN_VERSION: &str = "0.2.3-alpha.3";
 
 #[derive(Debug)]
 pub(crate) enum IncompatibleKernel {
