@@ -149,6 +149,15 @@ function runAction(id) {
       <span class="gemini-toggle__meta gemini-diag__headline">{{ diagnostics.headline }}</span>
     </button>
     <div v-show="diagnosticsOpen" class="gemini-diag__body">
+      <p
+        v-if="diagnostics.lastFailure"
+        class="gemini-diag__failure"
+        :data-failure-kind="diagnostics.lastFailure.kind"
+        role="status"
+      >
+        最近一次失败：{{ diagnostics.lastFailure.label }}
+        <template v-if="diagnostics.lastFailure.timeText"> · {{ diagnostics.lastFailure.timeText }}</template>
+      </p>
       <div class="gemini-diag__list" role="list">
         <div
           v-for="check in diagnostics.checks"
@@ -318,6 +327,12 @@ function runAction(id) {
   font-size: var(--fs-3);
 }
 .gemini-diag__label { margin-right: 8px; }
+.gemini-diag__failure {
+  margin: 8px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
+  overflow-wrap: anywhere;
+}
 .gemini-diag__detail {
   margin: 2px 0 0;
   overflow-wrap: anywhere;

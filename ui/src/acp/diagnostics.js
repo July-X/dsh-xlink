@@ -18,6 +18,36 @@ export const ACP_DIAGNOSTIC_STATUS_LABELS = Object.freeze({
   loading: '检测中',
 });
 
+/// 最近一次失败只展示粗分类；机器码来自 acp_status.lastFailure.kind。
+export const ACP_FAILURE_KIND_LABELS = Object.freeze({
+  connection: '连接中断',
+  login: '登录失效',
+  quota: '额度用尽',
+  rate_limit: '请求受限',
+  content_refused: '内容被拒绝',
+  other: '其他错误',
+});
+
+function formatFailureTime(at) {
+  const seconds = Number(at);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+    + ` ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/// 没有可识别分类或时间时返回 null，诊断卡保持现状，不伪造「最近失败」。
+export function describeAcpLastFailure(value) {
+  if (!value || typeof value !== 'object') return null;
+  const kind = typeof value.kind === 'string' ? value.kind.trim() : '';
+  if (!kind) return null;
+  const label = ACP_FAILURE_KIND_LABELS[kind];
+  if (!label) return null;
+  return { kind, label, timeText: formatFailureTime(value.at) };
+}
+
 const ACTION_LABELS = Object.freeze({
   retry: '重试',
   check: '重新检测',
@@ -275,24 +305,30 @@ function summarize(checks, headline = '') {
 
 export function buildAcpDiagnostics({ status = null, statusError = '' } = {}) {
   if (statusError) {
-    return summarize([
-      check('cliPath', 'CLI 路径', 'fail', '状态读取失败', statusError, [action('retry'), action('chooseCli')]),
-      check('cliVersion', 'CLI 版本', 'warning', '暂不可读取', '恢复状态读取后会显示已检测到的版本。'),
-      check('login', '登录状态', 'warning', '暂不可读取', '恢复状态读取后会显示登录结果。'),
-      check('kernel', '内核兼容', 'warning', '暂不可读取', '恢复状态读取后会显示内核兼容结果。'),
-      check('projects', '授权项目', 'warning', '暂不可读取', '恢复状态读取后会显示授权数量。'),
-    ], '状态读取失败');
+    return {
+      ...summarize([
+        check('cliPath', 'CLI 路径', 'fail', '状态读取失败', statusError, [action('retry'), action('chooseCli')]),
+        check('cliVersion', 'CLI 版本', 'warning', '暂不可读取', '恢复状态读取后会显示已检测到的版本。'),
+        check('login', '登录状态', 'warning', '暂不可读取', '恢复状态读取后会显示登录结果。'),
+        check('kernel', '内核兼容', 'warning', '暂不可读取', '恢复状态读取后会显示内核兼容结果。'),
+        check('projects', '授权项目', 'warning', '暂不可读取', '恢复状态读取后会显示授权数量。'),
+      ], '状态读取失败'),
+      lastFailure: null,
+    };
   }
   if (!status || typeof status !== 'object') {
-    return summarize(loadingChecks());
+    return { ...summarize(loadingChecks()), lastFailure: null };
   }
-  return summarize([
-    cliPathCheck(status),
-    cliVersionCheck(status),
-    loginCheck(status),
-    kernelCheck(status),
-    projectsCheck(status),
-  ]);
+  return {
+    ...summarize([
+      cliPathCheck(status),
+      cliVersionCheck(status),
+      loginCheck(status),
+      kernelCheck(status),
+      projectsCheck(status),
+    ]),
+    lastFailure: describeAcpLastFailure(status.lastFailure),
+  };
 }
 
 export function useAcpDiagnostics(statusSource, statusErrorSource = () => '') {

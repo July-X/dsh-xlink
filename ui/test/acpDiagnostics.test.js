@@ -7,8 +7,10 @@ import { createRequire } from 'node:module';
 import { effectScope, nextTick, ref } from 'vue';
 import {
   ACP_DIAGNOSTIC_STATUS_LABELS,
+  ACP_FAILURE_KIND_LABELS,
   approvedProjectName,
   buildAcpDiagnostics,
+  describeAcpLastFailure,
   useAcpDiagnostics,
 } from '../src/acp/diagnostics.js';
 
@@ -49,6 +51,24 @@ test('五项检查全部通过时显示全部就绪，默认收起', () => {
   assert.equal(model.firstIssueKey, '');
   assert.equal(model.headline, '全部就绪');
   assert.equal(ACP_DIAGNOSTIC_STATUS_LABELS.pass, '通过');
+});
+
+test('最近一次失败按分类和时间显示，未知分类不冒充已知原因', () => {
+  const failure = describeAcpLastFailure({ kind: 'connection', at: 1_700_000_000 });
+  assert.equal(failure.kind, 'connection');
+  assert.equal(failure.label, '连接中断');
+  assert.match(failure.timeText, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(ACP_FAILURE_KIND_LABELS.quota, '额度用尽');
+  assert.equal(describeAcpLastFailure({ kind: 'connection', at: 0 }).timeText, '');
+  assert.equal(describeAcpLastFailure({ kind: 'unknown', at: 1_700_000_000 }), null);
+  assert.equal(describeAcpLastFailure(null), null, '没有记录时不显示最近失败');
+  const model = buildAcpDiagnostics({
+    status: { ...readyStatus, lastFailure: { kind: 'rate_limit', at: 1_700_000_000 } },
+  });
+  assert.equal(model.allReady, true, '历史失败不影响当前环境判定');
+  assert.equal(model.lastFailure.label, '请求受限');
+  assert.match(template, /diagnostics\.lastFailure/);
+  assert.match(template, /最近一次失败/);
 });
 
 test('出现待处理项时自动展开，按顺序高亮第一项；解除后收起', async () => {

@@ -30,7 +30,7 @@ function presetRegistry(entries) {
   };
 }
 const mocks = {
-  "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
+  "@deepseek-ai/dsh-llm": "export class LlmAdapter { imageRequestTarget(provider, model, attachment) { return { provider, model, id: attachment?.id }; } } export class LlmError extends Error { constructor(message, code) { super(message); this.code = code; } }",
   "@deepseek-ai/dsh-session": "export const appendPluginRecord = (session, type, data) => session.record(type, data)",
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
@@ -83,6 +83,7 @@ function harness(t, fetch, cached = cachedCatalog, sideModeAccess, services = {}
         presetForSession: (session) => session.preset,
       },
       get: (service) => service === "xlinkSideChatModeAccess" ? sideModeAccess : services[service],
+      attachments: services.attachments,
       logger: services.logger,
       effect: (register) => {
         const dispose = register();
@@ -546,7 +547,9 @@ test("已启用的 Gemini 预设只转发记忆插件为本轮输入提供的召
   await send(regular);
   assert.deepEqual(lookups, Array.from({ length: 5 }, () => [current, input.id]));
   assert.ok(sent.every(prompt => !prompt.includes("HISTORY_MEMORY")));
-  assert.deepEqual(sent.map(prompt => prompt.includes("RECALLED_MEMORY")), [false, false, true, true, true, false, false]);
+  assert.deepEqual(sent.map(prompt => prompt.includes("RECALLED_MEMORY")),
+    // 连接失败的那一轮没有正文，适配器按设计自动重连一次，因此多一次请求。
+    [false, false, true, true, true, true, false, false]);
   assert.ok(sent.filter((_, index) => index !== 1).every(prompt => withoutContextPrefix(prompt) === "你好"));
 });
 
@@ -878,6 +881,220 @@ test("续发只提交一次，由壳等待停止收尾，停止超时与并发�
     await assert.rejects(result, { bridgeCode: code, message });
   }
   assert.equal(calls, 4);
+});
+
+test("连接类失败且本轮没有正文时自动重连一次，第二次成功", async (t) => {
+  let prompts = 0;
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    prompts += 1;
+    return prompts === 1
+      ? Response.json({ error: "connection_timeout" }, { status: 502 })
+      : reply({ text: "补上了" }, { stop: "end_turn" });
+  });
+  const session = agent("retry-once");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  const chunks = await Array.fromAsync(stream(session));
+  assert.equal(prompts, 2, "自动重连只做一次");
+  assert.deepEqual(chunks.at(-1), { type: "finish", reason: { kind: "stop" } });
+  assert.ok(chunks.some((chunk) => chunk.type === "text-delta" && chunk.text === "补上了"));
+});
+
+test("连接断开但已经产生正文时不自动重试，保留已有输出", async (t) => {
+  let prompts = 0;
+  const encoder = new TextEncoder();
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    prompts += 1;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`${JSON.stringify({ text: "半句" })}\n`));
+        controller.close();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
+  });
+  const session = agent("no-retry-after-body");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  const chunks = [];
+  await assert.rejects(async () => {
+    for await (const chunk of stream(session)) chunks.push(chunk);
+  }, (error) => error.bridgeCode === "connection_lost" && error.code === "TRANSPORT");
+  assert.equal(prompts, 1, "已有正文后不能自动重发");
+  assert.ok(chunks.some((chunk) => chunk.type === "text-delta" && chunk.text === "半句"));
+});
+
+test("停止行里的脱敏 CLI 摘要也进入提示", async (t) => {
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog)
+    : reply({ stop: "connection_lost", message: "connection reset by peer" }));
+  const session = agent("stop-detail");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), (error) => error.bridgeCode === "connection_lost"
+    && error.message.includes("连接中断")
+    && error.message.includes("connection reset by peer"));
+});
+
+test("开会话失败的脱敏摘要进入 cannot_open 提示", async (t) => {
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog)
+    : Response.json({ error: "cannot_open", message: "CLI 退出码 1" }, { status: 409 }));
+  const session = agent("cannot-open-detail");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), (error) => error.bridgeCode === "cannot_open"
+    && error.message.includes("无法打开 Antigravity 会话")
+    && error.message.includes("CLI 退出码 1"));
+});
+
+test("工具进展后断连不自动重放，避免重复工具副作用", async (t) => {
+  let prompts = 0;
+  const encoder = new TextEncoder();
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    prompts += 1;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`${JSON.stringify({
+          v: 2, type: "tool", tool: { callId: "call-1", phase: "start", title: "执行命令" },
+        })}\n`));
+        controller.close();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
+  });
+  const session = agent("tool-then-disconnect");
+  session.session.record = () => {};
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), { bridgeCode: "connection_lost" });
+  assert.equal(prompts, 1, "已产生工具进展后不能再自动重发");
+});
+
+test("失败帧的脱敏 CLI 原文透传到工作台提示", async (t) => {
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog)
+    : reply(
+      { v: 2, type: "failure", failure: {
+        code: "rate_limit", at: 1_700_000_000, message: "RESOURCE_EXHAUSTED: 10 rpm",
+      } },
+      { stop: "error" },
+    ));
+  const session = agent("failure-detail");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), (error) => error.bridgeCode === "rate_limit"
+    && error.message.includes("请求受到限流")
+    && error.message.includes("RESOURCE_EXHAUSTED: 10 rpm"));
+});
+
+test("手动继续生成复用上一轮的图片", async (t) => {
+  const texts = [];
+  const images = [];
+  let reads = 0;
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    texts.push(action.text);
+    images.push(action.images);
+    return texts.length <= 2
+      ? Response.json({ error: "connection_timeout" }, { status: 502 })
+      : reply({ text: "看图完成" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    attachments: {
+      readImageRequest: async (attachment) => {
+        reads += 1;
+        assert.equal(attachment.id, "image-1");
+        return { mediaType: "image/png", data: Buffer.from("png") };
+      },
+    },
+  });
+  const imageInput = {
+    id: "image-message",
+    source: { kind: "user", rpcId: "r1" },
+    content: [{ type: "text", text: "看图" }, { type: "image", attachment: { id: "image-1" } }],
+  };
+  const session = agent("image-retry");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session, name, undefined, [imageInput]);
+  await assert.rejects(stream(session, "cached", [imageInput]).next(), { bridgeCode: "connection_timeout" });
+  assert.equal(reads, 1, "自动重连复用已读取的图片，不再读第二次");
+  const retry = { id: "retry-image", source: { kind: "retry", rpcId: "r2" }, content: [] };
+  await step(session, name, undefined, [retry]);
+  await Array.fromAsync(stream(session, "cached", [retry]));
+  assert.equal(reads, 2);
+  assert.equal(texts.length, 3);
+  assert.ok(texts.every((text) => withoutContextPrefix(text) === "看图"));
+  assert.ok(images.every((list) => list?.length === 1
+    && list[0].mimeType === "image/png"
+    && list[0].data === Buffer.from("png").toString("base64")));
+});
+
+test("成功轮次后不保留可继续的旧输入", async (t) => {
+  const { step, stream } = harness(t, ({ action }) => action.action === "models"
+    ? Response.json(cachedCatalog)
+    : reply({ text: "完成" }, { stop: "end_turn" }));
+  const session = agent("success-clears-retry");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await Array.fromAsync(stream(session));
+  const retry = { id: "retry-after-success", source: { kind: "retry", rpcId: "r2" }, content: [] };
+  await assert.rejects(step(session, name, undefined, [retry]), /没有可继续的 Gemini 输入/);
+});
+
+test("切到其他模型后不保留 Gemini 继续输入", async (t) => {
+  const { events, step } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    throw new Error("模型切换不应访问桥");
+  });
+  const session = agent("model-switch-clears");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await events["agent/pre-step"]({
+    agent: session, messages: [input], step: 1, modelSelection: { provider: "dsh" },
+  }, () => ({ kind: "enter" }));
+  const retry = { id: "retry-after-switch", source: { kind: "retry", rpcId: "r2" }, content: [] };
+  await assert.rejects(step(session, name, undefined, [retry]), /没有可继续的 Gemini 输入/);
+});
+
+test("桥报告的失败帧保留具体分类，未知错误才落到通用失败", async (t) => {
+  for (const [code, expected] of [["quota", "quota"], ["rate_limit", "rate_limit"], ["content_refused", "content_refused"]]) {
+    const { step, stream } = harness(t, ({ action }) => action.action === "models"
+      ? Response.json(cachedCatalog)
+      : reply(
+        { v: 2, type: "failure", failure: { code, at: 1_700_000_000 } },
+        { stop: "error" },
+      ));
+    const session = agent(`failure-frame-${code}`);
+    session.model.select({ provider: name, model: "cached" });
+    await step(session);
+    await assert.rejects(stream(session).next(), (error) => error.bridgeCode === expected);
+  }
+});
+
+test("手动继续生成复用上一轮输入，不要求重新输入", async (t) => {
+  const texts = [];
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    texts.push(action.text);
+    return texts.length <= 2
+      ? Response.json({ error: "connection_timeout" }, { status: 502 })
+      : reply({ text: "好" }, { stop: "end_turn" });
+  });
+  const session = agent("manual-retry");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), { bridgeCode: "connection_timeout" });
+  assert.equal(texts.length, 2, "首次发送已经自动重连一次");
+  const retry = { id: "retry-message", source: { kind: "retry", rpcId: "retry-rpc" }, content: [] };
+  assert.equal((await step(session, name, undefined, [retry])).kind, "enter");
+  await Array.fromAsync(stream(session, "cached", [retry]));
+  assert.equal(texts.length, 3);
+  assert.equal(withoutContextPrefix(texts[0]), "你好");
+  assert.equal(withoutContextPrefix(texts[1]), "你好");
+  assert.equal(withoutContextPrefix(texts[2]), "你好");
 });
 
 test("拒绝审批后无正文时保留已有输出，并正常结束本轮", async (t) => {

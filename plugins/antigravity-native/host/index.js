@@ -10,6 +10,7 @@ import { explicitSkillContext } from "./skill-context.js";
 import { openGoalBridge, presetToolGuard } from "./goal-bridge.js";
 import { currentPersona } from "./persona.js";
 import { userText } from "./user-text.js";
+import { isAbortFailure, isConnectionFailure, llmFailureCode } from "./failures.js";
 
 // 内核 0.2.3-alpha.4 迁移了会话记录入口。顶层 await 让两个同步写入点拿到
 // 已解析的实现；缺包与新旧的取舍在 `session-record.js` 里。
@@ -111,6 +112,7 @@ export function apply(ctx, config) {
     if (binding.agent !== agent) {
       binding.agent = agent;
       binding.input = undefined;
+      binding.lastInput = undefined;
       binding.coordinates = undefined;
     }
     return binding;
@@ -208,6 +210,7 @@ export function apply(ctx, config) {
     if (binding?.agent !== agent) return;
     binding.agent = undefined;
     binding.input = undefined;
+    binding.lastInput = undefined;
     if (!binding.refresh && binding.mode === undefined && !binding.loginRequired && !binding.canRebind) agents.delete(agent.session.id);
   });
   ctx.on("session/event", (session, event) => {
@@ -221,7 +224,10 @@ export function apply(ctx, config) {
     // ToolStep 在 pre-step 前已捕获；这里只限 Gemini 的桥接输入，不限制 Agent 的工具。
     if (modelSelection.provider !== name) {
       const binding = agents.get(agent.session.id);
-      if (binding?.agent === agent) binding.input = undefined;
+      if (binding?.agent === agent) {
+        binding.input = undefined;
+        binding.lastInput = undefined;
+      }
       // 命令从队列取出时，用户可能已经把下一轮换到其他模型。
       if (messages.some(({ source }) => source?.rpcId?.startsWith(commandRequestPrefix))
           || (ctx.agentPresets.presetForSession(agent.session) === name && !selectionEvent(agent.session))) {
@@ -231,6 +237,16 @@ export function apply(ctx, config) {
     }
     const binding = bind(agent);
     binding.input = undefined;
+    const currentInput = step === 1 ? userText(messages) : undefined;
+    if (currentInput) binding.lastInput = currentInput;
+    // DSH 的「继续生成」只提交一条空的 retry 消息；复用上一轮真实输入，
+    // 让用户不必重打。已有新草稿时 DSH 不会给这个入口。
+    const retryMessage = currentInput
+      ? undefined
+      : messages.find(({ source, content }) => source?.kind === "retry" && content.length === 0);
+    if (retryMessage && !binding.lastInput) {
+      throw new LlmError("没有可继续的 Gemini 输入，请重新发送。", "INVALID_REQUEST");
+    }
     if (readOnly(agent.session)) {
       throw bridgeFailure("read_only");
     }
@@ -253,9 +269,11 @@ export function apply(ctx, config) {
     if (!binding.catalog.models.some(({ id }) => id === modelSelection.model) && modelSelection.model !== undefined) {
       throw new LlmError("所选 Gemini 模型已失效，请从模型菜单重新选择", "INVALID_REQUEST");
     }
-    binding.input = step === 1 ? userText(messages) : undefined;
+    binding.input = currentInput ?? (retryMessage
+      ? { ...binding.lastInput, retryId: retryMessage.id } : undefined);
     if (binding.input) {
-      binding.input.nativeCommand = messages.some(({ source }) => source?.rpcId?.startsWith(commandRequestPrefix));
+      binding.input.nativeCommand = messages.some(({ source }) => source?.rpcId?.startsWith(commandRequestPrefix))
+        || binding.input.nativeCommand === true;
     }
     // 保留 DSH 的日志写入；适配器会拒绝不支持的轮次，不重放历史。
     return next();
@@ -305,6 +323,10 @@ const errors = {
   project_required: "请先选择 Gemini 使用的项目目录",
   project_already_bound: "当前对话已绑定 Antigravity 项目",
   connection_timeout: "连接 Antigravity 超时，请在当前会话重试。",
+  connection_lost: "与 Antigravity 的连接中断了。已生成的内容会保留，请重试。",
+  rate_limit: "Antigravity 请求受到限流，请稍后再试。",
+  quota: "Antigravity 额度已用尽，请稍后再试；可在 XLink 设置 → Gemini · Antigravity → 诊断查看最近失败。",
+  content_refused: "模型拒绝了本轮内容，请调整措辞或附件后再发。",
   text_too_large: "消息超过 64 KiB，请缩短后重试。",
   empty_prompt: "请输入文字或添加图片。",
   too_many_images: "Antigravity 每条消息最多支持 4 张图片。",
@@ -324,10 +346,11 @@ const errors = {
   session_limit: "Gemini 会话连接已满，请等待其他会话结束后重试。",
   project_changed: "原 Antigravity 会话的项目目录已变更，请新建会话。",
   session_in_use: "该 Antigravity 会话还在运行或回收，请稍候重试。",
-  needs_login: "请先在官方 agy 登录，再重试。",
+  needs_login: "请先在官方 agy 登录（agy acp --login），完成后回原会话点「登录后重检」；不会自动重发。",
   model_unavailable: "请先选择 Gemini 模型、思考等级或模式；如果所选模型已失效，请新建一个 Gemini 会话刷新列表。未发送消息。",
   cannot_open: "无法打开 Antigravity 会话；请检查登录、CLI 版本及工作台日志。",
   no_text: "Antigravity 本轮没有返回正文或思考内容。",
+  error: "Antigravity 未完成本轮；请重试或检查 CLI 登录、权限或额度。",
 };
 
 function recordAccessFailure(binding, error) {
@@ -343,7 +366,7 @@ function recordAccessFailure(binding, error) {
 async function checkedJson(response) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok || result.error || !Array.isArray(result.models)) {
-    throw bridgeFailure(result.error, result.confirmation);
+    throw bridgeFailure(result.error, result.confirmation, result.message);
   }
   return {
     models: result.models.map((model) => ({ id: String(model.id), name: String(model.name ?? model.id) })),
@@ -363,9 +386,14 @@ async function checkedJson(response) {
   };
 }
 
-function bridgeFailure(code, confirmation) {
+function bridgeFailure(code, confirmation, message) {
   const known = Object.hasOwn(errors, code) ? code : "cannot_open";
-  const failure = new LlmError(errors[known], known === "needs_login" ? "AUTH" : "INVALID_REQUEST");
+  const detail = typeof message === "string" ? message.trim().slice(0, 300) : "";
+  const base = errors[known];
+  const detailed = ["connection_lost", "connection_timeout", "rate_limit", "quota", "content_refused", "error", "cannot_open"];
+  const showDetail = detail && !base.includes(detail) && detailed.includes(known);
+  const text = showDetail ? `${base}（CLI：${detail}）` : base;
+  const failure = new LlmError(text, llmFailureCode(known));
   failure.bridgeCode = known;
   if (known === "confirmation_required") failure.confirmation = confirmation;
   return failure;
@@ -569,7 +597,8 @@ class AntigravityAdapter extends LlmAdapter {
     // DSH 在注入 developer 消息（例如本轮记忆）后会以 reason: "change" 重发同一轮；
     // 它仍是本轮的用户输入，不能按“后台请求”拒绝。只认绑定里本轮的用户文本。
     if (!binding?.agent || options.purpose || !binding.input
-        || !options.messages.some(message => message.id === binding.input.id)) {
+        || !options.messages.some(message => message.id === binding.input.id
+          || message.id === binding.input.retryId)) {
       throw new LlmError("Antigravity 仅接收单条新文本，不支持附件、后台请求和自动重发", "INVALID_REQUEST");
     }
     if (options.temperature !== undefined || options.maxTokens !== undefined || options.stop?.length) {
@@ -639,26 +668,48 @@ class AntigravityAdapter extends LlmAdapter {
         } : undefined).catch(() => { this.logger?.warn?.(`${name}: 当前会话无法接入预设只读工具`); })
       : undefined;
     try {
-      const response = await this.request(agent.session, "prompt",
-        { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images },
-        options.signal, resume, goal?.target);
-      if (!response.ok || !response.body) {
-        try { await checkedJson(response); } catch (error) {
-          if (binding.agent === agent) recordAccessFailure(binding, error);
-          throw error;
+      for (let attempt = 1; ; attempt += 1) {
+        const progress = { emitted: false };
+        try {
+          const response = await this.request(agent.session, "prompt",
+            { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images },
+            options.signal, resume, goal?.target);
+          if (!response.ok || !response.body) {
+            try { await checkedJson(response); } catch (error) {
+              if (binding.agent === agent) recordAccessFailure(binding, error);
+              throw error;
+            }
+          }
+          if (response.headers.get("content-type") !== "application/x-ndjson") {
+            await response.body.cancel();
+            throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
+          }
+          for await (const chunk of this.readPrompt(response, {
+            agent, binding, coordinates, options, prefix, recall, progress,
+          })) {
+            yield chunk;
+          }
+          return;
+        } catch (error) {
+          if (isAbortFailure(error, options.signal)) throw error;
+          const failure = error instanceof LlmError || error?.bridgeCode
+            ? error : bridgeFailure("connection_lost");
+          if (binding.agent === agent) recordAccessFailure(binding, failure);
+          // 只有「本轮还没有任何可显示内容」才自动重连一次；已有正文、思考
+          // 或工具进展时重放可能产生重复输出和重复副作用，交给用户手动继续。
+          if (!progress.emitted && attempt === 1 && isConnectionFailure(failure)) {
+            this.logger?.warn?.(`${name}: 本轮尚无可见进展，连接失败后自动重连一次`);
+            continue;
+          }
+          throw failure;
         }
       }
-      if (response.headers.get("content-type") !== "application/x-ndjson") {
-        await response.body.cancel();
-        throw new LlmError("Antigravity 回环桥响应格式不匹配", "INVALID_REQUEST");
-      }
-      yield* this.readPrompt(response, { agent, binding, coordinates, options, prefix, recall });
     } finally {
       goal?.close();
     }
   }
 
-  async *readPrompt(response, { agent, binding, coordinates, options, prefix, recall }) {
+  async *readPrompt(response, { agent, binding, coordinates, options, prefix, recall, progress }) {
     const input = Readable.fromWeb(response.body);
     const lines = createInterface({ input, crlfDelay: Infinity });
     let block;
@@ -667,6 +718,7 @@ class AntigravityAdapter extends LlmAdapter {
     let hasReasoning = false;
     let sample = null;
     let firstTokenAt;
+    let reportedFailure;
     const tools = new Map();
     const endBlock = () => {
       const chunk = { type: "block-end", index: index++, block };
@@ -694,7 +746,20 @@ class AntigravityAdapter extends LlmAdapter {
     };
     try {
       for await (const line of lines) {
-        let { v, type, text, tool, stop, used, usage } = JSON.parse(line);
+        let frame;
+        try {
+          frame = JSON.parse(line);
+        } catch {
+          throw new LlmError("Antigravity 回环桥返回了无法解析的数据", "INVALID_REQUEST");
+        }
+        if (!frame || typeof frame !== "object") {
+          throw new LlmError("Antigravity 回环桥返回了无法解析的数据", "INVALID_REQUEST");
+        }
+        let { v, type, text, tool, stop, used, usage, message } = frame;
+        if (v === 2 && type === "failure" && typeof frame.failure?.code === "string") {
+          reportedFailure = frame.failure;
+          continue;
+        }
         if (v === 2 && type === "usage") {
           sample = meterSample(options.model, used, usage) ?? sample;
           continue;
@@ -702,6 +767,9 @@ class AntigravityAdapter extends LlmAdapter {
         if (typeof text === "string" && text && [undefined, "text", "reasoning"].includes(type)) firstTokenAt ??= Date.now();
         const settledAt = stop ? Date.now() : undefined;
         if (type === "tool" && typeof tool?.callId === "string" && tool.callId) {
+          // 工具记录可能只进 appendPluginRecord 而没有任何正文 chunk；它仍然是
+          // 本轮的真实进展，断线后不能再自动重放，避免重复执行工具副作用。
+          progress.emitted = true;
           if (block) yield endBlock();
           const previous = tools.get(tool.callId);
           const id = previous?.id ?? crypto.randomUUID();
@@ -723,6 +791,7 @@ class AntigravityAdapter extends LlmAdapter {
         }
         if (typeof text === "string" && text && [undefined, "text", "reasoning"].includes(type)) {
           const kind = type === "reasoning" ? "reasoning" : "text";
+          progress.emitted = true;
           if (block && block.type !== kind) yield endBlock();
           if (!block) {
             block = { type: kind, text: "" };
@@ -739,7 +808,9 @@ class AntigravityAdapter extends LlmAdapter {
         if (block) yield endBlock();
         finishTools();
         if (stop === "end_turn" || stop === "max_tokens") {
-          if (!hasText && !hasReasoning) throw new LlmError(errors.no_text, "INVALID_REQUEST");
+          if (!hasText && !hasReasoning) throw bridgeFailure("no_text");
+          // 成功收尾后不再保留可重放的输入；下一次失败会重新记录。
+          binding.lastInput = undefined;
           // A standard DSH usage chunk also changes tokenMeter.measure() and compaction.
           if (sample) {
             const decodeMs = firstTokenAt === undefined ? 0 : Math.max(0, settledAt - firstTokenAt);
@@ -755,14 +826,17 @@ class AntigravityAdapter extends LlmAdapter {
           yield { type: "finish", reason: { kind: "aborted", failure: new LlmError("Antigravity 已停止", "ABORTED").failure } };
           return;
         }
-        if (Object.hasOwn(errors, stop)) {
-          const error = bridgeFailure(stop);
-          if (binding.agent === agent) recordAccessFailure(binding, error);
-          throw error;
-        }
-        throw new LlmError("Antigravity 未完成本轮；没有自动重发，请检查 CLI 登录、权限或额度", "INVALID_REQUEST");
+        const code = reportedFailure?.code ?? stop;
+        const chosen = code !== "error" && Object.hasOwn(errors, code) ? code
+          : Object.hasOwn(errors, stop) ? stop : "error";
+        const error = bridgeFailure(chosen, undefined, reportedFailure?.message ?? message);
+        if (binding.agent === agent) recordAccessFailure(binding, error);
+        throw error;
       }
-      throw new LlmError("Antigravity 连接已中断；请检查工作台日志后手动继续", "INVALID_REQUEST");
+      if (reportedFailure?.code) {
+        throw bridgeFailure(reportedFailure.code, undefined, reportedFailure.message);
+      }
+      throw bridgeFailure("connection_lost");
     } finally {
       finishTools();
       lines.close();
