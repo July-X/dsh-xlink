@@ -889,8 +889,8 @@ fn run_turn(
                 started = true;
             }
             "idle" => return Some(reason.unwrap_or_else(|| "error".into())),
-            "needs_login" => return reason,
-            "resume_failed" => return Some(status),
+            "needs_login" | "resume_failed" | "interrupted" | "error" | "incompatible"
+            | "missing" => return Some(reason.unwrap_or(status)),
             _ => break,
         }
         std::thread::sleep(Duration::from_millis(15));

@@ -234,6 +234,15 @@ pub(crate) struct AgentInfoView {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct FailureView {
+    /// connection / login / quota / rate_limit / content_refused / other
+    kind: String,
+    /// Unix 时间戳（秒）。
+    at: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct StatusView {
     enabled: bool,
     cli_path: Option<String>,
@@ -249,6 +258,7 @@ pub(crate) struct StatusView {
     agent: Option<AgentInfoView>,
     sessions: Vec<SessionSummary>,
     approved_projects: Vec<String>,
+    last_failure: Option<FailureView>,
     max_live: usize,
 }
 
@@ -424,6 +434,143 @@ fn persist(state: &AcpState) -> bool {
     true
 }
 
+fn persist_config(state: &AcpState) -> bool {
+    let outcome = with_inner(state, |inner| store::save_config(&inner.config));
+    if let Err(error) = outcome {
+        crate::shell::shell_events::record("acp-cache", &error);
+        return false;
+    }
+    true
+}
+
+fn message_has(message: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| message.contains(needle))
+}
+
+/// 从 CLI 返回的错误文案分类。只在消息文本层面归因；未知错误不猜。
+fn classify_failure_message(message: &str) -> &'static str {
+    let message = message.to_lowercase();
+    if message_has(
+        &message,
+        &[
+            "rate limit",
+            "rate-limit",
+            "too many requests",
+            "resource_exhausted",
+            "resource exhausted",
+            "429",
+            "限流",
+            "限速",
+            "频繁",
+            "请求过多",
+            "频率限制",
+        ],
+    ) {
+        return "rate_limit";
+    }
+    if message_has(
+        &message,
+        &[
+            "quota",
+            "insufficient balance",
+            "insufficient credit",
+            "out of credits",
+            "credit balance",
+            "额度",
+            "余额",
+            "配额",
+        ],
+    ) {
+        return "quota";
+    }
+    if message_has(&message, &["timeout", "timed out", "超时"]) {
+        return "connection_timeout";
+    }
+    if message_has(
+        &message,
+        &[
+            "connection reset",
+            "connection refused",
+            "econnreset",
+            "econnrefused",
+            "broken pipe",
+            "socket hang up",
+            "socket",
+            "unexpected eof",
+            "connection closed",
+            "连接已断开",
+            "连接中断",
+            "连接被重置",
+            "连接失败",
+            "网络",
+        ],
+    ) {
+        return "connection_lost";
+    }
+    if message_has(
+        &message,
+        &["refusal", "content policy", "safety", "blocked"],
+    ) {
+        return "content_refused";
+    }
+    "error"
+}
+
+fn classify_rpc_failure(error: &RpcError) -> &'static str {
+    if verify::is_auth_required(error) {
+        return "needs_login";
+    }
+    classify_failure_message(&error.message)
+}
+
+/// 持久化只展示粗分类；RpcError 原文不落盘。
+fn failure_category(code: &str) -> &'static str {
+    match code {
+        "needs_login" => "login",
+        "connection_lost" | "connection_timeout" => "connection",
+        "rate_limit" => "rate_limit",
+        "quota" => "quota",
+        "content_refused" | "refusal" => "content_refused",
+        _ => "other",
+    }
+}
+
+fn failure_code_for_stop(stop: &str) -> &'static str {
+    match stop {
+        "content_refused" => "content_refused",
+        "rate_limit" => "rate_limit",
+        "quota" => "quota",
+        "needs_login" => "needs_login",
+        "connection_lost" => "connection_lost",
+        "connection_timeout" => "connection_timeout",
+        "no_text" => "no_text",
+        _ => "error",
+    }
+}
+
+fn record_last_failure(inner: &mut Inner, code: &str) {
+    inner.config.last_failure = Some(store::FailureRecord {
+        kind: failure_category(code).to_string(),
+        at: now(),
+    });
+}
+
+fn push_native_failure(live: &mut Live, code: &str) {
+    let Some(output) = &mut live.native_output else {
+        return;
+    };
+    let frame = json!({
+        "v": 2,
+        "type": "failure",
+        "failure": { "code": code, "at": now() },
+    })
+    .to_string();
+    if output.bytes + frame.len() < NATIVE_OUTPUT_BYTES {
+        output.bytes += frame.len() + 1;
+        output.frames.push(frame);
+    }
+}
+
 fn new_id() -> String {
     format!("{:016x}", rand::random::<u64>())
 }
@@ -512,6 +659,14 @@ pub(crate) fn status(app: &AppHandle) -> StatusView {
             agent,
             sessions,
             approved_projects: inner.config.approved_projects.clone(),
+            last_failure: inner
+                .config
+                .last_failure
+                .as_ref()
+                .map(|failure| FailureView {
+                    kind: failure.kind.clone(),
+                    at: failure.at,
+                }),
             max_live: MAX_LIVE,
         }
     })
@@ -1497,23 +1652,45 @@ fn set_failure(
     status: &str,
     message: String,
 ) {
-    let view = with_inner(state, |inner| {
-        let live = inner.live.get_mut(id)?;
-        if live.generation != generation {
-            return None;
+    let code = match status {
+        "needs_login" => "needs_login",
+        "resume_failed" => "resume_failed",
+        "interrupted" => "connection_lost",
+        "incompatible" => "error",
+        _ => classify_failure_message(&message),
+    };
+    let native = is_native(id);
+    let (view, recorded) = with_inner(state, |inner| {
+        {
+            let Some(live) = inner.live.get_mut(id) else {
+                return (None, false);
+            };
+            if live.generation != generation {
+                return (None, false);
+            }
+            live.status = status.to_string();
+            live.error = Some(message);
+            live.agent = None;
+            live.pending.clear();
+            live.pending_order.clear();
+            live.native_approval = None;
+            live.replay = None;
+            live.updated_at = now();
+            if native {
+                live.stop_reason = Some(code.to_string());
+                push_native_failure(live, code);
+            }
         }
-        live.status = status.to_string();
-        live.error = Some(message);
-        live.agent = None;
-        live.pending.clear();
-        live.pending_order.clear();
-        live.native_approval = None;
-        live.replay = None;
-        live.updated_at = now();
+        if native {
+            record_last_failure(inner, code);
+        }
         sync_record(inner, id);
-        view_of(inner, id)
+        (view_of(inner, id), native)
     });
     persist(state);
+    if recorded {
+        persist_config(state);
+    }
     if let Some(view) = view {
         emit_session_view(app, id, generation, &view);
     }
@@ -2802,6 +2979,7 @@ pub(crate) fn prompt_with_images(
             );
             let mut view = None;
             let mut cancelled = Vec::new();
+            let mut failure_recorded = false;
             with_inner(&state_for_thread, |inner| {
                 let Some(live) = inner.live.get_mut(&id_for_thread) else {
                     return;
@@ -2811,21 +2989,18 @@ pub(crate) fn prompt_with_images(
                 }
                 live.turn = None;
                 live.goal_tool = None;
+                let native = is_native(&id_for_thread);
                 if live.agent.is_some() {
                     cancelled = take_cancelled_pending(live);
                 }
-                match &outcome {
+                let failure_code = match &outcome {
                     Ok(response) => {
                         let reason = response
                             .get("stopReason")
                             .and_then(Value::as_str)
-                            .unwrap_or(if is_native(&id_for_thread) {
-                                "error"
-                            } else {
-                                "end_turn"
-                            })
+                            .unwrap_or(if native { "error" } else { "end_turn" })
                             .to_string();
-                        let stop = if !is_native(&id_for_thread) {
+                        let stop = if !native {
                             reason.clone()
                         } else {
                             native_stop_reason(live, &reason).to_string()
@@ -2838,29 +3013,56 @@ pub(crate) fn prompt_with_images(
                                 }
                             }
                         }
-                        live.stop_reason = Some(stop);
+                        live.stop_reason = Some(stop.clone());
                         live.status = "idle".to_string();
                         live.error = if reason == "refusal" {
                             Some("模型拒绝了本轮请求".to_string())
                         } else {
                             None
                         };
+                        if native
+                            && !matches!(
+                                stop.as_str(),
+                                "end_turn" | "max_tokens" | "cancelled" | "permission_rejected"
+                            )
+                        {
+                            Some(failure_code_for_stop(&stop))
+                        } else {
+                            None
+                        }
                     }
                     Err(error) => {
                         live.status = "interrupted".to_string();
                         live.error = Some(format!("本轮中断：{}；请重新连接后重试", error.message));
                         live.agent = None;
+                        if native {
+                            let code = classify_rpc_failure(error);
+                            live.stop_reason = Some(code.to_string());
+                            Some(code)
+                        } else {
+                            None
+                        }
                     }
-                }
+                };
                 live.read_only = live.agent.is_none();
                 live.updated_at = now();
                 sync_record(inner, &id_for_thread);
+                if let Some(code) = failure_code {
+                    if let Some(live) = inner.live.get_mut(&id_for_thread) {
+                        push_native_failure(live, code);
+                    }
+                    record_last_failure(inner, code);
+                    failure_recorded = true;
+                }
                 view = view_of(inner, &id_for_thread);
             });
             for (request_id, reply) in cancelled {
                 let _ = agent.respond(&request_id, reply);
             }
             persist(&state_for_thread);
+            if failure_recorded {
+                persist_config(&state_for_thread);
+            }
             if let Some(view) = view {
                 emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
             }
@@ -2878,7 +3080,9 @@ fn native_stop_reason<'a>(live: &Live, reason: &'a str) -> &'a str {
             .native_output
             .as_ref()
             .is_some_and(|output| output.has_reasoning);
-    if live.error.is_some() {
+    if reason == "refusal" {
+        "content_refused"
+    } else if live.error.is_some() {
         "error"
     } else if reason == "end_turn" && !live.native_has_text && live.native_permission_rejected {
         "permission_rejected"
@@ -4590,6 +4794,63 @@ mod tests {
             super::apply_native_output(live, "s1", &frame, "tool_call", &large);
             assert_eq!(super::native_stop_reason(live, "end_turn"), "error");
             assert!(live.transcript.last().unwrap().text.len() < 1024 * 1024);
+        });
+    }
+
+    #[test]
+    fn prompt_failures_are_classified_for_actionable_messages() {
+        let classify = |code: i64, message: &str| {
+            super::classify_rpc_failure(&RpcError {
+                code,
+                message: message.to_string(),
+            })
+        };
+        assert_eq!(classify(-32000, "whatever"), "needs_login");
+        assert_eq!(
+            classify(-32603, "RESOURCE_EXHAUSTED: rate limit"),
+            "rate_limit"
+        );
+        assert_eq!(classify(-32603, "QUOTA exceeded"), "quota");
+        assert_eq!(classify(0, "connection reset by peer"), "connection_lost");
+        assert_eq!(classify(-32603, "ECONNRESET"), "connection_lost");
+        assert_eq!(classify(-32603, "request timed out"), "connection_timeout");
+        assert_eq!(
+            classify(-32603, "content policy refusal"),
+            "content_refused"
+        );
+        assert_eq!(classify(-32603, "boom"), "error");
+        assert_eq!(classify(-32603, "请求过于频繁"), "rate_limit");
+        assert_eq!(classify(-32603, "连接被重置"), "connection_lost");
+        assert_eq!(failure_category("needs_login"), "login");
+        assert_eq!(failure_category("connection_timeout"), "connection");
+        assert_eq!(failure_category("rate_limit"), "rate_limit");
+        assert_eq!(failure_category("quota"), "quota");
+        assert_eq!(failure_category("content_refused"), "content_refused");
+        assert_eq!(failure_category("no_text"), "other");
+        assert_eq!(failure_code_for_stop("rate_limit"), "rate_limit");
+        assert_eq!(failure_code_for_stop("max_turn_requests"), "error");
+    }
+
+    #[test]
+    fn native_refusal_stays_distinct_and_failure_frames_record_the_classification() {
+        let state = restored_connection(Vec::new());
+        with_inner(&state, |inner| {
+            {
+                let live = inner.live.get_mut("s1").unwrap();
+                live.status = "prompting".into();
+                append_user_prompt(live, "s1", "test".into());
+                live.native_output = Some(NativeOutput::default());
+                live.error = Some("模型拒绝了本轮请求".into());
+                assert_eq!(native_stop_reason(live, "refusal"), "content_refused");
+                push_native_failure(live, "content_refused");
+                let frame = live.native_output.as_ref().unwrap().frames.last().unwrap();
+                assert!(frame.contains("\"type\":\"failure\""));
+                assert!(frame.contains("\"code\":\"content_refused\""));
+            }
+            record_last_failure(inner, "content_refused");
+            let failure = inner.config.last_failure.as_ref().unwrap();
+            assert_eq!(failure.kind, "content_refused");
+            assert!(failure.at > 0);
         });
     }
 

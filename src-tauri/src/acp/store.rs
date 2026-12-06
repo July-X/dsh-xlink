@@ -26,6 +26,17 @@ pub(crate) struct Config {
     pub(crate) cli_version: Option<String>,
     /// 用户在项目确认框里明确选择“记住”的项目；只用于免去重复确认。
     pub(crate) approved_projects: Vec<String>,
+    /// 最近一次 Gemini 会话失败；只存分类与时间，不存 CLI 原文。
+    pub(crate) last_failure: Option<FailureRecord>,
+}
+
+/// 设置页诊断卡只展示分类与时间。分类是固定枚举，避免把 CLI 原文落盘。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct FailureRecord {
+    pub(crate) kind: String,
+    /// Unix 时间戳（秒），前端按本地时区展示。
+    pub(crate) at: u64,
 }
 
 impl Default for Config {
@@ -36,6 +47,7 @@ impl Default for Config {
             cli_path: None,
             cli_version: None,
             approved_projects: Vec::new(),
+            last_failure: None,
         }
     }
 }
@@ -289,12 +301,23 @@ mod tests {
         let config = Config {
             enabled: true,
             cli_path: Some("/opt/agy".to_string()),
+            last_failure: Some(FailureRecord {
+                kind: "connection".to_string(),
+                at: 1_700_000_000,
+            }),
             ..Config::default()
         };
         save_config(&config).expect("save config");
         let loaded = load_config();
         assert!(loaded.enabled);
         assert_eq!(loaded.cli_path.as_deref(), Some("/opt/agy"));
+        assert_eq!(
+            loaded.last_failure,
+            Some(FailureRecord {
+                kind: "connection".to_string(),
+                at: 1_700_000_000,
+            })
+        );
         assert_eq!(loaded.schema_version, SCHEMA_VERSION);
         let _ = std::fs::remove_dir_all(&home);
     }

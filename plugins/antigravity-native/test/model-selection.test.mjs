@@ -30,7 +30,7 @@ function presetRegistry(entries) {
   };
 }
 const mocks = {
-  "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error {}",
+  "@deepseek-ai/dsh-llm": "export class LlmAdapter {} export class LlmError extends Error { constructor(message, code) { super(message); this.code = code; } }",
   "@deepseek-ai/dsh-session": "export const appendPluginRecord = (session, type, data) => session.record(type, data)",
 };
 const hook = registerHooks({ resolve(specifier, context, next) {
@@ -546,7 +546,9 @@ test("已启用的 Gemini 预设只转发记忆插件为本轮输入提供的召
   await send(regular);
   assert.deepEqual(lookups, Array.from({ length: 5 }, () => [current, input.id]));
   assert.ok(sent.every(prompt => !prompt.includes("HISTORY_MEMORY")));
-  assert.deepEqual(sent.map(prompt => prompt.includes("RECALLED_MEMORY")), [false, false, true, true, true, false, false]);
+  assert.deepEqual(sent.map(prompt => prompt.includes("RECALLED_MEMORY")),
+    // 连接失败的那一轮没有正文，适配器按设计自动重连一次，因此多一次请求。
+    [false, false, true, true, true, true, false, false]);
   assert.ok(sent.filter((_, index) => index !== 1).every(prompt => withoutContextPrefix(prompt) === "你好"));
 });
 
@@ -878,6 +880,87 @@ test("续发只提交一次，由壳等待停止收尾，停止超时与并发�
     await assert.rejects(result, { bridgeCode: code, message });
   }
   assert.equal(calls, 4);
+});
+
+test("连接类失败且本轮没有正文时自动重连一次，第二次成功", async (t) => {
+  let prompts = 0;
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    prompts += 1;
+    return prompts === 1
+      ? Response.json({ error: "connection_timeout" }, { status: 502 })
+      : reply({ text: "补上了" }, { stop: "end_turn" });
+  });
+  const session = agent("retry-once");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  const chunks = await Array.fromAsync(stream(session));
+  assert.equal(prompts, 2, "自动重连只做一次");
+  assert.deepEqual(chunks.at(-1), { type: "finish", reason: { kind: "stop" } });
+  assert.ok(chunks.some((chunk) => chunk.type === "text-delta" && chunk.text === "补上了"));
+});
+
+test("连接断开但已经产生正文时不自动重试，保留已有输出", async (t) => {
+  let prompts = 0;
+  const encoder = new TextEncoder();
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    prompts += 1;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(`${JSON.stringify({ text: "半句" })}\n`));
+        controller.close();
+      },
+    });
+    return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
+  });
+  const session = agent("no-retry-after-body");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  const chunks = [];
+  await assert.rejects(async () => {
+    for await (const chunk of stream(session)) chunks.push(chunk);
+  }, (error) => error.bridgeCode === "connection_lost" && error.code === "TRANSPORT");
+  assert.equal(prompts, 1, "已有正文后不能自动重发");
+  assert.ok(chunks.some((chunk) => chunk.type === "text-delta" && chunk.text === "半句"));
+});
+
+test("桥报告的失败帧保留具体分类，未知错误才落到通用失败", async (t) => {
+  for (const [code, expected] of [["quota", "quota"], ["rate_limit", "rate_limit"], ["content_refused", "content_refused"]]) {
+    const { step, stream } = harness(t, ({ action }) => action.action === "models"
+      ? Response.json(cachedCatalog)
+      : reply(
+        { v: 2, type: "failure", failure: { code, at: 1_700_000_000 } },
+        { stop: "error" },
+      ));
+    const session = agent(`failure-frame-${code}`);
+    session.model.select({ provider: name, model: "cached" });
+    await step(session);
+    await assert.rejects(stream(session).next(), (error) => error.bridgeCode === expected);
+  }
+});
+
+test("手动继续生成复用上一轮输入，不要求重新输入", async (t) => {
+  const texts = [];
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    texts.push(action.text);
+    return texts.length <= 2
+      ? Response.json({ error: "connection_timeout" }, { status: 502 })
+      : reply({ text: "好" }, { stop: "end_turn" });
+  });
+  const session = agent("manual-retry");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(stream(session).next(), { bridgeCode: "connection_timeout" });
+  assert.equal(texts.length, 2, "首次发送已经自动重连一次");
+  const retry = { id: "retry-message", source: { kind: "retry", rpcId: "retry-rpc" }, content: [] };
+  assert.equal((await step(session, name, undefined, [retry])).kind, "enter");
+  await Array.fromAsync(stream(session, "cached", [retry]));
+  assert.equal(texts.length, 3);
+  assert.equal(withoutContextPrefix(texts[0]), "你好");
+  assert.equal(withoutContextPrefix(texts[1]), "你好");
+  assert.equal(withoutContextPrefix(texts[2]), "你好");
 });
 
 test("拒绝审批后无正文时保留已有输出，并正常结束本轮", async (t) => {
