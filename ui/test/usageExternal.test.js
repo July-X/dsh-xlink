@@ -51,11 +51,17 @@ const {
   externalSourceSelection,
   externalSourceKeyTarget,
   useExternalSourceTabs,
+  normalizeCoverage,
+  coverageStatusLabel,
 } = await import('../src/usage/usage.js');
 
 const windowSource = readFileSync(new URL('../src/usage/UsageWindow.vue', import.meta.url), 'utf8');
 const statsSource = readFileSync(
   new URL('../src/usage/UsageSourceStats.vue', import.meta.url),
+  'utf8'
+);
+const coverageSource = readFileSync(
+  new URL('../src/usage/ExternalCoverage.vue', import.meta.url),
   'utf8'
 );
 // 模板与样式都带大段解释「为什么这么写」的中文注释，注释里常原样引用被判据
@@ -67,6 +73,14 @@ const template = windowSource.slice(
 const statsTemplate = statsSource.slice(
   statsSource.indexOf('<template>'),
   statsSource.indexOf('<style')
+);
+const coverageTemplate = coverageSource.slice(
+  coverageSource.indexOf('<template>'),
+  coverageSource.indexOf('<style')
+);
+const coverageScript = coverageSource.slice(
+  coverageSource.indexOf('<script setup>'),
+  coverageSource.indexOf('</script>')
 );
 
 function reset() {
@@ -317,13 +331,101 @@ test('MiniMax 的未覆盖范围改成一句准确说明，旧的「暂未统计
   assert.match(script, /MINIMAX_SCOPE_NOTE\s*=/, '需要一条明确的 MiniMax 页签口径说明');
   assert.match(
     script,
-    /MiniMax 页签统计桌面端与 mcode CLI 共用的本机运行时；本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。/,
-    '说明要写清覆盖桌面端 / mcode CLI、但不含本壳自己的 MiniMax 工作台实例'
+    /MiniMax 页签统计桌面端与 mcode CLI 共用的本机运行时，含 Orca 启动的 mcode；本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。/,
+    '说明要写清覆盖桌面端 / mcode CLI（含 Orca 启动的 mcode），但不含本壳自己的 MiniMax 工作台实例'
   );
   assert.match(
     template,
     /v-if="activeSource === 'minimax'"[\s\S]{0,120}MINIMAX_SCOPE_NOTE/,
     '这句只在 MiniMax 页签下显示，不占其他页签的版面'
+  );
+});
+
+test('页面说明改成按启动入口统计，每条会话只计一次', () => {
+  const script = windowSource.slice(
+    windowSource.indexOf('<script setup>'),
+    windowSource.indexOf('</script>')
+  );
+  assert.match(
+    script,
+    /按启动入口统计，每条会话只计一次/,
+    '页面说明必须明确归因口径'
+  );
+  assert.match(
+    template,
+    /按启动入口统计，每条会话只计一次/,
+    '外部工具标题行也要出现同一句口径说明'
+  );
+});
+
+test('来源覆盖条：精确 / 仅额度 / 无数据 / 未安装四种状态都要显式写出', () => {
+  // 状态码 → 中文：中文只在 UI 这一层定，避免前后端各写一份。
+  assert.deepEqual(
+    ['exact', 'quota_only', 'no_data', 'not_installed'].map((status) =>
+      coverageStatusLabel(status)
+    ),
+    ['精确', '仅额度', '无数据', '未安装']
+  );
+  assert.equal(coverageStatusLabel('something_else'), '未知');
+
+  const rows = normalizeCoverage([
+    { source: 'codex', label: 'ChatGPT', status: 'exact', detail: '本机 Codex' },
+    { source: 'gemini', label: 'Gemini', status: 'quota_only', detail: '只有额度' },
+    { source: 'copilot', label: 'Copilot', status: 'no_data', detail: '未接入' },
+    { source: 'claude', label: 'Claude', status: 'not_installed', detail: '未检测到 ~/.claude' },
+  ]);
+  assert.deepEqual(
+    rows.map((row) => row.statusLabel),
+    ['精确', '仅额度', '无数据', '未安装']
+  );
+  assert.deepEqual(
+    rows.map((row) => row.detail),
+    ['本机 Codex', '只有额度', '未接入', '未检测到 ~/.claude'],
+    '缺什么必须原样保留，不能被归一化吞掉'
+  );
+  assert.deepEqual(normalizeCoverage(null), []);
+  assert.deepEqual(
+    normalizeCoverage([{ source: 'broken' }]),
+    [],
+    '缺 label 的条目无法展示，不能渲染成空行'
+  );
+
+  // 覆盖条在每个外部页签底部：面板里先正文、后覆盖条，且挂在当前页签下。
+  const extStart = template.indexOf('<section class="usage-external-section">');
+  const extSection = template.slice(extStart);
+  assert.match(
+    extSection,
+    /<ExternalCoverage[^>]*:items="coverageItems"/,
+    '外部面板必须挂覆盖条，数据从当前页签的来源结果来'
+  );
+  assert.ok(
+    extSection.indexOf('<ExternalCoverage') > extSection.indexOf('<UsageSourceStats'),
+    '覆盖条要在正文底部'
+  );
+  assert.match(coverageTemplate, /来源覆盖/, '覆盖条要有明确的标题');
+  assert.match(coverageTemplate, /缺口：/, '缺什么要单独写一行汇总，不能只放在 title 里');
+  assert.match(
+    coverageTemplate,
+    /row\.statusLabel/,
+    '状态文案要读统一映射，不能在模板里写四种中文'
+  );
+  assert.match(coverageScript, /normalizeCoverage\(props\.items\)/, '覆盖条要复用归一化函数');
+  assert.match(
+    coverageSource,
+    /\.coverage-quota_only \.usage-coverage-status/,
+    '仅额度状态要有独立样式，不能和精确混在一起'
+  );
+  assert.match(
+    coverageSource,
+    /\.coverage-not_installed \.usage-coverage-status/,
+    '未安装状态要有独立样式'
+  );
+  // 覆盖条之外，ChatGPT 的「N 个 Orca 会话未找到」「文件缺 uuid」等提示
+  // 走来源正文的 note，必须真的渲染出来，不能只留在后端字段里。
+  assert.match(
+    statsTemplate,
+    /v-if="note"[\s\S]{0,80}\{\{ note \}\}/,
+    '未匹配提示必须通过 note 显示在页签正文里'
   );
 });
 
@@ -405,6 +507,11 @@ test('模板读的每个外部字段，后端结构体里都得真有', () => {
   const tool = rustFields('ExternalToolUsage');
   const model = rustFields('ExternalModelUsage');
   const day = rustFields('ExternalDayUsage');
+  assert.ok(tool.has('coverage'), '后端 ExternalToolUsage 缺覆盖条字段 coverage');
+  assert.ok(
+    tool.has('excluded_sessions'),
+    '后端 ExternalToolUsage 缺归因排除计数 excluded_sessions'
+  );
 
   // 父模板把当前来源交给统计组件时读的字段（`activeExternal.X`）。
   const secStart = template.indexOf('<section class="usage-external-section">');

@@ -13,10 +13,12 @@ import { Refresh, InfoFilled, Histogram } from '@element-plus/icons-vue';
 import { ioActive, isLoading, withLoading } from '../shell/loading.js';
 import { toastActionError } from '../shell/notify.js';
 import UsageSourceStats from './UsageSourceStats.vue';
+import ExternalCoverage from './ExternalCoverage.vue';
 import {
   usage,
   refreshUsage,
   todayUsage,
+  normalizeCoverage,
   EXTERNAL_SOURCE_TABS,
   externalSourceKeyTarget,
   useExternalSourceTabs,
@@ -37,20 +39,19 @@ const RETENTION_TIP =
   `本地只保存每日各模型的汇总数据，不存储对话内容。`;
 
 // 外部来源的说明（挂在「外部工具」标题旁）。页签是单选：选中的那个来源
-// 才会被读取，其余一个字节都不碰。壳**只读**它们，不写、不改、不刷新凭据。
-// MiniMax 页签读的是本机 MiniMax 运行时共用的用量库，桌面端与 mcode CLI
-// 都写在这里，因此不叫「MiniMax Desktop」。
+// 才会被读取，其余来源的完整账不碰；ChatGPT 页签例外，只读 Orca Codex 账
+// 的会话索引用于排除 Orca 启动的会话。壳**只读**它们，不写、不改、不刷新凭据。
 const EXTERNAL_TIP =
-  '外部工具按页签单选统计，只读本机记录，不修改原工具数据。' +
-  'ChatGPT 读 Codex 会话；MiniMax 读本机 MiniMax 运行时的用量库（桌面端与 mcode CLI 共用）；' +
-  'Orca 只统计它的 OpenCode 记录。各来源统计方式不同，单独展示，不与工作台或其他来源相加。' +
+  '按启动入口统计，每条会话只计一次。ChatGPT 读本机 Codex 会话，并排除 Orca 启动的会话；' +
+  'Orca 读它自己的 OpenCode 账与 Orca 启动的 Codex 账；' +
+  'MiniMax 读本机运行时库，含 Orca 启动的 mcode（桌面端与 mcode CLI 共用）。' +
+  '各来源统计方式不同，单独展示，不与工作台或其他来源相加。' +
   '本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。';
 
-// 旧版提示写的是「暂未统计 MiniMax 工作台用量」；核对后 MiniMax 页签已经覆盖
-// 桌面端与 mcode CLI 共用的本机运行时，只剩「本壳另外启动的 MiniMax 工作台
-// 实例使用独立数据目录」这一条未覆盖，所以改成下面这一句准确说明。
+// MiniMax 页签的产品口径：整张本机运行时库（含 Orca 启动的 mcode）。
+// 唯一未覆盖的是本壳另外启动的 MiniMax 工作台实例，它使用独立数据目录。
 const MINIMAX_SCOPE_NOTE =
-  'MiniMax 页签统计桌面端与 mcode CLI 共用的本机运行时；本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。';
+  'MiniMax 页签统计桌面端与 mcode CLI 共用的本机运行时，含 Orca 启动的 mcode；本壳单独启动的 MiniMax 工作台实例使用自己的数据目录，不在这份库里。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。内嵌在「用量分析」
 // 面板里时脉冲由主壳的 App.vue 统一接线，这里不再重复 toggle body 类——
@@ -94,6 +95,11 @@ const activeTab = computed(
 const externalList = computed(() => (usage.data && usage.data.external) || []);
 const activeExternal = computed(
   () => externalList.value.find((src) => src.source === activeSource.value) || null
+);
+// 覆盖条挂在每个页签底部：同一份本机来源覆盖，当前页签只负责展示。
+// 后端缺这个字段时归一化成空数组，不渲染假条目。
+const coverageItems = computed(() =>
+  normalizeCoverage(activeExternal.value && activeExternal.value.coverage)
 );
 const externalBusy = computed(() => isLoading('usageExternal') || usage.loading);
 const externalChipTitle = computed(
@@ -215,7 +221,7 @@ const scannedAt = computed(() => {
             <el-tooltip :content="EXTERNAL_TIP" placement="bottom-start">
               <el-icon class="usagewin-info"><InfoFilled /></el-icon>
             </el-tooltip>
-            <span class="usage-section-hint">单选，只统计所选来源</span>
+            <span class="usage-section-hint">按启动入口统计，每条会话只计一次</span>
             <el-button
               class="usage-external-refresh"
               text
@@ -279,8 +285,11 @@ const scannedAt = computed(() => {
               :today-requests="null"
               :empty-description="`${rangeText}暂无${activeTab.label}用量记录。`"
             />
+            <!-- 每个外部页签底部都写出本机来源覆盖：精确 / 仅额度 / 无数据 /
+                 未安装。缺什么必须显示出来，合计不能看起来像「全都统计了」。 -->
+            <ExternalCoverage v-if="coverageItems.length" :items="coverageItems" />
             <el-empty
-              v-else-if="!externalBusy"
+              v-if="!activeExternal && !externalBusy"
               :description="`没有读到 ${activeTab.label} 的本机用量记录。`"
             />
           </div>

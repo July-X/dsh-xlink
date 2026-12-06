@@ -610,16 +610,22 @@ ui/src/
   `check-invariants` 第 ⑦ 项之五钉住接线。
 - 外部 agent 工具的用量来源是**三个单选页签**，不是勾选框（另一半见根 `AGENTS.md`）：
   「ChatGPT / MiniMax / Orca」映射 `codex / minimax / orca`，默认第一个页签。切换页签只换
-  来源、不叠加；只有选中的来源会被扫描。旧版三布尔设置按固定顺序取第一个 `true` 的来源，
+  来源、不叠加；未选中来源的完整账不扫。旧版三布尔设置按固定顺序取第一个 `true` 的来源，
   全 `false` 默认 ChatGPT；后端 `saved_sources` 负责迁移并落盘，前端
   `usage.js::selectedExternalSource` / `externalSourceSelection` 是同一规则的镜像。
-  Orca 只统计它的 OpenCode 账（`orca-opencode-usage.json`），不读 `orca-codex-usage.json`：
-  后者与 Codex 来源扫的是同一批会话，且无法请求级去重。选中来源只有一份真值
-  （Rust 侧 `shell/<mode>/usage-external-sources.json`），前端只是镜像，每次拉取以后端
-  返回的 `external_sources` 回填；变化时先落盘再重扫（`usage.js::setExternalSources`）。
+  **按启动入口统计，每条会话只计一次**：Orca 页签同时统计 OpenCode 账与 Orca 启动的
+  Codex 账（`orca-opencode-usage.json` + `orca-codex-usage.json`）；ChatGPT 页签用 rollout
+  文件名里的 uuid 排除 Orca 启动的会话，因此它会额外读 Orca Codex 账的会话索引（按大小 +
+  mtime 缓存），但不读 Orca 的日聚合。页面说明必须出现「按启动入口统计，每条会话只计一次」。
+  选中来源只有一份真值（Rust 侧 `shell/<mode>/usage-external-sources.json`），前端只是镜像，
+  每次拉取以后端返回的 `external_sources` 回填；变化时先落盘再重扫（`usage.js::setExternalSources`）。
   `loadUsageSummary` 显式传 `external: { codex: false, minimax: false, orca: false }`：概览不显示外部
   来源，不该付扫描成本；省略参数表示按已保存页签扫。外部来源在详情页是独立一块、不与工作台
   那份相加，数字跟时间范围走（`sliceDays` + `summarizeDays`，90 天合计只留 tooltip）。
+  每个外部页签底部挂 `ExternalCoverage.vue` 覆盖条（精确 / 仅额度 / 无数据 / 未安装），
+  状态必须由本机数据存在性得出（Codex 根、MiniMax 用量库、Orca 账、agy/Antigravity 数据、
+  `~/.copilot`、`~/.claude`），每项写出检测依据；缺什么要显式写出并汇总「缺口」，合计只覆盖
+  标为精确的来源。状态码 → 中文只在 `usage.js::coverageStatusLabel` / `normalizeCoverage` 一处。
   另有 90s 新鲜度窗口：`refreshUsage(external, externalForce)` 的第二参数即 Rust 的
   `external_force`——进页面吃缓存（false），「刷新」与切换页签真重扫（true）。判据
   `usageExternal.test.js`。

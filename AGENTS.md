@@ -74,7 +74,7 @@
 ## 跨前后端契约
 
 - 托盘退出先完成带 `request_id` 的认领应答，再显示确认；停止内核失败不得退出。关闭、收起、恢复复用 `shell/resident.rs`；详细事件与兜底见[窗口契约](docs/architecture/window-architecture.md#生命周期与退出契约)。
-- 本机 Codex 登录须显式许可、只读；新增 Codex 登录消费方复用 `subscription_codex::chatgpt_web_available()`。外部工具用量是三个单选页签（ChatGPT / MiniMax / Orca，默认 ChatGPT），只读所选来源，保持独立统计口径、后端偏好单一真值、失败后重扫和缓存增量语义，见[用量契约](docs/features/subscription/local-usage-sources.md)。
+- 本机 Codex 登录须显式许可、只读；新增 Codex 登录消费方复用 `subscription_codex::chatgpt_web_available()`。外部工具用量是三个单选页签（ChatGPT / MiniMax / Orca，默认 ChatGPT），按启动入口归因、每条会话只计一次，不读未选中来源的完整账（ChatGPT 归因排除只读 Orca Codex 会话索引），保持独立统计口径、后端偏好单一真值、失败后重扫和缓存增量语义，见[用量契约](docs/features/subscription/local-usage-sources.md)。
 - 官网认证弹窗留在壳内，继承发起方浏览器档案；网页登录不借本机 Codex 凭据替代，见[登录契约](docs/features/official-chat/official-chat-agent-guide.md#34-认证弹窗与浏览器档案)。
 
 ## 窗口外观作用域
