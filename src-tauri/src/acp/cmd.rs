@@ -82,6 +82,16 @@ pub async fn acp_set_cli_path(app: AppHandle, path: Option<String>) -> Result<Va
     blocking(move || broker::set_cli_path(&app, path).and_then(to_value)).await
 }
 
+/// 只移除一个「记住此项目」的授权；key 不存在时幂等成功，其它授权保持不变。
+#[tauri::command]
+pub async fn acp_forget_project(app: AppHandle, project: String) -> Result<Value, String> {
+    blocking(move || {
+        broker::forget_remembered_project(&app, &project)?;
+        to_value(broker::status(&app))
+    })
+    .await
+}
+
 /// 清除「记住此项目」的项目列表；当前壳里已经允许的会话不受影响。
 #[tauri::command]
 pub async fn acp_forget_projects(app: AppHandle) -> Result<Value, String> {

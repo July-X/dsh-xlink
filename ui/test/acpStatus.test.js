@@ -17,7 +17,16 @@ Object.defineProperty(globalThis, "navigator", {
   configurable: true,
 });
 
-const { acpStore, loadAcpStatus, refreshAcpSettings, loadPreset, recoverPreset, setPresetEnabled } = await import('../src/acp/acp.js');
+const {
+  acpStore,
+  forgetAllProjects,
+  forgetProject,
+  loadAcpStatus,
+  loadPreset,
+  recoverPreset,
+  refreshAcpSettings,
+  setPresetEnabled,
+} = await import('../src/acp/acp.js');
 
 test('冷启动只读取状态，进入设置只为已确认的路径补做握手', async (t) => {
   let status = { state: 'unchecked', cliPath: '/installed/agy', cliVersion: '1.5.21' };
@@ -106,4 +115,39 @@ test('启用开关只提交 enabled，失败时保持原状态供开关回滚', 
     ['acp_set_preset_enabled', { enabled: false }],
     ['acp_set_preset_enabled', { enabled: false }],
   ]);
+});
+
+test('单项移除只提交目标 key，全部清除仍走原命令并即时回填列表', async (t) => {
+  acpStore.status = { approvedProjects: ['/work/alpha', '/work/beta'] };
+  acpStore.projectsError = '旧错误';
+  const calls = [];
+  t.mock.method(window.__TAURI__.core, 'invoke', async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'acp_forget_project') return { approvedProjects: ['/work/alpha'] };
+    if (command === 'acp_forget_projects') return { approvedProjects: [] };
+    throw new Error(`unexpected ${command}`);
+  });
+
+  assert.equal(await forgetProject('/work/beta'), true);
+  assert.deepEqual(acpStore.status.approvedProjects, ['/work/alpha']);
+  assert.equal(acpStore.projectsError, '');
+  assert.equal(await forgetAllProjects(), true);
+  assert.deepEqual(acpStore.status.approvedProjects, []);
+  assert.deepEqual(calls, [
+    ['acp_forget_project', { project: '/work/beta' }],
+    ['acp_forget_projects', {}],
+  ]);
+});
+
+test('移除失败保留原列表并写入可见错误', async (t) => {
+  const before = { approvedProjects: ['/work/alpha'] };
+  acpStore.status = before;
+  acpStore.projectsError = '';
+  t.mock.method(window.__TAURI__.core, 'invoke', async () => {
+    throw new Error('配置目录只读');
+  });
+
+  assert.equal(await forgetProject('/work/alpha'), false);
+  assert.deepEqual(acpStore.status, before, '失败不能乐观删掉列表项');
+  assert.match(acpStore.projectsError, /配置目录只读/);
 });

@@ -10,6 +10,7 @@ import { formatActionError, toastActionError, toastSuccess } from '../shell/noti
 export const acpStore = reactive({
   status: null,
   statusError: '',
+  projectsError: '',
   preset: null,
   presetError: '',
 });
@@ -42,6 +43,39 @@ export const loadAcpStatus = singleFlight(() => {
 export async function refreshAcpSettings() {
   const status = await loadAcpStatus();
   if (status?.cliPath && status.state === 'unchecked') await check();
+}
+
+// 授权项目撤销：后端返回移除后的完整状态，列表与数量都按它回填，不做乐观删除。
+function updateApprovedProjects(key, errorPrefix, command, args) {
+  return withLoading(key, async () => {
+    try {
+      applyStatus(await invoke(command, args));
+      acpStore.statusError = '';
+      acpStore.projectsError = '';
+      return true;
+    } catch (error) {
+      acpStore.projectsError = describe(errorPrefix, error, '请检查配置目录权限后重试');
+      toastActionError(errorPrefix, error, '请检查配置目录权限后重试');
+      return false;
+    }
+  });
+}
+
+export function forgetProject(project) {
+  return updateApprovedProjects(
+    'acpForgetProject',
+    '移除项目授权失败',
+    'acp_forget_project',
+    { project },
+  );
+}
+
+export function forgetAllProjects() {
+  return updateApprovedProjects(
+    'acpForgetProjects',
+    '清除项目授权失败',
+    'acp_forget_projects',
+  );
 }
 
 export function loadPreset() {
