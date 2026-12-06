@@ -390,13 +390,14 @@ onUnmounted(() => {
             <component :is="PANELS[store.activePanel]" :key="store.activePanel" />
           </Transition>
         </main>
+        <!-- 所有功能页底部 slogan：启动视频结束后从画面中心飞入并常驻。挂在
+             动态面板之外，切页不重挂、不重播；绝对定位在 `.main-view` 内，
+             不跟 main 滚动。 -->
+        <StartupSloganTagline />
       </div>
       <!-- 面板的像素鲸鱼背景：每个菜单页都能点空白触发，位置与图层在 theme.css 的 `.home-whale`。 -->
       <HomeWhale ref="whale" />
     </div>
-    <!-- 概览页底部 slogan：启动视频结束后从画面中心飞入并常驻；只随概览页
-         挂载，切页隐藏、切回静态显示，不重播。fixed 定位不跟 main 滚动。 -->
-    <StartupSloganTagline v-if="store.activePanel === 'overview'" />
     <ProgressOverlay />
     <LogModal />
     <IncidentModal />

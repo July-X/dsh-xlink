@@ -20,8 +20,8 @@ const darkPoster = new URL('../assets/startup/startup-dark-poster.webp', import.
 const lightPoster2x = new URL('../assets/startup/startup-light-poster@2x.webp', import.meta.url).href;
 const darkPoster2x = new URL('../assets/startup/startup-dark-poster@2x.webp', import.meta.url).href;
 
-const lightSlogan = new URL('../assets/startup/slogan-light.webp', import.meta.url).href;
-const darkSlogan = new URL('../assets/startup/slogan-dark.webp', import.meta.url).href;
+const lightSlogan = new URL('../assets/startup/slogan-line-light.webp', import.meta.url).href;
+const darkSlogan = new URL('../assets/startup/slogan-line-dark.webp', import.meta.url).href;
 
 export const STARTUP_SPLASH_ASSETS = Object.freeze({
   light: Object.freeze({
@@ -38,8 +38,8 @@ export const STARTUP_SPLASH_ASSETS = Object.freeze({
   }),
 });
 
-// 概览页底部常驻的两行 slogan：从 2x poster 抠掉纸色 / 夜色底，只有文字。
-// 与启动视频同一份字形与位置，飞入落位后不会换一种排版。
+// 所有功能页底部常驻的单行 slogan：从 2x poster 的两行裁切、按基线拼成一行，
+// 抠掉纸色 / 夜色底，只保留文字。沿用启动画面的手写体与颜色，2x 输出。
 export const STARTUP_SLOGAN_ASSETS = Object.freeze({
   light: lightSlogan,
   dark: darkSlogan,

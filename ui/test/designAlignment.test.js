@@ -2636,7 +2636,7 @@ test('内核族切换判据拒绝把页签条挂回顶部、把切换器塞进�
     () => assertFamilySwitchPlacement(back, BOUND_PAGES, PUBLIC_PAGES),
     /不许再挂内核族页签条/,
   );
-  assert.throws(() => assertMainViewStructure(back), /唯一直接子节点/);
+  assert.throws(() => assertMainViewStructure(back), /第一个直接子节点/);
 
   // 回退二：把切换器塞进公共页（设置页）。
   const polluted = { ...PUBLIC_PAGES };
@@ -3219,10 +3219,11 @@ function assertMainViewStructure(app) {
   const views = astFindAll(root, (node) => node.tag === 'div' && astHasClass(node, 'main-view'));
   assert.equal(views.length, 1, '必须只有一个主区域外壳');
   const children = views[0].children.filter((node) => node.type === 1);
-  // 顶部那条内核族页签条删了之后，主区域里只剩正文：多出一个直接子级，就说明
-  // 有人又把页签条挂回了这里。
-  assert.deepEqual(children.map((node) => node.tag), ['main'],
-    'main 必须是 .main-view 的唯一直接子节点');
+  // 顶部那条内核族页签条删了之后，主区域里只剩正文；底部 slogan 是唯一允许的
+  // 第二个直接子级（它绝对定位、不参与滚动）。多出别的子级，就说明有人又把
+  // 页面级的东西挂回了这里。
+  assert.deepEqual(children.map((node) => node.tag), ['main', 'StartupSloganTagline'],
+    'main 必须是 .main-view 的第一个直接子节点，后面只允许 slogan 层');
 }
 
 test('主区域底部渐隐：滚动内容在窗口下缘不再被硬切', () => {
@@ -3259,5 +3260,5 @@ test('主区域底部渐隐：滚动内容在窗口下缘不再被硬切', () =>
 test('主区域结构判据拒绝 main 被包进额外容器', () => {
   const changed = appVue.replace('<main>', '<div><main>').replace('</main>', '</main></div>');
   assert.notEqual(changed, appVue, '反向验证必须改到主区域模板');
-  assert.throws(() => assertMainViewStructure(changed), /main 必须是 \.main-view 的唯一直接子节点/);
+  assert.throws(() => assertMainViewStructure(changed), /main 必须是 \.main-view 的第一个直接子节点/);
 });

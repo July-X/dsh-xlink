@@ -1033,6 +1033,10 @@ html.dark .nav-item__badge {
   min-width: 0;
   min-height: 0;
   flex-direction: column;
+  /* 启动 slogan（StartupSloganTagline）的常驻尺寸：组件按这两个值落位，
+     页面内容按它们留出底部净空，只维护这一份。 */
+  --startup-tagline-height: 16px;
+  --startup-tagline-inset: 10px;
 }
 
 main {
@@ -1074,6 +1078,13 @@ main {
      「不出现第二种缝」。 */
   row-gap: 16px;
   column-gap: 16px;
+}
+
+/* 启动 slogan 常驻在所有功能页底部。main 自带的 24px 下边距只够渐隐，页脚
+   还要让出 slogan 的高度、贴边距离和一点空隙，滚到底时最后一张卡才不会被
+   tagline 压住。只作用于主面板，副窗的 `.panel` 不跟着变。 */
+.main-view .panel {
+  padding-bottom: 16px;
 }
 
 /* 面板的背景鲸鱼（`ui/src/shell/HomeWhale.vue`）：随面板常驻，画在

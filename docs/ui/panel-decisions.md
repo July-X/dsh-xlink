@@ -2298,3 +2298,24 @@ UI 里按 26px 高缩放，避免色键毛边。
 
 **判据**：`ui/test/startupSlogan.test.js` 钉视频时长 / 无音轨、透明资产、起点几何、
 一次性状态机与 reduced-motion / 跳过接线；`startupSplash.test.js` 继续钉 `ended` 收尾。
+
+## 启动 slogan 改为单行、所有功能页底部常驻（2026-12-07，用户要求）
+
+**背景**：两行 slogan 只在概览页挂载，切到用量分析 / 版本 / 插件 / 技能 / 设置等公共页
+就消失，读起来像每次切页都少了一块落位。26px 高、两行的排版也比底部留白更抢。
+
+**决定**：
+① 从 2x poster 的两行裁切，按各自基线拼成一行 `The cockpit for your local agent
+workbench.`，词间距取原字体的实测值；亮 / 暗各输出 `slogan-line-light.webp` /
+`slogan-line-dark.webp`（2x、32px 高、VP8L 无损透明）。保留原手写体与文字色，不再带
+表盘 / 底色。
+② tagline 从 `.main-view` 之外挪进 `.main-view`，挂在动态面板之外：切页只换面板组件，
+slogan 层不重挂、不重播。绝对定位相对 `.main-view`，横向 50% 居中，不依赖侧栏宽度，
+也不跟 `main` 滚动。
+③ 显示高度 16px、0.75 透明、`pointer-events: none`，宽度不超过 60vw。`.main-view .panel`
+补 16px 底部内边距，和 main 的 24px 一起保证滚到底时最后一张卡不被 tagline 压住。
+④ 飞入仍是 600ms ease-out，从视频里 slogan 的中心位置出发；只有高度按启动字号匹配，
+窄窗再按可用宽度收住起点。落位后常驻，后续切页不重播。reduced-motion 与跳过直接静态落位。
+
+**判据**：`ui/test/startupSlogan.test.js` 增加单行资产尺寸 / 比例、全局单实例挂载、
+`.main-view` 内定位与底部留白、60vw 限宽；原一次性状态机与跳过 / reduced-motion 继续保留。
