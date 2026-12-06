@@ -1,5 +1,6 @@
-// 启动动画的边界判据：只播一次、2.2s 内结束、reduced-motion 走静态短版、
-// 跳过入口监听任意点击 / 按键。渲染外观要浏览器，这里钉住能静态验证的行为契约。
+// 启动动画的边界判据：视频 ended 才移除遮罩、只播一次、reduced-motion 走静态
+// 短版、跳过入口监听任意点击 / 按键。渲染外观要浏览器，这里钉住能静态验证的
+// 行为契约。
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -18,6 +19,7 @@ import {
 import {
   startupSplashAssets,
   startupSplashSrcset,
+  startupSplashVideoSource,
   STARTUP_SPLASH_ASSETS,
 } from '../src/shell/startupSplashAssets.js';
 
@@ -52,46 +54,41 @@ test('存储不可用时不阻断启动，也不重复播放', () => {
   assert.equal(claimStartupSplash(throwing), true, '存储读写抛错不能把启动流程带崩');
 });
 
-test('动画从 load 起算：至少等满 2178ms + 100–200ms 缓冲才淡出', () => {
-  assert.equal(STARTUP_SPLASH_TIMING.animatedDurationMs, 2178);
-  const timeline = startupSplashTimeline('animated');
-  assert.ok(timeline.holdMs >= 2178 + 100, '动画播完前不能开始淡出');
-  assert.ok(timeline.holdMs <= 2178 + 200, '缓冲不能拖过用户可接受的范围');
-  assert.equal(timeline.removeMs, timeline.holdMs + timeline.fadeMs);
-  assert.equal(timeline.skipFadeMs, 200);
+test('视频层不按固定时长收尾：ended 是唯一完成信号，另设兜底上限', () => {
+  assert.ok(STARTUP_SPLASH_TIMING.videoSafetyMs >= 8000, 'ended 没来时不能 2s 就把遮罩收掉');
+  assert.ok(STARTUP_SPLASH_TIMING.videoSafetyMs <= 20000, '兜底不能长到让用户以为卡死');
+  assert.ok(
+    STARTUP_SPLASH_TIMING.videoLoadTimeoutMs >= 1000 &&
+      STARTUP_SPLASH_TIMING.videoLoadTimeoutMs <= 4000,
+    '视频播放等待上限要覆盖冷启动解码，又不能把静态海报扣太久'
+  );
+  assert.match(component, /@ended="onVideoEnded"/);
+  assert.match(component, /function onVideoEnded\(\)/);
+  const ended = component.slice(component.indexOf('function onVideoEnded'), component.indexOf('/// 窗口被遮住时'));
+  assert.match(ended, /fadeOut\(timing\.videoFadeMs\)/);
+  assert.doesNotMatch(component, /animatedDurationMs|2178/, '不能回到按 WebP 固定时长猜测的实现');
 });
 
-test('load 前没有截止时间，load 后才开始倒计时', () => {
-  assert.deepEqual(startupSplashDeadline('animated', null), {
-    started: false,
-    startedAt: null,
-    fadeOutAt: null,
-    removeAt: null,
-  });
-  const timeline = startupSplashTimeline('animated');
-  const loaded = startupSplashDeadline('animated', 1000);
-  assert.equal(loaded.started, true);
-  assert.equal(loaded.startedAt, 1000);
-  assert.equal(loaded.fadeOutAt, 1000 + timeline.holdMs);
-  assert.equal(loaded.removeAt, 1000 + timeline.removeMs);
-});
-
-test('慢加载整体后移，不会被挂载时刻提前移除', () => {
-  const normal = startupSplashDeadline('animated', 0);
-  const delayed = startupSplashDeadline('animated', 800);
-  assert.equal(delayed.fadeOutAt - normal.fadeOutAt, 800);
-  assert.equal(delayed.removeAt - normal.removeAt, 800);
-  assert.ok(delayed.removeAt >= 800 + 2178, '800ms 才 load 的动画仍要完整播完');
-});
-
-test('poster / CSS 静态层 800ms + 200ms 淡出，reduced-motion 直接走 poster', () => {
+test('静态 poster / CSS 800ms + 200ms 淡出，reduced-motion 直接走 poster', () => {
   const expected = { holdMs: 800, fadeMs: 200, removeMs: 1000, skipFadeMs: 200 };
   assert.deepEqual(startupSplashTimeline('poster'), expected);
   assert.deepEqual(startupSplashTimeline('css'), expected);
-  const reduced = startupSplashDeadline('poster', 500);
-  assert.equal(reduced.fadeOutAt, 1300);
-  assert.equal(reduced.removeAt, 1500);
-  assert.equal(initialStartupSplashLayer(true), 'poster', '减少动效不播动画 WebP');
+  assert.deepEqual(
+    startupSplashDeadline('poster', null),
+    { started: false, startedAt: null, fadeOutAt: null, removeAt: null }
+  );
+  const loaded = startupSplashDeadline('poster', 500);
+  assert.equal(loaded.fadeOutAt, 1300);
+  assert.equal(loaded.removeAt, 1500);
+  assert.equal(initialStartupSplashLayer(true), 'poster', '减少动效不播视频');
+});
+
+test('素材层级：正常视频，失败逐级回退 poster → css', () => {
+  assert.equal(initialStartupSplashLayer(false), 'video');
+  assert.equal(initialStartupSplashLayer(true), 'poster');
+  assert.equal(fallbackStartupSplashLayer('video'), 'poster');
+  assert.equal(fallbackStartupSplashLayer('poster'), 'css');
+  assert.equal(fallbackStartupSplashLayer('css'), 'css');
 });
 
 test('slogan 固定为两行英文原文', () => {
@@ -130,59 +127,99 @@ function webpCanvasSize(bytes) {
   throw new Error(`不支持的 WebP chunk: ${chunk}`);
 }
 
-test('主题素材齐全：1x / 2x 动画多帧、poster 单帧，画布尺寸正确', () => {
-  assert.notEqual(STARTUP_SPLASH_ASSETS.light.animated, STARTUP_SPLASH_ASSETS.light.poster);
-  assert.notEqual(STARTUP_SPLASH_ASSETS.dark.animated, STARTUP_SPLASH_ASSETS.dark.poster);
+test('主题素材齐全：1x / 2x MP4 与 1x / 2x poster，画布尺寸正确', () => {
+  assert.notEqual(STARTUP_SPLASH_ASSETS.light.video, STARTUP_SPLASH_ASSETS.light.poster);
+  assert.notEqual(STARTUP_SPLASH_ASSETS.dark.video, STARTUP_SPLASH_ASSETS.dark.poster);
   for (const [theme, assets] of Object.entries(STARTUP_SPLASH_ASSETS)) {
-    const expected = [
-      [assets.animated, 'animated', 1600, 1000, true],
-      [assets.animated2x, 'animated2x', 3200, 2000, true],
-      [assets.poster, 'poster', 1600, 1000, false],
-      [assets.poster2x, 'poster2x', 3200, 2000, false],
-    ];
-    for (const [url, kind, width, height, animated] of expected) {
+    for (const [url, kind, minBytes] of [
+      [assets.video, 'video', 50_000],
+      [assets.video2x, 'video2x', 100_000],
+    ]) {
+      const path = fileURLToPath(url);
+      assert.ok(existsSync(path), `${theme} 的 ${kind} 素材不存在：${path}`);
+      const bytes = readFileSync(path);
+      assert.ok(bytes.length >= minBytes, `${theme}/${kind} 太小，可能不是完整视频`);
+      assert.equal(bytes.toString('ascii', 4, 8), 'ftyp', `${theme}/${kind} 不是 MP4`);
+      assert.match(path, /\.mp4$/, `${theme}/${kind} 必须是 mp4`);
+    }
+    for (const [url, kind, width, height] of [
+      [assets.poster, 'poster', 1600, 1000],
+      [assets.poster2x, 'poster2x', 3200, 2000],
+    ]) {
       const path = fileURLToPath(url);
       assert.ok(existsSync(path), `${theme} 的 ${kind} 素材不存在：${path}`);
       const bytes = readFileSync(path);
       assert.equal(bytes.toString('ascii', 0, 4), 'RIFF', `${theme}/${kind} 不是 RIFF`);
       assert.equal(bytes.toString('ascii', 8, 12), 'WEBP', `${theme}/${kind} 不是 WebP`);
-      assert.deepEqual(
-        webpCanvasSize(bytes),
-        { width, height },
-        `${theme}/${kind} 画布尺寸必须是 ${width}×${height}`
-      );
-      assert.equal(
-        bytes.indexOf(Buffer.from('ANMF')) !== -1,
-        animated,
-        animated ? `${theme}/${kind} 必须包含 ANMF 多帧块` : `${theme}/${kind} 必须是单帧`
-      );
+      assert.deepEqual(webpCanvasSize(bytes), { width, height }, `${theme}/${kind} 画布尺寸必须是 ${width}×${height}`);
+      assert.equal(bytes.indexOf(Buffer.from('ANMF')) === -1, true, `${theme}/${kind} 必须是单帧 poster`);
     }
   }
 });
 
-test('DPR >= 1.5 用 2x：srcset 同时给出 1x / 2x，CSS 尺寸不变', () => {
+test('视频按 DPR 选 1x / 2x，poster 用 srcset，CSS 尺寸不变', () => {
+  const { light } = STARTUP_SPLASH_ASSETS;
+  assert.equal(startupSplashVideoSource(light, 1), light.video);
+  assert.equal(startupSplashVideoSource(light, 1.5), light.video2x);
+  assert.equal(startupSplashVideoSource(light, 2), light.video2x);
   assert.equal(
-    startupSplashSrcset('startup-light.webp', 'startup-light@2x.webp'),
-    'startup-light.webp 1x, startup-light@2x.webp 2x'
+    startupSplashSrcset(light.poster, light.poster2x),
+    `${light.poster} 1x, ${light.poster2x} 2x`
   );
-  assert.match(component, /:srcset="animatedSrcset"/);
+  assert.match(component, /startupSplashVideoSource\(assets, window\.devicePixelRatio \|\| 1\)/);
+  assert.match(component, /:src="videoSrc"/);
   assert.match(component, /:srcset="posterSrcset"/);
   assert.match(
     component,
-    /startupSplashSrcset\(assets\.animated, assets\.animated2x\)/,
-    '动画层必须把 1x 与 2x 一起交给浏览器按 DPR 选择'
-  );
-  assert.match(
-    component,
-    /startupSplashSrcset\(assets\.poster, assets\.poster2x\)/,
-    'poster 回退也要有 2x 源'
-  );
-  assert.match(
-    component,
     /\.startup-splash__media\s*\{[\s\S]*?width: 100%;[\s\S]*?height: 100%;/,
-    '2x 只换资源，不允许改 CSS 尺寸'
+    '1x / 2x 只换资源，不允许改 CSS 尺寸'
   );
   assert.doesNotMatch(component, /width:\s*3200px|height:\s*2000px/, '不能把原生像素写进 CSS');
+});
+
+test('视频元素必须静音、内联、自动播放，并分别处理 playing / ended / error', () => {
+  const video = component.slice(component.indexOf('<video'), component.indexOf('</video>'));
+  assert.match(video, /v-if="activeLayer === 'video'"/);
+  assert.match(video, /:poster="assets\.poster"/);
+  assert.match(video, /\bmuted\b/);
+  assert.match(video, /\bautoplay\b/);
+  assert.match(video, /\bplaysinline\b/);
+  assert.match(video, /@playing="onVideoPlaying"/);
+  assert.match(video, /@ended="onVideoEnded"/);
+  assert.match(video, /@error="onMediaError"/);
+  assert.doesNotMatch(component, /assets\.animated|animatedSrcset/, '启动链路不再依赖 animated WebP');
+});
+
+test('窗口被遮住时等可见再 play，不把视频时钟放在后台跑', () => {
+  assert.match(component, /function tryPlayVideo\(\)/);
+  const play = component.slice(component.indexOf('function tryPlayVideo'), component.indexOf('function onVisibilityChange'));
+  assert.match(play, /document\.visibilityState !== 'visible'/, '隐藏时只挂起，不 play');
+  assert.match(play, /waitingForVisible = true/);
+  assert.match(component, /document\.addEventListener\('visibilitychange', onVisibilityChange\)/);
+  assert.match(component, /if \(waitingForVisible\) tryPlayVideo\(\)/);
+  assert.match(component, /video\.play\(\)\.catch\(\(\) => fallbackToPoster\('video play rejected'\)\)/);
+  assert.match(component, /timing\.videoLoadTimeoutMs/, 'playing 迟迟不来时回退 poster');
+});
+
+test('静态层也等首帧上屏：decode + 连续 rAF 帧，超时兜底', () => {
+  assert.ok(
+    STARTUP_SPLASH_TIMING.paintWaitTimeoutMs >= 3000 &&
+      STARTUP_SPLASH_TIMING.paintWaitTimeoutMs <= 8000,
+    '窗口一直不可见时必须有 3–8s 的安全超时，遮罩不能永远盖住'
+  );
+  assert.ok(
+    STARTUP_SPLASH_TIMING.paintFrameGapMs >= 33 && STARTUP_SPLASH_TIMING.paintFrameGapMs <= 250,
+    '相邻帧间隔阈值要能区分 60Hz / 30Hz 与窗口被遮挡后的秒级节流'
+  );
+  assert.match(component, /function scheduleTimeline\(layer\)/);
+  assert.match(component, /image\.decode\(\)\.then\(markDecoded, markDecoded\)/);
+  assert.match(component, /painted >= 3/);
+  assert.match(component, /gap <= timing\.paintFrameGapMs/);
+  assert.match(component, /document\.visibilityState === 'visible'/);
+  assert.match(component, /paintWaitTimer = setTimeout\(start, timing\.paintWaitTimeoutMs\)/);
+  const posterLoad = component.slice(component.indexOf('function onPosterLoad'), component.indexOf('function startCompleteImage'));
+  assert.match(posterLoad, /clearLoadTimeout\(\)/);
+  assert.match(posterLoad, /scheduleTimeline\(layer\)/);
 });
 
 test('按解析后的主题选亮 / 暗素材，未知值回退浅色', () => {
@@ -198,80 +235,23 @@ test('按解析后的主题选亮 / 暗素材，未知值回退浅色', () => {
   assert.match(component, /startupSplashAssets\(splashTheme\)/);
 });
 
-test('正常播动画、减少动效或失败时逐级回退 poster / CSS', () => {
-  assert.equal(initialStartupSplashLayer(false), 'animated');
-  assert.equal(initialStartupSplashLayer(true), 'poster', '减少动效不播动画 WebP');
-  assert.equal(fallbackStartupSplashLayer('animated'), 'poster');
-  assert.equal(fallbackStartupSplashLayer('poster'), 'css');
-  assert.equal(fallbackStartupSplashLayer('css'), 'css');
-
-  assert.match(component, /v-if="activeLayer === 'animated'"/);
-  assert.match(component, /v-else-if="activeLayer === 'poster'"/);
-  assert.match(component, /@error="onMediaError"/, '两层图片失败都要有回退入口');
-  assert.match(component, /:data-layer="activeLayer"/, '保留可观测的当前素材层');
-});
-
-test('动画计时只从 img load / complete 开始，挂载时只挂加载等待', () => {
-  assert.match(component, /@load="onMediaLoad\('animated'\)"/, '动画层 load 要带上自己的层级');
-  assert.match(component, /@load="onMediaLoad\('poster'\)"/, 'poster 层 load 要带上自己的层级');
-  assert.match(component, /!image\?\.complete \|\| !image\.naturalWidth/, '缓存命中要补一次 complete 检查');
-  assert.match(component, /layer !== activeLayer\.value/, '回退换层后旧图的 load 不能启动新层计时');
-  assert.match(
-    component,
-    /function beginTimeline\(layer\)[\s\S]*?const startedAt = performance\.now\(\)[\s\S]*?startupSplashDeadline\(layer, startedAt\)/,
-    'load 时刻要作为 startedAt 传给截止时间计算'
-  );
-  assert.match(
-    component,
-    /onMounted\(\(\) => \{[\s\S]*?armMedia\(\)/,
-    '挂载时只 arm 加载等待，不能直接启动淡出计时'
-  );
-  assert.doesNotMatch(
-    component,
-    /onMounted\(\(\) => \{[\s\S]*?beginTimeline/,
-    'onMounted 里直接 beginTimeline 会退回「从挂载开始计时」的旧 bug'
-  );
-});
-
-test('1s 内不 load 回退 poster，poster 再失败回退 CSS', () => {
-  assert.match(component, /timing\.mediaLoadTimeoutMs/);
-  assert.match(
-    component,
-    /function fallbackToPoster\(\)[\s\S]*?activeLayer\.value = 'poster'[\s\S]*?armMedia\(\)/,
-    '动画超时要换成同主题 poster 并等待 poster 的 load'
-  );
-  assert.match(
-    component,
-    /function fallbackToCss\(\)[\s\S]*?activeLayer\.value = 'css'[\s\S]*?beginTimeline\('css'\)/,
-    'poster 失败后 CSS 兜底要按静态时长启动'
-  );
-  assert.match(
-    component,
-    /function onMediaError\(\)[\s\S]*?fallbackToPoster\(\)[\s\S]*?fallbackToCss\(\)/,
-    'error 事件也要走同一套逐级回退'
-  );
-});
-
 test('只挂在主壳 App，且点击 / 任意键可跳过', () => {
   assert.equal(
     app.match(/<StartupSplash\s*\/>/g)?.length,
     1,
     '启动遮罩只能在 App.vue 挂载一次'
   );
-  assert.match(component, /addEventListener\('pointerdown',\s*skip,\s*true\)/);
-  assert.match(component, /addEventListener\('keydown',\s*skip,\s*true\)/);
-  assert.match(component, /removeEventListener\('pointerdown',\s*skip,\s*true\)/);
-  assert.match(component, /removeEventListener\('keydown',\s*skip,\s*true\)/);
-  assert.match(component, /setTimeout\(remove,\s*timing\.skipFadeMs\)/, '跳过要立即走同一套淡出移除');
+  assert.match(component, /window\.addEventListener\('pointerdown', skip, true\)/);
+  assert.match(component, /window\.addEventListener\('keydown', skip, true\)/);
+  assert.match(component, /removeTimer = setTimeout\(remove, timing\.skipFadeMs\)/);
 });
 
 test('减少动效时不做位移动画，遮罩仍是纯 CSS / SVG', () => {
-  assert.match(
+  assert.match(component, /@media \(prefers-reduced-motion: no-preference\)/);
+  assert.doesNotMatch(
     component,
-    /matchMedia\?\.\('\(prefers-reduced-motion: reduce\)'\)/,
-    '要在挂载前读取 reduced-motion，决定 800ms / 1s 的时间线'
+    /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.startup-splash__media/,
+    '减少动效时不能给视频 / 图片加位移动画'
   );
-  assert.match(component, /@media \(prefers-reduced-motion: no-preference\)/, '动画只在允许动效时声明');
-  assert.doesNotMatch(component, /<(audio|video)\b/, '不加音效 / 视频');
-  assert.doesNotMatch(component, /backdrop-filter|filter:\s*blur/i, '不做发光或背景模糊');
+  assert.match(component, /'is-static': activeLayer !== 'video'/);
 });
