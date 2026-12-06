@@ -77,6 +77,11 @@ pub struct Settings {
     /// 它只决定「露不露出入口」：不安装、不启动、不停止内核，也不改动任何
     /// 能力开关或授权。关掉入口不会让正在运行的工作台停下来。
     pub mcode_experience: Option<bool>,
+    /// 是否给本进程的 WebView2 追加 `--disable-lcd-text`（灰度抗锯齿，实验）。
+    /// `None` = 默认关。必须落在这里而不是浏览器 localStorage：该参数要在
+    /// **任何 WebView2 环境创建之前**读出来，前端启动时已经太晚。
+    /// 只在 Windows 生效，其他平台忽略。
+    pub grayscale_antialiasing: Option<bool>,
 }
 
 /// 安装预检是否生效。**默认开启**：预检只多花十几秒，却能在装坏插件时保住
@@ -109,6 +114,7 @@ impl Default for Settings {
             current_instance_id: None,
             autostart_kernel: None,
             mcode_experience: None,
+            grayscale_antialiasing: None,
         }
     }
 }
@@ -127,6 +133,13 @@ pub fn mcode_experience_enabled(mode: ShellMode, settings: &Settings) -> bool {
     settings
         .mcode_experience
         .unwrap_or(matches!(mode, ShellMode::Dev))
+}
+
+/// 灰度抗锯齿（实验）是否启用。默认关；未保存过时按关处理。
+/// 生产消费方只有 Windows 的启动期；其他平台只在测试里核对默认值语义。
+#[cfg(any(target_os = "windows", test))]
+pub fn grayscale_antialiasing_enabled(settings: &Settings) -> bool {
+    settings.grayscale_antialiasing.unwrap_or(false)
 }
 
 /// 设置文件在 `data_dir` 下的路径。**仅用于旧版 data_dir 解析**——P1 之后
@@ -319,12 +332,17 @@ mod tests {
             json.contains("\"mcode_experience\""),
             "体验开关必须以 mcode_experience 对外（前端照这个名字读）：{json}"
         );
+        assert!(
+            json.contains("\"grayscale_antialiasing\""),
+            "灰度抗锯齿必须以 grayscale_antialiasing 对外（前端照这个名字读）：{json}"
+        );
         for wrong in [
             "\"pluginPrecheck\"",
             "\"notifyEnabled\"",
             "\"currentInstanceId\"",
             "\"autostartKernel\"",
             "\"mcodeExperience\"",
+            "\"grayscaleAntialiasing\"",
         ] {
             assert!(
                 !json.contains(wrong),
@@ -611,6 +629,20 @@ mod shell_aware_tests {
             ..Settings::default()
         };
         assert!(mcode_experience_enabled(ShellMode::Release, &explicit_on));
+    }
+
+    /// 灰度抗锯齿默认关，显式开启跨重启保留；与壳模式无关。
+    #[test]
+    fn grayscale_antialiasing_defaults_off_and_keeps_explicit_value() {
+        assert!(!grayscale_antialiasing_enabled(&Settings::default()));
+        assert!(!grayscale_antialiasing_enabled(&Settings {
+            grayscale_antialiasing: Some(false),
+            ..Settings::default()
+        }));
+        assert!(grayscale_antialiasing_enabled(&Settings {
+            grayscale_antialiasing: Some(true),
+            ..Settings::default()
+        }));
     }
 
     /// 首次启动的 release 与 dev 都应该是「缺文件 = 默认 + 无警告」。

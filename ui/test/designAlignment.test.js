@@ -2767,8 +2767,14 @@ test('侧栏菜单：展开与收起都用图标认项，两套主题共用 11.5
   // 2026-11-02 用户要求：展开态和收起态都要有明确图标，去掉 01/02 那种编号表达。
   assert.equal(effectiveDeclaration(['nav-item'], RULES, 'font-size'), 'var(--fs-5)');
   assert.equal(effectiveDeclaration(['nav-item'], RULES, 'gap'), '10px');
-  assert.equal(effectiveDeclaration(['sidebar__section-label'], RULES, 'font-size'), 'var(--fs-2)');
+  // 侧栏分组标签的**基线**必须读 --fs-2。不能走 effectiveDeclaration：
+  // `windows-text-rendering.css` 给实验档加了一条限定在 11px 的覆盖（12px 会退回
+  // 灰度抗锯齿），层叠工具会把那条算成生效值，判据就看不到基线读的是 token。
   const baseCss = stripComments(themeCss);
+  const sectionLabel = baseCss.match(/\.sidebar__section-label \{([^}]*)\}/);
+  assert.ok(sectionLabel, '找不到 `.sidebar__section-label` 规则');
+  assert.match(sectionLabel[1], /font-size:\s*var\(--fs-2\)/);
+  assert.match(sectionLabel[1], /letter-spacing:\s*0\.14em/);
   const navItem = baseCss.match(/\n\.nav-item \{([^}]*)\}/)[1];
   assert.match(navItem, /font-size:\s*var\(--fs-5\)/);
   assert.match(navItem, /border-inline:\s*1px solid transparent/);

@@ -1430,6 +1430,75 @@ P2 只剩一件事——给「记忆到底有没有用」一个 L3 证据来源�
 - **判据**：`windowChrome.test.js` 的建窗装饰一条改为两平台断言 + Windows 平台配置
   逐项对比 + `platform-windows` 归零与 `main.js` 接线。
 
+## Windows 字体实验的副作用修复与灰度抗锯齿开关（2026-12-06）
+
+**背景**：上一轮 A/B 实拍确认「字体显示优化（实验）」把 `--fs-1/2/3` 从 10/11/12
+抬到 11/12/13 后，设置页侧栏分组标签在 12px 退回灰度抗锯齿（fringe 5.71→0.20、
+Tenengrad -9.0%），版本脚注 12px 被省略号截断。同轮 B 组确认 WebView2
+`--disable-lcd-text` 在真实壳里生效（日志 fringe -96.0%，更中性、更软），本轮把它
+做成 Windows 设置项。
+
+**A 组修复**：
+
+- **侧栏分组标签保留 11px**。12px 退灰度的现象已实测，**原因未定位**：把
+  `letter-spacing` 改成 0 / 1px / 1.5px / 2px，四组测量结果相同（fringe 0.55、
+  `rb_raw_max` 25），只能说明不是单纯字距造成的，不能据此断言根因。11px 与
+  关闭实验时逐像素相同（fringe 13.66、Tenengrad 1624.7、同区域 diff 0.0）。
+  清晰度优先，只给 `.sidebar__section-label` 保留 11px；其余 `--fs-2` 消费方
+  仍走实验档 12px。取舍写在 `ui/src/shell/windows-text-rendering.css` 与
+  `ui/test/windowsFontExperiment.test.js`。
+- **版本脚注允许折行**。实验档里图标与文字的 `gap` 从 5px 收到 3px，并去掉
+  `nowrap` / 省略号；`scrollWidth === clientWidth`，完整「0.8.2-rc.7（dev）」可见
+  （118.78px 落在 136px 内容盒里，release 版本号不会折行）。版本脚注仍保留
+  ClearType：fringe 29.86→26.64、Tenengrad 3585→4088。
+- **10px / 11px 消费方审计**：Hook 流程圆点 11px 落在 18×18 圆里（`scrollWidth`
+  16 < `clientWidth` 16）；记忆效果页 7 个 SVG 轴标签 11px，无裁切；八个主面板
+  与日志 / 模型用量 / 套餐用量三个查看器逐页对比开关前后，没有新增
+  `scrollWidth > clientWidth`、横向溢出或纵向裁切。日志来源筛选 12→13px 后
+  高度 53→54.5px，下拉仍完整（214px 宽）。
+- **日志正文**字号未变（14px），对比度 9.85→14.44:1（+46.6%）来自
+  `--text` 颜色，不是字号。
+
+**B 组开关**：
+
+- 新增 Rust 设置 `grayscale_antialiasing: Option<bool>`（默认 `None` = 关），
+  只由 `set_grayscale_antialiasing` 写；`save_settings` 的合并逻辑继承现值，避免
+  保存端口时把它清掉。`ui/src/shell/SettingsPanel.vue` 的开关旁明确写
+  「影响 dsh-xlink 内的 WebView 文字……改动后需重启 dsh-xlink 生效」，保存后
+  toast 同一句，不静默重启。
+- 启动期在 `tauri::Builder` 之前调 `shell::webview_rendering::apply_startup_environment()`
+  （配置窗口在 `app.run()` 里创建，`setup()` 太晚），只对 Windows 追加
+  `--disable-lcd-text`；保留 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 里用户/测试
+  已有的其他参数，已含该参数时不重复。只追加、不删除：用户自己设的灰度参数
+  不归这个开关管。
+- **实测作用范围**（同一二进制，重启切换；深色、100%、1366×768）：
+  - 设置页 13px 说明：fringe 41.25→2.33（-94.3%）、Tenengrad 5140→4476（-12.9%）；
+  - 侧栏 11px 标签：fringe 13.66→1.17（-91.4%）、Tenengrad 1625→1528（-6.0%）；
+  - 日志正文 14px：fringe 41.89→1.72（-95.9%）、Tenengrad 5576→4811（-13.7%）、
+    归一化边缘斜率 0.4179→0.3792（-9.3%），对比度不变；
+  - **官网网页版**（独立 user-data 目录、独立 WebView2 环境）：登录页条款文字
+    fringe 42.22→2.29（-94.6%）、Tenengrad 5417→4885（-9.8%），输入框占位与
+    密码登录行同量级；浏览器进程命令行里确有 `--disable-lcd-text`，说明环境变量
+    会并入 `OfficialChatBrowserArgs` 的显式参数，不按 data dir 隔离。
+  - **DSH / MiniMax 工作台未单独实拍**：隔离 home 没有安装内核 / MiniMax 包。
+    DSH 工作台不设 `data_directory`（`harness/harness_window.rs`），MiniMax 工作台有
+    独立 data dir（`harness/mcode_window.rs` 的 `.data_directory(profile)`）；
+    `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 是进程级环境变量，实测跨 data dir
+    生效（官网网页版独立 data dir 也已实拍），所以两者按机制应同样受影响。
+    这一项在报告里标「未实拍」。
+  - **关闭并重启后恢复**：开启前与关闭重启后的设置页 / 日志截图 SHA-256 逐字节
+    相同，浏览器进程命令行不再有 `--disable-lcd-text`。
+- **代码**：`src-tauri/src/shell/webview_rendering.rs`（纯函数 + 启动接线）、
+  `shell/settings.rs`、`commands.rs`、`lib.rs`、`permissions/app-commands.json`、
+  `ui/src/shell/SettingsPanel.vue`、`ui/src/shell/windows-text-rendering.css`。
+- **判据**：`ui/test/grayscaleAntialiasing.test.js` 钉启动顺序（环境设置早于
+  Builder）、Windows 门控、保留已有参数、设置默认关 / 继承、Windows-only UI、
+  重启提示、侧栏 11px 与版本不省略；Rust 侧 `shell::webview_rendering` 三个
+  合并参数用例与 `settings` 默认值用例。
+- **实拍与方法**：`C:/Users/zxx/Pictures/dsh-xlink-display-ab-r2/`（本轮新目录，
+  方法与上一轮 `dsh-xlink-display-ab/` 相同：GDI 客户区抓取 + 最近邻放大，
+  未改系统 ClearType，未触碰用户安装版）。
+
 ## 设置页两栏配平：环境回退与诊断移回右栏（2026-11-02）
 
 用户对着设置页截图说「调整一下UI布局」，并挂 `/humanizer 文本精简一下`。截图里左栏

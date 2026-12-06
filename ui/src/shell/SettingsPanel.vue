@@ -17,7 +17,7 @@ import { mcodeExperience, setMcodeExperience } from '../kernel/experience.js';
 import { refreshAcpSettings } from '../acp/acp.js';
 import GeminiPresetSettings from '../acp/GeminiPresetSettings.vue';
 import { invoke } from './bridge.js';
-import { confirmDialog } from './notify.js';
+import { confirmDialog, toastError, toastSuccess } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
 import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor, QuestionFilled } from '@element-plus/icons-vue';
 import { theme, themeOptions, setTheme } from './theme.js';
@@ -57,6 +57,8 @@ watch(() => [store.activePanel, mcodeExperience.value], ([panel, experience]) =>
 // avTrustStore.supported，免得首帧先画在一栏、状态回来后整张卡跳到另一栏。
 const isWindowsPlatform = document.body.classList.contains('platform-windows');
 const WINDOWS_RENDERING_LABEL = '字体显示优化（实验）';
+const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）';
+const GRAYSCALE_AA_RESTART_HINT = '改动后需重启 dsh-xlink 生效。';
 const port = ref(undefined);
 // 固定值（默认 web）：保存时仍要原样回传，否则 Rust 侧的合并会把 profile 覆盖。
 const profile = ref('');
@@ -171,6 +173,24 @@ function onToggleExperience(enabled) {
       if (detail && !(await confirmDialog(EXPERIENCE_CLOSE_TITLE, detail, '仅隐藏入口'))) return;
     }
     await setMcodeExperience(enabled);
+  });
+}
+
+// 灰度抗锯齿必须持久化到 Rust：它要在下一次启动、任何 WebView2 环境创建之前
+// 被读出来。当前进程改不了渲染参数，所以保存成功后只提示重启，绝不静默重启。
+// 开关的回显读 store 真值；保存失败时它自然弹回原值。
+const grayscaleAntialiasing = computed(
+  () => store.view?.settings?.grayscale_antialiasing === true
+);
+function onToggleGrayscaleAntialiasing(enabled) {
+  return withLoading('grayscaleAntialiasing', async () => {
+    try {
+      const applied = await invoke('set_grayscale_antialiasing', { enabled: !!enabled });
+      if (store.view?.settings) store.view.settings.grayscale_antialiasing = applied;
+      toastSuccess('已保存。' + GRAYSCALE_AA_RESTART_HINT);
+    } catch (e) {
+      toastError('灰度抗锯齿设置未保存：' + e);
+    }
   });
 }
 
@@ -561,6 +581,18 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
           :model-value="windowsTextRendering"
           :aria-label="WINDOWS_RENDERING_LABEL"
           @change="setWindowsTextRendering"
+        />
+      </div>
+      <div v-if="isWindowsPlatform" class="windows-rendering-option">
+        <div>
+          <div>{{ GRAYSCALE_AA_LABEL }}</div>
+          <p>影响 dsh-xlink 内的 WebView 文字；更中性、可能更软，OLED / 高 DPI 可试。{{ GRAYSCALE_AA_RESTART_HINT }}</p>
+        </div>
+        <el-switch
+          :model-value="grayscaleAntialiasing"
+          :aria-label="GRAYSCALE_AA_LABEL"
+          :loading="isLoading('grayscaleAntialiasing')"
+          @change="onToggleGrayscaleAntialiasing"
         />
       </div>
     </div>

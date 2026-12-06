@@ -314,6 +314,11 @@ fn merge_settings(
         // 字段，`#[serde(default)]` 会填成 `None`，这里必须继承现值，否则每次
         // 保存端口都会把用户的选择悄悄退回「按构建模式取默认」。
         mcode_experience: incoming.mcode_experience.or(previous.mcode_experience),
+        // 灰度抗锯齿同理：只由 `set_grayscale_antialiasing` 写，保存端口不能把它
+        // 悄悄关掉（否则下次启动会退回 ClearType）。
+        grayscale_antialiasing: incoming
+            .grayscale_antialiasing
+            .or(previous.grayscale_antialiasing),
     }
 }
 
@@ -365,6 +370,22 @@ pub async fn get_mcode_experience() -> Result<bool, String> {
             mode,
             &settings::load_for_shell(mode),
         ))
+    })
+    .await
+}
+
+/// 打开 / 关闭「灰度抗锯齿（实验）」。返回生效后的**已保存**取值，供 UI 回显。
+///
+/// 它只写偏好；真正把 `--disable-lcd-text` 交给 WebView2 的是下一次启动
+/// （`shell::webview_rendering` 在任何 WebView2 环境创建前读同一份设置）。
+/// 当前进程的渲染不会变，所以 UI 必须提示用户重启。
+#[tauri::command]
+pub async fn set_grayscale_antialiasing(enabled: bool) -> Result<bool, String> {
+    blocking(move || {
+        settings::update_for_shell(settings::current_mode(), |current| {
+            current.grayscale_antialiasing = Some(enabled);
+        })?;
+        Ok::<_, String>(enabled)
     })
     .await
 }
@@ -768,6 +789,7 @@ mod settings_merge_tests {
             current_instance_id: Some("work".into()),
             autostart_kernel: Some(true),
             mcode_experience: Some(false),
+            grayscale_antialiasing: Some(true),
         };
         // 面板发来的请求：只有 port / profile，其余字段被 serde default 填成 None。
         let incoming = settings::Settings {
@@ -814,6 +836,12 @@ mod settings_merge_tests {
             Some(false),
             "体验入口开关必须继承：它由 set_mcode_experience 即时写，面板「保存配置」\
              只发端口与 profile，不继承就会把用户的选择退回「按构建模式取默认」"
+        );
+        assert_eq!(
+            merged.grayscale_antialiasing,
+            Some(true),
+            "灰度抗锯齿必须继承：它只由 set_grayscale_antialiasing 写，\
+             面板保存端口不能把它悄悄关掉"
         );
 
         // 显式清空（空串）不被现值覆盖：`Some("")` 是"这次要清掉"。
