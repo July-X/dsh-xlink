@@ -7,8 +7,8 @@
 export const STARTUP_SPLASH_STORAGE_KEY = 'dsh-xlink:startup-splash';
 
 export const STARTUP_SPLASH_SLOGAN = Object.freeze([
-  'THE COCKPIT FOR YOUR',
-  'LOCAL AGENT WORKBENCH',
+  'The cockpit for your',
+  'local agent workbench.',
 ]);
 
 export const STARTUP_SPLASH_TIMING = Object.freeze({

@@ -152,7 +152,7 @@ onBeforeUnmount(remove);
       </p>
 
       <p class="startup-splash__status">
-        <span class="startup-splash__status-dot"></span>SYSTEMS READY
+        <span class="startup-splash__status-dot"></span>
       </p>
     </div>
   </div>
@@ -297,7 +297,7 @@ onBeforeUnmount(remove);
   left: 0;
   right: 0;
   top: calc(50% + 30px);
-  font-family: var(--font-serif);
+  font-family: var(--font-hand);
   font-size: var(--fs-11);
   font-weight: 600;
   line-height: 1.1;
@@ -346,14 +346,13 @@ onBeforeUnmount(remove);
 .startup-splash__slogan {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 3px;
   margin: 16px 0 0;
-  padding-left: 0.24em;
-  font-family: var(--font-mono);
-  font-size: var(--fs-4);
-  font-weight: 500;
-  line-height: 1.5;
-  letter-spacing: 0.24em;
+  font-family: var(--font-hand);
+  font-size: var(--fs-6);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
   color: var(--text-secondary);
 }
 
@@ -364,15 +363,8 @@ onBeforeUnmount(remove);
 
 .startup-splash__status {
   display: flex;
-  align-items: center;
-  gap: 7px;
+  justify-content: center;
   margin: 18px 0 0;
-  padding-left: 0.3em;
-  font-family: var(--font-mono);
-  font-size: var(--fs-1);
-  line-height: 1;
-  letter-spacing: 0.3em;
-  color: var(--text-muted);
 }
 
 .startup-splash__status-dot {

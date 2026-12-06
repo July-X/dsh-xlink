@@ -64,14 +64,20 @@ test('正常动效 2.2s 结束，reduced-motion 为 800ms 静态 + 200ms 淡出'
 
 test('slogan 固定为两行英文原文', () => {
   assert.deepEqual(STARTUP_SPLASH_SLOGAN, [
-    'THE COCKPIT FOR YOUR',
-    'LOCAL AGENT WORKBENCH',
+    'The cockpit for your',
+    'local agent workbench.',
   ]);
   assert.match(
     component,
     /v-for="line in STARTUP_SPLASH_SLOGAN"/,
     '组件必须逐行渲染 slogan 常量，不能写成一句或另抄一份文案'
   );
+});
+
+test('v3 手写体视觉：字标 / slogan 读 --font-hand，状态只留琥珀点', () => {
+  assert.match(component, /--font-hand/, '字标与 slogan 的 CSS 兜底也要用手写体');
+  assert.match(component, /startup-splash__status-dot/);
+  assert.doesNotMatch(component, /SYSTEMS READY/, 'v3 已去掉状态字，只保留琥珀状态点');
 });
 
 test('主题素材齐全：动画 WebP 多帧，poster 单帧', () => {
