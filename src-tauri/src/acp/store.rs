@@ -28,6 +28,14 @@ pub(crate) struct Config {
     pub(crate) approved_projects: Vec<String>,
     /// 最近一次 Gemini 会话失败；只存分类、时间与本地绑定，不存 CLI 原文。
     pub(crate) last_failure: Option<FailureRecord>,
+    /// 最近一次连接验证的登录结论（`signed_in` / `needs_login`）。
+    /// XLink 不接管 OAuth，这里只记录官方 CLI 返回的结果；只对保存时的
+    /// CLI 路径与版本有效，二者变化时必须清空。
+    #[serde(default)]
+    pub(crate) login_state: Option<String>,
+    /// 上述结论的 Unix 时间戳（秒）；与 `login_state` 同存同清。
+    #[serde(default)]
+    pub(crate) login_verified_at: Option<u64>,
 }
 
 /// 设置页诊断卡只展示分类与时间。分类是固定枚举，避免把 CLI 原文落盘。
@@ -54,6 +62,8 @@ impl Default for Config {
             cli_version: None,
             approved_projects: Vec::new(),
             last_failure: None,
+            login_state: None,
+            login_verified_at: None,
         }
     }
 }
@@ -317,12 +327,16 @@ mod tests {
                 at,
                 binding: Some("native-test".to_string()),
             }),
+            login_state: Some("signed_in".to_string()),
+            login_verified_at: Some(at),
             ..Config::default()
         };
         save_config(&config).expect("save config");
         let loaded = load_config();
         assert!(loaded.enabled);
         assert_eq!(loaded.cli_path.as_deref(), Some("/opt/agy"));
+        assert_eq!(loaded.login_state.as_deref(), Some("signed_in"));
+        assert_eq!(loaded.login_verified_at, Some(at));
         assert_eq!(
             loaded.last_failure,
             Some(FailureRecord {
@@ -347,6 +361,30 @@ mod tests {
             None,
             "启动时丢弃超过保留期的最近失败"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn config_without_login_fields_still_loads() {
+        let home = temp_home("legacy-config");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let path = config_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{
+  "schemaVersion": 1,
+  "enabled": true,
+  "cliPath": "/opt/agy",
+  "cliVersion": "1.5.21",
+  "approvedProjects": []
+}"#,
+        )
+        .unwrap();
+        let loaded = load_config();
+        assert!(loaded.enabled);
+        assert_eq!(loaded.login_state, None);
+        assert_eq!(loaded.login_verified_at, None);
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -55,6 +55,17 @@ function formatFailureTime(at) {
     + ` ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/// 登录结论来自最近一次连接验证，时间按本地时区显示为「12月6日 18:20」。
+function formatLoginVerifiedAt(at) {
+  const seconds = Number(at);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getMonth() + 1}月${date.getDate()}日`
+    + ` ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /// 没有可识别分类或时间时返回 null，诊断卡保持现状，不伪造「最近失败」。
 export function describeAcpLastFailure(value) {
   if (!value || typeof value !== 'object') return null;
@@ -244,7 +255,14 @@ function cliVersionCheck(status) {
 
 function loginCheck(status) {
   if (status.loginState === 'signed_in') {
-    return check('login', '登录状态', 'pass', '已登录');
+    const verifiedAt = formatLoginVerifiedAt(status.loginVerifiedAt);
+    return check(
+      'login',
+      '登录状态',
+      'pass',
+      '已登录',
+      verifiedAt ? `上次验证：${verifiedAt}` : '',
+    );
   }
   // 登录后卡片不会自动重读状态，两个未通过分支都补一个手动「重新检测」出口。
   if (status.loginState === 'needs_login') {
@@ -262,7 +280,7 @@ function loginCheck(status) {
     '登录状态',
     'warning',
     '登录状态待验证',
-    '需先启动工作台并完成一次 Gemini 连接，这里会显示登录结果。',
+    '还没有成功连接记录；启动工作台并完成一次 Gemini 连接后，这里会记住登录结果。',
     [action('login'), action('check')],
   );
 }
