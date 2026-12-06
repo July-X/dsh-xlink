@@ -107,6 +107,12 @@ pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     peers: &[
         PeerSpec::required("dsh-llm"),
         PeerSpec::required("dsh-session"),
+        // `0.2.3-alpha.4` 把 appendPluginRecord 从 `dsh-session` 迁到
+        // `dsh-session-store`。旧内核没有这个包，host 动态 import 失败后回退
+        // `dsh-session`，能力不降级——所以它是本地可选 peer：内核树里有就链，
+        // 没有就跳过；**不走 npm 供货**（alpha.3 没有同版本发布，补包只会白付
+        // 一次联网）也**不向面板报缺能力**（缺的是包，不是能力）。
+        PeerSpec::local_optional("dsh-session-store"),
     ],
     entry: "host/index.js",
     display_name: "Gemini · Antigravity",
@@ -398,6 +404,41 @@ mod tests {
         assert!(spec.summary.contains("Antigravity CLI"));
         assert!(spec.note.contains("实验性"));
         assert!(spec.note.contains("Antigravity CLI"));
+    }
+
+    /// `appendPluginRecord` 在 `0.2.3-alpha.4` 迁到 `dsh-session-store`；alpha.3
+    /// 没有这个包。**它必须是 `local_optional`**：写成必需会让旧内核上整个
+    /// Gemini 插件都装不进去；写成会走 npm 供货的 `optional` 会让 alpha.3 每次
+    /// 启动都发起注定 404 的补包请求，还会误报缺能力。
+    #[test]
+    fn antigravity_session_store_peer_is_local_only_for_old_kernels() {
+        let spec = &ANTIGRAVITY_NATIVE;
+        let store = spec
+            .peers
+            .iter()
+            .find(|peer| peer.package == "dsh-session-store")
+            .expect("必须登记 dsh-session-store，物化才会在新内核上建链接");
+        assert!(
+            !store.required,
+            "alpha.3 没有 dsh-session-store；必需 peer 缺失会让物化失败"
+        );
+        assert!(
+            !store.supply_from_npm,
+            "旧内核只是把接口留在 dsh-session；不该联网补 dsh-session-store"
+        );
+        assert!(
+            store.missing_note.is_empty(),
+            "缺的是包不是能力，面板不该报 missing_optional_peers"
+        );
+        let session = spec
+            .peers
+            .iter()
+            .find(|peer| peer.package == "dsh-session")
+            .expect("两种布局都要能回退到 dsh-session");
+        assert!(
+            session.required,
+            "dsh-session 在 alpha.3 / alpha.4 都在，host 的回退 import 要靠物化建这条链接"
+        );
     }
 
     /// 四个内置插件是 OpenAI OAuth、Ponytail、本地记忆与官网对话引用——新增第五个时

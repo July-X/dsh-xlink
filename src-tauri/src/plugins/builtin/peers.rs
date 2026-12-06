@@ -30,13 +30,18 @@
 //! - **必需**（[`PeerSpec::required`]）：内核树里没有它，插件根本跑不起来
 //!   （host 静态 import 的东西），物化失败是正确行为。
 //! - **可选**（[`PeerSpec::optional`]）：缺了只少一项能力，插件照常装、照常跑，
-//!   由 host 自己降级 + 面板如实说明。
+//!   由 host 自己降级 + 面板如实说明，壳还会先从 npm 按内核版本补一份。
+//! - **本地可选**（[`PeerSpec::local_optional`]）：同样是「缺了照常跑」，但它是
+//!   **同一能力的新旧两种落点**之一（如 `appendPluginRecord` 在 alpha.4 迁到
+//!   `dsh-session-store`）：内核树里有就链，没有就跳过。**不联网补包、不报缺
+//!   能力**——旧内核只是把接口留在另一个包里，能力并没有少。
 //!
 //! 把可选包写成必需，代价是**整个插件（含它自己的技能）一起装不进去**，而报错
 //! 还会把用户支去「内核版本」页重装一个没坏的内核——2026-10-12 用户点 Ponytail
 //! 的开关时，得到的就是这条。**2026-11-03 起 Ponytail 改原生 hook，三个事件自己
-//! 监听内核扩展点，不再有可选 peer**；这条机制与它的探针保留给以后的可选能力，
-//! 单测改用合成登记表（`optional_peer_spec`），不拿真实插件当夹具。
+//! 监听内核扩展点，不再有可选 peer**；`optional` 与它的探针保留给以后会真正缺
+//! 能力的内置插件，单测改用合成登记表（`optional_peer_spec`），不拿真实插件当
+//! 夹具；`local_optional` 目前由 Gemini · Antigravity 使用。
 
 use std::path::{Path, PathBuf};
 
@@ -46,6 +51,11 @@ pub(crate) struct PeerSpec {
     pub(crate) package: &'static str,
     /// `true` = 内核树里没有它，物化就失败。
     pub(crate) required: bool,
+    /// 缺包时是否允许壳从 npm 按内核版本补一份，并向用户报「少了一项能力」。
+    ///
+    /// `false` 只用于「同一能力的新旧落点」：旧内核把接口放在另一个包里，
+    /// 缺这个包不是能力缺口，补包请求只会白白联网。
+    pub(crate) supply_from_npm: bool,
     /// 可选 peer 缺失时给用户的一句解释（由后端出文案，前端不拼）。
     pub(crate) missing_note: &'static str,
 }
@@ -56,24 +66,43 @@ impl PeerSpec {
         Self {
             package,
             required: true,
+            supply_from_npm: true,
             missing_note: "",
         }
     }
 
-    /// 可选 peer：内核树里没有它 → 跳过链接，插件自己降级，面板如实说明。
+    /// 可选 peer：内核树里没有它 → 跳过链接，插件自己降级，面板如实说明；
+    /// 物化前壳会先从 npm 按内核版本补一份。
     ///
     /// `missing_note` 是**给用户看的那句话**，不是给维护者看的注释：它必须说清
     /// 「少的是哪项能力、还有哪条路可走」。写「可选依赖缺失」等于没说。
     ///
     /// 2026-11-03 起没有内置插件用到它（ponytail 改原生 hook 后不再有可选 peer），
+    /// 生产里 Gemini 的 `dsh-session-store` 用的是 [`Self::local_optional`]。
     /// 但可选能力这套语义与探针保留给以后：删掉就得把 `peer_supply`、面板降级、
-    /// 物化跳过分支一起删，代价远大于一个 allow。
+    /// 物化跳过分支一起删，代价远大于一个 allow。**同一能力的新旧落点用
+    /// [`Self::local_optional`]，不要用这个**——否则旧内核每次启动都会去 npm
+    /// 找一个注定不存在的版本。
     #[allow(dead_code)]
     pub(crate) const fn optional(package: &'static str, missing_note: &'static str) -> Self {
         Self {
             package,
             required: false,
+            supply_from_npm: true,
             missing_note,
+        }
+    }
+
+    /// 本地可选 peer：内核树里有就链，没有就跳过；**不联网补包、不报缺能力**。
+    ///
+    /// 用于「同一个接口在内核升级后换了包」的兼容位：旧内核从旧包拿到能力，
+    /// 新内核从新包拿到；两棵树都不会缺能力，所以这里没有给用户看的缺失说明。
+    pub(crate) const fn local_optional(package: &'static str) -> Self {
+        Self {
+            package,
+            required: false,
+            supply_from_npm: false,
+            missing_note: "",
         }
     }
 
@@ -131,11 +160,15 @@ pub(crate) struct MissingPeer {
     pub(crate) note: &'static str,
 }
 
-/// 内核树里缺哪些**可选** peer（按登记表顺序），**供货目录里补过的算不缺**。
+/// 内核树里缺哪些**会走 npm 供货**的可选 peer（按登记表顺序），**供货目录里
+/// 补过的算不缺**。
 ///
 /// 只读探针，给面板与状态命令用：缺失的**必需** peer 由物化直接报错（那条路
 /// 说的是「这个内核装不上这个插件」），而可选 peer 缺失只是「这个内核版本少
 /// 一项能力」——那件事必须**如实说给用户**，但不是拦下启用。
+///
+/// `local_optional` peer **永不进这个列表**：它是同一能力的新旧落点，旧内核
+/// 少的是包而不是能力（如 `appendPluginRecord` 仍在 `dsh-session`）。
 ///
 /// `dsh_home` 是给 [`super::peer_supply`] 判「壳自己补过一份没有」用的：补过就
 /// 不该再挂 ⚠——那条说明写的是「本内核版本少一项能力」，而补过之后能力是有的。
@@ -148,6 +181,7 @@ pub(crate) fn missing_optional_peers(
         .iter()
         .filter(|peer| {
             !peer.required
+                && peer.supply_from_npm
                 && super::peer_supply::resolve(dsh_home, spec, peer.package, kernel_root).is_none()
         })
         .map(|peer| MissingPeer {
@@ -164,7 +198,8 @@ mod tests {
 
     /// 可选 peer 探针的合成登记。ponytail 2026-11-03 改为原生 hook 后不再有可选
     /// peer；但「缺可选 peer 只降级、不拦启用」这条全局语义仍要给以后的内置插件
-    /// 留着，所以用一份测试专用 spec 验，不拿真实登记表当夹具。
+    /// 留着，所以用一份测试专用 spec 验，不拿真实登记表当夹具。`local_optional`
+    /// 代表「新旧落点」：它缺失时既不报缺能力，也不该出现在探针结果里。
     static OPTIONAL_PEER_SPEC: BuiltinSpec = BuiltinSpec {
         id: "demo-optional",
         row_id: "xlink-demo-optional",
@@ -175,6 +210,7 @@ mod tests {
                 "dsh-hooks-claude-code",
                 "演示用的可选 peer 缺失：插件照常启用，只是少一项演示能力。",
             ),
+            PeerSpec::local_optional("dsh-session-store"),
         ],
         entry: "host/index.js",
         display_name: "Demo",
@@ -188,10 +224,10 @@ mod tests {
         &OPTIONAL_PEER_SPEC
     }
 
-    /// 每个 peer 的必需性都要说清楚：**可选 peer 必须带缺失说明**（面板就靠
-    /// 这句话告诉用户少了什么），必需 peer 不该带（带了没人读，还会让人以为
-    /// 「缺了也没事」）。包名也不许重复——同一个包同时出现在必需与可选两处时，
-    /// 物化的两个分支各判一次，结果取决于遍历顺序。
+    /// 每个 peer 的必需性都要说清楚：**会走 npm 供货的可选 peer 必须带缺失说明**
+    /// （面板就靠这句话告诉用户少了什么），必需 peer 与本地可选 peer 都不该带
+    /// （带了没人读，还会让人以为「缺了会少能力」）。包名也不许重复——同一个包
+    /// 同时出现在必需与可选两处时，物化的两个分支各判一次，结果取决于遍历顺序。
     #[test]
     fn every_peer_declares_requiredness_and_optional_ones_explain_the_loss() {
         for spec in BUILTINS {
@@ -207,10 +243,11 @@ mod tests {
                     spec.id,
                     peer.package
                 );
-                if peer.required {
+                if peer.required || !peer.supply_from_npm {
                     assert!(
                         peer.missing_note.is_empty(),
-                        "{} 的必需 peer {} 不该带缺失说明：缺了它物化就失败，没有「降级」这一档",
+                        "{} 的 peer {} 不该带缺失说明：必需 peer 缺了物化就失败，\
+                         本地可选 peer 只是新旧落点，都没有「少一项能力」这回事",
                         spec.id,
                         peer.package
                     );
@@ -269,6 +306,12 @@ mod tests {
         assert!(
             !missing[0].note.is_empty(),
             "报出来就必须带上说明，否则面板只能显示一个包名"
+        );
+        assert!(
+            !missing
+                .iter()
+                .any(|peer| peer.package == "dsh-session-store"),
+            "local_optional 是同一能力的新旧落点，缺包不等于缺能力"
         );
         std::fs::create_dir_all(at_deepseek.join("dsh-hooks-claude-code")).unwrap();
         assert!(

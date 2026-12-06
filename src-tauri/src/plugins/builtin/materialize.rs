@@ -7,10 +7,11 @@
 //! 顶部时，加一个不发布 client 卡、不带本地化文案的插件就得先在这里编一个
 //! 假的 `client/` 目录出来。对内核安装树**只读**：peer 链接指向它，绝不写入。
 //!
-//! 内核树里没有的 peer 分两种情形（[`super::peers`] 的必需 / 可选语义）：必需
-//! 的缺失就是装不上；可选的由 [`super::peer_supply`] 在**物化之前**从 npm 补一份
-//! （版本跟内核一致），补到了就在这里**复制**进插件目录，补不到才跳过链接、由
-//! host 降级。
+//! 内核树里没有的 peer 分三种情形（[`super::peers`] 的必需 / 可选语义）：必需
+//! 的缺失就是装不上；会走 npm 供货的可选 peer 由 [`super::peer_supply`] 在**物化
+//! 之前**补一份（版本跟内核一致），补到了就在这里**复制**进插件目录，补不到才
+//! 跳过链接、由 host 降级；`local_optional`（同一能力的新旧落点）只链内核树里
+//! 已有的那份，缺了直接跳过，既不联网也不报缺能力。
 //!
 //! 写入走「staging 目录 + 原子改名」：同路径重物化（开发期同版本更新
 //! 源码）时才删除旧目录，且调用方契约要求实例已停止（设计 §3.1）。
@@ -429,6 +430,8 @@ fn runtime_digest(
 /// 缺哪个由 `peers::missing_optional_peers` 报给面板，不在这里静默。**2026-11-03
 /// 起 Ponytail 改原生 hook，不再有可选 peer**；这套处置仍由合成登记表的单测
 /// （`optional_peer_fixture`）守着，留给以后的可选能力。
+/// **`local_optional`（同一能力的新旧落点）缺失同样只跳过**，但它不进 npm
+/// 供货、也不进缺失面板——旧内核只是把接口留在另一个包里。
 fn ensure_peer_link(
     spec: &BuiltinSpec,
     at_deepseek_dir: &Path,
@@ -1284,6 +1287,52 @@ mod tests {
             "fp-1",
         )
         .expect("重复物化（走标记命中那条早退路径）同样不许因为缺可选 peer 而失败");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 真实登记表上的 Alpha.3 形状：内核树只有 `dsh-session`，没有
+    /// `dsh-session-store`。物化必须成功——`appendPluginRecord` 从旧包回退，
+    /// 缺新包不能被当成能力缺口拦下整个 Gemini 插件。
+    #[test]
+    fn the_antigravity_spec_materializes_on_a_kernel_without_the_store_package() {
+        let root = temp_dir("antigravity-alpha3");
+        let spec = &crate::plugins::builtin::builtins::ANTIGRAVITY_NATIVE;
+        let source = root.join("source");
+        fs::create_dir_all(&source).unwrap();
+        for entry in spec.entries {
+            if *entry == "package.json" {
+                fs::write(
+                    source.join("package.json"),
+                    r#"{"name":"xlink-antigravity-native","version":"0.1.0"}"#,
+                )
+                .unwrap();
+            } else {
+                fs::create_dir_all(source.join(entry)).unwrap();
+                fs::write(source.join(entry).join("keep.js"), "// keep").unwrap();
+            }
+        }
+        let kernel = root.join("kernel");
+        for package in ["dsh", "cordis", "dsh-llm", "dsh-session"] {
+            let dir = kernel.join("node_modules/@deepseek-ai").join(package);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("package.json"), r#"{"version":"0.2.3-alpha.3"}"#).unwrap();
+        }
+        let target =
+            root.join("instance/extensions/builtin/antigravity-native/0.1.0/fp-1/compat-a");
+        materialize(
+            spec, &source, None, &target, &kernel, &root, "0.1.0", "fp-1",
+        )
+        .expect("alpha.3 没有 dsh-session-store 不能算缺");
+        let mut linked: Vec<String> = fs::read_dir(target.join("node_modules/@deepseek-ai"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        linked.sort();
+        assert_eq!(
+            linked,
+            vec!["dsh-llm", "dsh-session"],
+            "缺的可选 peer 跳过、其余 peer 照链"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -153,7 +154,13 @@ try {
   for (const id of extraPlugins) {
     await cp(new URL(`../plugins/${id}/`, import.meta.url), join(home, id), { recursive: true });
   }
-  for (const [dir, peers] of [[plugin, ["dsh-llm", "dsh-session"]], [join(home, "memory"), ["dsh-llm", "dsh-tools"]]]) {
+  // 0.2.3-alpha.4 把 appendPluginRecord 迁到 dsh-session-store；树里有就一并
+  // 链接，否则 host 在新内核上会加载失败（它不再是 dsh-session 的导出）。
+  const pluginPeers = ["dsh-llm", "dsh-session"];
+  if (existsSync(join(kernelDir, "node_modules/@deepseek-ai/dsh-session-store"))) {
+    pluginPeers.push("dsh-session-store");
+  }
+  for (const [dir, peers] of [[plugin, pluginPeers], [join(home, "memory"), ["dsh-llm", "dsh-tools"]]]) {
     const peerDir = join(dir, "node_modules/@deepseek-ai");
     await mkdir(peerDir, { recursive: true });
     for (const dependency of peers) {
