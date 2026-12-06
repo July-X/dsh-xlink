@@ -187,6 +187,7 @@ function loginCheck(status) {
   if (status.loginState === 'signed_in') {
     return check('login', '登录状态', 'pass', '已登录');
   }
+  // 登录后卡片不会自动重读状态，两个未通过分支都补一个手动「重新检测」出口。
   if (status.loginState === 'needs_login') {
     return check(
       'login',
@@ -194,7 +195,7 @@ function loginCheck(status) {
       'fail',
       '需要登录',
       '登录由官方 agy 管理；需先启动工作台，在模型菜单选择 Gemini 时会引导完成登录。',
-      [action('login')],
+      [action('login'), action('check')],
     );
   }
   return check(
@@ -203,7 +204,7 @@ function loginCheck(status) {
     'warning',
     '登录状态待验证',
     '需先启动工作台并完成一次 Gemini 连接，这里会显示登录结果。',
-    [action('login')],
+    [action('login'), action('check')],
   );
 }
 
@@ -253,12 +254,13 @@ function summarize(checks, headline = '') {
   const issueCount = checks.filter((item) => item.status === 'fail' || item.status === 'warning').length;
   const allReady = checks.every((item) => item.status === 'pass');
   const loading = checks.every((item) => item.status === 'loading');
-  const firstIssue = checks.find((item) => item.status === 'fail' || item.status === 'warning');
+  // 先报失败：warning 可能只是「待验证」，不该盖住真正的阻塞项。
+  const firstIssue = checks.find((item) => item.status === 'fail')
+    || checks.find((item) => item.status === 'warning');
   return {
     checks,
     allReady,
     issueCount,
-    loading,
     firstIssueKey: firstIssue ? firstIssue.key : '',
     headline: headline || (allReady ? '全部就绪' : loading ? '正在检测…' : `${issueCount} 项待处理`),
   };

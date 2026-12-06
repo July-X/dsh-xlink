@@ -90,7 +90,7 @@ test('开启态把 CLI / 内核 / 登录 / 授权检查交给 GeminiDiagnostics'
   const diagnostics = findAll(enabledBranch, (node) => node.tag === 'GeminiDiagnostics');
   assert.equal(diagnostics.length, 1, '开启态必须渲染诊断组件');
   assert.match(script, /import GeminiDiagnostics from '.\/GeminiDiagnostics.vue'/);
-  assert.doesNotMatch(descriptor.template.content, /gemini-preset__summary/, '状态摘要只在诊断组件里保留一份');
+  assert.doesNotMatch(descriptor.template.content, /gemini-preset__summary/, '诊断卡由 GeminiDiagnostics 渲染，壳设置不再保留摘要');
   assert.doesNotMatch(descriptor.template.content, />重试<|>确认路径<|>重新检测<|>选择 CLI</, 'CLI 动作由诊断组件统一提供');
   assert.match(script, /onMounted\(loadPreset\)/, '进入设置页仍要读取预设启用位与 warning');
 });

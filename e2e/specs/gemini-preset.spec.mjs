@@ -1,5 +1,5 @@
 // 覆盖范围（2026-12-05 阶段 1 收尾）：
-// - 壳设置页仍有页面级 E2E：启用开关、关闭确认的取消 / 确认、状态摘要、工作台入口提示，
+// - 壳设置页仍有页面级 E2E：启用开关、关闭确认的取消 / 确认、诊断卡、工作台入口提示，
 //   以及损坏预设的恢复入口。
 // - 工作台「设置 → 模型」页尾的 Gemini · Antigravity 卡片没有页面级 E2E：open_harness
 //   之后内嵌 WebDriver 的窗口表会变空（No window could be found），无法稳定切到 harness
@@ -14,7 +14,7 @@ import { inside } from '../launcher.mjs';
 import { connect, parseLaunchUrl } from '../../scripts/side-chat-p0-probe.mjs';
 
 const enabled = '[role="switch"][aria-label="启用 Gemini · Antigravity 预设"]';
-const summary = '.gemini-preset__summary';
+const diagnostics = '.gemini-diag';
 const hint = '.gemini-preset__hint';
 
 async function navigate(label) {
@@ -54,7 +54,7 @@ async function answerConfirm(label) {
   ));
 }
 
-/** 壳设置只留开关、状态摘要与入口提示；角色 / 工具表单已迁到工作台卡片。 */
+/** 壳设置只留开关、诊断卡与入口提示；角色 / 工具表单已迁到工作台卡片。 */
 async function expectShellOnlyPresetForm() {
   const shell = await browser.execute((hintSelector) => ({
     roleInput: !!document.querySelector('#gemini-preset-role'),
@@ -70,11 +70,13 @@ async function expectShellOnlyPresetForm() {
   expect(shell.hint).toContain('角色跟随 DSH 当前预设');
 }
 
-async function waitStatusSummary() {
+async function waitDiagnostics() {
   await browser.waitUntil(async () => await browser.execute((selector) => {
     const node = document.querySelector(selector);
-    return !!node && ['CLI', '内核', '登录', '授权项目'].every((label) => node.textContent.includes(label));
-  }, summary));
+    if (!node) return false;
+    return node.querySelectorAll('.gemini-diag__row').length === 5
+      && !node.textContent.includes('正在检测…');
+  }, diagnostics));
 }
 
 function invoke(command, args = {}) {
@@ -111,11 +113,11 @@ describe('Gemini 预设设置', function () {
     await navigate('设置');
     await waitPresetSwitch(false);
     await expectShellOnlyPresetForm();
-    expect(await browser.execute((selector) => !!document.querySelector(selector), summary)).toBe(false);
+    expect(await browser.execute((selector) => !!document.querySelector(selector), diagnostics)).toBe(false);
 
     await togglePreset();
     await waitPresetSwitch(true);
-    await waitStatusSummary();
+    await waitDiagnostics();
     await expectShellOnlyPresetForm();
     expect(JSON.parse(readFileSync(preferences, 'utf8')).enabled).toBe(true);
 
@@ -139,7 +141,7 @@ describe('Gemini 预设设置', function () {
     await expectShellOnlyPresetForm();
   });
 
-  it('旧偏好经真实 IPC 保存并回读，壳只显示状态摘要', async () => {
+  it('旧偏好经真实 IPC 保存并回读，壳只显示诊断卡', async () => {
     // Before this test the repository launcher has verified the runtime's data root.
     const profile = join(process.env.DSH_E2E_EXPECTED_HOME, 'kernels', 'dsh', 'instances', 'default-dev', 'home', 'profiles', 'web');
     mkdirSync(profile, { recursive: true });
@@ -162,7 +164,7 @@ describe('Gemini 预设设置', function () {
     await navigate('概览');
     await navigate('设置');
     await waitPresetSwitch(true);
-    await waitStatusSummary();
+    await waitDiagnostics();
     await expectShellOnlyPresetForm();
 
     const saved = await ipc('acp_save_preset', {

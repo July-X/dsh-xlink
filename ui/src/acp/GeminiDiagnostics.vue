@@ -9,7 +9,7 @@ import { ACP_DIAGNOSTIC_STATUS_LABELS, useAcpDiagnostics } from './diagnostics.j
 import { confirmDialog } from '../shell/notify.js';
 import { isLoading } from '../shell/loading.js';
 import { pageFamilies, selectPageFamily } from '../kernel/instance.js';
-import { openHarnessWindow, store } from '../store.js';
+import { openHarnessWindow, startWorkbench, store } from '../store.js';
 
 const { open: diagnosticsOpen, model: diagnostics } = useAcpDiagnostics(
   () => acpStore.status,
@@ -68,7 +68,8 @@ const ACTION_HANDLERS = {
   retry: () => refreshAcpSettings(),
   check: checkSettingsCli,
   chooseCli: () => chooseCliPath(),
-  login: () => openHarnessWindow(),
+  // 内核没启动时 open_harness 只会报错；复用概览页的启动编排。
+  login: () => (store.view?.kernel?.running ? openHarnessWindow() : startWorkbench()),
   kernel: goKernelVersions,
   projects: showProjects,
 };

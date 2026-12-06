@@ -158,9 +158,12 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   });
   const login = byKey(needsLogin).login;
   assert.equal(login.status, 'fail');
-  assert.deepEqual(login.actions.map((item) => item.id), ['login']);
+  assert.deepEqual(login.actions.map((item) => item.id), ['login', 'check']);
   assert.equal(login.actions[0].label, '打开工作台完成登录');
   assert.match(login.detail, /需先启动工作台/);
+
+  const unknownLogin = buildAcpDiagnostics({ status: { ...readyStatus, loginState: 'unknown' } });
+  assert.deepEqual(byKey(unknownLogin).login.actions.map((item) => item.id), ['login', 'check']);
 
   const oldKernel = buildAcpDiagnostics({
     status: {
@@ -175,6 +178,11 @@ test('登录、内核与授权各自给出对应入口，文案带原因', () =>
   assert.equal(kernel.summary, '内核版本过旧');
   assert.match(kernel.detail, /至少需要/);
   assert.deepEqual(kernel.actions.map((item) => item.id), ['kernel']);
+
+  const mixed = buildAcpDiagnostics({
+    status: { ...readyStatus, loginState: 'unknown', kernelCompatible: false, kernelCompatibilityCode: 'version_too_old' },
+  });
+  assert.equal(mixed.firstIssueKey, 'kernel', '失败项要压过待验证的警告');
 
   const brokenKernel = buildAcpDiagnostics({
     status: {
