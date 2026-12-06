@@ -80,7 +80,7 @@ describe('面板切换与真实 IPC', function () {
         '};'
     );
     expect(dom?.__error).toBeUndefined();
-    expect(dom.title).toContain('模型用量');
+    expect(dom.title).toContain('工作台用量');
     expect(dom.summaryCards).toBeGreaterThan(0);
     expect(dom.sourceChips).toBeGreaterThan(0);
   });

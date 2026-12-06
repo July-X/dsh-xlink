@@ -1,27 +1,59 @@
 <script setup>
-// 用量分析（2026-10-28 用户要求）：侧栏「工作台」组的新入口，把原先分散在
-// 概览页与两扇独立窗口里的用量信息聚合到一页。
+// 用量分析（2026-10-28 用户要求，2026-12-06 拆页签）：侧栏「工作台」组的入口。
 //
-// 页面顺序按用户原话：**上方是套餐用量，下方的详细页是原「模型用量」窗口的
-// 内容**。独立窗口的组件、Rust 命令与 capability 全部保留（入口隐藏 ≠ 能力
-// 删除），这里只借用 UsageWindow 的 inline 模式，不再从界面打开那扇窗。
+// 页面分两个**页面级**页签（不是卡片里的子页签）：
+//   · 套餐与工作台：云端套餐额度卡 + 本机工作台的模型用量；
+//   · 三方工具：只有外部工具（ChatGPT / MiniMax / Orca 子页签、覆盖条与统计），
+//     不含套餐卡，也不含工作台那一份账。
+// 两个页签各自保留时间范围选择器与刷新按钮（状态在两个 UsageWindow 实例里），
+// 用 `v-show` 保持挂载：来回切页签时已加载的数据、范围与外部来源选择都不重置。
+// 两套账口径不变、互不相加；数据来源、归因与 Rust 命令一个都没动。
 //
-// 多内核（2026-11-07 用户要求）：这一页是**两个内核共用**的。上方套餐卡是壳
-// 自己的云端额度（凭据由壳维护），与内核无关；下方模型用量卡读的是壳记的账，
-// 也与内核无关。内核维度已从页面级降到控件级，这一页不再读内核状态。
-// 外部工具按 ChatGPT / MiniMax / Orca 三个页签单选；MiniMax 页签读的是桌面端
-// 与 mcode CLI 共用的本机运行时库。本壳单独启动的 MiniMax 工作台实例把
-// `MINIMAX_DATA_DIR` 指向自己的实例目录，仍按实例单独记账，不在这一份库里。
+// 多内核（2026-11-07 用户要求）：这一页是**两个内核共用**的。套餐卡是壳自己的
+// 云端额度（凭据由壳维护），模型用量读的是壳记的账，都与内核无关；外部工具按
+// 启动入口归因，统计也在壳侧完成。内核维度已从页面级降到控件级，这一页不读
+// 内核状态。
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { InfoFilled } from '@element-plus/icons-vue';
+import { onMounted, ref } from 'vue';
 import SubscriptionUsageCard from '../subscription/SubscriptionUsageCard.vue';
 import UsageWindow from './UsageWindow.vue';
+import { refreshUsage, tabKeyTarget } from './usage.js';
 
+// 这一页的数据与内核无关，也不读内核选择。页头说明收进标题旁的 ⓘ（Kami §3.1）。
+const PAGE_DESC =
+  '云端套餐剩余额度、本机工作台用量与三方工具用量：套餐与工作台一个页签，ChatGPT / MiniMax / Orca 在另一个页签，各自按来源统计，互不相加。';
 
-// 这一页的数据与内核无关：套餐额度五张卡两个内核下完全一样，模型用量那份读数
-// 也一直都在（它读的是壳自己记的账）。所以整页不再按内核状态分叉，也不读内核
-// 选择。页头说明收进标题旁的 ⓘ（Kami 合同 §3.1）。
-const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方看额度，下方按来源看趋势。';
+// 顺序即页签顺序；默认第一个「套餐与工作台」。
+const PAGE_TABS = [
+  { id: 'workbench', label: '套餐与工作台' },
+  { id: 'external', label: '三方工具' },
+];
+
+const activeTab = ref(PAGE_TABS[0].id);
+const tablist = ref(null);
+
+function selectTab(id) {
+  if (!PAGE_TABS.some((tab) => tab.id === id)) return;
+  activeTab.value = id;
+}
+
+// WAI-ARIA tabs 的 roving tabindex：左右循环，Home / End 到首尾。焦点先移过去，
+// 再按自动激活语义切页签；与外部来源子页签共用 `usage.js` 的键位表。
+function onTabKeydown(event, index) {
+  const target = tabKeyTarget(event.key, index, PAGE_TABS.length);
+  if (target === null) return;
+  event.preventDefault();
+  const buttons = tablist.value ? tablist.value.querySelectorAll('[role="tab"]') : [];
+  buttons[target]?.focus();
+  selectTab(PAGE_TABS[target].id);
+}
+
+// 两个页签同时挂载，重扫由页面发起一次（两个 UsageWindow 都传 autoRefresh=false），
+// 不因页签数量把同一次扫描打两遍。刷新按钮仍留在各自页签里，各自 force 重扫。
+onMounted(() => {
+  refreshUsage();
+});
 </script>
 
 <template>
@@ -35,19 +67,81 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
       </div>
     </div>
 
-    <!-- 上方：套餐用量（原概览页那张卡，2026-10-28 整体迁入）。 -->
-    <SubscriptionUsageCard />
+    <!-- 页面级页签：两块正文各自是一个 tabpanel，`v-show` 保证两个实例始终挂载。 -->
+    <div
+      ref="tablist"
+      class="usage-page-tabs"
+      role="tablist"
+      aria-label="用量分析页签"
+      aria-orientation="horizontal"
+    >
+      <button
+        v-for="(tab, index) in PAGE_TABS"
+        :id="`usage-page-tab-${tab.id}`"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        class="plugin-tab"
+        :class="{ 'is-active': activeTab === tab.id }"
+        :aria-selected="activeTab === tab.id ? 'true' : 'false'"
+        :aria-controls="`usage-page-panel-${tab.id}`"
+        :tabindex="activeTab === tab.id ? 0 : -1"
+        @click="selectTab(tab.id)"
+        @keydown="onTabKeydown($event, index)"
+      >
+        {{ tab.label }}
+      </button>
+    </div>
 
-    <!-- 下方：模型用量详情（原独立窗口的详细页）。窗口壳退场后由这张卡
-         提供表面与描边，内边距归零让窗口自己的 head / main / footer 贴边。
-         这张卡不按内核分叉：工作台账与外部工具页签都在同一块正文里。 -->
-    <div class="card usage-model-card">
-      <UsageWindow inline />
+    <!-- 套餐与工作台：上方套餐用量原样保留；下方是本机工作台的模型用量。 -->
+    <div
+      id="usage-page-panel-workbench"
+      class="usage-page-panel"
+      role="tabpanel"
+      aria-labelledby="usage-page-tab-workbench"
+      v-show="activeTab === 'workbench'"
+    >
+      <SubscriptionUsageCard />
+      <div class="card usage-model-card">
+        <UsageWindow inline part="workbench" :auto-refresh="false" />
+      </div>
+    </div>
+
+    <!-- 三方工具：只有外部工具那一块，没有套餐卡与工作台用量。 -->
+    <div
+      id="usage-page-panel-external"
+      class="usage-page-panel"
+      role="tabpanel"
+      aria-labelledby="usage-page-tab-external"
+      v-show="activeTab === 'external'"
+    >
+      <div class="card usage-model-card">
+        <UsageWindow inline part="external" :auto-refresh="false" />
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
+/* 页签条沿用记忆页 / Hook 页的 `.plugin-tab` 原语（底线 + accent 活动态），
+   只补容器分隔线与悬停底色。 */
+.usage-page-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+}
+.usage-page-tabs .plugin-tab:not(.is-active):hover {
+  background: var(--surface-subtle);
+  color: var(--text);
+}
+/* 页签正文：两个页签各自排成纵向账页段，段间距与 `.panel` 的 16px 一致。 */
+.usage-page-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
 /* 卡只负责表面与描边：内嵌内容自带 head 的内边距与分隔线，这里再给 16px
    会得到「卡里再套一层卡头」的双层内边距。`overflow: hidden` 让圆角裁切
    内嵌内容自己的头部底边。 */
@@ -57,5 +151,4 @@ const PAGE_DESC = '云端套餐剩余额度与本机模型 token 消耗：上方
   overflow: hidden;
   min-width: 0;
 }
-
 </style>

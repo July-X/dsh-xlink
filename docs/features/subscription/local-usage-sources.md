@@ -12,7 +12,7 @@
 
 ## 外部工具来源与展示
 
-「用量分析 → 模型用量」的外部工具是**三个单选页签**：ChatGPT、MiniMax、Orca，映射为后端来源 `codex` / `minimax` / `orca`。默认选中第一个页签 ChatGPT；切换页签只换来源，不叠加展示。选中来源按壳模式持久化（`shell/<mode>/usage-external-sources.json`），未选中来源的完整账**一个字节都不读**。唯一例外是 ChatGPT 页签：为了按启动入口排除 Orca 启动的会话，它只读 Orca Codex 账的 `sessions[].sessionId` 索引（按大小 + mtime 缓存），不读 Orca 的日聚合与其它账。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好；选中与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
+「用量分析」页顶部是「套餐与工作台」和「三方工具」两个页面级页签（默认前者；切换不重置已加载数据与时间范围）。三方工具页签里是**三个单选来源页签**：ChatGPT、MiniMax、Orca，映射为后端来源 `codex` / `minimax` / `orca`。默认选中第一个来源页签 ChatGPT；切换只换来源，不叠加展示。选中来源按壳模式持久化（`shell/<mode>/usage-external-sources.json`），未选中来源的完整账**一个字节都不读**。唯一例外是 ChatGPT 页签：为了按启动入口排除 Orca 启动的会话，它只读 Orca Codex 账的 `sessions[].sessionId` 索引（按大小 + mtime 缓存），不读 Orca 的日聚合与其它账。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好；选中与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
 
 旧版文件里是三个布尔值（可多选）。读取时按固定顺序 **ChatGPT → MiniMax → Orca** 取第一个 `true` 的来源作为选中页签；三个都为 `false` 时默认 ChatGPT。迁移结果直接落盘，升级不丢用户原来的选择。单次刷新只可缩小扫描范围，不可越过当前已保存的选中来源。后端持久化的单选值是唯一真值，前端每次拉取后以返回值为准。
 

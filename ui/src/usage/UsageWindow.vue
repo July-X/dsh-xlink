@@ -32,6 +32,13 @@ import {
 // 保留——移除的是界面入口，不是能力。
 const props = defineProps({
   inline: { type: Boolean, default: false },
+  // 页面级「套餐与工作台 / 三方工具」两个页签共用这份正文：`part` 只决定渲染
+  // 哪一块（all 供独立窗口，workbench / external 供用量分析页），数据源与归因
+  // 完全不变。两块始终由同一个组件渲染，不另抄一套模板。
+  part: { type: String, default: 'all' },
+  // 用量分析页由页面统一发起一次重扫（两页签同时挂载，各自 onMounted 会扫两遍）；
+  // 独立窗口保持默认真：打开即全量重扫。
+  autoRefresh: { type: Boolean, default: true },
 });
 
 const RETENTION_TIP =
@@ -63,10 +70,20 @@ if (!props.inline) {
 }
 
 onMounted(() => {
-  refreshUsage();
+  if (props.autoRefresh) refreshUsage();
 });
 
 const data = computed(() => usage.data);
+
+// 两块正文的显示闸门。页面级页签用 v-show 保持两个实例都挂载（切页签不重置
+// 已加载的数据、时间范围与外部来源选择），这里只按 part 隐藏不属于本页签的块。
+const showWorkbench = computed(() => props.part !== 'external');
+const showExternal = computed(() => props.part !== 'workbench');
+const headTitle = computed(() => {
+  if (props.part === 'workbench') return '工作台用量';
+  if (props.part === 'external') return '三方工具';
+  return '模型用量';
+});
 
 // --- 外部工具页签（ChatGPT / MiniMax / Orca）--------------------------------
 //
@@ -168,7 +185,7 @@ const scannedAt = computed(() => {
            按 14px 实测选的：EP 的 TrendCharts / DataLine 缩到 14px 只剩一个带
            斜线的方框，读成「图片」；三根柱子在方块里轮廓仍然清楚。 -->
       <span class="card-title-icon" aria-hidden="true"><el-icon><Histogram /></el-icon></span>
-      <span class="usagewin-title">模型用量</span>
+      <span class="usagewin-title">{{ headTitle }}</span>
       <el-tooltip :content="RETENTION_TIP" placement="bottom-start">
         <el-icon class="usagewin-info"><InfoFilled /></el-icon>
       </el-tooltip>
@@ -202,6 +219,7 @@ const scannedAt = computed(() => {
       <template v-if="data">
         <!-- 本应用工作台的用量：与外部工具是两套账，不合并。 -->
         <UsageSourceStats
+          v-if="showWorkbench"
           fill
           :days="kernelStats.days"
           :range-days="rangeDays"
@@ -215,7 +233,7 @@ const scannedAt = computed(() => {
 
         <!-- 外部工具：三页签单选。切换只换来源，不叠加；每个页签下沿用
              工作台那套指标卡、活跃热力图、按天趋势与模型用量。 -->
-        <section class="usage-external-section">
+        <section v-if="showExternal" class="usage-external-section">
           <div class="usage-external-head">
             <h3>外部工具</h3>
             <el-tooltip :content="EXTERNAL_TIP" placement="bottom-start">
