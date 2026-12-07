@@ -883,6 +883,7 @@ fn model_request(
         match broker::native_state(app, binding, None).0.as_str() {
             "opening" => {}
             "needs_login" => return json!({"error":"needs_login"}),
+            "binding_missing" => return json!({"error":"binding_missing"}),
             "resume_failed" => return json!({"error":"resume_failed"}),
             "idle" => {
                 let result = broker::native_models(app, binding);
@@ -989,8 +990,8 @@ fn run_turn(
                 let stop = reason.unwrap_or_else(|| "error".into());
                 return Some(stop_value(&stop, detail));
             }
-            "needs_login" | "resume_failed" | "interrupted" | "error" | "incompatible"
-            | "missing" => {
+            "needs_login" | "binding_missing" | "resume_failed" | "interrupted" | "error"
+            | "incompatible" | "missing" => {
                 let stop = reason.unwrap_or(status);
                 return Some(stop_value(&stop, detail));
             }
@@ -1102,6 +1103,92 @@ mod tests {
             crate::lock(&active.0).get("binding"),
             Some(ActivePhase::Stopping)
         ));
+    }
+
+    #[test]
+    fn stopping_pending_resume_drains_before_retry_and_keeps_the_conversation_id() {
+        use crate::acp::{rpc, stub_tests, verify};
+        use std::sync::{mpsc, Arc};
+
+        if !stub_tests::node_available() {
+            return;
+        }
+        let active = ActiveRequests::default();
+        let shutdown = AtomicBool::new(false);
+        let (_old_peer, old) = bridge_connection();
+        let (_next_peer, next) = bridge_connection();
+        let acquire = |stream, timeout| {
+            ActiveRequest::acquire(&active, "binding", None, stream, &shutdown, timeout)
+        };
+        let previous = acquire(&old, STOP_DRAIN_TIMEOUT).unwrap();
+        let script = stub_tests::stub_script();
+        let temp = std::env::temp_dir();
+        let start = |mode, handler| {
+            rpc::AgentChild::spawn(
+                Path::new("node"),
+                &[script.to_str().unwrap(), "acp", mode],
+                &temp,
+                handler,
+                Arc::new(|_| {}),
+            )
+            .unwrap()
+        };
+        let (seen, started) = mpsc::channel();
+        let agent = start(
+            "resume-hold",
+            Arc::new(move |frame: &rpc::Frame| {
+                if let rpc::Frame::Notification { method, params } = frame {
+                    if method == "stub/resume-held" {
+                        seen.send(params["sessionId"].clone()).unwrap();
+                    }
+                }
+                rpc::Reply::Later
+            }),
+        );
+        let resume = |agent: &rpc::AgentChild, id| {
+            agent.request(
+                "session/resume",
+                json!({"sessionId":id, "cwd":temp, "mcpServers":[]}),
+                Some(Duration::from_secs(10)),
+            )
+        };
+        verify::initialize(&agent).unwrap();
+        let (ready, waiting) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let old_resume = scope.spawn(|| resume(&agent, "stub-session-1"));
+            assert_eq!(
+                started.recv_timeout(Duration::from_secs(5)).unwrap(),
+                "stub-session-1"
+            );
+            previous.stopping();
+            scope.spawn(|| ready.send(acquire(&next, STOP_DRAIN_TIMEOUT)).unwrap());
+            assert!(waiting.recv_timeout(Duration::from_millis(40)).is_err());
+            previous
+                .close_session(|| {
+                    agent.close();
+                    let failure = old_resume.join().unwrap().unwrap_err();
+                    assert_eq!(verify::resume_failure(&failure, "stub-session-1"), None);
+                    assert!(waiting.try_recv().is_err());
+                    Ok(())
+                })
+                .unwrap();
+            drop(previous);
+            let _next = waiting
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            let agent = start("normal", Arc::new(|_| rpc::Reply::Later));
+            verify::initialize(&agent).unwrap();
+            assert!(resume(&agent, "stub-session-1").unwrap()["configOptions"].is_array());
+            for (id, code) in [
+                ("missing-session", "binding_missing"),
+                ("rejected-session", "resume_failed"),
+            ] {
+                let failure = resume(&agent, id).unwrap_err();
+                assert_eq!(verify::resume_failure(&failure, id), Some(code));
+            }
+            agent.close();
+        });
     }
 
     #[test]

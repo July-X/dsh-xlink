@@ -172,7 +172,15 @@ reader.on('line', (line) => {
         reply(message.id, { configOptions });
         break;
       case 'session/resume':
-        reply(message.id, { configOptions });
+        if (message.params.sessionId === 'missing-session') {
+          fail(message.id, -32002, 'Session not found');
+        } else if (message.params.sessionId === 'rejected-session') {
+          fail(message.id, -32602, 'Cannot resume session in this workspace');
+        } else if (mode === 'resume-hold') {
+          notify('stub/resume-held', { sessionId: message.params.sessionId });
+        } else {
+          reply(message.id, { configOptions });
+        }
         break;
       case 'session/set_config_option':
         reply(message.id, {

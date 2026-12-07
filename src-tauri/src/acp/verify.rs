@@ -251,14 +251,22 @@ pub(crate) fn is_auth_required(error: &RpcError) -> bool {
     error.code == -32000
 }
 
-// agy 1.5.21 uses the generic -32603 code when it cannot read a resumed session.
-pub(super) fn is_resume_unreadable(error: &RpcError, session_id: &str) -> bool {
-    error.code == -32603
-        && error
-            .message
-            .strip_prefix("Failed to read session ")
-            .and_then(|message| message.strip_prefix(session_id))
-            == Some("; retry, or load it with session/load")
+pub(super) fn resume_failure(error: &RpcError, session_id: &str) -> Option<&'static str> {
+    match error.code {
+        -32002 => Some("binding_missing"),
+        -32601 | -32602 => Some("resume_failed"),
+        // Older agy used a generic internal error for this specific missing session.
+        -32603
+            if error
+                .message
+                .strip_prefix("Failed to read session ")
+                .and_then(|message| message.strip_prefix(session_id))
+                == Some("; retry, or load it with session/load") =>
+        {
+            Some("binding_missing")
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -299,18 +307,26 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_resume_matches_the_observed_cli_response_only() {
+    fn resume_distinguishes_missing_and_rejected_from_transient_errors() {
         let mut error = RpcError {
             code: -32603,
             message: "Failed to read session old-id; retry, or load it with session/load".into(),
         };
-        assert!(is_resume_unreadable(&error, "old-id"));
-        assert!(!is_resume_unreadable(&error, "different-id"));
-        error.code = 0;
-        assert!(!is_resume_unreadable(&error, "old-id"));
-        error.code = -32603;
+        assert_eq!(resume_failure(&error, "old-id"), Some("binding_missing"));
+        assert_eq!(resume_failure(&error, "different-id"), None);
         error.message = "backend unavailable".into();
-        assert!(!is_resume_unreadable(&error, "old-id"));
+        assert_eq!(resume_failure(&error, "old-id"), None);
+        for (code, expected) in [
+            (-32002, Some("binding_missing")),
+            (-32601, Some("resume_failed")),
+            (-32602, Some("resume_failed")),
+            (0, None),
+            (-32000, None),
+            (-32800, None),
+        ] {
+            error.code = code;
+            assert_eq!(resume_failure(&error, "old-id"), expected);
+        }
     }
 
     #[test]

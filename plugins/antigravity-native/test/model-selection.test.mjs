@@ -701,7 +701,7 @@ test("转正继承原绑定，普通 fork 须显式创建绑定，首发都只�
   assert.deepEqual(prompts, []);
 });
 
-test("CLI 无法恢复绑定时保留历史，只在明确重绑后发送本轮", async (t) => {
+for (const code of ["binding_missing", "resume_failed"]) test(`CLI 恢复失败 ${code} 时保留历史，只在明确重绑后发送本轮`, async (t) => {
   const requests = [];
   let recovered = false;
   const { events, route, step, stream } = harness(t, (request) => {
@@ -713,17 +713,18 @@ test("CLI 无法恢复绑定时保留历史，只在明确重绑后发送本轮"
     }
     if (request.action.action === "models") {
       return requests.length === 1 || recovered ? Response.json(cachedCatalog)
-        : Response.json({ error: "resume_failed" }, { status: 409 });
+        : Response.json({ error: code }, { status: 409 });
     }
-    return recovered ? reply({ text: "OK" }, { stop: "end_turn" }) : reply({ stop: "resume_failed" });
+    return recovered ? reply({ text: "OK" }, { stop: "end_turn" }) : reply({ stop: code });
   });
   let current = agent("remote-lost");
   current.events.push({ type: "assistant/message", data: { message: { source: { provider: name } } } });
   current.model.select({ provider: name, model: "cached" });
   assert.equal((await route(current, { action: "modes" })).status, 200);
   await step(current);
-  await assert.rejects(Array.fromAsync(stream(current)), /无法读取原会话/);
-  assert.equal((await (await route(current, { action: "modes" })).json()).code, "resume_failed");
+  await assert.rejects(Array.fromAsync(stream(current)), { bridgeCode: code });
+  assert.equal((await (await route(current, { action: "modes" })).json()).code, code);
+  assert.ok(requests.every(({ resume, sessionId }) => resume && sessionId === "remote-lost"));
   const beforeDisposal = current;
   events["agent/disposed"]({ agent: beforeDisposal });
   current = agent("remote-lost");

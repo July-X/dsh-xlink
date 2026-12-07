@@ -1930,6 +1930,7 @@ fn connect(
         side_fork_source.as_deref()
     };
     let mut forked = false;
+    let mut restoring = false;
     let outcome = match servers {
         None => {
             agent.close();
@@ -1957,6 +1958,7 @@ fn connect(
                 crate::shell::shell_events::record("acp-native", "session/fork succeeded");
                 Ok(response)
             } else {
+                restoring = resume_id.is_some();
                 session_request(&handshake, &project, resume_id, is_native(&id), servers).and_then(
                     |(method, params)| {
                         let replay = method == "session/load" && !is_native(&id);
@@ -2001,7 +2003,7 @@ fn connect(
                     &state,
                     &id,
                     generation,
-                    "error",
+                    if restoring { "resume_failed" } else { "error" },
                     "Antigravity 会话标识无效".into(),
                 );
                 agent.close();
@@ -2093,7 +2095,7 @@ fn connect(
         Err(error) => {
             let auth = verify::is_auth_required(&error);
             agent.close();
-            if is_native(&id) && resume_id.is_some() && !auth {
+            if is_native(&id) && restoring && !auth {
                 crate::shell::shell_events::record(
                     "acp-native",
                     &format!("session/resume ({}): {}", error.code, error.message),
@@ -2125,15 +2127,16 @@ fn connect(
                     "needs_login",
                     "Antigravity 尚未登录；请先在官方 CLI 中登录，再点「重新检测」".to_string(),
                 );
-            } else if is_native(&id)
-                && resume_id.is_some_and(|id| verify::is_resume_unreadable(&error, id))
+            } else if let Some(code) = resume_id
+                .filter(|_| is_native(&id) && restoring)
+                .and_then(|id| verify::resume_failure(&error, id))
             {
                 set_failure(
                     &app,
                     &state,
                     &id,
                     generation,
-                    "resume_failed",
+                    code,
                     "Antigravity CLI 无法读取原会话".into(),
                 );
             } else {
@@ -2179,9 +2182,10 @@ fn session_request(
         Some(_) if handshake.resume => "session/resume",
         Some(_) if handshake.load_session && (!native || servers.is_some()) => "session/load",
         Some(_) => {
-            return Err(RpcError::transport(
-                "当前 CLI 不支持恢复会话，只显示本地记录，可新建会话".to_owned(),
-            ))
+            return Err(RpcError {
+                code: -32601,
+                message: "当前 CLI 不支持恢复会话，只显示本地记录，可新建会话".to_owned(),
+            })
         }
     };
     let mut request = json!({"cwd":project, "mcpServers":servers.unwrap_or_else(|| json!([]))});
@@ -2211,6 +2215,7 @@ fn set_failure(
 ) {
     let code = match status {
         "needs_login" => "needs_login",
+        "binding_missing" => "binding_missing",
         "resume_failed" => "resume_failed",
         "interrupted" => "connection_lost",
         "incompatible" => "error",
@@ -4735,6 +4740,45 @@ mod tests {
     }
 
     #[test]
+    fn native_binding_recovers_after_restart_and_prefers_resume() {
+        let home = std::env::temp_dir().join(format!("acp-resume-{}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let project = home.to_string_lossy();
+        let id = "native-stable-binding";
+        store::save_sessions(&[SessionRecord {
+            id: id.into(),
+            project: project.to_string(),
+            acp_session_id: Some("stub-session-1".into()),
+            ..SessionRecord::default()
+        }])
+        .unwrap();
+        let verify_reopen = || {
+            let state = AcpState::default();
+            assert!(native_resume_binding(&state, id, &project, true).unwrap());
+            let stored = with_inner(&state, |inner| inner.records[0].acp_session_id.clone());
+            let caps = verify::parse_handshake(&json!({
+                "protocolVersion":1, "agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}
+            }));
+            let (method, request) =
+                session_request(&caps, &home, stored.as_deref(), true, None).unwrap();
+            assert_eq!(method, "session/resume");
+            assert_eq!(request["sessionId"], "stub-session-1");
+            assert_eq!(request["cwd"], project.as_ref());
+            let other = home.join("different");
+            assert!(matches!(
+                native_resume_binding(&state, id, &other.to_string_lossy(), true),
+                Err(OpenError::ProjectChanged)
+            ));
+        };
+        verify_reopen();
+        let primary = crate::shell::paths::acp_dir(crate::shell::paths::ShellMode::current())
+            .join("native-bindings.json");
+        std::fs::remove_file(primary).unwrap();
+        verify_reopen();
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn native_promotion_moves_the_binding_and_permissions_once() {
         let home = std::env::temp_dir().join(format!("acp-promote-{}", rand::random::<u64>()));
         let _guard = crate::tests::scoped_xlink_home(&home);
@@ -4773,6 +4817,9 @@ mod tests {
         assert_eq!(formal.acp_session_id.as_deref(), Some("remote"));
         assert_eq!(formal.config_values[MODE_OVERRIDE], "auto");
         assert_eq!(formal.config_values[NATIVE_PROMOTION_FORK], "1");
+        let reopened = AcpState::default();
+        assert!(native_resume_binding(&reopened, "native-formal", &project, true).unwrap());
+        std::fs::remove_file(persisted).unwrap();
         let reopened = AcpState::default();
         assert!(native_resume_binding(&reopened, "native-formal", &project, true).unwrap());
         assert_eq!(

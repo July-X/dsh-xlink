@@ -160,6 +160,8 @@ CLI 已连接、账号已登录且项目已授权时，普通工作台对话自�
 
 普通会话发送本轮用户文本及图片。会话绑定存入 `native-bindings.json`，重连走 `session/resume`。每次请求结束回收该绑定的子进程，单轮最长 600 秒。连接前通过 `agy acp --help` 核对是否支持 `--process-per-session`，仅在支持时为每个会话启动隔离 worker。默认连接继续使用 `--sandbox`，用户确认的完全访问继续使用 `--dangerously-skip-permissions`。图片允许 PNG、JPEG、WebP、GIF，每条最多 4 张，单张编码后最多 8 MiB，请求体最多 24 MiB。
 
+ACP 握手成功后的会话 ID 以 `acpSessionId` 保存，与原有绑定格式兼容。每次保存绑定时更新 `native-bindings-recovery.json`。重启加载时用恢复副本补齐缺失或损坏的绑定记录，已有记录、转正标记和当前会话映射优先。副本恢复使用沙箱，完全访问需重新确认。重连先按能力尝试 `session/resume`，会话不存在返回 `binding_missing`，CLI 拒绝恢复参数或不支持恢复时返回 `resume_failed`。两者都可以由用户明确选择新建，保留已有历史和草稿。停止、断线、超时和账号验证失败各走原有路径。
+
 ACP 握手公布 `sessionCapabilities.fork` 时，侧聊首轮可从同项目、空闲且仍对应已选快照的 Gemini 父会话派生，只把本轮用户内容发给子会话。父会话仍能独立续聊。转正在源侧聊归档后尝试派生独立会话。CLI 不支持或派生失败时，侧聊按原规则发送有界父快照，转正继续恢复原有 ACP 会话。显式引用继续优先于父快照；完全访问授权不随派生转移。
 
 非 daemon 后台工作由 CLI 在返回 `session/prompt` 前结算。正文、工具更新和用量可以提前流入，轮次以 prompt 响应为准。daemon 任务不作为工作台的额外等待条件。停止仍发 `session/cancel`，等旧请求释放后再续发。

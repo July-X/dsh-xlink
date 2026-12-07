@@ -4,7 +4,7 @@
 //! 已确认的配置显示值与可见历史，**不存原始日志帧、工具完整输出或隐藏推理**。
 //! 服务端仍是原始会话的事实来源；停用不清缓存，删除本地记录也不删官方会话。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ pub(crate) const SCHEMA_VERSION: u32 = 1;
 const MAX_SESSIONS: usize = 50;
 const MAX_TRANSCRIPT: usize = 400;
 const MAX_TEXT_CHARS: usize = 20_000;
+const NATIVE_BINDINGS_FILE: &str = "native-bindings.json";
+const NATIVE_RECOVERY_FILE: &str = "native-bindings-recovery.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -201,10 +203,30 @@ pub(crate) fn save_config(config: &Config) -> Result<(), String> {
 }
 
 pub(crate) fn load_sessions() -> Vec<SessionRecord> {
-    let mut records = load_records(&sessions_file());
-    records.extend(load_records(
-        &sessions_file().with_file_name("native-bindings.json"),
-    ));
+    let path = sessions_file();
+    let mut records = load_records(&path);
+    let mut native = load_records(&path.with_file_name(NATIVE_BINDINGS_FILE));
+    let mut ids: HashSet<_> = native.iter().map(|record| record.id.clone()).collect();
+    let mut sessions: HashSet<_> = native
+        .iter()
+        .filter_map(|record| record.acp_session_id.clone())
+        .collect();
+    for mut record in load_records(&path.with_file_name(NATIVE_RECOVERY_FILE)) {
+        if !is_native(&record.id) || !ids.insert(record.id.clone()) {
+            continue;
+        }
+        if record
+            .acp_session_id
+            .as_ref()
+            .is_some_and(|id| !sessions.insert(id.clone()))
+        {
+            continue;
+        }
+        // The recovery file restores session ownership, not full-access consent.
+        record.full_access = false;
+        native.push(record);
+    }
+    records.extend(native);
     records
 }
 
@@ -232,15 +254,30 @@ pub(crate) fn save_sessions(records: &[SessionRecord]) -> Result<(), String> {
             .cloned()
             .collect(),
     )?;
-    if records.iter().any(|record| is_native(&record.id)) {
-        save_records(
-            &path.with_file_name("native-bindings.json"),
-            records
-                .iter()
-                .filter(|record| is_native(&record.id))
-                .cloned()
-                .collect(),
-        )?;
+    let mut native: Vec<_> = records
+        .iter()
+        .filter(|record| is_native(&record.id))
+        .cloned()
+        .collect();
+    let bindings = path.with_file_name(NATIVE_BINDINGS_FILE);
+    let recovery = path.with_file_name(NATIVE_RECOVERY_FILE);
+    if native.is_empty() && !bindings.exists() && !recovery.exists() {
+        return Ok(());
+    }
+    // Invalidate the old snapshot before committing a rebind, deletion, or promotion.
+    // An interrupted save may leave no recovery file, but cannot restore a superseded ID.
+    match std::fs::remove_file(&recovery) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("无法更新 Gemini 会话恢复副本：{error}")),
+    }
+    save_records(&bindings, native.clone())?;
+    for record in &mut native {
+        record.full_access = false;
+        record.transcript.clear();
+    }
+    if let Err(error) = save_records(&recovery, native) {
+        crate::shell::shell_events::record("acp-cache", &error);
     }
     Ok(())
 }
@@ -385,6 +422,45 @@ mod tests {
         assert!(loaded.enabled);
         assert_eq!(loaded.login_state, None);
         assert_eq!(loaded.login_verified_at, None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn native_recovery_only_fills_missing_bindings_and_cannot_restore_deleted_ids() {
+        let home = temp_home("binding-recovery");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let mut record = SessionRecord {
+            id: "native-original".into(),
+            acp_session_id: Some("remote-original".into()),
+            project: home.to_string_lossy().into_owned(),
+            full_access: true,
+            ..SessionRecord::default()
+        };
+        save_sessions(&[record.clone()]).unwrap();
+        let primary = sessions_file().with_file_name(NATIVE_BINDINGS_FILE);
+        assert!(load_sessions()[0].full_access);
+
+        std::fs::write(&primary, b"corrupt").unwrap();
+        let recovered = load_sessions().pop().unwrap();
+        assert_eq!(recovered.acp_session_id, record.acp_session_id);
+        assert!(!recovered.full_access);
+
+        record.id = "native-promoted".into();
+        save_records(&primary, vec![record.clone()]).unwrap();
+        let loaded = load_sessions();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, record.id);
+
+        record.acp_session_id = Some("remote-fresh".into());
+        save_sessions(&[record.clone()]).unwrap();
+        std::fs::remove_file(&primary).unwrap();
+        let loaded = load_sessions();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].acp_session_id, record.acp_session_id);
+
+        save_sessions(&[]).unwrap();
+        std::fs::remove_file(&primary).unwrap();
+        assert!(load_sessions().is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 
