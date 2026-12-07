@@ -59,7 +59,7 @@
         <p class="hero-platforms">WINDOWS x86_64 <span> / </span> INTEL MACOS <span class="release-sep">·</span> <a href="#release">最新 v0.8.3-rc.2 →</a></p>
       </div>
       <div class="replay" data-demo aria-label="dsh-xlink 操作路径回放示意">
-        <div class="replay__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="replay__title">dsh-xlink · 操作路径</span><span class="replay__count"><b data-demo-index>01</b> / 05</span><span class="replay__tag">示意</span></div>
+        <div class="replay__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="replay__title">dsh-xlink · 操作路径</span><span class="replay__count"><b data-demo-index>00</b> / 05</span><span class="replay__tag">示意</span></div>
         <div class="replay__body">
           <aside class="rail" aria-hidden="true">
             <span class="rail__group">工作台</span>
@@ -76,6 +76,14 @@
             <span class="rail__item" data-rail-item="settings">设置</span>
           </aside>
           <div class="replay__stage">
+            <section class="scene scene--splash" data-scene data-rail="splash">
+              <p class="scene__head"><span class="scene__where">启动</span><span class="scene__act">驾驶舱启动序列 · 点任意处或按任意键可跳过</span></p>
+              <div class="splash">
+                <img class="splash__whale" data-hit src="assets/whale-icon.svg" width="56" height="56" alt="">
+                <p class="splash__slogan" data-hit>让对话接着往前走</p>
+              </div>
+              <p class="done" data-hit>遮罩放行后，slogan 飞到页面底部常驻</p>
+            </section>
             <section class="scene" data-scene data-rail="versions">
               <p class="scene__head"><span class="scene__where">内核版本</span><span class="scene__act">官方版本 → <kbd>安装</kbd></span></p>
               <div class="cols">
@@ -144,10 +152,12 @@
               </div>
               <p class="done" data-hit>完成时弹通知 · 显示角标</p>
             </section>
+            <p class="replay__tagline" aria-hidden="true">让对话接着往前走</p>
           </div>
         </div>
         <div class="replay__foot">
           <ol class="replay__steps">
+            <li data-step>00 启动</li>
             <li data-step>01 装内核</li>
             <li data-step>02 启动工作台</li>
             <li data-step>03 引用会话</li>

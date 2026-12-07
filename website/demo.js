@@ -1,5 +1,5 @@
 // 首屏操作回放与明暗对比的自动扫动。HTML 里已经是完整内容，脚本只负责播放；
-// 无脚本时五个场景照常可读，prefers-reduced-motion 下不接管。
+// 无脚本时六个场景照常可读，prefers-reduced-motion 下不接管。
 const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 const demo = document.querySelector('[data-demo]');
@@ -41,7 +41,8 @@ if (demo && !calm) {
     scenes.forEach((item, n) => item.classList.toggle('is-on', n === index));
     steps.forEach((item, n) => item.classList.toggle('is-on', n === index));
     demo.dataset.rail = scene.dataset.rail;
-    counter.textContent = String(index + 1).padStart(2, '0');
+    counter.textContent = String(index).padStart(2, '0');
+    demo.classList.toggle('has-tagline', index >= 1);
     scene.querySelectorAll('[data-hit]').forEach((hit) => hit.classList.remove('is-on'));
 
     let at = 350;
