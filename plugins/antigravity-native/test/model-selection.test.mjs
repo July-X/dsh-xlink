@@ -580,10 +580,11 @@ test("ACP 用量折叠保留最后样本与有效解码累计，取消、缺样�
   };
   await run("end_turn", sample, { ...sample, used: 1048577 });
   const [projection] = projections;
-  assert.equal(projection.stateVersion, 2);
+  assert.equal(projection.stateVersion, 3);
   const initial = projection.init();
   const first = projection.apply(initial, events[0]);
-  assert.deepEqual(first, { last: { model: "cached", used: 11638, ...usage }, decodeMs: 300, decodeTokens: 38 });
+  assert.deepEqual(first, { last: { model: "cached", used: 11638, ...usage }, decodeMs: 300, decodeTokens: 38,
+    totals: { inputTokens: 2881, outputTokens: 38, cacheReadTokens: 8719, cacheWriteTokens: 0 } });
   assert.deepEqual(projection.wire.viewSchema.parse(first), first);
   assert.equal((await adapter.resolveModel(name, "cached")).context.contextWindow, 131072);
   await run("cancelled", { ...sample, used: 40000 });
@@ -593,13 +594,15 @@ test("ACP 用量折叠保留最后样本与有效解码累计，取消、缺样�
   assert.equal(missingOutput.last.cacheReadTokens, undefined);
   assert.equal(missingOutput.decodeMs, 300);
   assert.equal(missingOutput.decodeTokens, 38);
+  assert.deepEqual(missingOutput.totals, { inputTokens: 5762, outputTokens: 38, cacheReadTokens: 8719, cacheWriteTokens: 0 });
   await run("end_turn");
   assert.equal(events.length, 2);
   await run("max_tokens", sample);
   const final = projection.apply(missingOutput, events[2]);
-  assert.deepEqual(final, { ...first, decodeMs: 600, decodeTokens: 76 });
+  assert.deepEqual(final, { ...first, decodeMs: 600, decodeTokens: 76,
+    totals: { inputTokens: 8643, outputTokens: 76, cacheReadTokens: 17438, cacheWriteTokens: 0 } });
   const oldRecord = { ...events[0], data: first.last };
-  assert.deepEqual(projection.apply(initial, oldRecord), { ...initial, last: first.last });
+  assert.deepEqual(projection.apply(initial, oldRecord), { ...initial, last: first.last, totals: first.totals });
   assert.equal(projection.apply(final, { ...events[0], ignorable: false }), final);
   assert.deepEqual(projection.apply(final, { ...events[0], data: null }), initial);
 });

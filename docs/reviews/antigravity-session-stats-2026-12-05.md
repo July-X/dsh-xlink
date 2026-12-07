@@ -1,5 +1,7 @@
 # Antigravity 会话统计合并（2026-12-05）
 
+> 2026-12-07：所有者要求按 DSH 回退为 `activity` / `usage` / 上下文三段式，并让 `activity` / `usage` 跟随「性能与用量」设置、`usage` 改为本会话累计。现行契约见 [design.md](../features/gemini-acp/design.md)；本文与截图保留当时的合并决定。
+
 基线 `cd85083c`。所有者要求把底部「1 轮 1 步」「207 tok/s」「23.3K tok · 缓存命中 0% · 2%」合并为一个统计入口和一个详情面板，并沿用 DSH 内核对话的统计结构与贴合方式。
 
 ## DSH 参考实现

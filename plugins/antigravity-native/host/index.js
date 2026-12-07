@@ -28,32 +28,46 @@ const commandRequestPrefix = "xlink-antigravity-command:";
 const toolRecord = "plugin:antigravity/tool";
 const meterRecord = "plugin:antigravity/usage";
 const meterCount = (value) => Number.isSafeInteger(value) && value >= 0;
+const meterKeys = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"];
 function meterSample(model, used, usage) {
   const size = usage?.contextWindow;
   if (typeof model !== "string" || !model || !meterCount(used) || !meterCount(size) || size === 0 || used > size) return null;
   const sample = { model, used, contextWindow: size };
-  for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"]) {
+  for (const key of meterKeys) {
     if (meterCount(usage[key])) sample[key] = usage[key];
   }
   return sample;
 }
-const emptyMeter = () => ({ last: null, decodeMs: 0, decodeTokens: 0 });
+const emptyTotals = () => ({});
+function meterTotals(value) {
+  const totals = emptyTotals();
+  for (const key of meterKeys) if (meterCount(value?.[key])) totals[key] = value[key];
+  return totals;
+}
+const emptyMeter = () => ({ last: null, decodeMs: 0, decodeTokens: 0, totals: emptyTotals() });
 const meterSchema = { parse: (value) => ({
   last: meterSample(value?.last?.model, value?.last?.used, value?.last),
   decodeMs: meterCount(value?.decodeMs) ? value.decodeMs : 0,
   decodeTokens: meterCount(value?.decodeTokens) ? value.decodeTokens : 0,
+  totals: meterTotals(value?.totals),
 }) };
 function foldMeter(state, { type, data, ignorable }) {
   if (type !== meterRecord || ignorable !== true) return state;
   if (data === null) return emptyMeter();
   const last = meterSample(data?.model, data?.used, data);
   if (!last) return state;
+  const totals = meterTotals(state.totals);
+  for (const key of meterKeys) {
+    if (!meterCount(last[key])) continue;
+    const sum = (meterCount(totals[key]) ? totals[key] : 0) + last[key];
+    if (meterCount(sum)) totals[key] = sum;
+  }
   const decodeMs = state.decodeMs + data.decodeMs;
   const decodeTokens = state.decodeTokens + last.outputTokens;
   if (data.decodeMs > 0 && meterCount(data.decodeMs) && meterCount(decodeMs) && meterCount(decodeTokens)) {
-    return { last, decodeMs, decodeTokens };
+    return { last, decodeMs, decodeTokens, totals };
   }
-  return { ...state, last };
+  return { last, decodeMs: state.decodeMs, decodeTokens: state.decodeTokens, totals };
 }
 const terminalToolStatuses = new Set(["completed", "failed", "cancelled"]);
 const selectionEvent = (session) => session.snapshotEvents?.().findLast((event) => event.type === "model/selection");
@@ -86,7 +100,7 @@ export function apply(ctx, config) {
   const projections = ctx.get?.("sessionProjections");
   if (projections) {
     void projections.register({
-      key: "antigravityUsage", stateVersion: 2, stateSchema: meterSchema, init: emptyMeter,
+      key: "antigravityUsage", stateVersion: 3, stateSchema: meterSchema, init: emptyMeter,
       apply: foldMeter, wire: { viewSchema: meterSchema, view: (state) => state, summary: false },
     }).catch(() => ctx.logger?.warn?.(`${name}: 无法注册 ACP 上下文占用投影`));
   }

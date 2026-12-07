@@ -269,6 +269,18 @@ window.__ModuleLoader__.load({
 .xlink-antigravity-status{margin:0;font-size:12px;line-height:1.45;color:var(--dsw-alias-label-secondary)}
 .xlink-antigravity-recover{display:grid;gap:6px;border-top:.5px solid var(--dsw-alias-settings-card-stroke);padding-top:8px}
 .xlink-antigravity-recover p{margin:0}
+
+.xlink-antigravity-stats{display:inline-flex;min-width:0;font-size:calc(var(--dsh-content-font-size-secondary,13px) - 1px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px))}
+.xlink-antigravity-stat{display:inline-flex;align-items:center;gap:6px;box-sizing:border-box;max-width:100%;padding:1px 8px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-variant-numeric:tabular-nums;white-space:nowrap}
+.xlink-antigravity-stat svg{width:14px;height:14px;flex:none}
+.xlink-antigravity-stat--plain{cursor:default}
+button.xlink-antigravity-stat{cursor:pointer}
+button.xlink-antigravity-stat[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+@media(hover:hover){button.xlink-antigravity-stat:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}
+.xlink-antigravity-stat__label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.xlink-antigravity-stat__sep{color:var(--dsw-alias-separator-primary);margin:0 6px}
+.xlink-antigravity-stat__ring-track{fill:none;stroke:var(--dsw-alias-border-l3);stroke-width:2}
+.xlink-antigravity-stat__ring-fill{fill:none;stroke:var(--dsw-alias-label-tertiary);stroke-width:2;stroke-linecap:round}
 `;
     const applyStates = {
       applied: "当前工作台已应用保存的预设",
@@ -675,13 +687,27 @@ window.__ModuleLoader__.load({
         ])));
     }
 
-    function StatPill({ kind, accessible, label, sections, useDocumentPortal }) {
+    function reading(first, second) {
+      if (second == null) return { label: first, text: first };
+      return {
+        label: [
+          first,
+          e("span", { key: "sep", className: "xlink-antigravity-stat__sep", "aria-hidden": true }, "·"),
+          second,
+        ],
+        text: first + " · " + second,
+      };
+    }
+
+    function StatPill({ kind, accessible, label, icon, sections, useDocumentPortal, interactive = true }) {
       const [open, setOpen] = useState(false);
       const root = useRef(null);
       const trigger = useRef(null);
       const panel = useRef(null);
       const id = "xlink-agy-stat-" + useId().replace(/[^\w-]/g, "");
       const Portal = useDocumentPortal();
+      // 上下文面板沿用 DSH 内核的窄面板（264px / 12px 内边距），统计详情用 440px。
+      const dialogWidth = kind === "context" ? 264 : 440;
       useDismissOnOutsidePointer(root, open, setOpen, panel);
       useEffect(() => {
         if (!open) return;
@@ -697,7 +723,7 @@ window.__ModuleLoader__.load({
           const rect = button.getBoundingClientRect();
           const margin = 12;
           const gap = 8;
-          const width = Math.min(440, Math.max(0, view.innerWidth - margin * 2));
+          const width = Math.min(dialogWidth, Math.max(0, view.innerWidth - margin * 2));
           let left = rect.left;
           if (left + width > view.innerWidth - margin) left = rect.right - width;
           left = Math.max(margin, Math.min(left, Math.max(margin, view.innerWidth - width - margin)));
@@ -724,21 +750,22 @@ window.__ModuleLoader__.load({
         };
       }, [open]);
 
-      return e("span", { ref: root, style: { display: "inline-flex", minWidth: 0, fontSize: 12, lineHeight: "20px" } },
+      const content = [
+        e("span", { key: "icon", className: "xlink-antigravity-stat__icon", "aria-hidden": true }, icon),
+        e("span", { key: "label", className: "xlink-antigravity-stat__label" }, label),
+      ];
+      if (!interactive) {
+        return e("span", { className: "xlink-antigravity-stats" },
+          e(Tooltip, { label: accessible, side: "top", portal: true, delayMs: 200, onlyWhenClipped: true },
+            e("span", { className: "xlink-antigravity-stat xlink-antigravity-stat--plain", "data-antigravity-stats": kind }, content)));
+      }
+      return e("span", { ref: root, className: "xlink-antigravity-stats" },
         e(Tooltip, { label: accessible, side: "top", portal: true, delayMs: 200, onlyWhenClipped: true, disabled: open },
           e("button", {
-            ref: trigger, type: "button", "data-antigravity-stats": kind,
+            ref: trigger, type: "button", className: "xlink-antigravity-stat", "data-antigravity-stats": kind,
             "aria-label": accessible, "aria-haspopup": "dialog", "aria-expanded": open,
             "aria-controls": open ? id : undefined, onClick: () => setOpen(!open),
-            style: { display: "inline-flex", alignItems: "center", gap: 6, boxSizing: "border-box", maxWidth: "100%",
-              padding: "1px 8px", minWidth: 0,
-              color: open ? "var(--dsw-alias-label-secondary)" : "var(--dsw-alias-label-tertiary)",
-              font: "inherit", fontSize: 12, lineHeight: "20px", fontVariantNumeric: "tabular-nums",
-              border: 0, borderRadius: "var(--dsw-radius-sm)",
-              background: open ? "var(--dsw-alias-interactive-bg-hover)" : "transparent", cursor: "pointer" },
-          }, e("span", { "aria-hidden": true, style: { display: "inline-flex", width: 14, height: 14, flex: "none" } },
-            e(IconGaugeOutlineRegular)),
-          e("span", { style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, label))),
+          }, content)),
         open && e(Portal, { onKeyDownCapture: (event) => {
           if (event.key !== "Escape") return;
           event.preventDefault();
@@ -751,12 +778,12 @@ window.__ModuleLoader__.load({
           "aria-label": sections[0]?.title ?? accessible, "data-antigravity-stats-detail": kind,
           style: {
             position: "fixed", zIndex: 1100, visibility: "hidden",
-            left: 12, bottom: 8, height: "fit-content", width: "min(440px, calc(100vw - 24px))",
+            left: 12, bottom: 8, height: "fit-content", width: "min(" + dialogWidth + "px, calc(100vw - 24px))",
             maxHeight: "calc(100dvh - 24px)",
-            boxSizing: "border-box", padding: 16, borderRadius: "var(--dsw-radius-lg)", overflow: "auto",
+            boxSizing: "border-box", padding: kind === "context" ? 12 : 16, borderRadius: "var(--dsw-radius-lg)", overflow: "auto",
             background: "var(--dsw-specific-menu)", backdropFilter: "var(--dsw-menu-backdrop-filter)",
             boxShadow: "var(--dsw-elevation-prominent)", color: "var(--dsw-alias-label-secondary)",
-            fontSize: 12, lineHeight: "18px", fontVariantNumeric: "tabular-nums", cursor: "default",
+            fontSize: 12, lineHeight: kind === "context" ? "20px" : "18px", fontVariantNumeric: "tabular-nums", cursor: "default",
           },
         },
         ...sections.map((section, index) => e("div", {
@@ -766,88 +793,132 @@ window.__ModuleLoader__.load({
 
     const emptyChat = () => undefined;
 
-    function StatsPill(props) {
-      const { sessionId, useProjection, useChat = emptyChat, useDocumentPortal, t, conversationText, fallback } = props;
+    function statsMode(usePerformanceUsage) {
+      return (usePerformanceUsage ?? (() => "detailed"))((value) => value);
+    }
+
+    function StatsActivity(props) {
+      const { sessionId, useProjection, useChat = emptyChat, useDocumentPortal, t, usePerformanceUsage, fallback } = props;
       const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
-      const state = useProjection("antigravityUsage", (value) => value);
+      const meter = useProjection("antigravityUsage", (value) => value);
       const projected = useProjection("sessionStats", (value) => value);
       const nodes = useChat((snapshot) => snapshot?.legacy?.nodes);
+      const mode = statsMode(usePerformanceUsage);
       if (model?.provider !== preset) {
         const native = fallback?.();
         return native ? e(native, props) : null;
       }
-      if (!state?.last || !useDocumentPortal) return null;
-      const { last, decodeTokens, decodeMs } = state;
-      if (last.model !== model.model) return null;
-      const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, used, contextWindow } = last;
-      const token = (number) => t("message.turnUsage.count", { count: formatTokens(number, t) });
-      const row = (key, label, value) => [key, label, value];
-      const billed = (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
-      const total = billed + (outputTokens ?? 0);
-      const cache = cacheHitPercent(cacheReadTokens, billed);
-      const detailCache = cache === null ? null : cacheHitPercent(cacheReadTokens, billed, 1) + "%";
-      const speed = decodeMs > 0 && decodeTokens !== undefined
-        ? Math.max(0, decodeTokens / (decodeMs / 1_000)) : null;
-      const speedText = speed === null ? null
-        : t("message.tokensPerSecond", { tps: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 });
-      const cacheText = cache === null ? null : t("stats.cacheHit", { percent: cache });
       const counts = projected?.steps > 0
         ? t("stats.counts", { turns: projected.turns, steps: projected.steps })
         : (() => {
           const folded = fallbackCounts(nodes);
           return folded.steps > 0 ? t("stats.counts", { turns: folded.turns, steps: folded.steps }) : null;
         })();
-      const contextPercent = Number.isFinite(used) && Number.isFinite(contextWindow) && contextWindow > 0
-        ? Math.min(100, Math.round(used / contextWindow * 100)) : null;
-      if (total <= 0 && counts === null && speedText === null && contextPercent === null) return null;
-      const totalText = total > 0 ? token(total) : null;
-      const segments = [counts, speedText, totalText, cacheText,
-        contextPercent === null ? null : contextPercent + "%"].filter((value) => value != null);
-      const accessible = segments.join(" · ");
-      const label = segments.flatMap((text, index) => index === 0 ? [text] : [
-        e("span", { key: "sep-" + index, "aria-hidden": true,
-          style: { margin: "0 6px", color: "var(--dsw-alias-separator-primary)" } }, "·"),
-        text,
-      ]);
-      const statsRows = [];
+      const speed = meter?.decodeMs > 0 && Number.isFinite(meter?.decodeTokens)
+        ? Math.max(0, meter.decodeTokens / (meter.decodeMs / 1_000)) : null;
+      const speedText = speed === null ? null
+        : t("message.tokensPerSecond", { tps: speed >= 10 ? Math.round(speed) : Math.round(speed * 10) / 10 });
+      const icon = e(IconGaugeOutlineRegular);
+      const key = sessionId + ":" + model.model;
+      if (mode === "compact") {
+        if (speedText === null) return null;
+        const view = reading(speedText, null);
+        return e(StatPill, { key, kind: "activity", accessible: view.text, label: view.label, icon, interactive: false });
+      }
+      if (counts === null) return null;
+      const view = reading(counts, speedText);
+      const rows = [];
       const llmMs = Number(projected?.llmMs) || 0;
       const toolMs = Number(projected?.toolMs) || 0;
       const ttftSteps = Number(projected?.ttftSteps) || 0;
       const ttftMs = Number(projected?.ttftMs) || 0;
-      if (llmMs > 0) statsRows.push(row("llmTime", t("stats.dialog.llmTime"), formatDuration(llmMs, t)));
-      if (toolMs > 0) statsRows.push(row("toolTime", t("stats.dialog.toolTime"), formatDuration(toolMs, t)));
-      if (ttftSteps > 0) statsRows.push(row("ttft", t("stats.dialog.ttft"), formatDuration(ttftMs / ttftSteps, t)));
-      if (speedText !== null) statsRows.push(row("speed", t("stats.dialog.speed"), speedText));
-      if (contextPercent !== null) {
-        statsRows.push(row("context", conversationText("context.used"),
-          contextPercent + "% · " + formatTokens(used, t) + " / " + formatTokens(contextWindow, t)));
+      if (llmMs > 0) rows.push(["llmTime", t("stats.dialog.llmTime"), formatDuration(llmMs, t)]);
+      if (toolMs > 0) rows.push(["toolTime", t("stats.dialog.toolTime"), formatDuration(toolMs, t)]);
+      if (ttftSteps > 0) rows.push(["ttft", t("stats.dialog.ttft"), formatDuration(ttftMs / ttftSteps, t)]);
+      if (speedText !== null) rows.push(["speed", t("stats.dialog.speed"), speedText]);
+      if (rows.length === 0 || !useDocumentPortal) {
+        return e(StatPill, { key, kind: "activity", accessible: view.text, label: view.label, icon, interactive: false });
       }
-      const usageRows = [];
-      if (detailCache !== null) usageRows.push(row("cacheHit", t("message.turnUsage.cacheHit"), detailCache));
-      for (const [key, number] of [["input", inputTokens], ["cacheRead", cacheReadTokens], ["cacheWrite", cacheWriteTokens]]) {
-        if (number !== undefined) usageRows.push(row(key, t("message.turnUsage." + key), token(number)));
-      }
-      if (outputTokens !== undefined) {
-        const reasoning = reasoningTokens !== undefined && reasoningTokens <= outputTokens
-          ? t("message.turnUsage.reasoning", { tokens: formatTokens(reasoningTokens, t) }) : "";
-        usageRows.push(row("output", t("message.turnUsage.output"), token(outputTokens) + reasoning));
-      }
-      const sections = [
-        { key: "stats", icon: e(IconGaugeOutlineRegular), title: t("stats.dialog.title"), value: counts, rows: statsRows },
-        totalText !== null || usageRows.length > 0
-          ? { key: "usage", icon: e(IconDatabaseOutlineRegular), title: t("stats.dialog.usageTitle"),
-            value: totalText, rows: usageRows }
-          : null,
-      ].filter(Boolean);
-      return e(StatPill, { key: sessionId + ":" + model.model, kind: "stats", accessible, label,
-        useDocumentPortal, sections });
+      return e(StatPill, {
+        key, kind: "activity", accessible: view.text, label: view.label, icon, useDocumentPortal,
+        sections: [{ key: "stats", icon, title: t("stats.dialog.title"), value: counts, rows }],
+      });
     }
 
-    function StatsUsagePill({ useProjection, fallback, ...props }) {
+    function StatsUsage(props) {
+      const { sessionId, useProjection, useDocumentPortal, t, usePerformanceUsage, fallback } = props;
       const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
-      if (model?.provider === preset) return null;
-      const native = fallback?.();
-      return native ? e(native, { useProjection, ...props }) : null;
+      const meter = useProjection("antigravityUsage", (value) => value);
+      const mode = statsMode(usePerformanceUsage);
+      if (model?.provider !== preset) {
+        const native = fallback?.();
+        return native ? e(native, props) : null;
+      }
+      const totals = meter?.totals ?? {};
+      const input = Number(totals.inputTokens) || 0;
+      const cacheRead = totals.cacheReadTokens;
+      const cacheWrite = Number(totals.cacheWriteTokens) || 0;
+      const output = Number(totals.outputTokens) || 0;
+      const billed = input + (cacheRead ?? 0) + cacheWrite;
+      const total = billed + output;
+      const cache = cacheHitPercent(cacheRead, billed);
+      const cacheText = cache === null ? null : t("stats.cacheHit", { percent: cache });
+      const totalText = total > 0 ? t("message.turnUsage.count", { count: formatTokens(total, t) }) : null;
+      const icon = e(IconDatabaseOutlineRegular);
+      const key = sessionId + ":" + model.model;
+      if (mode === "compact") {
+        if (cacheText === null) return null;
+        const view = reading(cacheText, null);
+        return e(StatPill, { key, kind: "usage", accessible: view.text, label: view.label, icon, interactive: false });
+      }
+      if (totalText === null) return null;
+      const view = reading(totalText, cacheText);
+      const token = (number) => t("message.turnUsage.count", { count: formatTokens(number, t) });
+      const rows = [];
+      if (cache !== null) rows.push(["cacheHit", t("message.turnUsage.cacheHit"), cacheHitPercent(cacheRead, billed, 1) + "%"]);
+      rows.push(["input", t("message.turnUsage.input"), token(input)]);
+      if (cacheRead !== undefined) rows.push(["cacheRead", t("message.turnUsage.cacheRead"), token(cacheRead)]);
+      if (cacheWrite > 0) rows.push(["cacheWrite", t("message.turnUsage.cacheWrite"), token(cacheWrite)]);
+      const reasoning = totals.reasoningTokens !== undefined && totals.reasoningTokens <= output
+        ? t("message.turnUsage.reasoning", { tokens: formatTokens(totals.reasoningTokens, t) }) : "";
+      rows.push(["output", t("message.turnUsage.output"), token(output) + reasoning]);
+      if (!useDocumentPortal) {
+        return e(StatPill, { key, kind: "usage", accessible: view.text, label: view.label, icon, interactive: false });
+      }
+      return e(StatPill, {
+        key, kind: "usage", accessible: view.text, label: view.label, icon, useDocumentPortal,
+        sections: [{ key: "usage", icon, title: t("stats.dialog.usageTitle"), value: totalText, rows }],
+      });
+    }
+
+    function StatsContext({ sessionId, useProjection, useDocumentPortal, t, conversationText }) {
+      const model = useProjection("modelSelection", (state) => state?.next ?? state?.lastUsed);
+      const meter = useProjection("antigravityUsage", (value) => value);
+      const pressure = useProjection("contextPressure", (value) => value);
+      if (model?.provider !== preset) return null;
+      const last = meter?.last;
+      const used = Number(last?.used);
+      const size = Number(last?.contextWindow);
+      if (!Number.isFinite(used) || !Number.isFinite(size) || size <= 0) return null;
+      const pressureUsed = pressure?.projectedTokens ?? pressure?.pressureTokens;
+      if (Number.isFinite(pressureUsed) && Number.isFinite(pressure?.contextWindow) && pressure.contextWindow > 0) return null;
+      const percent = Math.min(100, Math.round(used / size * 100));
+      const readingText = percent + "%";
+      const circumference = 2 * Math.PI * 5.5;
+      const ring = e("svg", { viewBox: "0 0 14 14", width: 14, height: 14, "aria-hidden": true },
+        e("circle", { className: "xlink-antigravity-stat__ring-track", cx: 7, cy: 7, r: 5.5 }),
+        e("circle", { className: "xlink-antigravity-stat__ring-fill", cx: 7, cy: 7, r: 5.5,
+          strokeDasharray: (circumference * percent / 100) + " " + circumference, transform: "rotate(-90 7 7)" }));
+      const accessible = conversationText("context.aria", { percent: readingText });
+      const title = conversationText("context.used");
+      const figures = percent + "% · " + formatTokens(used, t) + " / " + formatTokens(size, t);
+      if (!useDocumentPortal) {
+        return e(StatPill, { key: sessionId, kind: "context", accessible, label: readingText, icon: ring, interactive: false });
+      }
+      return e(StatPill, {
+        key: sessionId, kind: "context", accessible, label: readingText, icon: ring, useDocumentPortal,
+        sections: [{ key: "context", title, value: figures, rows: [] }],
+      });
     }
 
     function ModeSelect({ sessionId, useSession, useProjection, blocks, locked, onAccessReady, sideComposer }) {
@@ -1100,17 +1171,20 @@ window.__ModuleLoader__.load({
         });
         const statsText = ctx.locale.bind("chat");
         const contextText = ctx.locale.bind("conversation");
-        // 与 DSH 内核同 id / order 替换原生统计入口：activity 承载合并后的唯一入口，
-        // usage 在 Gemini 下返回 null；其他提供方原样交还原生组件。
+        // 与 DSH 内核同 id / order 替换原生统计入口：activity、usage 各自独立，
+        // 再加一个上下文入口；其他提供方原样交还原生组件。
         const statEntries = () => ctx.slots.entries?.("conversation.composer.dock") ?? [];
         const nativeStatEntry = (id) => statEntries().find((entry) =>
           entry.options.id === id && entry.component !== StatsEntryActivity && entry.component !== StatsEntryUsage);
         function StatsEntryActivity(props) {
-          return e(StatsPill, { ...props, t: statsText, conversationText: contextText,
+          return e(StatsActivity, { ...props, t: statsText,
             fallback: () => nativeStatEntry("activity")?.component });
         }
         function StatsEntryUsage(props) {
-          return e(StatsUsagePill, { ...props, t: statsText, fallback: () => nativeStatEntry("usage")?.component });
+          return e(StatsUsage, { ...props, t: statsText, fallback: () => nativeStatEntry("usage")?.component });
+        }
+        function StatsEntryContext(props) {
+          return e(StatsContext, { ...props, t: statsText, conversationText: contextText });
         }
         const statInject = (id) => (...args) => nativeStatEntry(id)?.inject?.(...args) ?? {};
         register("conversation.composer.dock", {
@@ -1119,6 +1193,7 @@ window.__ModuleLoader__.load({
         register("conversation.composer.dock", {
           id: "usage", order: 1, priority: -1, inject: statInject("usage"),
         }, StatsEntryUsage);
+        register("conversation.composer.dock", { id: preset + "-context", order: 2 }, StatsEntryContext);
         register("xlink.side-chat.gemini-setup", {}, SetupFallback);
         if (ctx.modelDirectories) {
           const directoryFor = (sessionId) => ctx.modelDirectories.directoryFor(sessionId);
