@@ -167,7 +167,7 @@ h1, h2 { font-family: var(--serif); font-weight: 600; letter-spacing: -.06em; }
   .brand img { width: 35px; height: 35px; }
   .brand strong { font-size: 15px; }
   .brand small { font-size: 7px; }
-  .nav { gap: 0; margin-left: auto; font-size: 12px; white-space: nowrap; }
+  .nav { gap: 14px; margin-left: auto; font-size: 12px; white-space: nowrap; }
   .nav a:first-child, .nav a:last-child { display: none; }
   .header-action { padding: 10px; font-size: 12px; }
   .header-action span { margin-left: 3px; }
@@ -321,4 +321,59 @@ h1, h2 { font-family: var(--serif); font-weight: 600; letter-spacing: -.06em; }
   .faq { margin-top: 52px; }
   .faq-list summary { padding-block: 18px; }
   .faq-list summary::after { top: 15px; }
+}
+
+/* 首屏后的发布事实条、三步开始与 slogan 说明 */
+.proof { padding-block: 58px 0; }
+.proof-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block: 1px solid var(--line); }
+.proof-item { display: grid; align-content: start; gap: 9px; padding: 24px 26px 26px 0; }
+.proof-item + .proof-item { padding-left: 26px; border-left: 1px solid var(--line); }
+.proof-label { color: #5c685f; font: 10px var(--mono); letter-spacing: .1em; }
+.proof-item b { font-family: var(--serif); font-size: 19px; font-weight: 600; }
+.proof-item small { color: #5c685f; font-size: 11px; }
+.proof-item--links a { width: fit-content; color: #466e52; font-size: 12px; font-weight: 600; }
+.proof-item--links a:hover { color: #86651f; }
+.proof-item--links a span { margin-left: 6px; }
+.steps-note { max-width: 300px; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.9; }
+.steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 34px; margin: 0; padding: 0; list-style: none; border-top: 1px solid #bdc9bc; }
+.step { display: grid; align-content: start; gap: 13px; padding: 28px 30px 30px 0; border-bottom: 1px solid #bdc9bc; }
+.step-number { color: #6f5a26; font: 11px var(--mono); }
+.step h3 { margin: 0; font-family: var(--serif); font-size: 21px; font-weight: 600; }
+.step p { margin: 0; color: #5c685f; font-size: 13px; line-height: 1.95; }
+.step code { font: 11px var(--mono); color: #294c39; overflow-wrap: anywhere; }
+.step .text-link { font-size: 12px; }
+.slogan-inner { margin-top: 74px; padding: 44px 46px; background: var(--paper-deep); border-left: 3px solid var(--gold); }
+.slogan-inner .eyebrow { margin-bottom: 18px; }
+.slogan-copy { max-width: 780px; margin: 0; color: #4a5a4f; font-size: 15px; line-height: 2.05; }
+
+/* 下载区的版本、体积、系统要求与校验 */
+.download-version { margin: -2px 0 14px; color: #5c685f; font: 11px var(--mono); letter-spacing: .04em; }
+.download-verify { margin: 16px 0 20px; padding: 16px 18px; background: #e9ece1; border: 1px solid #cfd7c9; }
+.download-verify__label { display: block; margin-bottom: 10px; color: #6f5a26; font: 10px var(--mono); letter-spacing: .1em; }
+.download-verify p { margin: 0 0 8px; color: #5c685f; font-size: 11px; line-height: 1.8; }
+.download-verify p:last-child { margin-bottom: 0; }
+.download-verify code { font: 11px var(--mono); color: #294c39; }
+.download-sha { display: block; margin-bottom: 8px; padding: 8px 10px; background: #f6f6ef; border: 1px solid #d5dccd; color: #294c39; font: 11px/1.6 var(--mono); overflow-wrap: anywhere; }
+.download-doc { margin: 12px 0 0; text-align: center; }
+.download-doc a { color: #466e52; font-size: 12px; font-weight: 600; }
+.download-doc a:hover { color: #86651f; }
+.download-doc a span { margin-left: 6px; }
+
+@media (max-width: 980px) {
+  .proof-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .proof-item + .proof-item { border-left: 0; padding-left: 0; }
+  .proof-item:nth-child(2n) { padding-left: 26px; border-left: 1px solid var(--line); }
+  .proof-item:nth-child(n+3) { border-top: 1px solid var(--line); }
+  .steps { grid-template-columns: 1fr; gap: 0; }
+  .step { padding-right: 0; }
+  .slogan-inner { padding: 36px 34px; }
+}
+@media (max-width: 650px) {
+  .proof { padding-block: 40px 0; }
+  .proof-grid { grid-template-columns: 1fr; }
+  .proof-item + .proof-item, .proof-item:nth-child(2n) { border-left: 0; padding-left: 0; }
+  .proof-item + .proof-item { border-top: 1px solid var(--line); }
+  .step h3 { font-size: 19px; }
+  .slogan-inner { margin-top: 52px; padding: 28px 22px; }
+  .slogan-copy { font-size: 14px; line-height: 1.95; }
 }
