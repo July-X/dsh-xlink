@@ -2,8 +2,8 @@
 //
 // 动画用 H.264 MP4 而不用 animated WebP：WKWebView 会把 animated WebP 的
 // 播放起点拖到窗口真正可见之后，而 `<video>` 的 `ended` 事件只会在完整播完
-// 后触发，遮罩可以据此移除，不再靠「load 后固定 2178ms」猜。WebP 动画素材
-// 仍留在仓库里给网页 / 宣传使用，但不再进入启动链路。
+// 后触发，遮罩可以据此移除，不再靠「load 后固定 2178ms」猜。旧的 animated
+// WebP 已删除，启动链路只保留 MP4 与单帧 poster。
 //
 // 用 `new URL(..., import.meta.url)` 而不是 public + BASE_URL：素材会进入 Vite
 // 构建、拿到内容哈希，并被改写成相对路径。壳用 `tauri://` 自定义协议加载
