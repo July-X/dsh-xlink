@@ -59,7 +59,7 @@ test('设置页只在 Windows 显示灰度抗锯齿开关，并明确提示重�
   assert.match(script, /const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）'/);
   assert.match(
     script,
-    /const GRAYSCALE_AA_RESTART_HINT = '改动后需重启 dsh-xlink 生效。'/,
+    /const GRAYSCALE_AA_RESTART_HINT = '改动后需重启所有 dsh-xlink 壳生效（dev \/ release 共用浏览器档案）。'/,
     '重启提示必须是明确的一句话，不能藏在 tooltip 里'
   );
   // 「只影响管理界面」是错的：环境变量作用于进程内所有 WebView2 环境。
@@ -96,9 +96,12 @@ test('Rust 设置默认关闭、显式值跨重启保留，且保存端口时不
   );
   assert.match(
     commandsRs,
-    /settings::update_for_shell\(settings::current_mode\(\), \|current\| \{\s*current\.grayscale_antialiasing = Some\(enabled\);/,
-    '命令必须写进本壳设置文件'
+    /settings::save_shared_grayscale_antialiasing\(enabled\)\?;/,
+    '命令必须写入跨壳共享偏好（dev / release 共用 WebView2 档案）'
   );
+  assert.match(settingsRs, /const SHARED_RENDERING_FILE: &str = "webview-rendering\.json";/);
+  assert.match(settingsRs, /pub fn save_shared_grayscale_antialiasing\(enabled: bool\)/);
+  assert.match(settingsRs, /fn migrate_shared_grayscale_antialiasing\(\)/);
   assert.match(
     commandsRs,
     /grayscale_antialiasing: incoming\s*\.grayscale_antialiasing\s*\.or\(previous\.grayscale_antialiasing\)/,
@@ -159,4 +162,3 @@ test('启动期在创建任何 WebView2 之前设置环境变量，保留已有�
     '调用点也要只在 Windows 编译；其他平台没有这个模块'
   );
 });
-

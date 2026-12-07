@@ -376,15 +376,14 @@ pub async fn get_mcode_experience() -> Result<bool, String> {
 
 /// 打开 / 关闭「灰度抗锯齿（实验）」。返回生效后的**已保存**取值，供 UI 回显。
 ///
-/// 它只写偏好；真正把 `--disable-lcd-text` 交给 WebView2 的是下一次启动
-/// （`shell::webview_rendering` 在任何 WebView2 环境创建前读同一份设置）。
-/// 当前进程的渲染不会变，所以 UI 必须提示用户重启。
+/// 偏好跨壳共享（dev 与 release 共用 WebView2 档案）；真正把
+/// `--disable-lcd-text` 交给 WebView2 的是下一次启动（`shell::webview_rendering`
+/// 在任何 WebView2 环境创建前读同一份设置）。当前进程的渲染不会变，所以 UI
+/// 必须提示用户重启所有壳。
 #[tauri::command]
 pub async fn set_grayscale_antialiasing(enabled: bool) -> Result<bool, String> {
     blocking(move || {
-        settings::update_for_shell(settings::current_mode(), |current| {
-            current.grayscale_antialiasing = Some(enabled);
-        })?;
+        settings::save_shared_grayscale_antialiasing(enabled)?;
         Ok::<_, String>(enabled)
     })
     .await

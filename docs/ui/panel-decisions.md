@@ -1499,6 +1499,8 @@ Tenengrad -9.0%），版本脚注 12px 被省略号截断。同轮 B 组确认 W
   方法与上一轮 `dsh-xlink-display-ab/` 相同：GDI 客户区抓取 + 最近邻放大，
   未改系统 ClearType，未触碰用户安装版）。
 
+**2026-12-07 跨壳修正**：dev 与 release 共用 `%LOCALAPPDATA%\<identifier>\EBWebView`，WebView2 的浏览器参数必须一致；两个壳的 `settings.json` 各存一份时，值不同会让后启动的壳以 `0x8007139F` 建 WebView2 失败（本机实测：release 开灰度、dev 未开，`pnpm run dev` 启动失败）。偏好改为 `<xlink_home>/shell/webview-rendering.json` 一份共享文件；首次启动从 release 的旧值迁移（release 优先），设置页提示改为「重启所有壳」。只重启其中一个、另一个仍在跑时仍可能参数不一致，必须先退出所有壳。
+
 ## 设置页两栏配平：环境回退与诊断移回右栏（2026-11-02）
 
 用户对着设置页截图说「调整一下UI布局」，并挂 `/humanizer 文本精简一下`。截图里左栏

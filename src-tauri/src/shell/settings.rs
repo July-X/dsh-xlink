@@ -11,7 +11,7 @@
 
 use crate::shell;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +80,9 @@ pub struct Settings {
     /// 是否给本进程的 WebView2 追加 `--disable-lcd-text`（灰度抗锯齿，实验）。
     /// `None` = 默认关。必须落在这里而不是浏览器 localStorage：该参数要在
     /// **任何 WebView2 环境创建之前**读出来，前端启动时已经太晚。
+    /// 实际值跨壳共享（见 [`save_shared_grayscale_antialiasing`]）：dev 与
+    /// release 共用同一个 WebView2 档案，参数不一致时后启动的壳建不出环境。
+    /// 本字段保留给设置页与旧版迁移；`load_for_shell` 会用共享文件覆盖它。
     /// 只在 Windows 生效，其他平台忽略。
     pub grayscale_antialiasing: Option<bool>,
 }
@@ -142,6 +145,68 @@ pub fn grayscale_antialiasing_enabled(settings: &Settings) -> bool {
     settings.grayscale_antialiasing.unwrap_or(false)
 }
 
+/// 跨壳共享的 WebView2 渲染偏好文件（不按 Shell 模式分目录）。
+const SHARED_RENDERING_FILE: &str = "webview-rendering.json";
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct SharedRendering {
+    #[serde(default)]
+    grayscale_antialiasing: Option<bool>,
+}
+
+fn shared_rendering_path() -> PathBuf {
+    shell::paths::shell_shared_file(SHARED_RENDERING_FILE)
+}
+
+fn read_shared_grayscale_antialiasing() -> Option<bool> {
+    let text = fs::read_to_string(shared_rendering_path()).ok()?;
+    serde_json::from_str::<SharedRendering>(&text)
+        .ok()?
+        .grayscale_antialiasing
+}
+
+/// 保存跨壳共享的灰度抗锯齿偏好；下一次启动时由所有壳读取。
+pub fn save_shared_grayscale_antialiasing(enabled: bool) -> Result<(), String> {
+    let path = shared_rendering_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&SharedRendering {
+        grayscale_antialiasing: Some(enabled),
+    })
+    .map_err(|e| e.to_string())?;
+    atomic_write(&path, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn explicit_grayscale_antialiasing(mode: ShellMode) -> Option<bool> {
+    load_checked_inner(&shell::paths::shell_settings_file(mode))
+        .0
+        .grayscale_antialiasing
+}
+
+/// 首次升级：旧版把偏好按壳模式写成两份 settings.json。两个壳共用同一个
+/// WebView2 档案，值必须一致；release 是安装版，优先作为迁移来源。
+fn migrate_shared_grayscale_antialiasing() {
+    if shared_rendering_path().exists() {
+        return;
+    }
+    let Some(value) = explicit_grayscale_antialiasing(ShellMode::Release)
+        .or_else(|| explicit_grayscale_antialiasing(ShellMode::Dev))
+    else {
+        return;
+    };
+    let _ = save_shared_grayscale_antialiasing(value);
+}
+
+fn resolve_grayscale_antialiasing(current: Option<bool>) -> Option<bool> {
+    read_shared_grayscale_antialiasing()
+        .or_else(|| {
+            migrate_shared_grayscale_antialiasing();
+            read_shared_grayscale_antialiasing()
+        })
+        .or(current)
+}
+
 /// 设置文件在 `data_dir` 下的路径。**仅用于旧版 data_dir 解析**——P1 之后
 /// 新写入请用 [`paths::shell_settings_file`]。
 #[cfg_attr(not(test), allow(dead_code))]
@@ -197,7 +262,10 @@ pub fn load_checked_for_shell(mode: ShellMode) -> (Settings, Option<String>) {
 
 /// 读取当前 Shell 模式的设置，忽略诊断信息。
 pub fn load_for_shell(mode: ShellMode) -> Settings {
-    load_checked_for_shell(mode).0
+    let (mut settings, _) = load_checked_for_shell(mode);
+    settings.grayscale_antialiasing =
+        resolve_grayscale_antialiasing(settings.grayscale_antialiasing);
+    settings
 }
 
 /// 持久化当前 Shell 模式的设置。
@@ -643,6 +711,46 @@ mod shell_aware_tests {
             grayscale_antialiasing: Some(true),
             ..Settings::default()
         }));
+    }
+
+    /// dev 与 release 共用 WebView2 档案，灰度偏好必须跨壳一致；旧版两份
+    /// settings.json 首次读取时迁移到一份共享文件，release 的显式值优先。
+    #[test]
+    fn grayscale_preference_is_shared_across_shell_modes() {
+        let home = temp_dir("grayscale-shared");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        save_for_shell(
+            ShellMode::Release,
+            &Settings {
+                grayscale_antialiasing: Some(true),
+                ..Settings::default()
+            },
+        )
+        .expect("save release");
+        save_for_shell(
+            ShellMode::Dev,
+            &Settings {
+                grayscale_antialiasing: Some(false),
+                ..Settings::default()
+            },
+        )
+        .expect("save dev");
+
+        assert!(
+            grayscale_antialiasing_enabled(&load_for_shell(ShellMode::Dev)),
+            "两份旧值冲突时 release 优先，dev 必须拿到同一个值"
+        );
+        let shared = home.join("shell").join("webview-rendering.json");
+        assert!(shared.exists(), "第一次读取应迁移出共享偏好文件");
+
+        save_shared_grayscale_antialiasing(false).expect("save shared");
+        assert!(!grayscale_antialiasing_enabled(&load_for_shell(
+            ShellMode::Release
+        )));
+        assert!(!grayscale_antialiasing_enabled(&load_for_shell(
+            ShellMode::Dev
+        )));
+        std::fs::remove_dir_all(home).ok();
     }
 
     /// 首次启动的 release 与 dev 都应该是「缺文件 = 默认 + 无警告」。

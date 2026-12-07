@@ -194,6 +194,13 @@ pub fn shell_settings_file(mode: ShellMode) -> PathBuf {
     shell_dir(mode).join("settings.json")
 }
 
+/// 跨壳共享的 Shell 文件：`<xlink_home>/shell/<name>`。
+///
+/// 只放两个壳必须看到同一份值的偏好；按壳模式分开的状态仍走 [`shell_dir`]。
+pub fn shell_shared_file(name: &str) -> PathBuf {
+    xlink_home().join("shell").join(name)
+}
+
 /// Shell UI 状态文件：`<xlink_home>/shell/<mode>/ui-state.json`。
 ///
 /// 与设置文件分离：UI 状态高频写入（窗口大小、面板展开、tab 选择等），

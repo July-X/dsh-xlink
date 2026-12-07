@@ -58,7 +58,7 @@ watch(() => [store.activePanel, mcodeExperience.value], ([panel, experience]) =>
 const isWindowsPlatform = document.body.classList.contains('platform-windows');
 const WINDOWS_RENDERING_LABEL = '字体显示优化（实验）';
 const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）';
-const GRAYSCALE_AA_RESTART_HINT = '改动后需重启 dsh-xlink 生效。';
+const GRAYSCALE_AA_RESTART_HINT = '改动后需重启所有 dsh-xlink 壳生效（dev / release 共用浏览器档案）。';
 const port = ref(undefined);
 // 固定值（默认 web）：保存时仍要原样回传，否则 Rust 侧的合并会把 profile 覆盖。
 const profile = ref('');
