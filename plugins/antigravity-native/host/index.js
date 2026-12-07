@@ -339,6 +339,7 @@ const errors = {
   project_already_bound: "当前对话已绑定 Antigravity 项目",
   connection_timeout: "连接 Antigravity 超时，请在当前会话重试。",
   connection_lost: "与 Antigravity 的连接中断了。已生成的内容会保留，请重试。",
+  shared_frontend_lost: "Antigravity 共享连接已退出。已生成的内容会保留，请重试。",
   rate_limit: "Antigravity 请求受到限流，请稍后再试。",
   quota: "Antigravity 额度已用尽，请稍后再试；可在 XLink 设置 → Gemini · Antigravity → 诊断查看最近失败。",
   content_refused: "模型拒绝了本轮内容，请调整措辞或附件后再发。",

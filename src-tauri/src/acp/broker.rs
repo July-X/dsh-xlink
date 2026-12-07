@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::mcp::{self, GoalBridge, GoalTarget, ToolCall};
+use super::pool;
 use super::rpc::{AgentChild, Frame, Handler, Reply, RpcError};
 use super::store::{self, Entry, SessionRecord, ToolEntry};
 use super::verify;
@@ -32,6 +33,7 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 /// 停止后等待原 session/prompt 返回终态的上限；过了就回收连接并标「中断」。
 pub(super) const STOP_GRACE: Duration = Duration::from_secs(15);
 pub(super) const NATIVE_PREFIX: &str = "native-";
+pub(super) const SHARED_FRONTEND_LOST: &str = "shared_frontend_lost";
 
 pub(super) fn is_native(id: &str) -> bool {
     id.starts_with(NATIVE_PREFIX)
@@ -42,6 +44,7 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Default)]
 pub struct AcpState {
     inner: Arc<Mutex<Inner>>,
+    pool: Arc<pool::Pool>,
 }
 
 #[derive(Default)]
@@ -88,6 +91,7 @@ struct Live {
     acp_session_id: Option<String>,
     full_access: bool,
     agent: Option<Arc<AgentChild>>,
+    lease: Option<Arc<pool::Lease>>,
     handshake: Option<verify::AgentHandshake>,
     status: String,
     transcript: Vec<Entry>,
@@ -727,7 +731,7 @@ fn classify_rpc_failure(error: &RpcError) -> &'static str {
 fn failure_category(code: &str) -> &'static str {
     match code {
         "needs_login" => "login",
-        "connection_lost" | "connection_timeout" => "connection",
+        "connection_lost" | "connection_timeout" | SHARED_FRONTEND_LOST => "connection",
         "rate_limit" => "rate_limit",
         "quota" => "quota",
         "content_refused" | "refusal" => "content_refused",
@@ -1470,7 +1474,7 @@ impl From<&str> for OpenError {
 /// 一条会话是否真的占着连接（或正在建连接）。失败 / 中断的会话没有进程：既不该
 /// 算进并发上限，重新连接时也应该重建一条连接，而不是把旧视图原样递回去。
 fn holds_connection(live: &Live) -> bool {
-    live.agent.is_some() || live.status == "opening"
+    live.agent.is_some() || live.lease.is_some() || live.status == "opening"
 }
 
 /// 准备打开一个会话：校验开关与 CLI 路径、并发上限，复用已有连接或重建一条。
@@ -1584,6 +1588,7 @@ fn prepare_open(
                 acp_session_id: new_record.acp_session_id.clone(),
                 full_access: new_record.full_access,
                 agent: None,
+                lease: None,
                 handshake: None,
                 status: "opening".to_string(),
                 transcript,
@@ -1634,18 +1639,26 @@ pub(crate) fn open(
 
 pub(super) fn open_native(
     app: &AppHandle,
-    id: &str,
+    (scope, id): (&str, &str),
     project: String,
     bound: bool,
     replace_binding: bool,
     goal_tool: Option<GoalBridge>,
     side_fork_source: Option<String>,
 ) -> Result<(), OpenError> {
+    if bound && !replace_binding && pool_enabled() {
+        let state = state_of(app);
+        if native_bound_session(&state, id)
+            .is_some_and(|remote| state.pool.has_remote(scope, &remote))
+        {
+            return Err(OpenError::InUse);
+        }
+    }
     start_open(
         app,
         Some(project),
         bound.then(|| id.to_string()),
-        Some(id),
+        Some((scope, id)),
         replace_binding,
         goal_tool,
         side_fork_source,
@@ -1795,13 +1808,14 @@ fn start_open(
     app: &AppHandle,
     project: Option<String>,
     session_id: Option<String>,
-    native_id: Option<&str>,
+    native: Option<(&str, &str)>,
     replace_binding: bool,
     goal_tool: Option<GoalBridge>,
     side_fork_source: Option<String>,
 ) -> Result<SessionView, OpenError> {
     let state = state_of(app);
-    let outcome = prepare_open(&state, project, session_id, native_id)?;
+    let outcome = prepare_open(&state, project, session_id, native.map(|(_, id)| id))?;
+    let scope = native.map(|(scope, _)| scope.to_owned());
     let opened = match outcome {
         OpenOutcome::Running(view) => return Ok(view),
         OpenOutcome::Started(opened) => opened,
@@ -1824,6 +1838,7 @@ fn start_open(
                 app_for_thread,
                 state_for_thread,
                 opened,
+                scope,
                 replace_binding,
                 side_fork_source,
             );
@@ -1839,10 +1854,15 @@ fn start_open(
     Ok(view)
 }
 
+fn pool_enabled() -> bool {
+    cfg!(windows) && std::env::var("DSH_XLINK_ACP_POOL").as_deref() == Ok("1")
+}
+
 fn connect(
     app: AppHandle,
     state: AcpState,
     opened: Opened,
+    scope: Option<String>,
     replace_binding: bool,
     side_fork_source: Option<String>,
 ) {
@@ -1869,31 +1889,89 @@ fn connect(
         .acp_session_id
         .as_deref()
         .filter(|_| !replace_binding);
-    let (full_access, args) =
-        session_launch_args(&record, resume_id, verify::process_per_session(&program));
+    let isolated = verify::process_per_session(&program);
+    let (full_access, args) = session_launch_args(&record, resume_id, isolated);
     if !is_current(&state, &id, generation) {
         return;
     }
-    let agent = match AgentChild::spawn(&program, &args, &project, handler, on_exit) {
-        Ok(agent) => agent,
-        Err(error) => {
-            set_failure(&app, &state, &id, generation, "error", error);
+    let lease = scope
+        .filter(|_| isolated && !full_access && pool_enabled())
+        .and_then(|scope| {
+            let metadata = program.metadata().ok()?;
+            let canonical_program = std::fs::canonicalize(&program).ok()?;
+            let canonical_project = std::fs::canonicalize(&project).ok()?;
+            let modified = metadata.modified().ok()?;
+            let (version, login_generation) = with_inner(&state, |inner| {
+                (inner.signed_in == Some(true)
+                    && inner.config.cli_path.as_deref().map(Path::new) == Some(program.as_path()))
+                .then_some((inner.config.cli_version.clone()?, inner.login_generation))
+            })?;
+            let key = pool::Key {
+                scope,
+                project: canonical_project,
+                program: canonical_program,
+                version,
+                modified,
+                size: metadata.len(),
+                login_generation,
+                args: args.clone(),
+            };
+            state
+                .pool
+                .lease(key, generation, handler.clone(), on_exit.clone())
+                .map(|lease| (lease, login_generation))
+        });
+    let _opening = lease.as_ref().map(|(lease, _)| crate::lock(&lease.opening));
+    // Only opening RPCs serialize. Each worker can stream and stop while a peer opens.
+    let _setup = lease.as_ref().map(|(lease, _)| lease.serialize_setup());
+    let shared = lease
+        .as_ref()
+        .filter(|(lease, login_generation)| {
+            with_inner(&state, |inner| {
+                if !lease.accepts_setup()
+                    || inner.signed_in != Some(true)
+                    || inner.login_generation != *login_generation
+                {
+                    return false;
+                }
+                let Some(live) = inner
+                    .live
+                    .get_mut(&id)
+                    .filter(|live| live.generation == generation && live.status == "opening")
+                else {
+                    return false;
+                };
+                live.lease = Some(lease.clone());
+                true
+            })
+        })
+        .map(|(lease, _)| lease);
+    let (agent, handshake) = if let Some(lease) = shared {
+        (lease.agent(), lease.handshake())
+    } else {
+        if !is_current(&state, &id, generation) {
             return;
         }
-    };
-    if !is_current(&state, &id, generation) {
-        agent.close();
-        return;
-    }
-    let initialized = match verify::initialize(&agent) {
-        Ok(response) => response,
-        Err(error) => {
+        let agent = match AgentChild::spawn(&program, &args, &project, handler, on_exit) {
+            Ok(agent) => agent,
+            Err(error) => {
+                set_failure(&app, &state, &id, generation, "error", error);
+                return;
+            }
+        };
+        if !is_current(&state, &id, generation) {
             agent.close();
-            set_failure(&app, &state, &id, generation, "error", error);
             return;
         }
+        match verify::initialize(&agent) {
+            Ok(response) => (agent, verify::parse_handshake(&response)),
+            Err(error) => {
+                agent.close();
+                set_failure(&app, &state, &id, generation, "error", error);
+                return;
+            }
+        }
     };
-    let handshake = verify::parse_handshake(&initialized);
     if !handshake.compatible {
         agent.close();
         set_failure(
@@ -1903,9 +1981,25 @@ fn connect(
             generation,
             "incompatible",
             format!(
-                "CLI 使用的通信协议版本为 {}，当前仅支持 v1",
+                "CLI protocol version {} is not ACP v1",
                 handshake.protocol_version
             ),
+        );
+        return;
+    }
+    let close_independent = || {
+        if shared.is_none() {
+            agent.close();
+        }
+    };
+    if shared.is_some_and(|lease| resume_id.is_some_and(|id| lease.has_remote(id))) {
+        set_failure(
+            &app,
+            &state,
+            &id,
+            generation,
+            "error",
+            "ACP conversation already has a worker".into(),
         );
         return;
     }
@@ -1933,7 +2027,7 @@ fn connect(
     let mut restoring = false;
     let outcome = match servers {
         None => {
-            agent.close();
+            close_independent();
             return;
         }
         Some(Err(error)) => Err(RpcError::transport(error)),
@@ -1946,14 +2040,20 @@ fn connect(
                 servers.as_ref(),
                 |params| agent.request("session/fork", params, Some(Duration::from_secs(15))),
             )
-            .unwrap_or_else(|error| {
+            .or_else(|error| {
+                // A timed-out fork can still create a worker. Never keep admitting to that frontend.
+                if error.code == 0 && shared.is_some() {
+                    return Err(error);
+                }
                 crate::shell::shell_events::record(
                     "acp-native",
                     &format!("session/fork fallback ({})", error.code),
                 );
-                None
+                Ok(None)
             });
-            if let Some(response) = response {
+            if let Err(error) = response {
+                Err(error)
+            } else if let Ok(Some(response)) = response {
                 forked = true;
                 crate::shell::shell_events::record("acp-native", "session/fork succeeded");
                 Ok(response)
@@ -1969,7 +2069,12 @@ fn connect(
                                 }
                             });
                         }
-                        let result = agent.request(method, params, Some(OPEN_TIMEOUT));
+                        let timeout = if shared.is_some() {
+                            Duration::from_secs(15)
+                        } else {
+                            OPEN_TIMEOUT
+                        };
+                        let result = agent.request(method, params, Some(timeout));
                         if replay && result.is_err() {
                             with_inner(&state, |inner| {
                                 if let Some(live) = inner.live.get_mut(&id) {
@@ -2006,15 +2111,33 @@ fn connect(
                     if restoring { "resume_failed" } else { "error" },
                     "Antigravity 会话标识无效".into(),
                 );
-                agent.close();
+                if let Some(lease) = shared {
+                    lease.retire();
+                }
+                close_independent();
                 return;
+            }
+            if let Some(lease) = shared {
+                let remote = acp_session_id.as_deref().or(resume_id);
+                if !remote.is_some_and(|remote| lease.bind(remote)) {
+                    lease.retire();
+                    set_failure(
+                        &app,
+                        &state,
+                        &id,
+                        generation,
+                        "error",
+                        "Invalid or duplicate ACP worker session ID".into(),
+                    );
+                    return;
+                }
             }
             let options = parse_config_options(response.get("configOptions"));
             let (applied, login_updated) = with_inner(&state, |inner| {
                 let Some(live) = inner.live.get_mut(&id) else {
                     return (false, false);
                 };
-                if live.generation != generation {
+                if live.generation != generation || agent.is_closed() {
                     return (false, false);
                 }
                 if let Some(acp_session_id) = acp_session_id {
@@ -2052,15 +2175,16 @@ fn connect(
                 live.read_only = false;
                 live.updated_at = now();
                 sync_record(inner, &id);
-                let login_updated =
-                    inner.config.cli_path.as_deref().map(Path::new) == Some(program.as_path());
+                let login_updated = inner.config.cli_path.as_deref().map(Path::new)
+                    == Some(program.as_path())
+                    && (shared.is_none() || inner.signed_in != Some(true));
                 if login_updated {
                     mark_login_state(inner, true);
                 }
                 (true, login_updated)
             });
             if !applied {
-                agent.close();
+                close_independent();
                 return;
             }
             // 登录结论落盘失败只记日志；本次会话照常继续，内存里的结论仍生效。
@@ -2076,7 +2200,7 @@ fn connect(
                     "error",
                     "无法保存 Antigravity 会话绑定".into(),
                 );
-                agent.close();
+                close_independent();
                 return;
             }
             with_inner(&state, |inner| {
@@ -2094,7 +2218,19 @@ fn connect(
         }
         Err(error) => {
             let auth = verify::is_auth_required(&error);
-            agent.close();
+            if let Some(lease) = shared {
+                if error.code == 0 || auth {
+                    lease.retire();
+                }
+                if let Some(remote) = resume_id.filter(|_| restoring && error.code == 0) {
+                    lease.fence_remote(remote);
+                }
+            }
+            close_independent();
+            if shared.is_some() && agent.is_closed() {
+                set_failure(&app, &state, &id, generation, "interrupted", error.message);
+                return;
+            }
             if is_native(&id) && restoring && !auth {
                 crate::shell::shell_events::record(
                     "acp-native",
@@ -2213,23 +2349,24 @@ fn set_failure(
     status: &str,
     message: String,
 ) {
-    let code = match status {
-        "needs_login" => "needs_login",
-        "binding_missing" => "binding_missing",
-        "resume_failed" => "resume_failed",
-        "interrupted" => "connection_lost",
-        "incompatible" => "error",
-        _ => classify_failure_message(&message),
-    };
     let native = is_native(id);
     let (view, recorded) = with_inner(state, |inner| {
-        {
+        let code = {
             let Some(live) = inner.live.get_mut(id) else {
                 return (None, false);
             };
             if live.generation != generation {
                 return (None, false);
             }
+            let code = match status {
+                "needs_login" => "needs_login",
+                "binding_missing" => "binding_missing",
+                "resume_failed" => "resume_failed",
+                "interrupted" if live.lease.is_some() => SHARED_FRONTEND_LOST,
+                "interrupted" => "connection_lost",
+                "incompatible" => "error",
+                _ => classify_failure_message(&message),
+            };
             live.status = status.to_string();
             live.error = Some(message);
             live.agent = None;
@@ -2237,12 +2374,14 @@ fn set_failure(
             live.pending_order.clear();
             live.native_approval = None;
             live.replay = None;
+            live.turn = None;
             live.updated_at = now();
             if native {
                 live.stop_reason = Some(code.to_string());
                 push_native_failure(live, code, "");
             }
-        }
+            code
+        };
         if native {
             record_last_failure(inner, code, id);
         }
@@ -2978,6 +3117,7 @@ pub(super) fn native_pending_approval(app: &AppHandle, id: &str) -> Value {
         inner
             .live
             .get(id)
+            .filter(|live| live.agent.as_ref().is_some_and(|agent| !agent.is_closed()))
             .and_then(|live| live.native_approval.as_ref())
             .map(|approval| approval.view.clone())
             .unwrap_or(Value::Null)
@@ -2993,7 +3133,11 @@ pub(super) fn answer_native_approval(
     let nonce = u128::from_str_radix(request, 16).map_err(|_| "无效的审批编号")?;
     let (agent, project, pending, expired) = with_inner(state, |inner| -> Result<_, String> {
         let live = inner.live.get_mut(id).ok_or("审批所属的会话已关闭")?;
-        let agent = live.agent.clone().ok_or("Antigravity 连接已断开")?;
+        let agent = live
+            .agent
+            .clone()
+            .filter(|agent| !agent.is_closed())
+            .ok_or("Antigravity 连接已断开")?;
         let pending = take_native_approval(live, live.generation, |pending| pending.nonce == nonce)
             .ok_or("审批已过期或已处理")?;
         let expired = pending.started.elapsed() >= NATIVE_APPROVAL_TIMEOUT;
@@ -3490,7 +3634,7 @@ pub(crate) fn prompt_with_images(
     if text.is_empty() && images.is_empty() {
         return Err("不能发送空消息".to_string());
     }
-    let (agent, acp_session_id, generation, turn, user_entry, view) =
+    let (agent, acp_session_id, generation, turn, user_entry, view, pooled) =
         with_inner(&state, |inner| -> Result<_, String> {
             let Some(live) = inner.live.get_mut(id) else {
                 return Err("该会话没有打开的连接；请从列表重新打开".to_string());
@@ -3522,11 +3666,12 @@ pub(crate) fn prompt_with_images(
             live.updated_at = now();
             let generation = live.generation;
             live.config_values.remove(NATIVE_EMPTY_BINDING);
+            let pooled = live.lease.is_some();
             let (turn, entry) = append_user_prompt(live, id, text.clone());
             live.native_output = structured.then(NativeOutput::default);
             sync_record(inner, id);
             let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
-            Ok((agent, acp_session_id, generation, turn, entry, view))
+            Ok((agent, acp_session_id, generation, turn, entry, view, pooled))
         })?;
     emit_entry(app, id, generation, &user_entry);
     emit_session_view(app, id, generation, &view);
@@ -3606,11 +3751,22 @@ pub(crate) fn prompt_with_images(
                         )
                     }
                     Err(error) => {
+                        if let Some(lease) = live
+                            .lease
+                            .as_ref()
+                            .filter(|_| verify::is_auth_required(error))
+                        {
+                            lease.retire();
+                        }
                         live.status = "interrupted".to_string();
                         live.error = Some(format!("本轮中断：{}；请重新连接后重试", error.message));
                         live.agent = None;
                         if native {
-                            let code = classify_rpc_failure(error);
+                            let code = if pooled && agent.is_closed() {
+                                SHARED_FRONTEND_LOST
+                            } else {
+                                classify_rpc_failure(error)
+                            };
                             live.stop_reason = Some(code.to_string());
                             failure_message = Some(error.message.clone());
                             (Some(code), false)
@@ -3643,7 +3799,7 @@ pub(crate) fn prompt_with_images(
             if let Some(view) = view {
                 emit_session_view(&app_for_thread, &id_for_thread, generation, &view);
             }
-            if outcome.is_err() {
+            if outcome.is_err() && !pooled {
                 agent.close();
             }
         })
@@ -3691,7 +3847,7 @@ fn expire_stop(live: &mut Live, generation: u64, turn: u128) -> bool {
 
 pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
     let state = state_of(app);
-    let (agent, acp_session_id, generation, turn, view, cancelled) =
+    let (agent, acp_session_id, generation, turn, view, cancelled, pooled) =
         with_inner(&state, |inner| -> Result<_, String> {
             let Some(live) = inner.live.get_mut(id) else {
                 return Err("该会话没有打开的连接".to_string());
@@ -3711,9 +3867,18 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
             live.stop_reason = None;
             live.updated_at = now();
             let generation = live.generation;
+            let pooled = live.lease.is_some();
             sync_record(inner, id);
             let view = view_of(inner, id).ok_or_else(|| "会话视图不可用".to_string())?;
-            Ok((agent, acp_session_id, generation, turn, view, cancelled))
+            Ok((
+                agent,
+                acp_session_id,
+                generation,
+                turn,
+                view,
+                cancelled,
+                pooled,
+            ))
         })?;
     for (request_id, reply) in cancelled {
         let _ = agent.respond(&request_id, reply);
@@ -3722,7 +3887,9 @@ pub(crate) fn stop(app: &AppHandle, id: &str) -> Result<(), String> {
     if let Err(error) = agent.notify("session/cancel", json!({ "sessionId": acp_session_id })) {
         // 通知都发不出去 ⇒ 这条连接已经废了：直接按「中断」收尾，别把会话挂在
         // stopping 上等一个不会到来的回执。
-        agent.close();
+        if !pooled {
+            agent.close();
+        }
         set_failure(
             app,
             &state,
@@ -4061,6 +4228,15 @@ pub(super) fn native_updates(
 
 pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
     let state = state_of(app);
+    let lease = with_inner(&state, |inner| {
+        let live = inner.live.get_mut(id)?;
+        if live.status == "opening" {
+            live.status = "stopping".into();
+        }
+        live.lease.clone()
+    });
+    // session/close before the terminal resume response can leave a late worker behind.
+    let _opened = lease.as_ref().map(|lease| crate::lock(&lease.opening));
     let removed = with_inner(&state, |inner| {
         let snapshot = inner.live.get(id).map(|live| SessionRecord {
             id: id.to_string(),
@@ -4089,7 +4265,18 @@ pub(crate) fn close_session(app: &AppHandle, id: &str) -> Result<(), String> {
         return Ok(());
     };
     let mut outcome = None;
-    if let Some(agent) = live.agent {
+    if let Some(lease) = &lease {
+        if live.agent.is_some() {
+            let mut live = live;
+            let cancelled = take_cancelled_pending(&mut live);
+            if let Some(agent) = live.agent {
+                for (request_id, reply) in cancelled {
+                    let _ = agent.respond(&request_id, reply);
+                }
+            }
+        }
+        lease.close();
+    } else if let Some(agent) = live.agent {
         let can_close = live
             .handshake
             .as_ref()
@@ -6639,6 +6826,7 @@ mod tests {
                     acp_session_id: Some("acp-1".to_string()),
                     full_access: false,
                     agent: None,
+                    lease: None,
                     handshake: None,
                     status: "interrupted".to_string(),
                     transcript: Vec::new(),

@@ -14,6 +14,7 @@ pub(crate) mod cmd;
 pub(crate) mod kernel_compat;
 pub(crate) mod mcp;
 pub(crate) mod native;
+mod pool;
 pub(crate) mod rpc;
 pub(crate) mod store;
 pub(crate) mod verify;

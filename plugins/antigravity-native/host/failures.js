@@ -6,6 +6,7 @@
 // 已有的稳定码，让工作台分别提供「继续生成」或明确的停止原因。
 const llmCodes = Object.freeze({
   connection_lost: "TRANSPORT",
+  shared_frontend_lost: "SERVER",
   connection_timeout: "TIMEOUT",
   rate_limit: "RATE_LIMIT",
   quota: "QUOTA",

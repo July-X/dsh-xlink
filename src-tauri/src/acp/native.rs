@@ -702,7 +702,7 @@ pub(crate) fn serve(
         let identity = broker::cli_identity(app);
         broker::open_native(
             app,
-            &binding,
+            (scope, &binding),
             project_path.into_owned(),
             bound,
             replace_binding,
@@ -880,11 +880,15 @@ fn model_request(
 ) -> Value {
     let deadline = Instant::now() + Duration::from_secs(90);
     while !disconnected(stream, shutdown) && Instant::now() < deadline {
-        match broker::native_state(app, binding, None).0.as_str() {
+        let (status, _, reason, _) = broker::native_state(app, binding, None);
+        match status.as_str() {
             "opening" => {}
             "needs_login" => return json!({"error":"needs_login"}),
             "binding_missing" => return json!({"error":"binding_missing"}),
             "resume_failed" => return json!({"error":"resume_failed"}),
+            "interrupted" if reason.as_deref() == Some(broker::SHARED_FRONTEND_LOST) => {
+                return json!({"error":broker::SHARED_FRONTEND_LOST})
+            }
             "idle" => {
                 let result = broker::native_models(app, binding);
                 if let Err(error) = &result {

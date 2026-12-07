@@ -178,10 +178,57 @@ pub(crate) fn read_frame_line<R: BufRead>(reader: &mut R) -> std::io::Result<Opt
 }
 
 struct Shared {
-    pending: Mutex<HashMap<u64, SyncSender<Result<Value, RpcError>>>>,
+    pending: Mutex<HashMap<u64, Waiting>>,
     closed: AtomicBool,
     next_id: AtomicU64,
     stderr: Mutex<Vec<String>>,
+}
+
+struct Waiting {
+    session: Option<String>,
+    sender: SyncSender<Result<Value, RpcError>>,
+}
+
+#[cfg(windows)]
+type Tree = std::os::windows::io::OwnedHandle;
+#[cfg(not(windows))]
+type Tree = ();
+
+#[cfg(windows)]
+fn managed_tree(child: &Child) -> std::io::Result<Tree> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    // SAFETY: the new job is unnamed and unshared, and the owned handles stay valid across calls.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owned = Tree::from_raw_handle(job);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job, child.as_raw_handle()) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(owned)
+    }
+}
+
+#[cfg(not(windows))]
+fn managed_tree(_: &Child) -> std::io::Result<Tree> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
@@ -192,6 +239,7 @@ pub(crate) struct AgentChild {
     shared: Arc<Shared>,
     writer: Arc<Mutex<Option<ChildStdin>>>,
     child: Mutex<Child>,
+    tree: Option<Mutex<Option<Tree>>>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     shutdown: Mutex<bool>,
     #[cfg(test)]
@@ -207,6 +255,27 @@ impl AgentChild {
         cwd: &Path,
         handler: Handler,
         on_exit: ExitHook,
+    ) -> Result<Arc<Self>, String> {
+        Self::spawn_inner(program, args, cwd, handler, on_exit, false)
+    }
+
+    pub(super) fn spawn_managed(
+        program: &Path,
+        args: &[&str],
+        cwd: &Path,
+        handler: Handler,
+        on_exit: ExitHook,
+    ) -> Result<Arc<Self>, String> {
+        Self::spawn_inner(program, args, cwd, handler, on_exit, true)
+    }
+
+    fn spawn_inner(
+        program: &Path,
+        args: &[&str],
+        cwd: &Path,
+        handler: Handler,
+        on_exit: ExitHook,
+        managed: bool,
     ) -> Result<Arc<Self>, String> {
         let mut command = std::process::Command::new(program);
         command
@@ -224,6 +293,17 @@ impl AgentChild {
         let mut child = command
             .spawn()
             .map_err(|error| format!("无法启动 CLI（{}）：{error}", program.display()))?;
+        let tree = if managed {
+            match managed_tree(&child) {
+                Ok(tree) => Some(Mutex::new(Some(tree))),
+                Err(error) => {
+                    crate::shell::process::terminate_process_group(&mut child);
+                    return Err(format!("ACP Job Object: {error}"));
+                }
+            }
+        } else {
+            None
+        };
         let stdin = child
             .stdin
             .take()
@@ -261,8 +341,8 @@ impl AgentChild {
                             match parse_frame(&line) {
                                 Ok(Frame::Response { id, result }) => {
                                     let waiting = crate::lock(&reader_shared.pending).remove(&id);
-                                    if let Some(sender) = waiting {
-                                        let _ = sender.send(result);
+                                    if let Some(waiting) = waiting {
+                                        let _ = waiting.sender.send(result);
                                     }
                                 }
                                 Ok(frame) => match handler(&frame) {
@@ -320,15 +400,42 @@ impl AgentChild {
             .map_err(|error| format!("无法启动诊断读线程：{error}"))?;
         threads.push(stderr_thread);
 
-        Ok(Arc::new(Self {
+        let agent = Arc::new(Self {
             shared,
             writer,
             child: Mutex::new(child),
+            tree,
             threads: Mutex::new(threads),
             shutdown: Mutex::new(false),
             #[cfg(test)]
             reply_observer: Mutex::new(None),
-        }))
+        });
+        if managed {
+            let watched = agent.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("acp-frontend-watch".into())
+                .spawn(move || loop {
+                    if watched.is_closed() {
+                        watched.close();
+                        break;
+                    }
+                    if !matches!(crate::lock(&watched.child).try_wait(), Ok(None)) {
+                        let unexpected = !watched.shared.closed.swap(true, Ordering::SeqCst);
+                        watched.stop_managed_tree();
+                        if unexpected {
+                            on_exit("ACP frontend exited".into());
+                        }
+                        watched.close();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                })
+            {
+                agent.close();
+                return Err(error.to_string());
+            }
+        }
+        Ok(agent)
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -348,12 +455,19 @@ impl AgentChild {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, RpcError> {
-        if self.is_closed() {
-            return Err(RpcError::transport("CLI 连接已断开"));
-        }
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst) + 1;
         let (sender, receiver) = mpsc::sync_channel(1);
-        crate::lock(&self.shared.pending).insert(id, sender);
+        {
+            let mut pending = crate::lock(&self.shared.pending);
+            if self.is_closed() {
+                return Err(RpcError::transport("CLI 连接已断开"));
+            }
+            let session = params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            pending.insert(id, Waiting { session, sender });
+        }
         let payload = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if let Err(error) = write_value(&self.writer, &payload) {
             crate::lock(&self.shared.pending).remove(&id);
@@ -382,6 +496,19 @@ impl AgentChild {
             &self.writer,
             &json!({ "jsonrpc": "2.0", "method": method, "params": params }),
         )
+    }
+
+    pub(super) fn fail_session(&self, remote: &str) {
+        crate::lock(&self.shared.pending)
+            .retain(|_, waiting| waiting.session.as_deref() != Some(remote));
+    }
+
+    pub(super) fn stop_managed_tree(&self) {
+        if let Some(tree) = &self.tree {
+            self.shared.closed.store(true, Ordering::SeqCst);
+            crate::lock(tree).take();
+            fail_pending(&self.shared, "ACP frontend closed");
+        }
     }
 
     #[cfg(test)]
@@ -417,16 +544,22 @@ impl AgentChild {
             *done = true;
         }
         self.shared.closed.store(true, Ordering::SeqCst);
+        self.stop_managed_tree();
         crate::lock(&self.writer).take();
         let outcome = {
             let mut child = crate::lock(&self.child);
-            match crate::shell::process::terminate_process_group(&mut child) {
-                crate::shell::process::GroupStopOutcome::Stopped => "已停止".to_string(),
-                crate::shell::process::GroupStopOutcome::StillAlive => {
-                    "CLI 进程仍在运行，请手动结束它".to_string()
-                }
-                crate::shell::process::GroupStopOutcome::Unknown(reason) => {
-                    format!("无法确认 CLI 进程已停止：{reason}")
+            if self.tree.is_some() {
+                let _ = child.wait();
+                "已停止".to_owned()
+            } else {
+                match crate::shell::process::terminate_process_group(&mut child) {
+                    crate::shell::process::GroupStopOutcome::Stopped => "已停止".to_string(),
+                    crate::shell::process::GroupStopOutcome::StillAlive => {
+                        "CLI 进程仍在运行，请手动结束它".to_string()
+                    }
+                    crate::shell::process::GroupStopOutcome::Unknown(reason) => {
+                        format!("无法确认 CLI 进程已停止：{reason}")
+                    }
                 }
             }
         };
@@ -466,7 +599,7 @@ fn write_value(writer: &Mutex<Option<ChildStdin>>, value: &Value) -> Result<(), 
 fn fail_pending(shared: &Shared, reason: &str) {
     let pending: Vec<_> = crate::lock(&shared.pending)
         .drain()
-        .map(|(_, sender)| sender)
+        .map(|(_, waiting)| waiting.sender)
         .collect();
     for sender in pending {
         let _ = sender.send(Err(RpcError::transport(reason)));

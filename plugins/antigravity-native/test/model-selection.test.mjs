@@ -1476,3 +1476,20 @@ test("侧聊 fork 同时传本轮正文和有界快照回退，显式引用时�
   assert.equal(requests[1].sideFork, undefined);
   assert.equal(withoutContextPrefix(requests[1].action.text), quote);
 });
+
+test("共享 ACP 前端退出时无可见正文也不重发", async (t) => {
+  let prompts = 0;
+  const { step, stream } = harness(t, ({ action }) => {
+    if (action.action === "models") return Response.json(cachedCatalog);
+    prompts += 1;
+    return reply({ stop: "shared_frontend_lost" });
+  });
+  const session = agent("shared-front-no-retry");
+  session.model.select({ provider: name, model: "cached" });
+  await step(session);
+  await assert.rejects(Array.fromAsync(stream(session)), {
+    bridgeCode: "shared_frontend_lost",
+    code: "SERVER",
+  });
+  assert.equal(prompts, 1);
+});
