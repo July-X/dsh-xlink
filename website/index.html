@@ -58,17 +58,104 @@
         </div>
         <p class="hero-platforms">WINDOWS x86_64 <span> / </span> INTEL MACOS <span class="release-sep">·</span> <a href="#release">最新 v0.8.3-rc.2 →</a></p>
       </div>
-      <div class="term" data-demo aria-label="dsh-xlink 工作流示意动画">
-        <div class="term__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="term__title">dsh-xlink · 工作台</span><span class="term__tag">示意</span></div>
-        <div class="term__body">
-          <p class="term__line term__line--sys"><span class="term__mark">▸</span><span class="term__text" data-type>内核版本 · 安装 dsh 内核</span><span class="term__note">完成</span></p>
-          <p class="term__line term__line--sys"><span class="term__mark">▸</span><span class="term__text" data-type>概览 · 启动工作台</span><span class="term__note">运行中</span></p>
-          <p class="term__line term__line--ask"><span class="term__mark">›</span><span class="term__text" data-type>@DeepSeek/产品方案讨论</span><span class="term__note">引用 1 段文字快照</span></p>
-          <p class="term__line term__line--ask"><span class="term__mark">›</span><span class="term__text" data-type>接着上一段讨论，把方案补完</span></p>
-          <p class="term__line term__line--side"><span class="term__mark">●</span><span class="term__text" data-type>侧边提问 · 换个模型问一句</span><span class="term__note">不动主会话草稿</span></p>
-          <p class="term__line term__line--sys"><span class="term__mark">▸</span><span class="term__text" data-type>关掉面板 · 收进托盘</span><span class="term__note">任务继续跑</span></p>
+      <div class="replay" data-demo aria-label="dsh-xlink 操作路径回放示意">
+        <div class="replay__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="replay__title">dsh-xlink · 操作路径</span><span class="replay__count"><b data-demo-index>01</b> / 05</span><span class="replay__tag">示意</span></div>
+        <div class="replay__body">
+          <aside class="rail" aria-hidden="true">
+            <span class="rail__group">工作台</span>
+            <span class="rail__item" data-rail-item="overview">概览</span>
+            <span class="rail__item" data-rail-item="sessions">会话</span>
+            <span class="rail__item" data-rail-item="usage">用量分析</span>
+            <span class="rail__group">资源</span>
+            <span class="rail__item" data-rail-item="versions">内核版本</span>
+            <span class="rail__item" data-rail-item="plugins">插件</span>
+            <span class="rail__item" data-rail-item="skills">技能</span>
+            <span class="rail__item" data-rail-item="memory">记忆</span>
+            <span class="rail__item" data-rail-item="hooks">Hook</span>
+            <span class="rail__group">系统</span>
+            <span class="rail__item" data-rail-item="settings">设置</span>
+          </aside>
+          <div class="replay__stage">
+            <section class="scene" data-scene data-rail="versions">
+              <p class="scene__head"><span class="scene__where">内核版本</span><span class="scene__act">官方版本 → <kbd>安装</kbd></span></p>
+              <div class="cols">
+                <div class="card">
+                  <p class="card__title">已安装 <em>0 个版本</em></p>
+                  <p class="card__empty">尚未安装任何内核。</p>
+                </div>
+                <div class="card">
+                  <p class="card__title">官方版本</p>
+                  <p class="row" data-hit><span>dsh 0.2.3-alpha.3</span><kbd>安装</kbd></p>
+                  <p class="row"><span>dsh 0.2.2-rc.2</span><kbd>安装</kbd></p>
+                </div>
+              </div>
+              <div class="log" data-hit>
+                <p class="log__title">安装进度 · 日志实时滚动</p>
+                <span class="log__bar"><i></i></span>
+              </div>
+            </section>
+            <section class="scene" data-scene data-rail="overview" data-pace="320">
+              <p class="scene__head"><span class="scene__where">概览</span><span class="scene__act">点 <kbd>工作台</kbd>，提示「启动工作台」</span></p>
+              <div class="card">
+                <p class="row"><span>DeepSeek</span><span class="pill" data-hit><span class="pill__before">已停止</span><span class="pill__after">运行中</span></span></p>
+                <ol class="phases">
+                  <li data-hit>准备 pnpm</li>
+                  <li data-hit>准备插件配置</li>
+                  <li data-hit>启动工作台进程</li>
+                  <li data-hit>等待服务就绪</li>
+                  <li data-hit>检查工作台状态</li>
+                </ol>
+                <p class="done" data-hit>工作台已启动</p>
+              </div>
+              <p class="row row--actions" data-hit><span>状态就绪后</span><kbd>进入工作台</kbd></p>
+            </section>
+            <section class="scene" data-scene data-rail="sessions">
+              <p class="scene__head"><span class="scene__where">会话</span><span class="scene__act">输入 <kbd>@DeepSeek/</kbd> → 选最近会话</span></p>
+              <div class="composer">
+                <p class="composer__input"><span data-type>@DeepSeek/</span></p>
+                <div class="picker" data-hit>
+                  <p class="picker__title">最近会话</p>
+                  <p class="picker__item is-picked" data-hit>产品方案讨论</p>
+                  <p class="picker__item">界面设计记录</p>
+                </div>
+                <p class="chip" data-hit>@DeepSeek/产品方案讨论 · 已存文字快照</p>
+              </div>
+            </section>
+            <section class="scene" data-scene data-rail="sessions">
+              <p class="scene__head"><span class="scene__where">会话 · 侧边提问</span><span class="scene__act">头部 <kbd>侧边提问</kbd> → 右栏 <kbd>⋯</kbd></span></p>
+              <div class="cols">
+                <div class="card">
+                  <p class="card__title">主会话 <kbd>侧边提问</kbd></p>
+                  <p class="card__empty">草稿与模型不动</p>
+                </div>
+                <div class="card" data-hit>
+                  <p class="card__title">临时侧聊 <kbd>⋯</kbd></p>
+                  <p class="row" data-hit><span>模型选择</span><em>发送按钮旁</em></p>
+                  <p class="row" data-hit><span>转为正式会话</span></p>
+                </div>
+              </div>
+            </section>
+            <section class="scene" data-scene data-rail="overview">
+              <p class="scene__head"><span class="scene__where">关闭窗口</span><span class="scene__act">收进托盘，任务继续跑</span></p>
+              <div class="tray" data-hit>
+                <img class="tray__icon" src="assets/whale-icon.svg" width="22" height="22" alt="">
+                <span class="tray__badge" data-hit>1</span>
+                <p class="tray__text">内核与任务继续运行</p>
+              </div>
+              <p class="done" data-hit>完成时弹通知 · 显示角标</p>
+            </section>
+          </div>
         </div>
-        <div class="term__foot"><span>示意动画，非真实运行记录</span><button type="button" class="term__toggle" data-demo-toggle aria-pressed="false">暂停</button></div>
+        <div class="replay__foot">
+          <ol class="replay__steps">
+            <li data-step>01 装内核</li>
+            <li data-step>02 启动工作台</li>
+            <li data-step>03 引用会话</li>
+            <li data-step>04 侧边提问</li>
+            <li data-step>05 收进托盘</li>
+          </ol>
+          <button type="button" class="term__toggle" data-demo-toggle aria-pressed="false" hidden>暂停</button>
+        </div>
       </div>
     </section>
 

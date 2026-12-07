@@ -1,66 +1,81 @@
-// 首屏终端演示与明暗对比的自动扫动。HTML 里已经是完整内容，脚本只负责播放；
-// 无脚本时页面照常可读，prefers-reduced-motion 下不接管。
+// 首屏操作回放与明暗对比的自动扫动。HTML 里已经是完整内容，脚本只负责播放；
+// 无脚本时五个场景照常可读，prefers-reduced-motion 下不接管。
 const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-const term = document.querySelector('[data-demo]');
-if (term && !calm) {
-  const lines = [...term.querySelectorAll('.term__line')];
-  const texts = lines.map((line) => line.querySelector('[data-type]'));
-  const originals = texts.map((node) => node.textContent);
-  const toggle = term.querySelector('[data-demo-toggle]');
+const demo = document.querySelector('[data-demo]');
+if (demo && !calm) {
+  const scenes = [...demo.querySelectorAll('[data-scene]')];
+  const steps = [...demo.querySelectorAll('[data-step]')];
+  const counter = demo.querySelector('[data-demo-index]');
+  const toggle = demo.querySelector('[data-demo-toggle]');
   const cursor = document.createElement('span');
   cursor.className = 'term__cursor';
   cursor.setAttribute('aria-hidden', 'true');
-  let line = 0;
-  let char = 0;
-  let timer = 0;
+  demo.querySelectorAll('[data-type]').forEach((node) => { node.dataset.full = node.textContent; });
+  let timers = [];
+  let current = 0;
   let paused = false;
 
-  const step = () => {
+  const clear = () => {
+    timers.forEach((timer) => clearTimeout(timer));
+    timers = [];
+  };
+  const later = (ms, run) => { timers.push(setTimeout(run, ms)); };
+
+  // 暂停时把当前场景补到终态：操作全点亮、输入框补全。
+  const settle = (scene) => {
+    scene.querySelectorAll('[data-hit]').forEach((hit) => hit.classList.add('is-on'));
+    const node = scene.querySelector('[data-type]');
+    if (node) node.textContent = node.dataset.full;
+    cursor.remove();
+  };
+
+  const enter = (index) => {
     if (paused) return;
-    if (line === lines.length) {
-      lines.forEach((item) => item.classList.remove('is-on'));
-      line = 0;
-      char = 0;
-      timer = setTimeout(step, 4200);
+    if (index === scenes.length) {
+      later(3600, () => enter(0));
       return;
     }
-    const node = texts[line];
-    if (char === 0) {
-      lines[line].classList.add('is-on');
+    current = index;
+    const scene = scenes[index];
+    scenes.forEach((item, n) => item.classList.toggle('is-on', n === index));
+    steps.forEach((item, n) => item.classList.toggle('is-on', n === index));
+    demo.dataset.rail = scene.dataset.rail;
+    counter.textContent = String(index + 1).padStart(2, '0');
+    scene.querySelectorAll('[data-hit]').forEach((hit) => hit.classList.remove('is-on'));
+
+    let at = 350;
+    const node = scene.querySelector('[data-type]');
+    if (node) {
+      const full = node.dataset.full;
       node.textContent = '';
       node.append(cursor);
+      for (let i = 0; i < full.length; i += 1) {
+        later(at + i * 70, () => node.insertBefore(document.createTextNode(full[i]), cursor));
+      }
+      at += full.length * 70 + 350;
     }
-    if (char < originals[line].length) {
-      node.insertBefore(document.createTextNode(originals[line][char]), cursor);
-      char += 1;
-      timer = setTimeout(step, 26);
-    } else {
-      line += 1;
-      char = 0;
-      timer = setTimeout(step, 460);
-    }
+    const pace = Number(scene.dataset.pace) || 600;
+    scene.querySelectorAll('[data-hit]').forEach((hit) => {
+      later(at, () => hit.classList.add('is-on'));
+      at += pace;
+    });
+    later(at + 1300, () => enter(index + 1));
   };
 
   const setPaused = (value) => {
     paused = value;
     toggle.setAttribute('aria-pressed', String(value));
     toggle.textContent = value ? '继续' : '暂停';
-    clearTimeout(timer);
-    if (value) {
-      lines.forEach((item) => item.classList.add('is-on'));
-      texts.forEach((node, index) => { node.textContent = originals[index]; });
-    } else {
-      line = 0;
-      char = 0;
-      step();
-    }
+    clear();
+    if (value) settle(scenes[current]);
+    else enter(current);
   };
 
-  term.classList.add('term--live');
+  demo.classList.add('is-live');
   toggle.hidden = false;
   toggle.addEventListener('click', () => setPaused(!paused));
-  step();
+  enter(0);
 }
 
 const compare = document.querySelector('.compare');
