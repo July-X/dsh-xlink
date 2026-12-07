@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -144,4 +144,69 @@ test('in-page and cross-page navigation targets exist', () => {
   for (const [, id] of home.matchAll(/href="features\.html#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
   for (const [, id] of features.matchAll(/href="#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
   for (const [, id] of home.matchAll(/href="#([^"]+)"/g)) assert.ok(homeIds.has(id), `index.html#${id}`);
+});
+
+test('every referenced local asset exists', () => {
+  for (const file of ['index.html', 'features.html']) {
+    const html = readFileSync(new URL(file, import.meta.url), 'utf8');
+    const refs = [...html.matchAll(/(?:src|href|data-light|data-dark)="(assets\/[^"]+)"/g)].map((match) => match[1]);
+    const candidates = [...html.matchAll(/srcset="([^"]+)"/g)]
+      .flatMap((match) => match[1].split(',').map((part) => part.trim().split(' ')[0]));
+    for (const ref of new Set([...refs, ...candidates])) {
+      assert.ok(existsSync(new URL(ref, import.meta.url)), file + ' -> ' + ref);
+    }
+  }
+});
+
+test('download entries follow the current release version', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const dot = (text) => text.split('.').join('[.]');
+  const tag = 'desktop-v' + dot(version);
+  const asset = 'dsh-xlink_' + dot(version) + '_x64';
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const name of [asset + '-setup[.]exe', asset + '[.]dmg', asset + '[.]app[.]tar[.]gz']) {
+    assert.match(home, new RegExp('releases/download/' + tag + '/' + name));
+  }
+  assert.match(home, /releases[/]latest[/]download[/]latest[.]json/);
+  assert.match(home, new RegExp('releases/tag/' + tag));
+  assert.match(home, new RegExp('最新 v' + dot(version)));
+});
+
+
+// 发布事实：换版本时先在这里登记日期、体积与 SHA256，首页没同步就会红。
+const RELEASE_FACTS = {
+  '0.8.3-rc.2': {
+    published: '2026-12-07',
+    windowsBytes: 10864758,
+    windowsSha256: '1f4c96e056f3ab6ccd18569d301909b30248ca26519f2bcf9621c5d3d9a6554b',
+    dmgBytes: 14075156,
+  },
+};
+
+test('首页写的发布事实与真实 Release 一致', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const facts = RELEASE_FACTS[version];
+  assert.ok(facts, `发布 ${version} 前先在 site.test.mjs 的 RELEASE_FACTS 登记日期、体积与 SHA256`);
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.ok(home.includes(facts.published), '首页没有写当前版本的发布日期');
+  assert.ok(home.includes(facts.windowsSha256), '首页没有写当前版本的 Windows 安装包 SHA256');
+  assert.ok(home.includes(`${(facts.windowsBytes / 1048576).toFixed(1)} MB`), '首页的 Windows 安装包体积与发布事实不一致');
+  assert.ok(home.includes(`${(facts.dmgBytes / 1048576).toFixed(1)} MB`), '首页的 macOS 磁盘映像体积与发布事实不一致');
+});
+
+test('首页写明三步开始与下载校验', () => {
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const title of ['下载对应平台的安装包', '安装并连接 DSH 内核', '打开会话，接着对话']) {
+    assert.ok(home.includes(title), '首页缺少上手步骤：' + title);
+  }
+  assert.match(home, /<code class="download-sha">[0-9a-f]{64}<\/code>/);
+  assert.match(home, /releases\/latest/);
+});
+
+test('README 记着首页的 slogan 正文', () => {
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+  const slogan = home.match(/<p class="slogan-copy">([^<]+)<\/p>/);
+  assert.ok(slogan, '首页找不到 slogan 正文');
+  assert.ok(readme.includes(slogan[1].trim()), 'website/README.md 里的 slogan 正文与首页不一致');
 });

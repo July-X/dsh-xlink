@@ -20,6 +20,7 @@ document.querySelectorAll('[data-screen]').forEach((screen) => {
     const theme = button.dataset.screenTheme;
     const label = theme === 'dark' ? '深色' : '浅色';
     image.src = image.dataset[theme];
+    if (image.dataset[`${theme}Srcset`]) image.srcset = image.dataset[`${theme}Srcset`];
     image.alt = `${title}${label}界面，使用示例数据。`;
     link.href = image.dataset[theme];
     link.dataset.caption = `${title} · ${label} · 示例数据`;

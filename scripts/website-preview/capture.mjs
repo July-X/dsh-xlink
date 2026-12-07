@@ -79,6 +79,11 @@ try {
 
   await send('Page.enable');
   await send('Runtime.enable');
+  // 启动遮罩与 slogan 是每次页面会话一次的开场动画；官网界面图截的是面板本身。
+  // 在文档脚本执行前写入会话标记，等价于本次页面会话已经播过，避免截到驾驶舱封面。
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: "try { sessionStorage.setItem('dsh-xlink:startup-splash', '1'); } catch (e) {}",
+  });
   await send('Emulation.setUserAgentOverride', {
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
     platform: 'MacIntel',
