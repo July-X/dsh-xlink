@@ -8,9 +8,11 @@ python3 -m http.server 8080 --directory website
 
 然后访问 <http://localhost:8080>。`features.html` 是功能说明页；站点不依赖构建工具或外部资源。
 
+2026-12-07 文案更新：补充侧边对话、Gemini · Antigravity、官网网页版和后台常驻，首页功能卡改为可跳到功能页对应章节，两页补上分享用的 Open Graph 元数据。七张界面图未重出，仍是 `5810dc9c` 基线（界面版本 0.7.8-rc.3），新增功能以文字呈现。
+
 七张界面图基于 `5810dc9c`（暗色「蓝墨夜航」主题）的真实 Vue 管理面板渲染：概览、插件和记忆各含明暗两种主题，另有 MiniMax 深色概览。窗口为 1040×748 CSS 像素、2× 缩放；使用公开虚构的桌面桥响应和示例数据，不读取用户数据。截图由 Windows Edge 模拟 macOS 外观生成，不是 macOS 原生截图或后端功能验收。两种主题使用同一组示例数据。复现步骤见 [截图脚本说明](../scripts/website-preview/README.md)，前后对比见 [网站改动记录](../docs/website-preview/README.md)。功能描述以当前源码与对应专题验收状态为准，未发布的 main 改动可能与下载包不同。
 
-检查主题对比交互：`node --test website/site.test.mjs`。
+检查主题对比、原图回退与导航锚点：`node --test website/site.test.mjs`。
 
 ## GitHub Pages 部署
 

@@ -134,3 +134,14 @@ test('home and features agree on the recommended MiniMax WebUI version', () => {
   assert.match(home, /<b>≥ 0\.1\.9<\/b><span>建议使用的 MiniMax WebUI 版本<\/span>/);
   assert.match(features, /建议使用 MiniMax WebUI ≥ 0\.1\.9/);
 });
+
+test('in-page and cross-page navigation targets exist', () => {
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const features = readFileSync(new URL('./features.html', import.meta.url), 'utf8');
+  const ids = (html) => new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+  const homeIds = ids(home);
+  const featureIds = ids(features);
+  for (const [, id] of home.matchAll(/href="features\.html#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
+  for (const [, id] of features.matchAll(/href="#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
+  for (const [, id] of home.matchAll(/href="#([^"]+)"/g)) assert.ok(homeIds.has(id), `index.html#${id}`);
+});

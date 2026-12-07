@@ -3,9 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="了解 dsh-xlink 的多模型、会话引用、官网对话、DSH / MiniMax 双内核与用量分析功能。">
+  <meta name="description" content="了解 dsh-xlink 的多模型、会话引用、双内核、侧边对话、Gemini · Antigravity、后台常驻与用量分析。">
   <meta name="theme-color" content="#f2f1e9">
   <title>功能说明 · dsh-xlink</title>
+  <link rel="canonical" href="https://dsh-xlink.pages.dev/features.html">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="dsh-xlink">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="功能说明 · dsh-xlink">
+  <meta property="og:description" content="多模型、会话引用、双内核、侧边对话、Gemini · Antigravity、后台常驻与用量分析。">
+  <meta property="og:url" content="https://dsh-xlink.pages.dev/features.html">
+  <meta name="twitter:card" content="summary">
   <link rel="icon" href="assets/whale-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -23,18 +31,18 @@
   <main id="main">
     <section class="feature-hero wrap">
       <div><p class="eyebrow">THE WORKSPACE / 功能与界面</p><h1>你的工作，<br>可以接着聊<span class="punctuation">。</span></h1></div>
-      <div class="feature-hero-aside"><p>从模型配置、会话引用到 DSH / MiniMax 双内核和用量管理。通过当前源码渲染的界面，了解常用功能。</p><a class="text-link" href="index.html#experience">查看界面 <span aria-hidden="true">→</span></a></div>
+      <div class="feature-hero-aside"><p>从模型配置、会话引用、侧边对话，到 DSH / MiniMax 双内核、Gemini 和用量管理。用渲染自界面源码的截图与示意，了解每天会用到的功能。</p><a class="text-link" href="index.html#experience">查看界面 <span aria-hidden="true">→</span></a></div>
     </section>
-    <nav class="feature-nav wrap" aria-label="功能目录"><a href="#models">01 多模型</a><a href="#references">02 会话引用</a><a href="#kernels">03 双内核</a><a href="#desktop">04 桌面管理</a><a href="#usage">05 用量与记忆</a></nav>
+    <nav class="feature-nav wrap" aria-label="功能目录"><a href="#models">01 多模型</a><a href="#references">02 会话引用</a><a href="#kernels">03 双内核</a><a href="#desktop">04 桌面管理</a><a href="#usage">05 用量与记忆</a><a href="#side-chat">06 侧边对话</a><a href="#gemini">07 Gemini</a></nav>
 
     <section class="detail-section wrap" id="models">
       <div class="detail-index"><span>01 / MODELS</span><span>选择适合当前任务的模型</span></div>
-      <div class="detail-content"><div><h2>模型由你选择。</h2><p class="detail-lead">在工作台配置模型提供商，按任务需要选择模型。DeepSeek、MiniMax、智谱及其他已配置的提供商，都可以在同一工作台里使用。</p><p>内置 OpenAI-OAuth 插件默认关闭，启用后可登录 ChatGPT；该插件仍属实验性功能，可用模型与额度以对应账户及提供商为准。</p></div><div class="provider-list" aria-label="模型提供商示例"><span>DeepSeek <i>01</i></span><span>MiniMax <i>02</i></span><span>OpenAI <i>03</i></span><span>智谱 GLM <i>04</i></span><small>模型和提供商取决于工作台配置。</small></div></div>
+      <div class="detail-content"><div><h2>模型由你选择。</h2><p class="detail-lead">在工作台配置模型提供商，按任务需要选择模型。DeepSeek、MiniMax、智谱及其他已配置的提供商，都可以在同一工作台里使用。</p><p>内置 OpenAI-OAuth 插件默认关闭，启用后可登录 ChatGPT；该插件仍属实验性功能，可用模型与额度以对应账户及提供商为准。通过 Antigravity CLI 接入的 Gemini 见 07。</p></div><div class="provider-list" aria-label="模型提供商示例"><span>DeepSeek <i>01</i></span><span>MiniMax <i>02</i></span><span>OpenAI <i>03</i></span><span>智谱 GLM <i>04</i></span><span>Gemini <i>05 · 实验</i></span><small>Gemini 需本机 Antigravity CLI，默认关闭；其余模型和提供商取决于工作台配置。</small></div></div>
     </section>
 
     <section class="detail-section detail-highlight" id="references">
       <div class="wrap"><div class="detail-index"><span>02 / REFERENCES</span><span>让已有上下文继续发挥作用</span></div>
-        <div class="detail-content"><div><h2>不止一个会话，<br>也不止一个来源。</h2><p class="detail-lead">在 DeepSeek 工作台的当前提问中选择多条会话引用，把不同讨论放在一起。启用内置的官网对话引用插件后，还可以引用 DeepSeek、MiniMax 和 ChatGPT 的网页会话。</p><p>在壳内登录对应官网后，输入 <code>@DeepSeek/</code>、<code>@MiniMax/</code> 或 <code>@ChatGPT/</code>，选择最近会话。选中时保存一份固定的文字快照，供本次提问使用。</p><a class="detail-source" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/official-chat/official-chat-current-status.md">查看官网引用的当前状态与验收边界 ↗</a></div>
+        <div class="detail-content"><div><h2>不止一个会话，<br>也不止一个来源。</h2><p class="detail-lead">在 DeepSeek 工作台的当前提问中选择多条会话引用，把不同讨论放在一起。启用内置的官网对话引用插件后，还可以引用 DeepSeek、MiniMax 和 ChatGPT 的网页会话。</p><p>在壳内登录对应官网后，输入 <code>@DeepSeek/</code>、<code>@MiniMax/</code> 或 <code>@ChatGPT/</code>，选择最近会话。选中时保存一份固定的文字快照，供本次提问使用。</p><p>除了引用，官网页面本身也能在壳里打开：DeepSeek、MiniMax，以及 Codex 登录可用时的 ChatGPT 页签。独立浏览器档案，可弹出独立窗口，登录态跨重启保留。</p><a class="detail-source" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/official-chat/official-chat-current-status.md">查看官网引用的当前状态与验收边界 ↗</a></div>
           <div class="reference-steps"><div><span>01</span><p><b>打开官网对话</b><small>在桌面壳内登录对应站点。</small></p></div><div><span>02</span><p><b>选择会话</b><small>在工作台输入来源并选择最近会话。</small></p></div><div><span>03</span><p><b>继续提问</b><small>所选文字成为当前提问的上下文。</small></p></div></div>
         </div>
         <p class="detail-note">MiniMax 内核的官网引用目前暂停，等待 WebUI 支持会话选择；这里的引用流程适用于 DeepSeek 内核。官网引用仅传递可提取的文字，图片和原始文件不会随引用发送；目录与正文不保证覆盖全部历史。引用内容会作为上下文发送给你选择的模型服务。ChatGPT 官网页签需要本机 Codex 登录可用。最新版本的真实站点与原生界面完整验收仍在进行，详见当前状态。</p>
@@ -52,7 +60,7 @@
 
     <section class="detail-section wrap" id="desktop">
       <div class="detail-index"><span>04 / DESKTOP</span><span>给工作台一个安稳的家</span></div>
-      <div class="detail-content"><div><h2>把日常管理，<br>收进一个窗口。</h2><p class="detail-lead">安装、切换官方 dsh 与 MiniMax 内核，管理插件和技能。插件安装前可以先运行兼容性预检，遇到问题也有诊断与环境恢复入口。</p><p>关闭窗口后，应用可以继续在后台运行；从托盘或菜单栏回到工作台。深色、浅色和跟随系统三种外观可选。</p></div><figure class="screen-card" data-screen>
+      <div class="detail-content"><div><h2>把日常管理，<br>收进一个窗口。</h2><p class="detail-lead">安装、切换、删除官方 dsh 与 MiniMax 内核，管理插件和技能。插件安装前可先跑兼容性预检；变更前自动留下回退点，启动失败可以恢复到最近一次成功验证过的环境。</p><p>关闭窗口后，应用继续在后台运行，从托盘或菜单栏回到工作台。任务完成会弹系统通知并显示角标；开机自启可选。磁盘用量按版本、实例、插件和技能等分类统计，只读展示；外观可选浅色、深色或跟随系统。</p></div><figure class="screen-card" data-screen>
           <div class="screen-card__head"><h3>插件管理</h3><div class="screen-themes" role="group" aria-label="插件管理截图主题"><button type="button" data-screen-theme="light" aria-pressed="true">浅色</button><button type="button" data-screen-theme="dark" aria-pressed="false">深色</button></div></div>
           <a class="screen-link" data-lightbox data-screen-link data-caption="插件管理 · 浅色 · 示例数据" href="assets/plugins-light.webp"><img data-screen-image data-light="assets/plugins-light.webp" data-dark="assets/plugins-dark.webp" src="assets/plugins-light.webp" width="2080" height="1496" loading="lazy" decoding="async" alt="插件管理浅色界面，使用示例数据。"><span class="screen-zoom">放大查看 ↗</span></a>
           <figcaption><b data-screen-title>插件管理</b><span>仅内置插件带徽标；不支持的内核不会出现可用开关。</span></figcaption>
@@ -61,12 +69,30 @@
 
     <section class="detail-section wrap" id="usage">
       <div class="detail-index"><span>05 / INSIGHT & MEMORY</span><span>用量有记录，约定有地方放</span></div>
-      <div class="detail-content"><div><h2>看得见用量，<br>记得住约定。</h2><p class="detail-lead">查看本地内核的模型用量，以及已配置提供商可查询的套餐额度。也可以显式选择读取本机 Codex 或 MiniMax Desktop 的用量，来源分开统计。</p><p>按内核启用记忆，审核候选内容后进入公共池。来源标记帮助你分辨内容从哪里来。使用远端模型时，注入的记忆会成为模型输入的一部分。</p></div><figure class="screen-card" data-screen>
+      <div class="detail-content"><div><h2>看得见用量，<br>记得住约定。</h2><p class="detail-lead">查看本地内核最近 90 天的模型用量，以及已配置提供商可查询的套餐额度。也可以显式选择读取本机 Codex、MiniMax Desktop 或 Orca 启动的会话；三个来源分开统计，同一时间只读选中的那个。</p><p>按内核启用记忆，审核候选内容后进入公共池。来源标记帮助你分辨内容从哪里来。使用远端模型时，注入的记忆会成为模型输入的一部分。</p></div><figure class="screen-card" data-screen>
           <div class="screen-card__head"><h3>记忆管理</h3><div class="screen-themes" role="group" aria-label="记忆管理截图主题"><button type="button" data-screen-theme="light" aria-pressed="true">浅色</button><button type="button" data-screen-theme="dark" aria-pressed="false">深色</button></div></div>
           <a class="screen-link" data-lightbox data-screen-link data-caption="记忆管理 · 浅色 · 示例数据" href="assets/memory-light.webp"><img data-screen-image data-light="assets/memory-light.webp" data-dark="assets/memory-dark.webp" src="assets/memory-light.webp" width="2080" height="1496" loading="lazy" decoding="async" alt="记忆管理浅色界面，使用示例数据。"><span class="screen-zoom">放大查看 ↗</span></a>
           <figcaption><b data-screen-title>记忆管理</b><span>按来源审核，按内核启用。图中内容为示例数据。</span></figcaption>
         </figure></div>
-      <p class="detail-note">MiniMax 自动提取记忆仍待实现；请以当前内核支持范围为准。截图由当前面板源码与示例数据渲染，不代表真实模型或原生桌面验收。</p>
+      <p class="detail-note">MiniMax 自动提取记忆仍待实现；请以当前内核支持范围为准。截图由面板源码与示例数据渲染，不代表真实模型或原生桌面验收。</p>
+    </section>
+
+    <section class="detail-section" id="side-chat">
+      <div class="wrap"><div class="detail-index"><span>06 / SIDE CHAT</span><span>先问一句，再决定要不要留下</span></div>
+        <div class="detail-content"><div><h2>旁边问一句，<br>主会话不打断。</h2><p class="detail-lead">主会话保持在原处。在右侧栏用当前实例里已配置的另一个模型临时提问，追问几轮也不动主会话的草稿、模型和上下文。</p><p>觉得有价值，就把整段侧聊转成正式会话：保留问答顺序、已发送的引用和各轮实际模型，之后从左侧会话列表继续。</p><a class="detail-source" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/side-chat/design.md">查看侧边对话的设计与验收边界 ↗</a></div>
+          <div class="reference-steps"><div><span>01</span><p><b>打开侧边提问</b><small>点会话头部的「侧边提问」，或选中主会话文字后在选区菜单里提问。</small></p></div><div><span>02</span><p><b>换个模型问</b><small>右侧选择另一个已配置模型；首问前可以预览、移除带入的主会话文本。</small></p></div><div><span>03</span><p><b>转为正式会话</b><small>从「⋯」菜单转正，保留完整问答，之后照常继续。</small></p></div></div>
+        </div>
+        <p class="detail-note">默认关闭，需在插件页启用内置「侧边对话」插件；仅支持 DSH 工作台 0.2.3-alpha.3 及以上。侧聊不读取主会话后续消息，也不共用共享记忆；转正后按文本模式续聊。真实桌面与真实模型的完整验收仍在进行。</p>
+      </div>
+    </section>
+
+    <section class="detail-section detail-highlight" id="gemini">
+      <div class="wrap"><div class="detail-index"><span>07 / GEMINI · EXPERIMENTAL</span><span>用自己的 Antigravity 账号，把 Gemini 接进工作台</span></div>
+        <div class="detail-content"><div><h2>Gemini 也在，<br>走你自己的账号。</h2><p class="detail-lead">开启实验预设后，本机安装的 Google Antigravity CLI 会把 Gemini 模型接进 DSH 工作台的模型菜单。模型访问、登录和额度都归你的 Antigravity 账号，壳不读取也不保存凭据。</p><p>入口在「设置 → Gemini · Antigravity」，默认关闭。角色跟随当前 DSH Agent 预设，记忆与只读工具固定开启；工具审批和权限模式用工作台原生入口显示。关闭后模型菜单不再显示 Gemini，运行中的工作台重启后回到默认模型；已保存配置保留。</p><a class="detail-source" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/gemini-acp/design.md">查看 Gemini 接入范围与验收状态 ↗</a></div>
+          <div class="detail-list"><div><b>默认关闭</b><span>开启后才把 Gemini 接线到工作台</span></div><div><b>官方 CLI</b><span>只启动你确认过的本机 Antigravity CLI</span></div><div><b>DSH ≥ 0.2.3-alpha.3</b><span>旧内核会提示升级或切换兼容版本</span></div><div><b>本地凭据</b><span>登录由官方 CLI 管理，壳不读取或保存</span></div></div>
+        </div>
+        <p class="detail-note">实验功能。真实账号、模型与写入边界仍在验收；Windows x64 与 Intel macOS 分别验收。CLI 由 Google 官方分发与登录，壳不打包、不代管额度，也不保证账号不受限。Gemini 只在 DSH 工作台可用，MiniMax 内核不支持。</p>
+      </div>
     </section>
 
     <section class="closing wrap"><div><p class="eyebrow">GET STARTED</p><h2>准备好了，就开始。</h2><p>下载 Windows 或 Intel macOS 版本，然后安装 dsh 内核、配置模型。安装包未做系统代码签名，系统可能提示来源未受信任。</p></div><div class="closing-actions"><a class="button button-light" href="https://github.com/July-X/dsh-xlink/releases/latest">前往下载 <span aria-hidden="true">↗</span></a><a class="closing-link" href="https://github.com/July-X/dsh-xlink#快速上手">阅读快速上手 <span aria-hidden="true">→</span></a></div></section>

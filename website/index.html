@@ -3,9 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="dsh-xlink：面向 DeepSeek Harness 的桌面工作台，支持 DSH 与实验性 MiniMax 双内核、多模型和官网对话引用。">
+  <meta name="description" content="dsh-xlink：面向 DeepSeek Harness 的桌面工作台。DSH 与实验性 MiniMax 双内核、多模型、官网对话引用、侧边对话与后台常驻。">
   <meta name="theme-color" content="#f2f1e9">
   <title>dsh-xlink · 让对话接着往前走</title>
+  <link rel="canonical" href="https://dsh-xlink.pages.dev/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="dsh-xlink">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:title" content="dsh-xlink · 让对话接着往前走">
+  <meta property="og:description" content="面向 DeepSeek Harness 的桌面工作台：DSH 与实验性 MiniMax 双内核、多模型、官网对话引用、侧边对话与后台常驻。">
+  <meta property="og:url" content="https://dsh-xlink.pages.dev/">
+  <meta name="twitter:card" content="summary">
   <link rel="icon" href="assets/whale-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script src="site.js" defer></script>
@@ -49,7 +57,7 @@
           <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="左右滑动对比浅色与深色界面" aria-valuetext="浅色界面 50%，深色界面 50%">
         </div>
         <div class="compare-caption"><span><b>浅色</b> / LIGHT</span><span class="compare-hint">拖动滑块，查看明暗主题</span><span><b>深色</b> / DARK</span></div>
-        <div class="visual-links"><a data-lightbox href="assets/overview-light.webp" data-caption="DeepSeek 概览 · 浅色 · 示例数据">放大浅色 ↗</a><a data-lightbox href="assets/overview-dark.webp" data-caption="DeepSeek 概览 · 深色 · 示例数据">放大深色 ↗</a></div><p class="visual-note">基于当前源码渲染，状态与内容为示例数据。</p>
+        <div class="visual-links"><a data-lightbox href="assets/overview-light.webp" data-caption="DeepSeek 概览 · 浅色 · 示例数据">放大浅色 ↗</a><a data-lightbox href="assets/overview-dark.webp" data-caption="DeepSeek 概览 · 深色 · 示例数据">放大深色 ↗</a></div><p class="visual-note">基于界面源码渲染，状态与内容为示例数据。</p>
       </div>
     </section>
 
@@ -114,12 +122,14 @@
 
     <section class="section feature-section" id="features">
       <div class="wrap">
-        <div class="section-heading"><div><p class="eyebrow">03 / MADE FOR THE WORK</p><h2>工作台之外，<br>也照顾好工作台。</h2></div><a class="text-link" href="features.html">查看全部功能 <span aria-hidden="true">→</span></a></div>
+        <div class="section-heading"><div><p class="eyebrow">03 / MADE FOR THE WORK</p><h2>从工作台，<br>到整个桌面。</h2></div><a class="text-link" href="features.html">查看全部功能 <span aria-hidden="true">→</span></a></div>
         <div class="feature-grid">
-          <article class="feature-item"><span class="feature-number">01</span><div><h3>多模型，自由选择</h3><p>在工作台配置模型提供商，也可以通过内置插件登录 ChatGPT，按需要选择模型。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></article>
-          <article class="feature-item"><span class="feature-number">02</span><div><h3>官网会话，带回来用</h3><p>在 DeepSeek 工作台引用 DeepSeek、MiniMax 和 ChatGPT 网页对话中的文字。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></article>
-          <article class="feature-item"><span class="feature-number">03</span><div><h3>内核、插件和技能</h3><p>安装与切换 dsh 和 MiniMax 的内核版本，管理插件和技能；安装插件前可先做兼容性预检。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></article>
-          <article class="feature-item"><span class="feature-number">04</span><div><h3>用量与本地记忆</h3><p>查看模型用量和可查询的套餐余额；按需启用本地记忆，让约定留在手边。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></article>
+          <a class="feature-item" href="features.html#models"><span class="feature-number">01</span><div><h3>多模型，自由选择</h3><p>DeepSeek、MiniMax、ChatGPT，以及经 Antigravity CLI 接入的 Gemini（实验），按任务选择。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></a>
+          <a class="feature-item" href="features.html#references"><span class="feature-number">02</span><div><h3>官网会话，带回来用</h3><p>把 DeepSeek、MiniMax、ChatGPT 网页对话里的文字引用进来；官网网页版也在同一个窗口的页签里。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></a>
+          <a class="feature-item" href="features.html#side-chat"><span class="feature-number">03</span><div><h3>侧边先问一句</h3><p>在主会话右侧用另一个模型临时提问，不动原草稿；觉得有用，一键转为正式会话。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></a>
+          <a class="feature-item" href="features.html#desktop"><span class="feature-number">04</span><div><h3>内核、插件和技能</h3><p>安装、切换、删除 dsh 的任意已发布版本；插件装前预检，变更前留回退点。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></a>
+          <a class="feature-item" href="features.html#desktop"><span class="feature-number">05</span><div><h3>后台常驻，不打扰</h3><p>关掉面板只是收进托盘或菜单栏，内核和任务继续跑；完成时弹通知、显示角标。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></a>
+          <a class="feature-item" href="features.html#usage"><span class="feature-number">06</span><div><h3>用量与本地记忆</h3><p>90 天本地 token 账目与可查询的套餐额度并排看；记忆候选经你审核后才生效。</p></div><span class="feature-arrow" aria-hidden="true">↗</span></a>
         </div>
       </div>
     </section>

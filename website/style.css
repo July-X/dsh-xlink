@@ -99,6 +99,8 @@ h1, h2 { font-family: var(--serif); font-weight: 600; letter-spacing: -.06em; }
 .feature-item h3 { margin-bottom: 14px; font-family: var(--serif); font-size: 22px; font-weight: 600; }
 .feature-item p { max-width: 370px; margin-bottom: 0; color: #6c7b6e; font-size: 13px; line-height: 1.9; }
 .feature-arrow { color: #879a89; font-size: 18px; }
+.feature-item:hover h3 { color: #86651f; }
+.feature-item:hover .feature-arrow { color: var(--gold); }
 .closing { display: flex; align-items: end; justify-content: space-between; gap: 36px; margin-block: 110px 0; padding: 62px 70px; background: var(--forest); color: #f4f4e9; }
 .closing .eyebrow { color: #a4b8a4; }
 .closing h2 { margin-bottom: 18px; }
