@@ -8,6 +8,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   STARTUP_SLOGAN_PHASES,
   STARTUP_SLOGAN_TIMING,
+  isStartupSloganFlyEnd,
   landStartupSlogan,
   startupSloganStartBox,
   startupSloganState,
@@ -88,7 +89,7 @@ async function startFly() {
 }
 
 function onAnimationEnd(event) {
-  if (event.animationName !== 'overview-tagline-fly') return;
+  if (!isStartupSloganFlyEnd(event.animationName)) return;
   finishFly();
 }
 

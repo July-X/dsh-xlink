@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   beginStartupSlogan,
+  isStartupSloganFlyEnd,
   landStartupSlogan,
   markStartupSloganSeen,
   startupSloganSeen,
@@ -138,6 +139,17 @@ test('所有功能页底部常驻：16px 高、0.75 透明、不拦截点击，�
   assert.match(tagline, /@keyframes overview-tagline-fly/);
   assert.match(tagline, /@media \(prefers-reduced-motion: reduce\)/);
   assert.match(tagline, /@animationend="onAnimationEnd"/);
+  assert.equal(
+    isStartupSloganFlyEnd('overview-tagline-fly-8581f830'),
+    true,
+    'Vue scoped CSS 会给关键帧名加哈希后缀，落位必须按前缀认'
+  );
+  assert.equal(isStartupSloganFlyEnd('splash-line-2d0d79e7'), false);
+  assert.match(
+    tagline,
+    /isStartupSloganFlyEnd\(event\.animationName\)/,
+    'animationend 判据必须走同一函数，别回到裸名比较'
+  );
   assert.match(tagline, /setTimeout\(finishFly, STARTUP_SLOGAN_TIMING\.flyMs \+ 400\)/);
 
   // 全局挂载：只有一处，且在动态面板之外（</main> 之后）；带页面条件就会在切页时重挂。

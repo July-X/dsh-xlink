@@ -29,6 +29,15 @@ export const STARTUP_SLOGAN_PHASES = Object.freeze({
   landed: 'landed',
 });
 
+/**
+ * Vue scoped CSS 会给 `@keyframes` 名追加 `-<hash>`，`animationend` 拿到的是
+ * 带后缀的名字；按前缀认，别拿裸名比较。
+ * @param {string} name 事件的 animationName
+ */
+export function isStartupSloganFlyEnd(name) {
+  return typeof name === 'string' && name.startsWith('overview-tagline-fly');
+}
+
 function defaultSessionStorage() {
   try {
     return typeof window === 'undefined' ? null : window.sessionStorage;
