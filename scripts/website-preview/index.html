@@ -29,7 +29,7 @@
         };
 
         var STATUS = {
-          shell_version: '0.7.6',
+          shell_version: '0.8.3',
           dev_build: false,
           shell_mode: 'release',
           kernel: KERNEL,
@@ -71,7 +71,7 @@
           configured_node_path: null,
           package_path: '~/.dsh-xlink/mcode/release/instances/default/pkg',
           node_path: 'C:/Program Files/nodejs/node.exe',
-          package_version: '0.1.7',
+          package_version: '0.1.9',
           nodeVersion: 'v24.11.0',
           data_dir: '~/.dsh-xlink/mcode/release',
           port: 2233,
@@ -108,7 +108,7 @@
           fetch_releases: { releases: [], warning: '' },
           get_mcode_status: MCODE,
           list_mcode_available_versions: [],
-          list_mcode_installed_versions: ['0.1.7'],
+          list_mcode_installed_versions: ['0.1.9'],
           list_mcode_builtin_catalog: [],
           get_mcode_experience: true,
           diagnostic_run_list: [],
@@ -124,7 +124,7 @@
           acknowledge_quit_request: true
         };
 
-        STATUS.shell_version='0.7.6-rc.3';
+        STATUS.shell_version='0.8.3-rc.2';
 MCODE.official_chat_supported=false; MCODE.official_chat_enabled=false;
 RESPONSES.builtin_status=[['openai-oauth','OpenAI-OAuth-Plugin',false],['ponytail','Ponytail',true],['memory','本地记忆',true],['official-chat','官网对话引用',true]].map(function(x){return {id:x[0],displayName:x[1],summary:'',note:'示例配置',requestedEnabled:x[2],enabled:x[2],wired:x[2],loadState:x[2]?'prepared':'disabled',stateError:null,missingPeers:[],hasAccountCard:false,version:'1.0.0'};});
 RESPONSES.memory_module_status={enabled:true,pair_key:'sample',sources:[{label:'DSH',namespace:'dsh/desktop/web'},{label:'MiniMax',namespace:'mcode/default/default'}],warning:null};

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
@@ -144,4 +144,30 @@ test('in-page and cross-page navigation targets exist', () => {
   for (const [, id] of home.matchAll(/href="features\.html#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
   for (const [, id] of features.matchAll(/href="#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
   for (const [, id] of home.matchAll(/href="#([^"]+)"/g)) assert.ok(homeIds.has(id), `index.html#${id}`);
+});
+
+test('every referenced local asset exists', () => {
+  for (const file of ['index.html', 'features.html']) {
+    const html = readFileSync(new URL(file, import.meta.url), 'utf8');
+    const refs = [...html.matchAll(/(?:src|href|data-light|data-dark)="(assets\/[^"]+)"/g)].map((match) => match[1]);
+    const candidates = [...html.matchAll(/srcset="([^"]+)"/g)]
+      .flatMap((match) => match[1].split(',').map((part) => part.trim().split(' ')[0]));
+    for (const ref of new Set([...refs, ...candidates])) {
+      assert.ok(existsSync(new URL(ref, import.meta.url)), file + ' -> ' + ref);
+    }
+  }
+});
+
+test('download entries follow the current release version', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const dot = (text) => text.split('.').join('[.]');
+  const tag = 'desktop-v' + dot(version);
+  const asset = 'dsh-xlink_' + dot(version) + '_x64';
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const name of [asset + '-setup[.]exe', asset + '[.]dmg', asset + '[.]app[.]tar[.]gz']) {
+    assert.match(home, new RegExp('releases/download/' + tag + '/' + name));
+  }
+  assert.match(home, /releases[/]latest[/]download[/]latest[.]json/);
+  assert.match(home, new RegExp('releases/tag/' + tag));
+  assert.match(home, new RegExp('最新 v' + dot(version)));
 });
