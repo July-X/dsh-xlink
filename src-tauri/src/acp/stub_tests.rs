@@ -217,6 +217,68 @@ fn stub_cancel_returns_cancelled_and_reaps_the_process() {
 }
 
 #[test]
+fn background_prompt_waits_for_terminal_rpc_but_daemon_does_not_block() {
+    if !node_available() {
+        return;
+    }
+    let cwd = temp_project("background");
+    let Spawned { agent, events } = spawn(&cwd, Some("background"), false);
+    verify::initialize(&agent).unwrap();
+    agent
+        .request(
+            "session/new",
+            json!({"cwd":cwd,"mcpServers":[]}),
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
+    let prompt =
+        |text: &'static str| {
+            let agent = Arc::clone(&agent);
+            std::thread::spawn(move || {
+                agent.request(
+                "session/prompt",
+                json!({"sessionId":"stub-session-1","prompt":[{"type":"text","text":text}]}),
+                Some(Duration::from_secs(5)),
+            ).unwrap()
+            })
+        };
+    let wait_for_task = || {
+        wait_for(&events, |seen| {
+            seen.iter()
+                .any(|event| event["params"]["update"]["status"] == "in_progress")
+        })
+    };
+    let pending = prompt("non-daemon");
+    let live = wait_for_task();
+    assert!(!chunks(&live).is_empty());
+    assert!(!pending.is_finished());
+    agent.notify("stub/finish_background", json!({})).unwrap();
+    assert_eq!(pending.join().unwrap()["stopReason"], "end_turn");
+    assert_eq!(
+        crate::lock(&events).last().unwrap()["params"]["update"]["status"],
+        "completed"
+    );
+
+    crate::lock(&events).clear();
+    let pending = prompt("non-daemon");
+    wait_for_task();
+    agent
+        .notify("session/cancel", json!({"sessionId":"stub-session-1"}))
+        .unwrap();
+    assert_eq!(pending.join().unwrap()["stopReason"], "cancelled");
+    assert_eq!(prompt("next").join().unwrap()["stopReason"], "end_turn");
+
+    crate::lock(&events).clear();
+    assert_eq!(prompt("daemon").join().unwrap()["stopReason"], "end_turn");
+    assert_eq!(
+        crate::lock(&events).last().unwrap()["params"]["update"]["status"],
+        "in_progress"
+    );
+    agent.close();
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+#[test]
 fn stub_load_replays_identical_questions_and_applies_config() {
     if !node_available() {
         eprintln!("跳过 ACP 测试桩：本机 PATH 里没有 node");

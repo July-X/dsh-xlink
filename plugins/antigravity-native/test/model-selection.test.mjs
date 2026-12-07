@@ -1449,3 +1449,29 @@ test("侧聊和转正会话各自保存 Gemini 权限并恢复登录，保留命
     assert.equal(requests.at(-1).action.action, "prompt");
   }
 });
+
+test("侧聊 fork 同时传本轮正文和有界快照回退，显式引用时不派生", async (t) => {
+  const requests = [];
+  const { step, stream } = harness(t, (body) => {
+    if (body.action.action === "models") return Response.json(cachedCatalog);
+    requests.push(body);
+    return reply({ text: "OK" }, { stop: "end_turn" });
+  }, cachedCatalog, undefined, {
+    xlinkSideChatParentContext: () => "frozen parent snapshot",
+    xlinkSideChatForkSource: async () => "parent",
+  });
+  const side = agent("session-xlink-side-00000000-0000-4000-8000-000000000001");
+  side.session.header.origin = "side";
+  side.model.select({ provider: name, model: "cached" });
+  const quote = "[引用材料 1]\nexplicit quote\n[/引用材料]\n\ncurrent question";
+  for (const text of ["current question", quote]) {
+    const messages = [{ ...input, content: [{ type: "text", text }] }];
+    await step(side, name, undefined, messages);
+    await Array.fromAsync(stream(side, "cached", messages));
+  }
+  assert.equal(requests[0].sideFork.parentId, "parent");
+  assert.equal(withoutContextPrefix(requests[0].sideFork.text), "current question");
+  assert.equal(withoutContextPrefix(requests[0].action.text), "frozen parent snapshot\n\ncurrent question");
+  assert.equal(requests[1].sideFork, undefined);
+  assert.equal(withoutContextPrefix(requests[1].action.text), quote);
+});

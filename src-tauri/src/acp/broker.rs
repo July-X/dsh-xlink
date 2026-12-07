@@ -1629,7 +1629,7 @@ pub(crate) fn open(
     if session_id.as_deref().is_some_and(is_native) {
         return Err("此会话只由 DSH 工作台管理".into());
     }
-    start_open(app, project, session_id, None, false, None).map_err(OpenError::into_message)
+    start_open(app, project, session_id, None, false, None, None).map_err(OpenError::into_message)
 }
 
 pub(super) fn open_native(
@@ -1639,6 +1639,7 @@ pub(super) fn open_native(
     bound: bool,
     replace_binding: bool,
     goal_tool: Option<GoalBridge>,
+    side_fork_source: Option<String>,
 ) -> Result<(), OpenError> {
     start_open(
         app,
@@ -1647,11 +1648,15 @@ pub(super) fn open_native(
         Some(id),
         replace_binding,
         goal_tool,
+        side_fork_source,
     )
     .map(|_| ())
 }
 
 const NATIVE_PROMOTED_TO: &str = "xlink:promoted-to";
+const NATIVE_PROMOTION_FORK: &str = "xlink:promotion-fork";
+const NATIVE_EMPTY_BINDING: &str = "xlink:empty-binding";
+const NATIVE_SIDE_FORKED: &str = "xlink:side-forked";
 
 fn same_project(first: &str, second: &str) -> bool {
     std::path::Path::new(first) == std::path::Path::new(second)
@@ -1703,6 +1708,11 @@ pub(super) fn promote_native(
         let mut promoted = target_bound.cloned().unwrap_or_else(|| {
             let mut record = previous.clone();
             record.full_access = false;
+            record.config_values.remove(NATIVE_SIDE_FORKED);
+            record.config_values.remove(NATIVE_EMPTY_BINDING);
+            record
+                .config_values
+                .insert(NATIVE_PROMOTION_FORK.into(), "1".into());
             record
         });
         promoted.id = target.to_owned();
@@ -1716,6 +1726,42 @@ pub(super) fn promote_native(
         store::save_sessions(&records)?;
         inner.records = records;
         Ok(())
+    })
+}
+
+pub(super) fn native_side_fork_source(
+    state: &AcpState,
+    source: &str,
+    target: &str,
+    project: &str,
+) -> Option<String> {
+    with_inner(state, |inner| {
+        ensure_loaded(inner);
+        let parent = inner.records.iter().find(|record| record.id == source)?;
+        let target = inner.records.iter().find(|record| record.id == target);
+        if inner.live.contains_key(source)
+            || parent.config_values.contains_key(NATIVE_PROMOTED_TO)
+            || parent.config_values.contains_key(NATIVE_EMPTY_BINDING)
+            || !same_project(&parent.project, project)
+            || target.is_some_and(|record| {
+                record.full_access
+                    || record.config_values.contains_key(NATIVE_SIDE_FORKED)
+                    || (record.acp_session_id.is_some()
+                        && !record.config_values.contains_key(NATIVE_EMPTY_BINDING))
+            })
+        {
+            return None;
+        }
+        parent.acp_session_id.clone()
+    })
+}
+
+pub(super) fn native_side_forked(app: &AppHandle, id: &str) -> bool {
+    with_inner(&state_of(app), |inner| {
+        inner
+            .live
+            .get(id)
+            .is_some_and(|live| live.config_values.contains_key(NATIVE_SIDE_FORKED))
     })
 }
 
@@ -1752,6 +1798,7 @@ fn start_open(
     native_id: Option<&str>,
     replace_binding: bool,
     goal_tool: Option<GoalBridge>,
+    side_fork_source: Option<String>,
 ) -> Result<SessionView, OpenError> {
     let state = state_of(app);
     let outcome = prepare_open(&state, project, session_id, native_id)?;
@@ -1773,7 +1820,13 @@ fn start_open(
     let result = std::thread::Builder::new()
         .name("acp-open".to_string())
         .spawn(move || {
-            connect(app_for_thread, state_for_thread, opened, replace_binding);
+            connect(
+                app_for_thread,
+                state_for_thread,
+                opened,
+                replace_binding,
+                side_fork_source,
+            );
         });
     if let Err(error) = result {
         let detail = format!("无法启动连接线程：{error}");
@@ -1786,7 +1839,13 @@ fn start_open(
     Ok(view)
 }
 
-fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: bool) {
+fn connect(
+    app: AppHandle,
+    state: AcpState,
+    opened: Opened,
+    replace_binding: bool,
+    side_fork_source: Option<String>,
+) {
     let Opened {
         id,
         generation,
@@ -1810,8 +1869,12 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         .acp_session_id
         .as_deref()
         .filter(|_| !replace_binding);
-    let (full_access, args) = session_launch_args(&record, resume_id);
-    let agent = match AgentChild::spawn(&program, args, &project, handler, on_exit) {
+    let (full_access, args) =
+        session_launch_args(&record, resume_id, verify::process_per_session(&program));
+    if !is_current(&state, &id, generation) {
+        return;
+    }
+    let agent = match AgentChild::spawn(&program, &args, &project, handler, on_exit) {
         Ok(agent) => agent,
         Err(error) => {
             set_failure(&app, &state, &id, generation, "error", error);
@@ -1858,6 +1921,15 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         }
         _ => None,
     });
+    let promotion_fork = record.config_values.contains_key(NATIVE_PROMOTION_FORK);
+    let fork_source = if replace_binding {
+        None
+    } else if promotion_fork {
+        resume_id
+    } else {
+        side_fork_source.as_deref()
+    };
+    let mut forked = false;
     let outcome = match servers {
         None => {
             agent.close();
@@ -1865,27 +1937,48 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
         }
         Some(Err(error)) => Err(RpcError::transport(error)),
         Some(Ok(servers)) => {
-            session_request(&handshake, &project, resume_id, is_native(&id), servers).and_then(
-                |(method, params)| {
-                    let replay = method == "session/load" && !is_native(&id);
-                    if replay {
-                        with_inner(&state, |inner| {
-                            if let Some(live) = inner.live.get_mut(&id) {
-                                live.replay = Some(Vec::new());
-                            }
-                        });
-                    }
-                    let result = agent.request(method, params, Some(OPEN_TIMEOUT));
-                    if replay && result.is_err() {
-                        with_inner(&state, |inner| {
-                            if let Some(live) = inner.live.get_mut(&id) {
-                                live.replay = None;
-                            }
-                        });
-                    }
-                    result
-                },
+            let response = fork_session(
+                &handshake,
+                &project,
+                fork_source,
+                resume_id,
+                servers.as_ref(),
+                |params| agent.request("session/fork", params, Some(Duration::from_secs(15))),
             )
+            .unwrap_or_else(|error| {
+                crate::shell::shell_events::record(
+                    "acp-native",
+                    &format!("session/fork fallback ({})", error.code),
+                );
+                None
+            });
+            if let Some(response) = response {
+                forked = true;
+                crate::shell::shell_events::record("acp-native", "session/fork succeeded");
+                Ok(response)
+            } else {
+                session_request(&handshake, &project, resume_id, is_native(&id), servers).and_then(
+                    |(method, params)| {
+                        let replay = method == "session/load" && !is_native(&id);
+                        if replay {
+                            with_inner(&state, |inner| {
+                                if let Some(live) = inner.live.get_mut(&id) {
+                                    live.replay = Some(Vec::new());
+                                }
+                            });
+                        }
+                        let result = agent.request(method, params, Some(OPEN_TIMEOUT));
+                        if replay && result.is_err() {
+                            with_inner(&state, |inner| {
+                                if let Some(live) = inner.live.get_mut(&id) {
+                                    live.replay = None;
+                                }
+                            });
+                        }
+                        result
+                    },
+                )
+            }
         }
     };
 
@@ -1897,6 +1990,7 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
             if is_native(&id)
+                && !forked
                 && (resume_id
                     .zip(acp_session_id.as_deref())
                     .is_some_and(|(old, new)| old != new)
@@ -1923,6 +2017,20 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
                 }
                 if let Some(acp_session_id) = acp_session_id {
                     live.acp_session_id = Some(acp_session_id);
+                }
+                if is_native(&id) {
+                    live.config_values.remove(NATIVE_PROMOTION_FORK);
+                    if forked {
+                        live.config_values.remove(NATIVE_EMPTY_BINDING);
+                        if !promotion_fork {
+                            live.config_values
+                                .insert(NATIVE_SIDE_FORKED.into(), "1".into());
+                        }
+                    } else if resume_id.is_none() {
+                        live.config_values.remove(NATIVE_SIDE_FORKED);
+                        live.config_values
+                            .insert(NATIVE_EMPTY_BINDING.into(), "1".into());
+                    }
                 }
                 live.full_access = full_access;
                 if !options.is_empty() {
@@ -2032,6 +2140,30 @@ fn connect(app: AppHandle, state: AcpState, opened: Opened, replace_binding: boo
                 set_failure(&app, &state, &id, generation, "error", error.message);
             }
         }
+    }
+}
+
+fn fork_session(
+    handshake: &verify::AgentHandshake,
+    project: &Path,
+    source: Option<&str>,
+    previous: Option<&str>,
+    servers: Option<&Value>,
+    request: impl FnOnce(Value) -> Result<Value, RpcError>,
+) -> Result<Option<Value>, RpcError> {
+    let Some(source) = source.filter(|_| handshake.fork) else {
+        return Ok(None);
+    };
+    let response = request(
+        json!({"cwd":project, "sessionId":source, "mcpServers":servers.unwrap_or(&json!([]))}),
+    )?;
+    let child = response.get("sessionId").and_then(Value::as_str);
+    if child.is_some_and(|child| !child.is_empty() && child != source && Some(child) != previous) {
+        Ok(Some(response))
+    } else {
+        Err(RpcError::transport(
+            "Antigravity fork returned an invalid session ID",
+        ))
     }
 }
 
@@ -3384,6 +3516,7 @@ pub(crate) fn prompt_with_images(
             live.error = None;
             live.updated_at = now();
             let generation = live.generation;
+            live.config_values.remove(NATIVE_EMPTY_BINDING);
             let (turn, entry) = append_user_prompt(live, id, text.clone());
             live.native_output = structured.then(NativeOutput::default);
             sync_record(inner, id);
@@ -3399,6 +3532,8 @@ pub(crate) fn prompt_with_images(
     std::thread::Builder::new()
         .name("acp-prompt".to_string())
         .spawn(move || {
+            // agy waits for non-daemon background work before replying. Text, tool
+            // and usage notifications can arrive earlier and never finish the turn.
             let outcome = agent.request(
                 "session/prompt",
                 json!({
@@ -3744,12 +3879,10 @@ pub(super) const FULL_ACCESS_MODE: &str = "full-access";
 fn session_launch_args(
     record: &SessionRecord,
     resume_id: Option<&str>,
-) -> (bool, &'static [&'static str]) {
-    if is_native(&record.id) && resume_id.is_some() && record.full_access {
-        (true, &super::FULL_ACCESS_ARGS)
-    } else {
-        (false, &super::CLI_ARGS)
-    }
+    isolated: bool,
+) -> (bool, Vec<&'static str>) {
+    let full_access = is_native(&record.id) && resume_id.is_some() && record.full_access;
+    (full_access, verify::session_args(full_access, isolated))
 }
 
 pub(super) fn native_bound_session(state: &AcpState, id: &str) -> Option<String> {
@@ -4191,6 +4324,7 @@ mod tests {
             load_session: true,
             resume: true,
             close: true,
+            fork: false,
         };
         let project = Path::new("isolated-project");
         for (id, method, resume) in [
@@ -4521,6 +4655,86 @@ mod tests {
     }
 
     #[test]
+    fn session_fork_requires_capability_and_rejects_missing_or_aliased_ids() {
+        let project = Path::new("isolated-project");
+        let mut handshake = verify::parse_handshake(&json!({"protocolVersion":1}));
+        assert!(fork_session(
+            &handshake,
+            project,
+            Some("parent"),
+            Some("blank"),
+            None,
+            |_| { panic!("must not call session/fork without capability") }
+        )
+        .unwrap()
+        .is_none());
+        handshake.fork = true;
+        let servers = json!([{"name":"target-only"}]);
+        for child in [None, Some(""), Some("parent"), Some("blank"), Some("child")] {
+            let result = fork_session(
+                &handshake,
+                project,
+                Some("parent"),
+                Some("blank"),
+                Some(&servers),
+                |params| {
+                    assert_eq!(
+                        params,
+                        json!({"cwd":project,"sessionId":"parent","mcpServers":servers})
+                    );
+                    Ok(json!({"sessionId":child}))
+                },
+            );
+            assert_eq!(result.is_ok(), child == Some("child"));
+        }
+        let error = fork_session(&handshake, project, Some("parent"), None, None, |_| {
+            Err(RpcError::unsupported("session/fork"))
+        })
+        .unwrap_err();
+        assert_eq!(error.code, -32601);
+    }
+
+    #[test]
+    fn native_side_can_fork_only_an_existing_same_project_parent_to_an_empty_target() {
+        let home = std::env::temp_dir().join(format!("acp-fork-{}", rand::random::<u64>()));
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let state = AcpState::default();
+        let project = home.to_string_lossy();
+        with_inner(&state, |inner| {
+            inner.loaded = true;
+            for (id, remote, values) in [
+                ("native-parent", "parent", BTreeMap::new()),
+                (
+                    "native-side",
+                    "blank",
+                    BTreeMap::from([(NATIVE_EMPTY_BINDING.into(), "1".into())]),
+                ),
+            ] {
+                inner.records.push(SessionRecord {
+                    id: id.into(),
+                    acp_session_id: Some(remote.into()),
+                    project: project.to_string(),
+                    config_values: values,
+                    ..SessionRecord::default()
+                });
+            }
+        });
+        let candidate =
+            |path: &str| native_side_fork_source(&state, "native-parent", "native-side", path);
+        assert_eq!(candidate(&project).as_deref(), Some("parent"));
+        assert!(candidate(&home.join("different").to_string_lossy()).is_none());
+        with_inner(&state, |inner| inner.records[1].full_access = true);
+        assert!(candidate(&project).is_none());
+        with_inner(&state, |inner| {
+            inner.records[1].full_access = false;
+            inner.records[1].config_values.remove(NATIVE_EMPTY_BINDING);
+        });
+        assert!(candidate(&project).is_none());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn native_promotion_moves_the_binding_and_permissions_once() {
         let home = std::env::temp_dir().join(format!("acp-promote-{}", rand::random::<u64>()));
         let _guard = crate::tests::scoped_xlink_home(&home);
@@ -4558,6 +4772,7 @@ mod tests {
             .unwrap();
         assert_eq!(formal.acp_session_id.as_deref(), Some("remote"));
         assert_eq!(formal.config_values[MODE_OVERRIDE], "auto");
+        assert_eq!(formal.config_values[NATIVE_PROMOTION_FORK], "1");
         let reopened = AcpState::default();
         assert!(native_resume_binding(&reopened, "native-formal", &project, true).unwrap());
         assert_eq!(
@@ -5176,20 +5391,27 @@ mod tests {
         assert_eq!(record.acp_session_id.as_deref(), Some("original"));
         assert!(native_resume_binding(&state, "native-test", &record.project, true).unwrap());
         assert_eq!(
-            session_launch_args(&record, record.acp_session_id.as_deref()),
-            (true, ["acp", "--dangerously-skip-permissions"].as_slice()),
+            session_launch_args(&record, record.acp_session_id.as_deref(), true),
+            (
+                true,
+                vec![
+                    "acp",
+                    "--dangerously-skip-permissions",
+                    "--process-per-session"
+                ]
+            ),
         );
         assert_eq!(
-            session_launch_args(&record, None),
-            (false, ["acp", "--sandbox"].as_slice())
+            session_launch_args(&record, None, false),
+            (false, vec!["acp", "--sandbox"])
         );
         save_native_mode(&state, "native-test", "accept-edits", None).unwrap();
         let downgraded = store::load_sessions().pop().unwrap();
         assert!(!downgraded.full_access);
         assert_eq!(downgraded.acp_session_id, record.acp_session_id);
         assert_eq!(
-            session_launch_args(&downgraded, downgraded.acp_session_id.as_deref()),
-            (false, ["acp", "--sandbox"].as_slice()),
+            session_launch_args(&downgraded, downgraded.acp_session_id.as_deref(), true),
+            (false, vec!["acp", "--sandbox", "--process-per-session"]),
         );
         std::fs::remove_dir_all(home).unwrap();
     }

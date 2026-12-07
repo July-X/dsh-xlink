@@ -112,6 +112,7 @@ export function apply(ctx, config) {
     // 每轮直接读当前 DSH 预设的人设，不缓存旧值；切换默认预设后下一轮即跟随。
     (session, model) => ownsPreset(session) ? currentPersona(ctx.agentPresets, model, ctx.logger).persona : "",
     { skills: () => ctx.get?.("skills"), memory: (agent, id) => ctx.get?.("xlinkMemoryRecallForInput")?.(agent, id),
+      sideForkSource: (session) => ctx.get?.("xlinkSideChatForkSource")?.(session),
       guardIsReady: toolGuard?.active, goalIsReady: toolGuard?.goalReady });
   const forSession = (session) => {
     const cwd = session.header.cwd;
@@ -595,12 +596,12 @@ class AntigravityAdapter extends LlmAdapter {
     return { mode: "normal", maxRetries: 0, retryableCodes: [], initialDelayMs: 500, maxDelayMs: 10000, jitterRatio: 0 };
   }
 
-  request(session, action, payload, signal, resume = hasGeminiHistory(session), goalTool) {
+  request(session, action, payload, signal, resume = hasGeminiHistory(session), { goalTool, sideFork } = {}) {
     const promotionSource = resume && session?.header.isSeeded ? this.promotionSource?.(session) : undefined;
     return fetch(this.url, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
       body: JSON.stringify({ sessionId: session?.id ?? "catalog", cwd: session?.header.cwd ?? "",
-        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined, goalTool,
+        resume, promotionSource, protocol: action === "prompt" ? 2 : undefined, goalTool, sideFork,
         action: { action, ...payload } }),
       signal, redirect: "error",
     });
@@ -660,11 +661,14 @@ class AntigravityAdapter extends LlmAdapter {
       ? await contextPrefix(agent.session.header.cwd, persona,
         budget, this.ruleCache, this.logger, { skill: skills.text, memory: recall?.text })
       : { text: "", memoryIncluded: false };
+    const sideFork = withParent !== text && agent.session.id.startsWith("session-xlink-side-")
+      ? { parentId: resume ? undefined : await this.contextServices.sideForkSource(agent.session),
+        text: prefix.text + text } : undefined;
     options.signal?.throwIfAborted();
     if (binding.agent !== agent) throw new LlmError("Antigravity 会话已切换，请重试", "INVALID_REQUEST");
     const prompt = prefix.text + withParent;
     if (Buffer.byteLength(prompt) > maxPromptBytes) throw bridgeFailure("text_too_large");
-    if (Buffer.byteLength(JSON.stringify({ text: prompt, images })) > 24 * 1024 * 1024) {
+    if (Buffer.byteLength(JSON.stringify({ text: prompt, images, sideFork })) > 24 * 1024 * 1024) {
       throw bridgeFailure("request_too_large");
     }
     const goalIsReady = () => preset?.goalTool === true && this.contextServices.goalIsReady?.() === true;
@@ -687,7 +691,7 @@ class AntigravityAdapter extends LlmAdapter {
         try {
           const response = await this.request(agent.session, "prompt",
             { text: prompt, model: options.model, thought: options.reasoningEffort, mode, images },
-            options.signal, resume, goal?.target);
+            options.signal, resume, { goalTool: goal?.target, sideFork });
           if (!response.ok || !response.body) {
             try { await checkedJson(response); } catch (error) {
               if (binding.agent === agent) recordAccessFailure(binding, error);

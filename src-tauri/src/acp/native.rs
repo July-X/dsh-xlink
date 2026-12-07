@@ -53,6 +53,19 @@ impl Drop for ActiveRequest<'_> {
 }
 
 impl<'a> ActiveRequest<'a> {
+    fn try_idle(active: &'a ActiveRequests, binding: &'a str) -> Option<Self> {
+        let mut requests = crate::lock(&active.0);
+        if requests.contains_key(binding) {
+            return None;
+        }
+        requests.insert(binding.to_owned(), ActivePhase::Running);
+        Some(Self {
+            active,
+            binding,
+            source: None,
+        })
+    }
+
     fn acquire(
         active: &'a ActiveRequests,
         binding: &'a str,
@@ -171,7 +184,15 @@ struct Turn {
     resume: bool,
     protocol: Option<u8>,
     goal_tool: Option<mcp::GoalTarget>,
+    side_fork: Option<SideFork>,
     action: Action,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SideFork {
+    parent_id: Option<String>,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +221,8 @@ struct TurnChoice<'a> {
     mode: Option<&'a str>,
     images: &'a [broker::NativeImage],
     structured: bool,
+    fork_text: Option<&'a str>,
+    parent_guard: Option<ActiveRequest<'a>>,
 }
 
 fn validate_prompt(action: &Action) -> Result<(), &'static str> {
@@ -527,6 +550,25 @@ pub(crate) fn serve(
     if let Err(error) = validate_prompt(&turn.action) {
         return reply(stream, 400, json!({"error":error}));
     }
+    if let Some(fork) = &turn.side_fork {
+        let Action::Prompt { images, .. } = &turn.action else {
+            return reply(stream, 400, json!({"error":"invalid_request"}));
+        };
+        if !turn.session_id.starts_with("session-xlink-side-")
+            || source.is_some()
+            || fork.parent_id.as_deref().is_some_and(|id| {
+                invalid_id(id) || id == turn.session_id || id.starts_with("session-xlink-side-")
+            })
+        {
+            return reply(stream, 400, json!({"error":"invalid_request"}));
+        }
+        if fork.text.len() > 64 * 1024 {
+            return reply(stream, 400, json!({"error":"text_too_large"}));
+        }
+        if fork.text.trim().is_empty() && images.is_empty() {
+            return reply(stream, 400, json!({"error":"empty_prompt"}));
+        }
+    }
     if turn.goal_tool.as_ref().is_some_and(|target| {
         turn.protocol != Some(2)
             || !matches!(turn.action, Action::Prompt { .. })
@@ -620,6 +662,21 @@ pub(crate) fn serve(
         let bound = broker::native_resume_binding(&state, &binding, &project_path, turn.resume)
             .map_err(open_failure)?;
         prepare(app, &binding, &project)?;
+        let parent = turn
+            .side_fork
+            .as_ref()
+            .and_then(|fork| fork.parent_id.as_deref())
+            .filter(|_| !turn.resume)
+            .map(|id| binding_id(scope, id));
+        let (parent_guard, side_fork_source) = parent
+            .as_deref()
+            .and_then(|parent| {
+                let guard = ActiveRequest::try_idle(active.active, parent)?;
+                let source =
+                    broker::native_side_fork_source(&state, parent, &binding, &project_path)?;
+                Some((guard, source))
+            })
+            .unzip();
         let goal_tool = turn.goal_tool.and_then(|target| {
             let port = stream.local_addr().ok()?.port();
             use super::workspace_read::Workspace;
@@ -650,6 +707,7 @@ pub(crate) fn serve(
             bound,
             replace_binding,
             goal_tool,
+            side_fork_source,
         )
         .map_err(open_failure)?;
         let outcome = match &turn.action {
@@ -670,6 +728,8 @@ pub(crate) fn serve(
                     mode: mode.as_deref(),
                     images,
                     structured: turn.protocol == Some(2),
+                    fork_text: turn.side_fork.as_ref().map(|fork| fork.text.as_str()),
+                    parent_guard,
                 },
                 shutdown,
             ),
@@ -868,7 +928,7 @@ fn run_turn(
     app: &AppHandle,
     active: &ActiveRequest<'_>,
     text: &str,
-    choice: TurnChoice<'_>,
+    mut choice: TurnChoice<'_>,
     shutdown: &AtomicBool,
 ) -> Option<Value> {
     http::write_stream_start(stream, "application/x-ndjson").ok()?;
@@ -889,6 +949,9 @@ fn run_turn(
             "opening" | "prompting" => {}
             "awaiting_permission" => broker::expire_native_approval(&broker::state_of(app), id),
             "idle" if !started => {
+                // The source is pinned only while ACP copies its history. The side
+                // prompt and any later stop run independently from the workbench.
+                drop(choice.parent_guard.take());
                 let updates = match broker::native_updates(
                     app,
                     id,
@@ -911,6 +974,10 @@ fn run_turn(
                 if disconnected(stream, shutdown) {
                     break;
                 }
+                let text = choice
+                    .fork_text
+                    .filter(|_| broker::native_side_forked(app, id))
+                    .unwrap_or(text);
                 if broker::prompt_with_images(app, id, text, choice.images, choice.structured)
                     .is_err()
                 {
@@ -933,6 +1000,8 @@ fn run_turn(
     }
     let timed_out = Instant::now() >= deadline;
     active.stopping();
+    // A background tool may keep the ACP prompt alive after the last text frame.
+    // Cancel the outstanding prompt and drain it before admitting the next one.
     if started && broker::stop(app, id).is_ok() {
         let deadline = Instant::now() + broker::STOP_GRACE;
         while broker::native_state(app, id, None).0 == "stopping" && Instant::now() < deadline {

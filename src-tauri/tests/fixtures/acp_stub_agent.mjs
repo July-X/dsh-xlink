@@ -62,6 +62,17 @@ const configOptions = [
 
 function handlePrompt(message) {
   const promptText = message.params.prompt.map((block) => block.text || '').join('');
+  if (mode === 'background') {
+    agentChunk('body before background completion');
+    if (promptText === 'next') {
+      reply(message.id, { stopReason: 'end_turn' });
+      return;
+    }
+    update({ sessionUpdate: 'tool_call', toolCallId: 'task-1', status: 'in_progress' });
+    if (promptText === 'daemon') reply(message.id, { stopReason: 'end_turn' });
+    else pendingPrompt = { id: message.id };
+    return;
+  }
   pendingPrompt = { id: message.id };
   splitNextUpdate = true;
   agentChunk('分块');
@@ -181,6 +192,13 @@ reader.on('line', (line) => {
           const prompt = pendingPrompt;
           pendingPrompt = null;
           reply(prompt.id, { stopReason: 'cancelled' });
+        }
+        break;
+      case 'stub/finish_background':
+        if (mode === 'background' && pendingPrompt) {
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'task-1', status: 'completed' });
+          reply(pendingPrompt.id, { stopReason: 'end_turn' });
+          pendingPrompt = null;
         }
         break;
       default:

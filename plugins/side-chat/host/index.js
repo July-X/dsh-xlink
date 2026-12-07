@@ -432,6 +432,19 @@ export function apply(ctx) {
       return entry.sideSessionId;
     }
   });
+  ctx.provide?.('xlinkSideChatForkSource', async (session) => {
+    const entry = registryInstance()?.get(session.id);
+    if (entry?.status !== 'active' || !Number.isSafeInteger(entry.parentContextSeq)
+      || isSessionRunning(ctx, entry.parentSessionId)) return undefined;
+    const surface = await ctx.get('sessionQuery')?.readSurface(entry.parentSessionId).catch(() => null);
+    if (!surface || surface.session?.origin === 'side' || surface.capturedThroughSeq !== entry.parentContextSeq
+      || isSessionRunning(ctx, entry.parentSessionId)) return undefined;
+    const messages = surface.events.filter(({ type }) => type === 'user/message' || type === 'assistant/message');
+    if (messages.at(-1)?.type === 'assistant/message' && messages.every(({ type, data }) =>
+      type !== 'assistant/message' || (!data?.interrupted && data?.message?.source?.provider === GEMINI_PROVIDER))) {
+      return entry.parentSessionId;
+    }
+  });
   ctx.provide?.(PARENT_CONTEXT_SERVICE, (session, maxBytes) => {
     if (!pinnedContexts.has(session)) {
       pinnedContexts.set(session, registryInstance()?.get(session.header.id)?.parentContextText ?? null);
@@ -1096,7 +1109,8 @@ export function apply(ctx) {
             throw new Error('当前内核无法承载独立的主会话上下文，请移除上下文后重试。');
           }
           const text = context?.text ?? null;
-          registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextText: text, parentContextUsed: contextUsed });
+          registry.upsert(resolvedSideId, { parentSessionId, threadId, parentContextText: text,
+            parentContextUsed: contextUsed, parentContextSeq: draftContext?.capturedThroughSeq ?? null });
           pinnedContexts.set(agent.session, text);
         });
         if (!selRes.ok) return selRes;

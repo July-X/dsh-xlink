@@ -5,7 +5,7 @@
 //! 不能证明来源，这里只把它作为显示与排障信息。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -14,6 +14,54 @@ use super::rpc::{AgentChild, Frame, Reply, RpcError};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
+const PROCESS_PER_SESSION: &str = "--process-per-session";
+
+pub(super) fn session_args(full_access: bool, isolated: bool) -> Vec<&'static str> {
+    let mut args = if full_access {
+        super::FULL_ACCESS_ARGS.to_vec()
+    } else {
+        super::CLI_ARGS.to_vec()
+    };
+    if isolated {
+        args.push(PROCESS_PER_SESSION);
+    }
+    args
+}
+
+fn help_advertises_isolation(help: &str) -> bool {
+    help.lines()
+        .any(|line| line.split_whitespace().next() == Some(PROCESS_PER_SESSION))
+}
+
+pub(super) fn process_per_session(program: &Path) -> bool {
+    type CliHelp = (PathBuf, std::time::SystemTime, u64, bool);
+    static HELP: OnceLock<Mutex<Option<CliHelp>>> = OnceLock::new();
+    let cache = HELP.get_or_init(Mutex::default);
+    let Ok(metadata) = program.metadata() else {
+        return false;
+    };
+    let Ok(modified) = metadata.modified() else {
+        return false;
+    };
+    let size = metadata.len();
+    if let Some((path, time, len, supported)) = crate::lock(cache).as_ref() {
+        if path == program && *time == modified && *len == size {
+            return *supported;
+        }
+    }
+    let mut command = crate::shell::process::command_with_path(program);
+    command.args(["acp", "--help"]);
+    let Ok((true, stdout, stderr)) = crate::shell::process::run_command_capture_with_timeout(
+        command,
+        "agy acp --help",
+        VERSION_TIMEOUT,
+    ) else {
+        return false;
+    };
+    let supported = help_advertises_isolation(&stdout) || help_advertises_isolation(&stderr);
+    *crate::lock(cache) = Some((program.to_owned(), modified, size, supported));
+    supported
+}
 
 /// 用户选择的 CLI 路径校验结果。只做「能否安全启动」的判断，不判断来源。
 pub(crate) fn check_program(raw: &str) -> Result<PathBuf, String> {
@@ -109,6 +157,7 @@ pub(crate) struct AgentHandshake {
     pub(crate) load_session: bool,
     pub(crate) resume: bool,
     pub(crate) close: bool,
+    pub(crate) fork: bool,
 }
 
 /// 起一条短连接做 `initialize`，校验协议与能力后立刻回收。
@@ -117,7 +166,8 @@ pub(crate) fn handshake(program: &Path, cwd: &Path) -> Result<AgentHandshake, St
         Frame::Request { method, .. } => Reply::Now(Err(RpcError::unsupported(method))),
         _ => Reply::Later,
     });
-    let agent = AgentChild::spawn(program, &super::CLI_ARGS, cwd, handler, Arc::new(|_| {}))?;
+    let args = session_args(false, process_per_session(program));
+    let agent = AgentChild::spawn(program, &args, cwd, handler, Arc::new(|_| {}))?;
     let response = match initialize(&agent) {
         Ok(response) => response,
         Err(error) => {
@@ -189,6 +239,9 @@ pub(crate) fn parse_handshake(response: &Value) -> AgentHandshake {
             .unwrap_or(false),
         resume: supported("resume"),
         close: supported("close"),
+        fork: session_capabilities
+            .get("fork")
+            .is_some_and(Value::is_object),
     }
 }
 
@@ -211,6 +264,39 @@ pub(super) fn is_resume_unreadable(error: &RpcError, session_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_per_session_requires_an_advertised_flag_and_preserves_launch_permissions() {
+        assert!(help_advertises_isolation(
+            "  --process-per-session  description"
+        ));
+        for help in [
+            "  --worker  Use --process-per-session internally",
+            "  --process-per-session-extra  description",
+            "  --sandbox  description",
+        ] {
+            assert!(!help_advertises_isolation(help));
+        }
+        assert_eq!(session_args(false, false), super::super::CLI_ARGS);
+        assert_eq!(
+            session_args(false, true),
+            ["acp", "--sandbox", PROCESS_PER_SESSION]
+        );
+        assert_eq!(
+            session_args(true, true),
+            ["acp", "--dangerously-skip-permissions", PROCESS_PER_SESSION,]
+        );
+    }
+
+    #[test]
+    fn fork_requires_session_capability_object() {
+        for capability in [Value::Null, json!(false), json!(true), json!({})] {
+            let handshake = parse_handshake(&json!({
+                "protocolVersion":1, "agentCapabilities":{"sessionCapabilities":{"fork":capability}}
+            }));
+            assert_eq!(handshake.fork, capability.is_object());
+        }
+    }
 
     #[test]
     fn unreadable_resume_matches_the_observed_cli_response_only() {

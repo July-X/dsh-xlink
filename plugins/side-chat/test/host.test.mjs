@@ -1244,3 +1244,34 @@ test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂�
     }
   });
 });
+
+test('侧聊只 fork 未变化、空闲且由 Gemini 回复的父快照', async () => {
+  await withTempRoot(async (root) => {
+    const id = 'session-xlink-side-00000000-0000-4000-8000-000000000012';
+    const events = [{ type: 'assistant/message', data: { message: { source: { provider: 'xlink-antigravity-native' } } } }];
+    let seq = 3;
+    const parent = { status: 'idle' };
+    const h = createHarness({ dshHome: root, extraServices: {
+      sessions: new Map(),
+      agents: new Map([['parent', parent]]),
+      sessionQuery: { readSurface: async () => ({ capturedThroughSeq: seq, events }) },
+    } });
+    try {
+      createSideChatRegistry({ filePath: resolveRegistryPath() }).upsert(id, {
+        parentSessionId: 'parent', status: 'active', parentContextSeq: 3,
+      });
+      const source = () => h.services.xlinkSideChatForkSource({ id });
+      assert.equal(await source(), 'parent');
+      parent.status = 'running';
+      assert.equal(await source(), undefined);
+      parent.status = 'idle';
+      seq++;
+      assert.equal(await source(), undefined);
+      seq--;
+      events.unshift({ type: 'assistant/message', data: { message: { source: { provider: 'dsh' } } } });
+      assert.equal(await source(), undefined);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
