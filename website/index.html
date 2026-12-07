@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="dsh-xlink 是面向 DeepSeek Harness 的桌面工作台：DSH 与实验性 MiniMax 双内核、多模型、官网对话引用、侧边对话与后台常驻。提供 Windows x86_64 与 Intel macOS 版本。">
-  <meta name="theme-color" content="#f2f1e9">
+  <meta name="theme-color" content="#0a0c0f">
   <title>dsh-xlink · 让对话接着往前走 | DeepSeek Harness 桌面工作台</title>
   <link rel="canonical" href="https://dsh-xlink.pages.dev/">
   <meta property="og:type" content="website">
@@ -25,13 +25,14 @@
   {"@context":"https://schema.org","@type":"SoftwareApplication","name":"dsh-xlink","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, macOS","description":"面向 DeepSeek Harness 的桌面工作台，支持 DSH 与实验性 MiniMax 双内核、多模型、官网对话引用、侧边对话与后台常驻。","url":"https://dsh-xlink.pages.dev/","downloadUrl":"https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.2","license":"https://opensource.org/license/mit","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
   </script>
   <script src="site.js" defer></script>
+  <script src="demo.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="index.html" aria-label="dsh-xlink 首页">
-        <img src="assets/whale-icon.svg" width="42" height="42" alt="">
+        <img src="assets/whale-icon.svg" width="34" height="34" alt="">
         <span><strong>dsh-xlink</strong><small>DESKTOP FOR DSH</small></span>
       </a>
       <nav class="nav" aria-label="主导航">
@@ -57,23 +58,23 @@
         </div>
         <p class="hero-platforms">WINDOWS x86_64 <span> / </span> INTEL MACOS <span class="release-sep">·</span> <a href="#release">最新 v0.8.3-rc.2 →</a></p>
       </div>
-      <div class="hero-visual">
-        <div class="visual-meta"><span>THE DESKTOP WORKSPACE</span><span>概览 / 明暗主题</span></div>
-        <div class="compare" style="--split: 50%">
-          <img class="compare-image" src="assets/overview-dark.webp" srcset="assets/overview-dark-1040.webp 1040w, assets/overview-dark-1560.webp 1560w, assets/overview-dark.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), (max-width: 1360px) 55vw, 760px" width="2080" height="1496" alt="dsh-xlink 深色概览界面，显示 DSH / MiniMax 内核切换、系统健康和今日模型用量。" fetchpriority="high" decoding="async">
-          <div class="compare-light" aria-hidden="true"><img class="compare-image" src="assets/overview-light.webp" srcset="assets/overview-light-1040.webp 1040w, assets/overview-light-1560.webp 1560w, assets/overview-light.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), (max-width: 1360px) 55vw, 760px" width="2080" height="1496" alt=""></div>
-          <div class="compare-divider" aria-hidden="true"><span>‹ <i></i> ›</span></div>
-          <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="左右滑动对比浅色与深色界面" aria-valuetext="浅色界面 50%，深色界面 50%">
+      <div class="term" data-demo aria-label="dsh-xlink 工作流示意动画">
+        <div class="term__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="term__title">dsh-xlink · 工作台</span><span class="term__tag">示意</span></div>
+        <div class="term__body">
+          <p class="term__line term__line--sys"><span class="term__mark">▸</span><span class="term__text" data-type>内核版本 · 安装 dsh 内核</span><span class="term__note">完成</span></p>
+          <p class="term__line term__line--sys"><span class="term__mark">▸</span><span class="term__text" data-type>概览 · 启动工作台</span><span class="term__note">运行中</span></p>
+          <p class="term__line term__line--ask"><span class="term__mark">›</span><span class="term__text" data-type>@DeepSeek/产品方案讨论</span><span class="term__note">引用 1 段文字快照</span></p>
+          <p class="term__line term__line--ask"><span class="term__mark">›</span><span class="term__text" data-type>接着上一段讨论，把方案补完</span></p>
+          <p class="term__line term__line--side"><span class="term__mark">●</span><span class="term__text" data-type>侧边提问 · 换个模型问一句</span><span class="term__note">不动主会话草稿</span></p>
+          <p class="term__line term__line--sys"><span class="term__mark">▸</span><span class="term__text" data-type>关掉面板 · 收进托盘</span><span class="term__note">任务继续跑</span></p>
         </div>
-        <div class="compare-caption"><span><b>浅色</b> / LIGHT</span><span class="compare-hint">拖动滑块，查看明暗主题</span><span><b>深色</b> / DARK</span></div>
-        <div class="visual-links"><a data-lightbox href="assets/overview-light.webp" data-caption="DeepSeek 概览 · 浅色 · 示例数据">放大浅色 ↗</a><a data-lightbox href="assets/overview-dark.webp" data-caption="DeepSeek 概览 · 深色 · 示例数据">放大深色 ↗</a></div><p class="visual-note">基于界面源码渲染，状态与内容为示例数据。</p>
+        <div class="term__foot"><span>示意动画，非真实运行记录</span><button type="button" class="term__toggle" data-demo-toggle aria-pressed="false">暂停</button></div>
       </div>
     </section>
 
     <div class="facts-bar">
       <div class="wrap facts-inner"><span>一个桌面外壳 <b>·</b> 一个熟悉的工作台</span><span>DSH / MiniMax 双内核</span><span>MIT 开源</span></div>
     </div>
-
 
     <section class="proof wrap" id="proof" aria-label="当前发布信息">
       <div class="proof-grid">
@@ -136,14 +137,24 @@
 
     <section class="section wrap gallery-section" id="screens">
       <div class="section-heading"><div><p class="eyebrow">INSIDE THE APP</p><h2>不止概览，<br>看看每天用的页面。</h2></div><p class="gallery-note">点击图片看细节。<br>两种主题，同一组示例数据。</p></div>
+      <div class="stage">
+        <div class="stage__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="stage__title">概览 · 明暗主题</span><button type="button" class="compare-toggle" data-compare-toggle aria-pressed="false">自动演示</button></div>
+        <div class="compare" style="--split: 50%">
+          <img class="compare-image" src="assets/overview-dark.webp" srcset="assets/overview-dark-1040.webp 1040w, assets/overview-dark-1560.webp 1560w, assets/overview-dark.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), 1280px" width="2080" height="1496" alt="dsh-xlink 深色概览界面，显示 DSH / MiniMax 内核切换、系统健康和今日模型用量。" loading="lazy" decoding="async">
+          <div class="compare-light" aria-hidden="true"><img class="compare-image" src="assets/overview-light.webp" srcset="assets/overview-light-1040.webp 1040w, assets/overview-light-1560.webp 1560w, assets/overview-light.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), 1280px" width="2080" height="1496" alt="" loading="lazy" decoding="async"></div>
+          <div class="compare-divider" aria-hidden="true"><span>‹ <i></i> ›</span></div>
+          <input class="compare-range" type="range" min="0" max="100" value="50" aria-label="左右滑动对比浅色与深色界面" aria-valuetext="浅色界面 50%，深色界面 50%">
+        </div>
+        <div class="compare-caption"><span><b>浅色</b> / LIGHT</span><span class="compare-hint">拖动滑块，或点「自动演示」看它自己扫一遍</span><span><b>深色</b> / DARK</span></div>
+      </div>
       <div class="screen-grid"><figure class="screen-card" data-screen>
-          <div class="screen-card__head"><h3>插件管理</h3><div class="screen-themes" role="group" aria-label="插件管理截图主题"><button type="button" data-screen-theme="light" aria-pressed="true">浅色</button><button type="button" data-screen-theme="dark" aria-pressed="false">深色</button></div></div>
-          <a class="screen-link" data-lightbox data-screen-link data-caption="插件管理 · 浅色 · 示例数据" href="assets/plugins-light.webp"><img data-screen-image data-light="assets/plugins-light.webp" data-dark="assets/plugins-dark.webp" data-light-srcset="assets/plugins-light-1040.webp 1040w, assets/plugins-light-1560.webp 1560w, assets/plugins-light.webp 2080w" data-dark-srcset="assets/plugins-dark-1040.webp 1040w, assets/plugins-dark-1560.webp 1560w, assets/plugins-dark.webp 2080w" src="assets/plugins-light.webp" srcset="assets/plugins-light-1040.webp 1040w, assets/plugins-light-1560.webp 1560w, assets/plugins-light.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), 620px" width="2080" height="1496" loading="lazy" decoding="async" alt="插件管理浅色界面，使用示例数据。"><span class="screen-zoom">放大查看 ↗</span></a>
-          <figcaption><b data-screen-title>插件管理</b><span>内置与自装插件放在一起，按内核查看支持与启用状态。</span></figcaption>
+          <div class="screen-card__head"><h3>插件管理</h3><div class="screen-themes" role="group" aria-label="插件管理截图主题"><button type="button" data-screen-theme="light" aria-pressed="false">浅色</button><button type="button" data-screen-theme="dark" aria-pressed="true">深色</button></div></div>
+          <a class="screen-link" data-lightbox data-screen-link data-caption="插件管理 · 深色 · 示例数据" href="assets/plugins-dark.webp"><img data-screen-image data-light="assets/plugins-light.webp" data-dark="assets/plugins-dark.webp" data-light-srcset="assets/plugins-light-1040.webp 1040w, assets/plugins-light-1560.webp 1560w, assets/plugins-light.webp 2080w" data-dark-srcset="assets/plugins-dark-1040.webp 1040w, assets/plugins-dark-1560.webp 1560w, assets/plugins-dark.webp 2080w" src="assets/plugins-dark.webp" srcset="assets/plugins-dark-1040.webp 1040w, assets/plugins-dark-1560.webp 1560w, assets/plugins-dark.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), 620px" width="2080" height="1496" loading="lazy" decoding="async" alt="插件管理深色界面，使用示例数据。"><span class="screen-zoom">放大查看 ↗</span></a>
+          <figcaption><b data-screen-title>插件管理</b><span>内置与自装插件放在一起，按内核查看支持与启用状态。</span><a data-lightbox href="assets/plugins-light.webp" data-caption="插件管理 · 浅色 · 示例数据">浅色原图 ↗</a></figcaption>
         </figure><figure class="screen-card" data-screen>
-          <div class="screen-card__head"><h3>记忆管理</h3><div class="screen-themes" role="group" aria-label="记忆管理截图主题"><button type="button" data-screen-theme="light" aria-pressed="true">浅色</button><button type="button" data-screen-theme="dark" aria-pressed="false">深色</button></div></div>
-          <a class="screen-link" data-lightbox data-screen-link data-caption="记忆管理 · 浅色 · 示例数据" href="assets/memory-light.webp"><img data-screen-image data-light="assets/memory-light.webp" data-dark="assets/memory-dark.webp" data-light-srcset="assets/memory-light-1040.webp 1040w, assets/memory-light-1560.webp 1560w, assets/memory-light.webp 2080w" data-dark-srcset="assets/memory-dark-1040.webp 1040w, assets/memory-dark-1560.webp 1560w, assets/memory-dark.webp 2080w" src="assets/memory-light.webp" srcset="assets/memory-light-1040.webp 1040w, assets/memory-light-1560.webp 1560w, assets/memory-light.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), 620px" width="2080" height="1496" loading="lazy" decoding="async" alt="记忆管理浅色界面，使用示例数据。"><span class="screen-zoom">放大查看 ↗</span></a>
-          <figcaption><b data-screen-title>记忆管理</b><span>审核候选内容，查看来源与已生效的记忆。</span></figcaption>
+          <div class="screen-card__head"><h3>记忆管理</h3><div class="screen-themes" role="group" aria-label="记忆管理截图主题"><button type="button" data-screen-theme="light" aria-pressed="false">浅色</button><button type="button" data-screen-theme="dark" aria-pressed="true">深色</button></div></div>
+          <a class="screen-link" data-lightbox data-screen-link data-caption="记忆管理 · 深色 · 示例数据" href="assets/memory-dark.webp"><img data-screen-image data-light="assets/memory-light.webp" data-dark="assets/memory-dark.webp" data-light-srcset="assets/memory-light-1040.webp 1040w, assets/memory-light-1560.webp 1560w, assets/memory-light.webp 2080w" data-dark-srcset="assets/memory-dark-1040.webp 1040w, assets/memory-dark-1560.webp 1560w, assets/memory-dark.webp 2080w" src="assets/memory-dark.webp" srcset="assets/memory-dark-1040.webp 1040w, assets/memory-dark-1560.webp 1560w, assets/memory-dark.webp 2080w" sizes="(max-width: 980px) calc(100vw - 48px), 620px" width="2080" height="1496" loading="lazy" decoding="async" alt="记忆管理深色界面，使用示例数据。"><span class="screen-zoom">放大查看 ↗</span></a>
+          <figcaption><b data-screen-title>记忆管理</b><span>审核候选内容，查看来源与已生效的记忆。</span><a data-lightbox href="assets/memory-light.webp" data-caption="记忆管理 · 浅色 · 示例数据">浅色原图 ↗</a></figcaption>
         </figure></div>
     </section>
 
