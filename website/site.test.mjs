@@ -185,9 +185,9 @@ test('download entries follow the current release version', () => {
 
 // 发布事实：换版本时先在这里登记安装包体积，首页没同步就会红。
 const RELEASE_FACTS = {
-  '0.8.3-rc.3': {
-    windowsBytes: 10861417,
-    dmgBytes: 14103720,
+  '0.8.3-rc.4': {
+    windowsBytes: 10870996,
+    dmgBytes: 14104813,
   },
 };
 
