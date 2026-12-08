@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AppWindow as AppWindowIcon, ArrowUpRight as ArrowUpRightIcon } from '@lucide/vue';
 import { isLoading } from './loading.js';
+import { setToastHost } from './notify.js';
 import {
   activeSession, activeSessionPoppedOut, visibleSessions,
   hideSessionSlot, selectSessionSurface, syncSessionSlot, toggleSessionPlacement, SESSION_PLACEMENT_LOADING,
@@ -9,6 +10,7 @@ import {
 
 const placementLabel = computed(() => activeSessionPoppedOut.value ? '收回主窗口' : '在独立窗口打开');
 const slot = ref(null);
+const toolbar = ref(null);
 let resizeObserver;
 let overlayObserver;
 let frame = 0;
@@ -37,6 +39,10 @@ function onVisibilityChange() {
 watch([activeSession, activeSessionPoppedOut], syncSlot, { flush: 'post' });
 
 onMounted(() => {
+  // 会话页开始显示就接管 toast：原生子 WebView 会盖住页内浮层，而
+  // sessionSurfaces.js 见到相交的 .el-message 会把整个工作台藏起来。挂到工具栏
+  // 这一条面板自有 chrome 上，提示看得见、工作台也不用消失。
+  setToastHost(toolbar.value);
   resizeObserver = new ResizeObserver(scheduleSlot);
   resizeObserver.observe(slot.value);
   // 全局对话框、提示与下拉菜单会挂到 body，不一定是面板的子节点。
@@ -50,6 +56,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  setToastHost(null);
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
   resizeObserver?.disconnect();
@@ -62,7 +69,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="session-panel" aria-label="会话">
-    <header class="session-toolbar">
+    <header ref="toolbar" class="session-toolbar">
       <div class="session-picker" role="group" aria-label="已打开的会话">
         <button
           v-for="session in visibleSessions"
@@ -120,9 +127,32 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--border);
 }
 
+/* notify.js 的 toast 在会话页挂在工具栏里（setToastHost）：嵌在面板里的工作台
+   是原生子 WebView，页内浮层会被它整个盖住，挂在工具栏这一条 chrome 上才不用
+   把工作台藏起来。默认样式是视口顶部居中的固定定位，这里落成工具栏里的窄提示。
+   `:deep` 必须用：ElMessage 是运行期插进来的节点，身上没有本组件的 data-v。 */
+.session-toolbar :deep(.el-message.session-notice) {
+  position: static;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-self: center;
+  height: 26px;
+  padding: 0 10px;
+  transform: none;
+  border-radius: var(--radius-control);
+}
+.session-toolbar :deep(.session-notice .el-message__content) {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .session-toolbar > .icon-btn {
   flex: none;
   align-self: center;
+  /* 提示插在页签与「弹出」之间：toast 是追加进 DOM 的最后一个子级，把它排在
+     弹出按钮之前，页签仍留在最左。 */
+  order: 1;
 }
 
 .session-picker {

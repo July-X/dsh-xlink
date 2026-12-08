@@ -39,7 +39,24 @@ const NOTIFY_Z_INDEX = PROGRESS_OVERLAY_Z_INDEX + 1000;
 /// 所有 toast 共享的选项。**三处调用点（普通 / 勾选 / 未来的新形态）必须从这里
 /// 取，不许各写一份**——`showClose` 漏一处就是那个形态没有关闭按钮，而症状是
 /// "点了没反应"，不带任何报错（这正是 2026-10-07 那次的原因）。
-const toastOptions = (ms) => ({ duration: ms, showClose: true, zIndex: NOTIFY_Z_INDEX });
+///
+/// 会话页的宿主由 `setToastHost()` 给：嵌入的工作台是原生子 WebView，页内浮层
+/// 会被它整个盖住，`syncSessionSlot` 只要看到相交的 `.el-message` 就会把工作台
+/// 藏起来——一条「已是最新」也能让工作台空 3 秒。把 toast 挂进会话工具栏（面板
+/// 自有 chrome，在插槽上方）就既看得见，也不必藏工作台。
+let toastHost = null;
+
+export function setToastHost(element) {
+  toastHost = element || null;
+}
+
+const toastOptions = (ms) => ({
+  duration: ms,
+  showClose: true,
+  zIndex: NOTIFY_Z_INDEX,
+  appendTo: toastHost || undefined,
+  customClass: toastHost ? 'session-notice' : '',
+});
 
 /// `showClose: true` 不是锦上添花，是**唯一**的关闭入口（2026-10-07）。
 ///
