@@ -101,21 +101,21 @@ test('image viewer preserves modified links, closes and restores focus, and reop
 test('topbar wordmark uses the light vermilion brand color', () => {
   const css = readFileSync(new URL('./style.css', import.meta.url), 'utf8');
   assert.match(css, /\.brand strong\s*\{[^}]*color:\s*#a83e43/i, '顶栏英文主字标是朱砂红');
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  assert.match(home, /\.brand strong\s*\{[^}]*color:\s*#a83e43/i, '首页内联样式里的字标也是朱砂红');
 });
 
-test('pages offer original-image fallbacks, labeled themes and dialog close controls', () => {
-  for (const file of ['index.html', 'features.html']) {
-    const html = readFileSync(new URL(file, import.meta.url), 'utf8');
-    assert.match(html, /<script src="site.js" defer><\/script>/);
-    assert.match(html, /<dialog[^>]+aria-labelledby="image-viewer-caption"/);
-    assert.match(html, /data-viewer-close autofocus aria-label="关闭图片预览"/);
-    for (const name of ['plugins', 'memory']) {
-      assert.match(html, new RegExp(`href="assets/${name}-light.webp"`));
-      assert.match(html, new RegExp(`data-dark="assets/${name}-dark.webp"`));
-    }
-    assert.match(html, /aria-pressed="true"/);
-    assert.match(html, /示例数据/);
+test('功能页保留原图回退、主题切换与灯箱关闭', () => {
+  const html = readFileSync(new URL('./features.html', import.meta.url), 'utf8');
+  assert.match(html, /<script src="site.js" defer><\/script>/);
+  assert.match(html, /<dialog[^>]+aria-labelledby="image-viewer-caption"/);
+  assert.match(html, /data-viewer-close autofocus aria-label="关闭图片预览"/);
+  for (const name of ['plugins', 'memory']) {
+    assert.match(html, new RegExp(`href="assets/${name}-light.webp"`));
+    assert.match(html, new RegExp(`data-dark="assets/${name}-dark.webp"`));
   }
+  assert.match(html, /aria-pressed="true"/);
+  assert.match(html, /示例数据/);
 });
 
 test('unsupported dialog leaves ordinary image links untouched', () => {
@@ -128,11 +128,22 @@ test('unsupported dialog leaves ordinary image links untouched', () => {
   assert.equal(intercepted, false);
 });
 
-test('home and features agree on the recommended MiniMax WebUI version', () => {
+test('首页首屏是真实截图，带替代文本并标出示例数据', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  for (const name of ['overview-dark', 'overview-light']) {
+    const tag = home.match(new RegExp(`<img[^>]*src="assets/${name}\\.webp"[^>]*>`));
+    assert.ok(tag, '首页缺少 ' + name + '.webp');
+    assert.match(tag[0], /alt="[^"]{10,}"/, name + ' 缺少替代文本');
+  }
+  assert.match(home, /示例数据/);
+});
+
+test('功能页写的 MiniMax WebUI 版本与界面图来源一致', () => {
   const features = readFileSync(new URL('./features.html', import.meta.url), 'utf8');
-  assert.match(home, /<b>≥ 0\.1\.9<\/b><span>建议使用的 MiniMax WebUI 版本<\/span>/);
-  assert.match(features, /建议使用 MiniMax WebUI ≥ 0\.1\.9/);
+  const mock = readFileSync(new URL('../scripts/website-preview/index.html', import.meta.url), 'utf8');
+  const version = mock.match(/package_version:\s*'([^']+)'/)?.[1];
+  assert.ok(version, '界面图脚本里找不到 MiniMax WebUI 版本');
+  assert.ok(features.includes(`MiniMax WebUI ≥ ${version}`), '功能页与界面图脚本的 MiniMax WebUI 版本对不上');
 });
 
 test('in-page and cross-page navigation targets exist', () => {
@@ -143,6 +154,7 @@ test('in-page and cross-page navigation targets exist', () => {
   const featureIds = ids(features);
   for (const [, id] of home.matchAll(/href="features\.html#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
   for (const [, id] of features.matchAll(/href="#([^"]+)"/g)) assert.ok(featureIds.has(id), `features.html#${id}`);
+  for (const [, id] of features.matchAll(/href="index\.html#([^"]+)"/g)) assert.ok(homeIds.has(id), `index.html#${id}`);
   for (const [, id] of home.matchAll(/href="#([^"]+)"/g)) assert.ok(homeIds.has(id), `index.html#${id}`);
 });
 
@@ -164,49 +176,42 @@ test('download entries follow the current release version', () => {
   const tag = 'desktop-v' + dot(version);
   const asset = 'dsh-xlink_' + dot(version) + '_x64';
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  for (const name of [asset + '-setup[.]exe', asset + '[.]dmg', asset + '[.]app[.]tar[.]gz']) {
+  for (const name of [asset + '-setup[.]exe', asset + '[.]dmg']) {
     assert.match(home, new RegExp('releases/download/' + tag + '/' + name));
   }
-  assert.match(home, /releases[/]latest[/]download[/]latest[.]json/);
-  assert.match(home, new RegExp('releases/tag/' + tag));
-  assert.match(home, new RegExp('最新 v' + dot(version)));
+  assert.match(home, /releases[/]latest/);
+  assert.ok(home.includes('v' + version), '首页没有写当前版本号');
 });
 
-
-// 发布事实：换版本时先在这里登记日期、体积与 SHA256，首页没同步就会红。
+// 发布事实：换版本时先在这里登记安装包体积，首页没同步就会红。
 const RELEASE_FACTS = {
   '0.8.3-rc.3': {
-    published: '2026-12-08',
     windowsBytes: 10861417,
-    windowsSha256: 'b35420eabf3671e3f368b2000dd26e0aa00d5164d67f6ba01eb93514062d3d5d',
     dmgBytes: 14103720,
   },
 };
 
-test('首页写的发布事实与真实 Release 一致', () => {
+test('首页写的安装包体积与真实 Release 一致', () => {
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const facts = RELEASE_FACTS[version];
-  assert.ok(facts, `发布 ${version} 前先在 site.test.mjs 的 RELEASE_FACTS 登记日期、体积与 SHA256`);
+  assert.ok(facts, `发布 ${version} 前先在 site.test.mjs 的 RELEASE_FACTS 登记安装包体积`);
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  assert.ok(home.includes(facts.published), '首页没有写当前版本的发布日期');
-  assert.ok(home.includes(facts.windowsSha256), '首页没有写当前版本的 Windows 安装包 SHA256');
   assert.ok(home.includes(`${(facts.windowsBytes / 1048576).toFixed(1)} MB`), '首页的 Windows 安装包体积与发布事实不一致');
   assert.ok(home.includes(`${(facts.dmgBytes / 1048576).toFixed(1)} MB`), '首页的 macOS 磁盘映像体积与发布事实不一致');
 });
 
-test('首页写明三步开始与下载校验', () => {
+test('首页下载区只有两个平台入口和一行体积', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  for (const title of ['下载对应平台的安装包', '安装并连接 DSH 内核', '打开会话，接着对话']) {
-    assert.ok(home.includes(title), '首页缺少上手步骤：' + title);
-  }
-  assert.match(home, /<code class="download-sha">[0-9a-f]{64}<\/code>/);
-  assert.match(home, /releases\/latest/);
+  const assets = [...home.matchAll(/href="[^"]*releases\/download\/[^"]+"/g)];
+  assert.equal(assets.length, 2, '首页应只有 Windows 与 macOS 两个平台安装包入口');
+  assert.equal((home.match(/href="[^"]*releases\/latest[^"]*"/g) || []).length, 1, '首页应只有一个全部 Release 资产入口');
+  assert.equal((home.match(/安装包：Windows [\d.]+ MB · macOS [\d.]+ MB/g) || []).length, 1, '首页体积应只写一行');
 });
 
-test('README 记着首页的 slogan 正文', () => {
+test('README 记着首页的主标题', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
-  const slogan = home.match(/<p class="slogan-copy">([^<]+)<\/p>/);
-  assert.ok(slogan, '首页找不到 slogan 正文');
-  assert.ok(readme.includes(slogan[1].trim()), 'website/README.md 里的 slogan 正文与首页不一致');
+  const title = home.match(/<h1>[\s\S]*?<span class="title__line">([^<]+)<\/span>/);
+  assert.ok(title, '首页找不到主标题');
+  assert.ok(readme.includes(title[1].trim()), 'website/README.md 里记的主标题与首页不一致');
 });
