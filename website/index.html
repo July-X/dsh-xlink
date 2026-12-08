@@ -22,7 +22,7 @@
   <link rel="icon" href="assets/whale-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"dsh-xlink","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, macOS","description":"面向 DeepSeek Harness 的桌面工作台，支持 DSH 与实验性 MiniMax 双内核、多模型、官网对话引用、侧边对话与后台常驻。","url":"https://dsh-xlink.pages.dev/","downloadUrl":"https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.2","license":"https://opensource.org/license/mit","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"dsh-xlink","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, macOS","description":"面向 DeepSeek Harness 的桌面工作台，支持 DSH 与实验性 MiniMax 双内核、多模型、官网对话引用、侧边对话与后台常驻。","url":"https://dsh-xlink.pages.dev/","downloadUrl":"https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.3","license":"https://opensource.org/license/mit","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
   </script>
   <script src="site.js" defer></script>
   <script src="demo.js" defer></script>
@@ -56,7 +56,7 @@
           <a class="button button-dark" href="#release">下载 dsh-xlink <span aria-hidden="true">↗</span></a>
           <a class="text-link" href="features.html">看看能做什么 <span aria-hidden="true">→</span></a>
         </div>
-        <p class="hero-platforms">WINDOWS x86_64 <span> / </span> INTEL MACOS <span class="release-sep">·</span> <a href="#release">最新 v0.8.3-rc.2 →</a></p>
+        <p class="hero-platforms">WINDOWS x86_64 <span> / </span> INTEL MACOS <span class="release-sep">·</span> <a href="#release">最新 v0.8.3-rc.3 →</a></p>
       </div>
       <div class="replay" data-demo aria-label="dsh-xlink 操作路径回放示意">
         <div class="replay__bar"><span class="term__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="replay__title">dsh-xlink · 操作路径</span><span class="replay__count"><b data-demo-index>00</b> / 05</span><span class="replay__tag">示意</span></div>
@@ -177,12 +177,12 @@
       <div class="proof-grid">
         <div class="proof-item">
           <span class="proof-label">当前版本</span>
-          <b>v0.8.3-rc.2</b>
-          <small>Tag · desktop-v0.8.3-rc.2</small>
+          <b>v0.8.3-rc.3</b>
+          <small>Tag · desktop-v0.8.3-rc.3</small>
         </div>
         <div class="proof-item">
           <span class="proof-label">发布日期</span>
-          <b>2026-12-07</b>
+          <b>2026-12-08</b>
           <small>GitHub Release 已发布</small>
         </div>
         <div class="proof-item">
@@ -193,7 +193,7 @@
         <div class="proof-item proof-item--links">
           <span class="proof-label">发布入口</span>
           <a href="https://github.com/July-X/dsh-xlink/releases">GitHub Releases <span aria-hidden="true">↗</span></a>
-          <a href="https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.2">本版更新日志 <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.3">本版更新日志 <span aria-hidden="true">↗</span></a>
         </div>
       </div>
     </section>
@@ -315,30 +315,30 @@
     <section class="release wrap" id="release">
       <div class="release-panel">
         <div class="release-copy">
-          <p class="eyebrow">RELEASE NOTES / 2026-12-07</p>
-          <h2>v0.8.3 RC，<br>把显示细节再往前推一步<span class="punctuation">。</span></h2>
-          <p class="release-lead">当前最新版本是 <strong>v0.8.3-rc.2</strong>。v0.8.3 把 Windows 的显示细节做成两个可选实验开关；rc.2 继续修好跨壳偏好、启动标语与会话统计的显示一致性。</p>
+          <p class="eyebrow">RELEASE NOTES / 2026-12-08</p>
+          <h2>v0.8.3 RC，<br>把 Gemini 会话接得更稳<span class="punctuation">。</span></h2>
+          <p class="release-lead">当前最新版本是 <strong>v0.8.3-rc.3</strong>。rc.3 补上 Antigravity 会话隔离与绑定恢复，并把宣传站重做成固定的暗色终端风。</p>
           <ul class="release-highlights">
-            <li><b>字体显示优化修复</b><span>实验开启后侧栏分组标签保持 ClearType，版本脚注完整显示，不再截断。</span></li>
-            <li><b>灰度抗锯齿偏好跨壳共享</b><span>dev 与 release 壳共用一份设置，不再因两壳取值不同而启动失败；改动后仍需退出所有壳再启动。</span></li>
-            <li><b>会话底部统计回到 DSH 三段式</b><span>Gemini · Antigravity 会话显示活动、用量与上下文占用，并跟随显示设置。</span></li>
-            <li><b>启动标语落位修复</b><span>切换功能页后 slogan 不再丢失落位，单行常驻底部。</span></li>
+            <li><b>Antigravity 会话按能力隔离</b><span>CLI 支持隔离 worker 时，每个会话使用独立进程；侧聊可从符合条件的 Gemini 父会话派生。</span></li>
+            <li><b>Gemini 绑定恢复</b><span>壳重启后优先恢复原会话，绑定缺失或损坏时从恢复副本补齐；完全访问需重新确认。</span></li>
+            <li><b>共享 ACP 前端试点</b><span>Windows 单账号、默认关闭；同实例、同项目的沙箱会话可按资格合用前端。</span></li>
+            <li><b>官网换新</b><span>固定暗色终端风，首屏按真实操作路径回放；发布事实、下载校验和响应式截图一起更新。</span></li>
           </ul>
-          <div class="release-links"><a class="text-link" href="https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.2">本版 Release Notes <span aria-hidden="true">↗</span></a><a class="release-secondary" href="features.html#display">显示细节说明 <span aria-hidden="true">→</span></a></div>
+          <div class="release-links"><a class="text-link" href="https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.3-rc.3">本版 Release Notes <span aria-hidden="true">↗</span></a><a class="release-secondary" href="features.html#gemini">Gemini 接入说明 <span aria-hidden="true">→</span></a></div>
         </div>
         <div class="download-panel" aria-label="下载 dsh-xlink">
           <p class="download-kicker">DOWNLOAD / 最新版本</p>
-          <p class="download-version">v0.8.3-rc.2 · 2026-12-07 发布</p>
-          <a class="download-item" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.3-rc.2/dsh-xlink_0.8.3-rc.2_x64-setup.exe"><span><b>Windows x86_64</b><small>NSIS 安装包 · .exe · 10.4 MB</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
-          <a class="download-item" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.3-rc.2/dsh-xlink_0.8.3-rc.2_x64.dmg"><span><b>Intel macOS</b><small>磁盘映像 · .dmg · 13.4 MB</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
-          <a class="download-item download-item--small" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.3-rc.2/dsh-xlink_0.8.3-rc.2_x64.app.tar.gz"><span><b>macOS 自动更新包</b><small>.app.tar.gz · 更新器使用</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
+          <p class="download-version">v0.8.3-rc.3 · 2026-12-08 发布</p>
+          <a class="download-item" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.3-rc.3/dsh-xlink_0.8.3-rc.3_x64-setup.exe"><span><b>Windows x86_64</b><small>NSIS 安装包 · .exe · 10.4 MB</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
+          <a class="download-item" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.3-rc.3/dsh-xlink_0.8.3-rc.3_x64.dmg"><span><b>Intel macOS</b><small>磁盘映像 · .dmg · 13.5 MB</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
+          <a class="download-item download-item--small" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.3-rc.3/dsh-xlink_0.8.3-rc.3_x64.app.tar.gz"><span><b>macOS 自动更新包</b><small>.app.tar.gz · 更新器使用</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
           <a class="download-item download-item--small" href="https://github.com/July-X/dsh-xlink/releases/latest/download/latest.json"><span><b>更新器清单</b><small>latest.json · 自动更新入口</small></span><span class="download-arrow" aria-hidden="true">↗</span></a>
           <p class="download-note">安装包未做系统代码签名，Windows SmartScreen 与 macOS Gatekeeper 可能提示来源未受信任。请从本仓库的 Release 下载，并按系统提示确认来源。签名文件（.exe.sig / .app.tar.gz.sig）由更新器使用，可在 Release 资产中查看。</p>
           <div class="download-verify">
             <span class="download-verify__label">系统要求与校验</span>
             <p>系统：Windows x86_64 或 Intel macOS，没有 Apple Silicon 原生包。装内核需要 Node.js，机器上没有时壳会问你要不要自动装；其余以 Release 说明为准。</p>
-            <p>Windows 安装包 10.4 MB（10,864,758 字节），SHA256：</p>
-            <code class="download-sha">1f4c96e056f3ab6ccd18569d301909b30248ca26519f2bcf9621c5d3d9a6554b</code>
+            <p>Windows 安装包 10.4 MB（10,861,417 字节），SHA256：</p>
+            <code class="download-sha">b35420eabf3671e3f368b2000dd26e0aa00d5164d67f6ba01eb93514062d3d5d</code>
             <p>PowerShell 跑 <code>Get-FileHash</code>、macOS 跑 <code>shasum -a 256</code> 都能核对。</p>
           </div>
           <a class="button button-light download-all" href="https://github.com/July-X/dsh-xlink/releases/latest">前往 GitHub Release <span aria-hidden="true">↗</span></a>
@@ -349,7 +349,7 @@
         <div class="faq-heading"><p class="eyebrow">BEFORE YOU INSTALL</p><h2>安装前，<br>先看这几条。</h2></div>
         <div class="faq-list">
           <details><summary>支持哪些系统？</summary><p>当前发布 Windows x86_64 与 Intel macOS 构建，没有 Apple Silicon 原生包。装内核需要 Node.js，机器上没有时壳会问你要不要自动装；其余系统要求以 Release 说明为准。安装后在「内核版本」页安装 dsh 内核，再启动工作台。</p></details>
-          <details><summary>怎么确认安装包没被改过？</summary><p>对照下载区写的 SHA256：PowerShell 里跑 Get-FileHash -Algorithm SHA256 .\dsh-xlink_0.8.3-rc.2_x64-setup.exe，macOS 里跑 shasum -a 256。摘要对不上就先别装，重新从 Release 下载。</p></details>
+          <details><summary>怎么确认安装包没被改过？</summary><p>对照下载区写的 SHA256：PowerShell 里跑 Get-FileHash -Algorithm SHA256 .\dsh-xlink_0.8.3-rc.3_x64-setup.exe，macOS 里跑 shasum -a 256。摘要对不上就先别装，重新从 Release 下载。</p></details>
           <details><summary>安装包为什么可能被系统拦截？</summary><p>安装包未做系统代码签名。请从本仓库的 Release 下载，并按系统提示确认来源；不要使用来源不明的第三方转存。</p></details>
           <details><summary>字体显示优化和灰度抗锯齿有什么区别？</summary><p>字体显示优化只调整壳自有管理界面的小字号与切页动效，开启后立即生效；灰度抗锯齿作用于本进程 WebView2 的文字，需要退出所有壳再启动，可能更软。两者都默认关闭，都是 Windows 实验项，macOS 没有这两项。</p></details>
           <details><summary>怎么更新到最新 RC？</summary><p>从最新 Release 下载对应安装包覆盖安装；应用内更新读取 latest.json 检查版本。更新前退出所有 dsh-xlink 壳，避免内核和 WebView2 档案被占用。</p></details>

@@ -175,11 +175,11 @@ test('download entries follow the current release version', () => {
 
 // 发布事实：换版本时先在这里登记日期、体积与 SHA256，首页没同步就会红。
 const RELEASE_FACTS = {
-  '0.8.3-rc.2': {
-    published: '2026-12-07',
-    windowsBytes: 10864758,
-    windowsSha256: '1f4c96e056f3ab6ccd18569d301909b30248ca26519f2bcf9621c5d3d9a6554b',
-    dmgBytes: 14075156,
+  '0.8.3-rc.3': {
+    published: '2026-12-08',
+    windowsBytes: 10861417,
+    windowsSha256: 'b35420eabf3671e3f368b2000dd26e0aa00d5164d67f6ba01eb93514062d3d5d',
+    dmgBytes: 14103720,
   },
 };
 

@@ -16,6 +16,8 @@ python3 -m http.server 8080 --directory website
 - 顶栏品牌标按官方套板形态加白色圆角瓦片（黑鲸红眼原样），保证在近黑底上可辨认；`assets/whale-icon.svg` 未改。
 - 发布事实、三步开始、下载校验、功能 8 段与门禁判据都沿用上一版，没有新增无来源的指标。
 
+2026-12-08：发布事实、下载链接与发布说明更新到 v0.8.3-rc.3；界面图仍是 2026-12-07 重做时的版本。
+
 ## 界面图
 
 七张界面图基于真实 Vue 管理面板渲染：概览、插件和记忆各含明暗两种主题，另有 MiniMax 深色概览。窗口为 1040×748 CSS 像素、2× 缩放；使用公开虚构的桌面桥响应和示例数据，不读取用户数据。截图由 Windows Edge 模拟 macOS 外观生成，不是 macOS 原生截图或后端功能验收。两种主题使用同一组示例数据。复现步骤见 [截图脚本说明](../scripts/website-preview/README.md)，前后对比见 [网站改动记录](../docs/website-preview/README.md)。功能描述以当前源码与对应专题验收状态为准，未发布的 main 改动可能与下载包不同。
@@ -30,9 +32,9 @@ python3 -m http.server 8080 --directory website
 
 ## 下载链接与版本
 
-下载入口按当前版本 `v0.8.3-rc.2` 写死到 `desktop-v0.8.3-rc.2` 的 Release 资产，更新器清单用 `releases/latest/download/latest.json`，始终指向最新版本。发布新版本时改 `index.html` 里的版本号即可：`node --test website/site.test.mjs` 会拿 `package.json` 的版本对照站点，版本不同步时直接失败，不会带着过期链接上线。
+下载入口按当前版本 `v0.8.3-rc.3` 写死到 `desktop-v0.8.3-rc.3` 的 Release 资产，更新器清单用 `releases/latest/download/latest.json`，始终指向最新版本。发布新版本时改 `index.html` 里的版本号即可：`node --test website/site.test.mjs` 会拿 `package.json` 的版本对照站点，版本不同步时直接失败，不会带着过期链接上线。
 
-下载区还写了版本、发布日期、安装包体积和 Windows 安装包的 SHA256。这些数字来自 `desktop-v0.8.3-rc.2` 的 Release 资产摘要（本地下载又核了一遍），登记在 `site.test.mjs` 的 `RELEASE_FACTS` 里。版本号一变而没登记新值，测试会直接失败，发版时把首页和这张表一起改。
+下载区还写了版本、发布日期、安装包体积和 Windows 安装包的 SHA256。这些数字来自 `desktop-v0.8.3-rc.3` 的 Release 资产摘要（本地下载又核了一遍），登记在 `site.test.mjs` 的 `RELEASE_FACTS` 里。版本号一变而没登记新值，测试会直接失败，发版时把首页和这张表一起改。
 
 ## 检查
 
