@@ -23,7 +23,7 @@ import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor, Question
 import { theme, themeOptions, setTheme } from './theme.js';
 import { setWindowsTextRendering, windowsTextRendering } from './windowsTextRendering.js';
 import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon, Sparkles as SparklesIcon } from '@lucide/vue';
-import { store, saveSettings, clearShellUpdateBanner } from '../store.js';
+import { store, saveSettings, checkShellUpdate, clearShellUpdateBanner, currentUpdateChannel } from '../store.js';
 import { setStarReminderEnabled, starReminderOn } from './starReminder.js';
 import EnvironmentDiagnosticsCard from './EnvironmentDiagnosticsCard.vue';
 import {
@@ -59,7 +59,7 @@ watch(() => [store.activePanel, mcodeExperience.value], ([panel, experience]) =>
 const isWindowsPlatform = document.body.classList.contains('platform-windows');
 const WINDOWS_RENDERING_LABEL = '字体显示优化（实验）';
 const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）';
-const GRAYSCALE_AA_RESTART_HINT = '改动后需重启所有 dsh-xlink 壳生效（dev / release 共用浏览器档案）。';
+const GRAYSCALE_AA_RESTART_HINT = '重启 dsh-xlink 后生效。';
 const port = ref(undefined);
 // 固定值（默认 web）：保存时仍要原样回传，否则 Rust 侧的合并会把 profile 覆盖。
 const profile = ref('');
@@ -195,15 +195,17 @@ function onToggleGrayscaleAntialiasing(enabled) {
   });
 }
 
-// 更新通道即时保存；只清掉旧通道的更新横幅，下一次检查（启动后或手动）
-// 会按新通道重新判定。选中稳定版时若没有更新的稳定版，不会降级。
-const updateChannel = computed(() => store.view?.settings?.update_channel || 'test');
+// 更新通道即时保存；清掉旧横幅后立刻按新通道查一次。切换前在途的旧检查
+// 由结果的 channel 守卫丢弃；如果第一次并入了旧检查，会再查一次。
+const updateChannel = computed(currentUpdateChannel);
 function onUpdateChannelChange(value) {
   return withLoading('updateChannel', async () => {
     try {
       const saved = await invoke('set_update_channel', { channel: value });
       if (store.view?.settings) store.view.settings.update_channel = saved;
       clearShellUpdateBanner();
+      const checked = await checkShellUpdate(true);
+      if (checked && checked.channel !== saved) await checkShellUpdate(true);
     } catch (e) {
       toastError('更新通道未保存：' + e);
     }
@@ -309,7 +311,7 @@ const avRemoveHint = computed(() => {
   return '移除后，Defender 将恢复扫描该数据目录';
 });
 // 页头说明收进标题旁的 ⓘ（Kami 合同 §3.1）。
-const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。';
+const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒。';
 </script>
 
 <template>
@@ -602,7 +604,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
       <div v-if="isWindowsPlatform" class="windows-rendering-option">
         <div>
           <div>{{ GRAYSCALE_AA_LABEL }}</div>
-          <p>影响 dsh-xlink 内的 WebView 文字；更中性、可能更软，OLED / 高 DPI 可试。{{ GRAYSCALE_AA_RESTART_HINT }}</p>
+          <p>影响 dsh-xlink 进程内所有 WebView 的文字（含工作台与官网网页版）：更中性、可能更软，OLED / 高 DPI 可试。{{ GRAYSCALE_AA_RESTART_HINT }}</p>
         </div>
         <el-switch
           :model-value="grayscaleAntialiasing"
@@ -759,7 +761,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
       <div class="settings-pref-row">
         <div class="settings-pref-text">
           <div class="settings-pref-name">Star 提醒</div>
-          <p>每天在窗口右下角提醒一次，邀请在 GitHub 上为 dsh-xlink 点亮 Star。</p>
+          <p>启动或回到窗口前台时提醒，每天最多一次；邀请在 GitHub 上为 dsh-xlink 点亮 Star。</p>
         </div>
         <el-switch
           :model-value="starReminderOn"

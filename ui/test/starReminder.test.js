@@ -20,6 +20,7 @@ const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const panel = read('../src/shell/SettingsPanel.vue');
 const app = read('../src/App.vue');
 const reminder = read('../src/shell/StarReminder.vue');
+const storeJs = read('../src/store.js');
 const updaterRs = read('../../src-tauri/src/pkg/updater.rs');
 const settingsRs = read('../../src-tauri/src/shell/settings.rs');
 const commandsRs = read('../../src-tauri/src/commands.rs');
@@ -56,6 +57,10 @@ function resetReminder() {
   starReminderOn.value = false;
   starReminderVisible.value = false;
 }
+
+test('未保存过时 Star 提醒默认开启', () => {
+  assert.equal(starReminderOn.value, true, '首次启动就该提醒');
+});
 
 test('Star 提醒只在开关打开、窗口可见时每天展示一次', () => {
   resetReminder();
@@ -105,21 +110,28 @@ test('设置页有更新通道与 Star 提醒两行，并即时保存', () => {
   assert.match(tpl, /@change="onUpdateChannelChange"/);
   assert.match(tpl, /<el-switch[\s\S]*?:model-value="starReminderOn"[\s\S]*?@change="setStarReminderEnabled"/);
   assert.match(script, /invoke\('set_update_channel', \{ channel: value \}\)/);
-  assert.match(script, /settings\?\.update_channel \|\| 'test'/, '未保存时必须回显测试版（既有更新流）');
+  assert.match(script, /currentUpdateChannel/, '未保存时回显生效的更新通道');
+  assert.match(storeJs, /store\.view\?\.settings\?\.update_channel \|\| 'test'/, '默认测试版：稳定清单在第一次正式版发布前不存在');
   assert.match(script, /store\.view\.settings\.update_channel = saved/);
   assert.match(script, /clearShellUpdateBanner\(\)/);
+  assert.match(script, /await checkShellUpdate\(true\)/, '切换通道后必须按新通道查一次');
+  assert.match(script, /checked\.channel !== saved/, '并入旧检查时要再查一次');
+  assert.match(templateOf(panel), /启动或回到窗口前台时提醒/, 'Star 提醒的触发点要和实现一致');
 });
 
 test('主壳启动与回到前台时触发提醒，右下角卡片由系统浏览器打开 GitHub', () => {
   const tpl = templateOf(app);
   assert.match(tpl, /<StarReminder \/>/);
   assert.match(scriptOf(app), /showStarReminderIfDue\(\)/);
+  assert.match(scriptOf(app), /showShellUpdateBanner\(e\.payload\.available, e\.payload\.channel\)/);
   assert.match(scriptOf(app), /onMounted\(\(\) => \{[\s\S]*?showStarReminderIfDue\(\)/);
   assert.match(
     scriptOf(app),
     /function onVisibilityChange\(\) \{\s*if \(!document\.hidden\) \{[\s\S]*?showStarReminderIfDue\(\)/
   );
   assert.match(scriptOf(reminder), /openExternalLink\(STAR_REMINDER_URL, 'GitHub 仓库'\)/);
+  assert.match(templateOf(reminder), /不再提醒/, '卡片要能永久关掉，而不是只有当天关闭');
+  assert.match(scriptOf(reminder), /setStarReminderEnabled\(false\)/);
   assert.equal(
     STAR_REMINDER_URL,
     pkg.repository.url.replace(/\.git$/, ''),
@@ -152,6 +164,11 @@ test('更新通道持久化到设置，并由 updater 的检查与安装共同�
     assert.match(body, /channel_manifest\(channel\)/, name + ' 必须按通道选择清单');
   }
   assert.match(updaterRs, /\.endpoints\(vec!\[endpoint\.clone\(\)\]\)/, '解析出的清单必须覆盖 updater 的默认 endpoint');
+  assert.match(updaterRs, /pub channel: UpdateChannel/, '检查结果必须带通道');
+  assert.match(updaterRs, /app\.emit\(UPDATE_AVAILABLE_EVENT, info\)/, '后台事件必须带完整结果');
+  assert.match(storeJs, /info\.channel !== currentUpdateChannel\(\)/, '旧通道的结果不能亮横幅');
+  assert.match(storeJs, /showShellUpdateBanner\(info\.available, info\.channel\)/);
+  assert.match(storeJs, /channel !== currentUpdateChannel\(\)/, '横幅本身也要校验通道');
   assert.match(updaterRs, /releases\/download\/desktop-stable\/latest\.json/, '稳定版必须有固定清单');
   assert.match(
     tauriConf.plugins.updater.endpoints[0],

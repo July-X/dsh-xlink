@@ -1464,8 +1464,9 @@ Tenengrad -9.0%），版本脚注 12px 被省略号截断。同轮 B 组确认 W
 - 新增 Rust 设置 `grayscale_antialiasing: Option<bool>`（默认 `None` = 关），
   只由 `set_grayscale_antialiasing` 写；`save_settings` 的合并逻辑继承现值，避免
   保存端口时把它清掉。`ui/src/shell/SettingsPanel.vue` 的开关旁明确写
-  「影响 dsh-xlink 内的 WebView 文字……改动后需重启 dsh-xlink 生效」，保存后
-  toast 同一句，不静默重启。
+  「影响 dsh-xlink 进程内所有 WebView 的文字（含工作台与官网网页版）……重启 dsh-xlink 后生效」，保存后
+  toast 同一句，不静默重启。状态轮询读 `load_for_shell_checked` 解析出的共享值，
+  否则开关会在下一轮轮询时被回显成关闭。
 - 启动期在 `tauri::Builder` 之前调 `shell::webview_rendering::apply_startup_environment()`
   （配置窗口在 `app.run()` 里创建，`setup()` 太晚），只对 Windows 追加
   `--disable-lcd-text`；保留 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 里用户/测试
@@ -2398,7 +2399,7 @@ xlink。落位右栏末尾：左栏 工作台 / 后台常驻 / Defender 排除�
 更新与提醒；Windows 的诊断卡仍在右栏末尾（左三右四），非 Windows 仍落左栏末尾。
 
 两行说明**常驻可见**，没有收进 ⓘ：切换通道的等待语义（测试版切回稳定版不会降级）和
-提醒频率（每天一次）都是用户做选择前要先读到的事。Star 提醒默认关；开关与「今天已提醒」
+提醒频率（每天一次）都是用户做选择前要先读到的事。Star 提醒默认开；开关与「今天已提醒」
 写 localStorage，启动或窗口回到前台时若开关打开且今天未提醒，就在右下角弹一次卡片，
 可打开 GitHub 仓库或关闭。
 

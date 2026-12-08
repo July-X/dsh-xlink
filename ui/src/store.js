@@ -548,19 +548,28 @@ export function openDataDir() {
 
 // --- 外壳自更新 -------------------------------------------------------------
 
+// 生效的更新通道：设置页、检查结果与横幅校验共用这一份默认值。
+export function currentUpdateChannel() {
+  return store.view?.settings?.update_channel || 'test';
+}
+
 // 检查本身去重：自动检查与手动点击合并成一次请求。
 const runShellUpdateCheck = singleFlight(async (manual) => {
   try {
     const info = await invoke('check_shell_update');
+    // 切换通道可能并入切换前在途的检查；通道不符就交给调用方重查。
+    if (info.channel !== currentUpdateChannel()) return info;
     if (info.available) {
-      showShellUpdateBanner(info.available);
+      showShellUpdateBanner(info.available, info.channel);
     } else if (manual) {
       toastSuccess('桌面端已是最新（v' + info.current + '）');
     }
+    return info;
   } catch (e) {
     if (manual) {
       toastActionError('检查桌面端更新失败', e, '请检查网络或代理设置后重试');
     }
+    return null;
   }
 });
 
@@ -570,7 +579,9 @@ export function checkShellUpdate(manual) {
     : runShellUpdateCheck(false);
 }
 
-export function showShellUpdateBanner(version) {
+export function showShellUpdateBanner(version, channel = '') {
+  // 后台事件可能来自切换前的通道；与当前选择不一致就不亮。
+  if (channel && channel !== currentUpdateChannel()) return;
   store.shellUpdateVersion = version;
   store.shellUpdateText =
     '发现桌面端新版本 v' + version + '（当前 v' + (store.view ? store.view.shell_version : '?') + '）';

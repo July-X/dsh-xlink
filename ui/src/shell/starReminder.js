@@ -36,7 +36,8 @@ export function reminderDayKey(now = new Date()) {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
-export const starReminderOn = ref(read(defaultStorage(), STAR_REMINDER_ENABLED_KEY) === '1');
+// 未保存过时默认开启；只有用户显式关掉才落 '0'。
+export const starReminderOn = ref(read(defaultStorage(), STAR_REMINDER_ENABLED_KEY) !== '0');
 export const starReminderVisible = ref(false);
 
 /**

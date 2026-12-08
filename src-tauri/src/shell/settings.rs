@@ -140,7 +140,7 @@ impl Default for Settings {
 }
 
 /// 实际生效的更新通道。未保存过时用测试版，与「releases/latest」的既有行为一致；
-/// 用户主动选择稳定版后，才等正式版发布。
+/// 用户主动选择稳定版后，才等正式版发布（稳定清单在第一次正式版发布时生成）。
 pub fn update_channel(settings: &Settings) -> UpdateChannel {
     settings.update_channel.unwrap_or(UpdateChannel::Test)
 }
@@ -283,12 +283,20 @@ pub fn load_checked_for_shell(mode: ShellMode) -> (Settings, Option<String>) {
     load_checked_inner(&path)
 }
 
-/// 读取当前 Shell 模式的设置，忽略诊断信息。
-pub fn load_for_shell(mode: ShellMode) -> Settings {
-    let (mut settings, _) = load_checked_for_shell(mode);
+/// 读取当前 Shell 模式的生效设置，同时带回设置文件损坏警告。
+///
+/// 灰度抗锯齿的生效值来自跨壳共享文件；只读 per-shell settings 时，状态轮询
+/// 会把已开启的开关回显成关闭。
+pub fn load_for_shell_checked(mode: ShellMode) -> (Settings, Option<String>) {
+    let (mut settings, warning) = load_checked_for_shell(mode);
     settings.grayscale_antialiasing =
         resolve_grayscale_antialiasing(settings.grayscale_antialiasing);
-    settings
+    (settings, warning)
+}
+
+/// 读取当前 Shell 模式的生效设置，忽略诊断信息。
+pub fn load_for_shell(mode: ShellMode) -> Settings {
+    load_for_shell_checked(mode).0
 }
 
 /// 持久化当前 Shell 模式的设置。
@@ -781,6 +789,10 @@ mod shell_aware_tests {
         assert!(
             grayscale_antialiasing_enabled(&load_for_shell(ShellMode::Dev)),
             "两份旧值冲突时 release 优先，dev 必须拿到同一个值"
+        );
+        assert!(
+            grayscale_antialiasing_enabled(&load_for_shell_checked(ShellMode::Dev).0),
+            "状态轮询读的 checked 版本也必须拿到共享值"
         );
         let shared = home.join("shell").join("webview-rendering.json");
         assert!(shared.exists(), "第一次读取应迁移出共享偏好文件");

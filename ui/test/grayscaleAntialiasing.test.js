@@ -22,6 +22,7 @@ const renderingRs = read('src-tauri/src/shell/webview_rendering.rs');
 const shellModRs = read('src-tauri/src/shell/mod.rs');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
+const perfRs = read('src-tauri/src/diagnostics/perf.rs');
 const acl = JSON.parse(read('src-tauri/permissions/app-commands.json'));
 
 function templateOf(src) {
@@ -53,17 +54,19 @@ test('设置页只在 Windows 显示灰度抗锯齿开关，并明确提示重�
   assert.match(block, /:model-value="grayscaleAntialiasing"/);
   assert.match(block, /@change="onToggleGrayscaleAntialiasing"/);
   assert.match(block, /:loading="isLoading\('grayscaleAntialiasing'\)"/);
-  assert.match(block, /影响 dsh-xlink 内的 WebView 文字/);
+  assert.match(block, /影响 dsh-xlink 进程内所有 WebView 的文字/);
+  assert.match(block, /含工作台与官网网页版/, '作用范围要写全：工作台与官网网页版也在同一进程');
   assert.match(block, /OLED \/ 高 DPI 可试/);
   assert.match(block, /\{\{\s*GRAYSCALE_AA_RESTART_HINT\s*\}\}/);
+  assert.doesNotMatch(block, /dev \/ release/, '面向用户的说明不介绍构建形态');
   assert.match(script, /const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）'/);
   assert.match(
     script,
-    /const GRAYSCALE_AA_RESTART_HINT = '改动后需重启所有 dsh-xlink 壳生效（dev \/ release 共用浏览器档案）。'/,
+    /const GRAYSCALE_AA_RESTART_HINT = '重启 dsh-xlink 后生效。'/,
     '重启提示必须是明确的一句话，不能藏在 tooltip 里'
   );
   // 「只影响管理界面」是错的：环境变量作用于进程内所有 WebView2 环境。
-  assert.doesNotMatch(block, /只影响管理界面/);
+  assert.doesNotMatch(block, /仅影响|只影响管理界面/);
 });
 
 test('开关写入 Rust 设置并在成功后提示重启，不静默重启', () => {
@@ -102,6 +105,11 @@ test('Rust 设置默认关闭、显式值跨重启保留，且保存端口时不
   assert.match(settingsRs, /const SHARED_RENDERING_FILE: &str = "webview-rendering\.json";/);
   assert.match(settingsRs, /pub fn save_shared_grayscale_antialiasing\(enabled: bool\)/);
   assert.match(settingsRs, /fn migrate_shared_grayscale_antialiasing\(\)/);
+  assert.match(
+    perfRs,
+    /settings::load_for_shell_checked\(settings::current_mode\(\)\)/,
+    '状态轮询必须读生效设置，否则开关会被下一轮轮询回显成关闭'
+  );
   assert.match(
     commandsRs,
     /grayscale_antialiasing: incoming\s*\.grayscale_antialiasing\s*\.or\(previous\.grayscale_antialiasing\)/,

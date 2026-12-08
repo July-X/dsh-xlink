@@ -293,7 +293,9 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange);
 
   // 外壳后台检查到新版后广播此事件；手动按钮覆盖按需检查。
-  registerAppListener('shell-update-available', (e) => showShellUpdateBanner(e.payload));
+  registerAppListener('shell-update-available', (e) =>
+    showShellUpdateBanner(e.payload.available, e.payload.channel)
+  );
   // 两平台（2026-10-02 起统一）：标题栏的关闭都只是把窗口收进后台——macOS
   // 收进菜单栏、Windows 收进通知区域（内核与工作台继续运行，任务栏与 Dock
   // 不再保留一个点了没反应的条目）。提示只能在窗口可见时讲：收起那一刻

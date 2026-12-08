@@ -55,6 +55,8 @@ pub struct ShellUpdateInfo {
     pub current: String,
     /// 已发布更新对应的版本（如果有）。
     pub available: Option<String>,
+    /// 这次检查使用的通道；前端据此丢弃切换通道后迟到的旧结果。
+    pub channel: UpdateChannel,
 }
 
 /// 后台检查到较新外壳发布版本时触发的事件。
@@ -381,7 +383,7 @@ pub async fn check(app: &AppHandle) -> Result<ShellUpdateInfo, AppError> {
         Routed::Empty => None,
         Routed::Failed(error) => return Err(AppError::Update(describe_failure(&routes, error))),
     };
-    Ok(ShellUpdateInfo { current, available })
+    Ok(ShellUpdateInfo { current, available, channel })
 }
 
 /// 启动后短时间执行一次启动期检查；结果通过事件送达 UI，
@@ -392,8 +394,8 @@ pub fn spawn_background_check(app: &AppHandle) {
         // 给窗口一点时间挂载监听器，然后再发送事件。
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
         if let Ok(info) = check(&app).await {
-            if let Some(version) = info.available {
-                let _ = app.emit(UPDATE_AVAILABLE_EVENT, version);
+            if info.available.is_some() {
+                let _ = app.emit(UPDATE_AVAILABLE_EVENT, info);
             }
         }
     });

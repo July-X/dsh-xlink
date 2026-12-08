@@ -5,6 +5,7 @@ import { Star as StarIcon, X as CloseIcon } from '@lucide/vue';
 import { openExternalLink } from './notify.js';
 import {
   dismissStarReminder,
+  setStarReminderEnabled,
   starReminderVisible,
   STAR_REMINDER_URL,
 } from './starReminder.js';
@@ -12,6 +13,10 @@ import {
 function goStar() {
   openExternalLink(STAR_REMINDER_URL, 'GitHub 仓库');
   dismissStarReminder();
+}
+
+function turnOffReminder() {
+  setStarReminderEnabled(false);
 }
 </script>
 
@@ -31,6 +36,7 @@ function goStar() {
     </div>
     <p>在 GitHub 点亮 Star，让更多需要它的人看到这个项目。</p>
     <div class="star-reminder__actions">
+      <el-button text size="small" @click="turnOffReminder">不再提醒</el-button>
       <el-button type="primary" size="small" @click="goStar">去点亮 Star</el-button>
     </div>
   </aside>

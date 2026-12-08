@@ -193,7 +193,7 @@ pub(crate) fn collect_status(app: &AppHandle, data_dir: &Path, source: Option<&s
     // 纯属浪费，2026-10-09 起合并为这一读，`kernel_settings_warning` 分段随
     // 之从日志里消失。
     let (settings, settings_warning) = perf.measure("settings", || {
-        settings::load_checked_for_shell(settings::current_mode())
+        settings::load_for_shell_checked(settings::current_mode())
     });
     let kernel_status =
         kernel::lifecycle::status_with_perf(data_dir, &settings, settings_warning, &mut perf);
