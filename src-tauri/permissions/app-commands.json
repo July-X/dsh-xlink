@@ -163,6 +163,7 @@
           "set_mcode_experience",
           "get_mcode_experience",
           "set_grayscale_antialiasing",
+          "set_update_channel",
           "start_mcode",
           "install_mcode",
           "remove_mcode_version",

@@ -319,6 +319,9 @@ fn merge_settings(
         grayscale_antialiasing: incoming
             .grayscale_antialiasing
             .or(previous.grayscale_antialiasing),
+        // 更新通道只由 `set_update_channel` 写；保存端口时请求里没有这个字段，
+        // 不继承就会把用户的选择悄悄退回默认的测试版。
+        update_channel: incoming.update_channel.or(previous.update_channel),
     }
 }
 
@@ -385,6 +388,23 @@ pub async fn set_grayscale_antialiasing(enabled: bool) -> Result<bool, String> {
     blocking(move || {
         settings::save_shared_grayscale_antialiasing(enabled)?;
         Ok::<_, String>(enabled)
+    })
+    .await
+}
+
+/// 保存桌面端更新通道，返回已保存的通道供 UI 回显。
+///
+/// 独立命令而不是塞进 `save_settings`：更新通道是即时生效的单项偏好，
+/// 端口表单是另一颗「保存端口」按钮；混在一起会让保存语义继续含糊。
+#[tauri::command]
+pub async fn set_update_channel(
+    channel: settings::UpdateChannel,
+) -> Result<settings::UpdateChannel, String> {
+    blocking(move || {
+        settings::update_for_shell(settings::current_mode(), |current| {
+            current.update_channel = Some(channel);
+        })?;
+        Ok::<_, String>(channel)
     })
     .await
 }
@@ -789,6 +809,7 @@ mod settings_merge_tests {
             autostart_kernel: Some(true),
             mcode_experience: Some(false),
             grayscale_antialiasing: Some(true),
+            update_channel: Some(settings::UpdateChannel::Test),
         };
         // 面板发来的请求：只有 port / profile，其余字段被 serde default 填成 None。
         let incoming = settings::Settings {
@@ -841,6 +862,12 @@ mod settings_merge_tests {
             Some(true),
             "灰度抗锯齿必须继承：它只由 set_grayscale_antialiasing 写，\
              面板保存端口不能把它悄悄关掉"
+        );
+        assert_eq!(
+            merged.update_channel,
+            Some(settings::UpdateChannel::Test),
+            "更新通道必须继承：它只由 set_update_channel 写，\
+             面板保存端口不能把它退回默认的测试版"
         );
 
         // 显式清空（空串）不被现值覆盖：`Some("")` 是"这次要清掉"。

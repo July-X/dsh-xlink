@@ -22,8 +22,9 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor, QuestionFilled } from '@element-plus/icons-vue';
 import { theme, themeOptions, setTheme } from './theme.js';
 import { setWindowsTextRendering, windowsTextRendering } from './windowsTextRendering.js';
-import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon } from '@lucide/vue';
-import { store, saveSettings } from '../store.js';
+import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon, Sparkles as SparklesIcon } from '@lucide/vue';
+import { store, saveSettings, clearShellUpdateBanner } from '../store.js';
+import { setStarReminderEnabled, starReminderOn } from './starReminder.js';
 import EnvironmentDiagnosticsCard from './EnvironmentDiagnosticsCard.vue';
 import {
   notificationStore,
@@ -190,6 +191,21 @@ function onToggleGrayscaleAntialiasing(enabled) {
       toastSuccess('已保存。' + GRAYSCALE_AA_RESTART_HINT);
     } catch (e) {
       toastError('灰度抗锯齿设置未保存：' + e);
+    }
+  });
+}
+
+// 更新通道即时保存；只清掉旧通道的更新横幅，下一次检查（启动后或手动）
+// 会按新通道重新判定。选中稳定版时若没有更新的稳定版，不会降级。
+const updateChannel = computed(() => store.view?.settings?.update_channel || 'test');
+function onUpdateChannelChange(value) {
+  return withLoading('updateChannel', async () => {
+    try {
+      const saved = await invoke('set_update_channel', { channel: value });
+      if (store.view?.settings) store.view.settings.update_channel = saved;
+      clearShellUpdateBanner();
+    } catch (e) {
+      toastError('更新通道未保存：' + e);
     }
   });
 }
@@ -718,6 +734,41 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
       </p>
     </div>
 
+    <div class="card">
+      <h2 class="card-title-with-tip">
+        <span class="card-title-icon" aria-hidden="true"><SparklesIcon :size="16" /></span>
+        更新与提醒
+      </h2>
+      <div class="settings-pref-row">
+        <div class="settings-pref-text">
+          <div class="settings-pref-name">更新通道</div>
+          <p>测试版提前提供新功能，稳定性可能不及稳定版。由测试版切换到稳定版后，需等到稳定版的版本号高于当前版本时才会更新。</p>
+        </div>
+        <el-select
+          :model-value="updateChannel"
+          :loading="isLoading('updateChannel')"
+          :disabled="globalBusy"
+          aria-label="更新通道"
+          class="settings-channel-select"
+          @change="onUpdateChannelChange"
+        >
+          <el-option label="稳定版" value="stable" />
+          <el-option label="测试版" value="test" />
+        </el-select>
+      </div>
+      <div class="settings-pref-row">
+        <div class="settings-pref-text">
+          <div class="settings-pref-name">Star 提醒</div>
+          <p>每天在窗口右下角提醒一次，邀请在 GitHub 上为 dsh-xlink 点亮 Star。</p>
+        </div>
+        <el-switch
+          :model-value="starReminderOn"
+          aria-label="Star 提醒"
+          @change="setStarReminderEnabled"
+        />
+      </div>
+    </div>
+
       <!-- Windows：Defender 卡占左栏第三张，这张卡留右栏末尾（见上方布局注释）。 -->
       <EnvironmentDiagnosticsCard v-if="isWindowsPlatform" />
 
@@ -741,6 +792,24 @@ const PAGE_DESC = '调整外观、服务端口、开机自启与消息提醒。'
 .appearance-options button { flex: 1; display: grid; justify-items: center; gap: 8px; min-height: 76px; padding: 14px 0; border: 1px solid var(--border); border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
 .appearance-options button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
 .appearance-options button:hover { background: var(--overlay-faint); }
+
+/* 更新通道 / Star 提醒：左侧名称与说明，右侧控件。说明常驻可见——
+   切换通道的等待语义和提醒频率都是用户做选择前要先读到的事。 */
+.settings-pref-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settings-pref-row + .settings-pref-row { margin-top: 14px; }
+.settings-pref-name { font-size: var(--fs-5); }
+.settings-pref-text p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
+  line-height: 1.5;
+}
+.settings-channel-select { flex: none; width: 108px; }
 
 /* 任务通知列表：来源 chip 是标题前的固定宽项，标题吃掉剩余宽度再省略——
    行头原来是「标题 | 时间」两栏的 space-between，多一个 chip 不加这条标题会

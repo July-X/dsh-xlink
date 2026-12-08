@@ -23,6 +23,19 @@ use crate::shell::process::atomic_write;
 /// debug 构建（3091）和 release 构建（3090）共用同一个回退值。
 pub use crate::kernel::lifecycle::DEFAULT_PORT;
 
+/// 桌面端自身的更新通道。
+///
+/// `stable` 只认版本号里不带预发布后缀的发布（例如 `0.8.1`），`test` 连
+/// `0.8.3-rc.4` 这类测试版一起认。切换通道只改变“查哪一条发布”，不会降级：
+/// updater 仍只在新版本号高于当前版本时提示，所以从测试版切回稳定版后，
+/// 要等稳定版版本号超过当前版本才会收到更新。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Stable,
+    Test,
+}
+
 /// 桌面外壳运行内核所需的用户配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -85,6 +98,9 @@ pub struct Settings {
     /// 本字段保留给设置页与旧版迁移；`load_for_shell` 会用共享文件覆盖它。
     /// 只在 Windows 生效，其他平台忽略。
     pub grayscale_antialiasing: Option<bool>,
+    /// 桌面端更新通道。`None` = 用户从未选择过，按测试版处理：当前发布流程
+    /// 一直把最近一次发布（多为 rc）推给所有人，默认值不能悄悄停掉这条更新流。
+    pub update_channel: Option<UpdateChannel>,
 }
 
 /// 安装预检是否生效。**默认开启**：预检只多花十几秒，却能在装坏插件时保住
@@ -118,8 +134,15 @@ impl Default for Settings {
             autostart_kernel: None,
             mcode_experience: None,
             grayscale_antialiasing: None,
+            update_channel: None,
         }
     }
+}
+
+/// 实际生效的更新通道。未保存过时用测试版，与「releases/latest」的既有行为一致；
+/// 用户主动选择稳定版后，才等正式版发布。
+pub fn update_channel(settings: &Settings) -> UpdateChannel {
+    settings.update_channel.unwrap_or(UpdateChannel::Test)
 }
 
 /// 登录后是否自动拉起工作台。**默认关**：开机就占端口、起 node 进程、
@@ -404,6 +427,10 @@ mod tests {
             json.contains("\"grayscale_antialiasing\""),
             "灰度抗锯齿必须以 grayscale_antialiasing 对外（前端照这个名字读）：{json}"
         );
+        assert!(
+            json.contains("\"update_channel\""),
+            "更新通道必须以 update_channel 对外（前端照这个名字读）：{json}"
+        );
         for wrong in [
             "\"pluginPrecheck\"",
             "\"notifyEnabled\"",
@@ -411,12 +438,27 @@ mod tests {
             "\"autostartKernel\"",
             "\"mcodeExperience\"",
             "\"grayscaleAntialiasing\"",
+            "\"updateChannel\"",
         ] {
             assert!(
                 !json.contains(wrong),
                 "Settings 不该出现 camelCase 键 {wrong}——加了 rename_all？存量 settings.json 会静默读不出多词字段：{json}"
             );
         }
+    }
+
+    /// 前端下拉的取值是 `stable` / `test`，枚举序列化必须与它逐字一致。
+    #[test]
+    fn update_channel_serializes_as_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&UpdateChannel::Stable).unwrap(),
+            "\"stable\""
+        );
+        assert_eq!(
+            serde_json::to_string(&UpdateChannel::Test).unwrap(),
+            "\"test\""
+        );
+        assert_eq!(update_channel(&Settings::default()), UpdateChannel::Test);
     }
 }
 

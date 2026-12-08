@@ -498,6 +498,7 @@ pub fn run() {
             commands::set_mcode_experience,
             commands::get_mcode_experience,
             commands::set_grayscale_antialiasing,
+            commands::set_update_channel,
             commands::list_log_files,
             commands::read_log_file,
             commands::open_data_dir,

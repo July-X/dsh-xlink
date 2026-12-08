@@ -1,5 +1,13 @@
-//! 外壳通过 tauri-plugin-updater 完成自身更新，目标是 GitHub 上最新已发布
-//! release 的 `latest.json`（参见 tauri.conf.json 中的 `plugins.updater`）。
+//! 外壳通过 tauri-plugin-updater 完成自身更新。测试通道沿用 Tauri 配置里的
+//! `releases/latest/download/latest.json`（始终是最新一次发布，当前发布流程
+//! 也保证所有发布都是公开的最新版）；稳定通道查发布流水线维护的
+//! `desktop-stable/latest.json`，只有版本号不带预发布后缀的发布才会覆盖它。
+//! 清单本身指向带版本的 release 资产，所以通道只决定“查哪条清单”。
+//!
+//! 稳定通道用固定 URL 而不是 GitHub 发布列表 API：未认证 API 每个出口 IP
+//! 每小时只有 60 次，共享出口的用户会看到更新检查失败；
+//! `releases/download/...` 没有这个限制。该通道还没有正式发布时，清单 404
+//! 按“没有更新”处理。
 //!
 //! 发布工作流会用仓库密钥 `TAURI_SIGNING_PRIVATE_KEY` 对更新制品签名；
 //! 配置中固定的公钥会拒绝任何未由其签名的负载。该 endpoint 仅服务
@@ -26,7 +34,9 @@ use tauri_plugin_updater::{Error as UpdaterError, Update, Updater, UpdaterExt};
 
 use crate::pkg::net_proxy::Route;
 use crate::shell::error::AppError;
+use crate::shell::settings::{self, UpdateChannel};
 use crate::shell::shell_events;
+use url::Url;
 
 /// 插件默认**不设任何超时**：认证门户、只完成 TCP 握手却不回包的企业代理、
 /// 卡死的 CDN 连接都会让请求永不返回。而 UI 侧 `withExclusiveLoading` 会让
@@ -49,6 +59,22 @@ pub struct ShellUpdateInfo {
 
 /// 后台检查到较新外壳发布版本时触发的事件。
 pub const UPDATE_AVAILABLE_EVENT: &str = "shell-update-available";
+
+/// 发布流水线维护的稳定通道清单。通道 release 本身标记为 prerelease，
+/// 因此不会顶掉 `releases/latest`（网站下载入口与发布单调性检查仍指向
+/// 带版本的正式 release）。
+const SHELL_STABLE_MANIFEST: &str =
+    "https://github.com/July-X/dsh-xlink/releases/download/desktop-stable/latest.json";
+
+/// `None` = 沿用 Tauri 配置里的默认 endpoint（`releases/latest`）。
+fn channel_manifest(channel: UpdateChannel) -> Option<Url> {
+    match channel {
+        UpdateChannel::Stable => {
+            Some(Url::parse(SHELL_STABLE_MANIFEST).expect("稳定通道清单地址必须是合法 URL"))
+        }
+        UpdateChannel::Test => None,
+    }
+}
 
 /// Windows 更新由 NSIS 以 `/UPDATE` 方式覆盖安装，旧安装目录的卸载和
 /// 快捷方式清理不会在这个路径执行。这个标记跨越 updater 拉起的旧进程和
@@ -289,10 +315,13 @@ fn describe_failure(routes: &[Route], error: UpdaterError) -> String {
     )
 }
 
-/// 按一条路由组装 updater 客户端。
+/// 按一条路由组装 updater 客户端。稳定通道在这里覆盖 Tauri 配置里的
+///「最新发布」endpoint；测试通道原样沿用。直连必须 `no_proxy()`、代理必须
+/// `.proxy()`——否则回退到直连仍会被环境变量拉回代理，等于同一条路试两遍。
 fn updater_via(
     app: &AppHandle,
     route: &Route,
+    endpoint: Option<&Url>,
     read_timeout: Duration,
 ) -> Result<Updater, UpdaterError> {
     let builder = app.updater_builder().configure_client(move |builder| {
@@ -300,9 +329,11 @@ fn updater_via(
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(read_timeout)
     });
+    let builder = match endpoint {
+        Some(endpoint) => builder.endpoints(vec![endpoint.clone()])?,
+        None => builder,
+    };
     match route {
-        // 直连是**真的**直连：显式关掉代理，包括环境变量里的那一个。回退到
-        // 直连却仍被 `HTTPS_PROXY` 拉回代理，等于把同一条路试两遍。
         Route::Direct => builder.no_proxy(),
         Route::Proxy { url, .. } => builder.proxy(url.clone()),
     }
@@ -313,9 +344,10 @@ fn updater_via(
 async fn check_via(
     app: &AppHandle,
     route: &Route,
+    endpoint: Option<&Url>,
     read_timeout: Duration,
 ) -> Result<Option<String>, UpdaterError> {
-    Ok(updater_via(app, route, read_timeout)?
+    Ok(updater_via(app, route, endpoint, read_timeout)?
         .check()
         .await?
         .map(|update: Update| update.version))
@@ -329,12 +361,18 @@ async fn check_via(
 /// 按钮仅展示当前版本）。两者都不是错误。
 pub async fn check(app: &AppHandle) -> Result<ShellUpdateInfo, AppError> {
     let current = app.package_info().version.to_string();
+    let channel = settings::update_channel(&settings::load_for_shell(settings::current_mode()));
+    let endpoint = channel_manifest(channel);
     let routes = pkg::net_proxy::routes();
     let outcome = {
         let app = app.clone();
+        let endpoint = endpoint.clone();
         run_routes(&routes, move |route| {
             let app = app.clone();
-            Box::pin(async move { check_via(&app, route, CHECK_READ_TIMEOUT).await })
+            let endpoint = endpoint.clone();
+            Box::pin(
+                async move { check_via(&app, route, endpoint.as_ref(), CHECK_READ_TIMEOUT).await },
+            )
         })
         .await
     };
@@ -367,9 +405,10 @@ pub fn spawn_background_check(app: &AppHandle) {
 async fn download_via(
     app: &AppHandle,
     route: &Route,
+    endpoint: Option<&Url>,
     progress: &Mutex<impl FnMut(&str) + Send>,
 ) -> Result<(Update, Vec<u8>), UpdaterError> {
-    let update = updater_via(app, route, DOWNLOAD_READ_TIMEOUT)?
+    let update = updater_via(app, route, endpoint, DOWNLOAD_READ_TIMEOUT)?
         .check()
         .await?
         .ok_or(UpdaterError::ReleaseNotFound)?;
@@ -407,6 +446,8 @@ pub async fn install(
 ) -> Result<(), AppError> {
     #[cfg(all(windows, not(debug_assertions)))]
     let current_version = app.package_info().version.to_string();
+    let channel = settings::update_channel(&settings::load_for_shell(settings::current_mode()));
+    let endpoint = channel_manifest(channel);
     let routes = pkg::net_proxy::routes();
     // download 接收两个回调，两者都会上报进度；
     // 让它们共享同一个 sink，sink 放在 mutex 后面。
@@ -414,10 +455,11 @@ pub async fn install(
     let downloaded = {
         let app = app.clone();
         let progress = &progress;
+        let endpoint = &endpoint;
         run_routes(&routes, move |route| {
             let app = app.clone();
             let progress = progress;
-            Box::pin(async move { download_via(&app, route, progress).await })
+            Box::pin(async move { download_via(&app, route, endpoint.as_ref(), progress).await })
         })
         .await
     };
@@ -1046,5 +1088,19 @@ mod tests {
             &["dsh_desktop.lnk", "dsh-desktop.lnk"]
         );
         assert!(legacy_shortcut_names("other.exe").is_empty());
+    }
+
+    /// 稳定通道指向滚动清单；测试通道沿用配置里的“最新发布” endpoint。
+    #[test]
+    fn channels_point_at_their_manifest() {
+        assert_eq!(
+            channel_manifest(UpdateChannel::Stable).unwrap().as_str(),
+            SHELL_STABLE_MANIFEST
+        );
+        assert!(
+            channel_manifest(UpdateChannel::Test).is_none(),
+            "测试通道必须沿用 tauri.conf.json 的 releases/latest"
+        );
+        assert!(SHELL_STABLE_MANIFEST.ends_with("/desktop-stable/latest.json"));
     }
 }

@@ -45,6 +45,8 @@ import DebugPanel from './shell/DebugPanel.vue';
 import SessionSurfacePanel from './shell/SessionSurfacePanel.vue';
 import StartupSplash from './shell/StartupSplash.vue';
 import StartupSloganTagline from './shell/StartupSloganTagline.vue';
+import StarReminder from './shell/StarReminder.vue';
+import { showStarReminderIfDue } from './shell/starReminder.js';
 import { applyWindowsTextRendering, windowsTextRendering } from './shell/windowsTextRendering.js';
 import { applySessionPlacement, closeSessionSurface, openSessionSurface, visibleSessions } from './shell/sessionSurfaces.js';
 
@@ -244,6 +246,7 @@ function onVisibilityChange() {
   if (!document.hidden) {
     pollStatus();
     refreshActivePanelData();
+    showStarReminderIfDue();
   }
 }
 
@@ -263,6 +266,8 @@ watch(
 );
 
 onMounted(() => {
+  // 每天一次的 Star 邀请：启动或回到前台时按当天是否已提醒过决定。
+  showStarReminderIfDue();
   // 先完成首屏状态刷新，再让 Rust 确认新 Shell 已经能运行；Windows
   // 只有这一步之后才会清理更新前的安装目录和 updater 临时文件。
   refreshAll()
@@ -399,6 +404,7 @@ onUnmounted(() => {
       <HomeWhale ref="whale" />
     </div>
     <ProgressOverlay />
+    <StarReminder />
     <LogModal />
     <IncidentModal />
     <PrecheckDialog />

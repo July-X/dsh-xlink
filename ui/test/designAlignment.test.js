@@ -2122,8 +2122,8 @@ const directive = (node, name) => (node.props || []).find((prop) => prop.type ==
 function assertSettingsLayout(source) {
   const [left, right] = settingsAstColumns(source);
   assert.deepEqual(left.map((node) => node.tag), ['div', 'div', 'div', 'EnvironmentDiagnosticsCard']);
-  assert.deepEqual(right.map((node) => node.tag), ['div', 'div', 'EnvironmentDiagnosticsCard']);
-  assert.ok([...left.slice(0, 3), ...right.slice(0, 2)].every((node) => astHasClass(node, 'card')),
+  assert.deepEqual(right.map((node) => node.tag), ['div', 'div', 'div', 'EnvironmentDiagnosticsCard']);
+  assert.ok([...left.slice(0, 3), ...right.slice(0, 3)].every((node) => astHasClass(node, 'card')),
     '各栏内联项必须是卡片');
   // 设置页是公共页：内核维度已从页面级降到控件级，这一页不许再读内核状态
   // （两个内核的端口都在同一张卡上，各自带来源标记）。
@@ -2144,10 +2144,13 @@ function assertSettingsLayout(source) {
     // 任务通知是两内核共用卡（2026-11-08）：标题固定，不再按内核贴品牌词、
     // 也不再有「DSH / DeepSeek 任务通知」这种只属于一个内核的名字。
     { title: '任务通知', col: 'right' },
+    // 更新通道与 Star 提醒：同一张卡的两行偏好，说明常驻可见（切换通道的
+    // 等待语义、提醒频率都要在选择前读到）。
+    { title: '更新与提醒', col: 'right' },
   ], '设置卡标题和栏位必须保留默认布局；工作台是共用卡');
   assert.equal(directive(left[3], 'if')?.exp?.content, '!isWindowsPlatform',
     '非 Windows 时诊断卡补到左栏末尾');
-  assert.equal(directive(right[2], 'if')?.exp?.content, 'isWindowsPlatform',
+  assert.equal(directive(right[3], 'if')?.exp?.content, 'isWindowsPlatform',
     'Windows 时诊断卡留在右栏末尾');
 }
 
@@ -2285,7 +2288,7 @@ test('「环境回退与诊断」的 caption 走 head-meta + muted', () => {
     /v-if="avTrustStore\.supported"[\s\S]*?Defender 排除项/,
     'Defender 卡必须带 Windows 平台门控',
   );
-  assert.equal(rightCards.length, 2, '右栏为外观 / 任务通知');
+  assert.equal(rightCards.length, 3, '右栏为外观 / 任务通知 / 更新与提醒');
 });
 
 test('「环境回退与诊断」是一张卡里的三个行式条目', () => {

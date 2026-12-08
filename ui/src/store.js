@@ -576,6 +576,12 @@ export function showShellUpdateBanner(version) {
     '发现桌面端新版本 v' + version + '（当前 v' + (store.view ? store.view.shell_version : '?') + '）';
 }
 
+// 切换更新通道后旧通道的横幅不再成立：先清掉，等下一次检查再按新通道亮。
+export function clearShellUpdateBanner() {
+  store.shellUpdateVersion = '';
+  store.shellUpdateText = '';
+}
+
 export function installShellUpdate() {
   const channel = makeChannel((msg) => {
     store.shellUpdateText = msg;

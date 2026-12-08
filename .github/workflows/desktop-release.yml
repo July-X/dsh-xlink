@@ -733,3 +733,43 @@ jobs:
             Object.values(manifest.platforms || {}).map((platform) => platform.url).join('\\n')
           ")
           echo "verified: endpoint serves v${published_version}, all platform assets reachable"
+
+      - name: Update stable channel manifest
+        if: ${{ !contains(needs.preflight.outputs.version, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          # 测试通道直接读 releases/latest，不需要单独的通道 release；这里只维护
+          # 稳定通道。版本号带预发布后缀的发布不会走到这一步。
+          channel_tag="desktop-stable"
+          # 固定 tag 的 release 只承载 latest.json，供客户端按通道取清单；
+          # 标记 prerelease 以免顶掉 releases/latest 与网站下载入口。
+          if gh release view "$channel_tag" >/dev/null 2>&1; then
+            gh release upload "$channel_tag" latest.json --clobber
+          else
+            gh release create "$channel_tag" \
+              --prerelease \
+              --title "dsh-xlink stable channel" \
+              --notes "滚动更新通道清单，由发布流水线维护；请勿删除。" \
+              latest.json
+          fi
+
+          channel_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${channel_tag}/latest.json"
+          channel_version=""
+          for attempt in 1 2 3 4 5; do
+            if curl -fsSL --max-time 20 "$channel_url" -o channel-latest.json; then
+              channel_version="$(node -p "JSON.parse(require('fs').readFileSync('channel-latest.json','utf8')).version")"
+              if [[ "$channel_version" == "$RELEASE_VERSION" ]]; then
+                break
+              fi
+            fi
+            echo "channel manifest not ready yet (attempt ${attempt}); retrying in 10s" >&2
+            sleep 10
+          done
+          if [[ "$channel_version" != "$RELEASE_VERSION" ]]; then
+            echo "channel ${channel_tag} reports '${channel_version}', expected ${RELEASE_VERSION}" >&2
+            exit 1
+          fi
+          echo "verified: ${channel_tag} serves v${channel_version}"

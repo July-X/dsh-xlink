@@ -75,7 +75,10 @@ const JS_BUDGET = 1_544_000;
 // 接入主壳启动遮罩，原 CSS / SVG 序列保留为两级兜底；本轮 CSS 280,265 字节
 //（+5.5 KB），仍远低于「整包 Element Plus」级别的膨胀。预算职责是拦住大依赖
 // 误入，不是逐字节抠一次真实启动视觉；余量按下一处真实样式需求留。
-const CSS_BUDGET = 282_000;
+// 282000 → 288000（2026-12，更新通道与 Star 提醒）：设置页新增两行偏好卡、
+// 右下角每日提醒卡片的 scoped 样式，本轮 CSS 283,333 字节（+1.1 KB），无新增
+// 依赖。与之前几次同一条理由：真实功能的重量，预算拦的是整包拖入。
+const CSS_BUDGET = 288_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');
