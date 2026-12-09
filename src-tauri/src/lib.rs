@@ -470,6 +470,8 @@ pub fn run() {
             if matches!(event, tauri::WindowEvent::Focused(true)) {
                 crate::shell::tray::apply_window_icon(window);
             }
+            #[cfg(target_os = "windows")]
+            crate::shell::resident::handle_main_window_event(window, event);
             #[cfg(not(target_os = "windows"))]
             let _ = (window, event);
         })
@@ -793,6 +795,11 @@ pub fn run() {
         {
             if label == shell::tray::MAIN_WINDOW {
                 shell::tray::refresh_icon(handle);
+                // WebView2 在隐藏 / 最小化期间错过 DPI 变化时页面会停旧比例，
+                // 这里也补一次（可见窗口换屏 / 改缩放走这条事件）。
+                if let Some(window) = handle.get_window(label) {
+                    crate::shell::window::refresh_webview_rasterization_scale(&window);
+                }
             }
         }
         // macOS：应用被**重新打开**（点 Dock 图标、`open` Apple Event）。工作台

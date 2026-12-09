@@ -383,7 +383,11 @@ pub async fn check(app: &AppHandle) -> Result<ShellUpdateInfo, AppError> {
         Routed::Empty => None,
         Routed::Failed(error) => return Err(AppError::Update(describe_failure(&routes, error))),
     };
-    Ok(ShellUpdateInfo { current, available, channel })
+    Ok(ShellUpdateInfo {
+        current,
+        available,
+        channel,
+    })
 }
 
 /// 启动后短时间执行一次启动期检查；结果通过事件送达 UI，

@@ -75,6 +75,48 @@ pub fn main_title() -> String {
     format!("{APP_TITLE} v{SHELL_VERSION}")
 }
 
+/// Windows/WebView2 的栅格化缩放重设。
+///
+/// WebView2 在窗口**隐藏或最小化期间**遇到显示器分辨率 / DPI 变化时，页面会
+/// 停在旧的尺寸与 `devicePixelRatio`，即使恢复后 controller 的 bounds 已经正确
+/// （wry #1979，WebView2 上游缺陷）。原生标题栏按新 DPI 绘制、页面仍是旧比例，
+/// 用户看到的就是「UI 缩放错位、无法恢复」。
+///
+/// 修复办法来自上游实测：恢复时把 `RasterizationScale` 先加 1e-5 再改回当前值，
+/// 强制 WebView2 重新把缩放套到页面上；两次调用必须在同一个消息循环 turn 里，
+/// 所以整段放进一次 `with_webview` 闭包。当前 DPI 用 `GetDpiForWindow` 现取，
+/// 不信任窗口可能已缓存的 `scale_factor()`。
+#[cfg(target_os = "windows")]
+pub fn refresh_webview_rasterization_scale(window: &Window) {
+    use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+
+    let scale = window
+        .hwnd()
+        .ok()
+        .map(|hwnd| unsafe { GetDpiForWindow(hwnd.0) })
+        .filter(|dpi| *dpi > 0)
+        .map(|dpi| f64::from(dpi) / 96.0);
+    let Some(scale) = scale else {
+        return;
+    };
+    let Some(webview) = window.app_handle().get_webview(window.label()) else {
+        return;
+    };
+    let _ = webview.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller3;
+        use windows_core::Interface;
+
+        let Ok(controller) = webview.controller().cast::<ICoreWebView2Controller3>() else {
+            // 旧 WebView2 runtime 没有 Controller3；保持原样，不阻断恢复。
+            return;
+        };
+        unsafe {
+            let _ = controller.SetRasterizationScale(scale + 1e-5);
+            let _ = controller.SetRasterizationScale(scale);
+        }
+    });
+}
+
 /// 窗口/WebView 在首帧文档绘制之前使用的底色。
 ///
 /// WebView 的默认底色是纯白：远程页面（工作台、官网网页版）在网络请求与首屏
@@ -682,5 +724,35 @@ mod tests {
             main_title(),
             format!("{APP_TITLE} v{}", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    /// WebView2 页面停在旧 DPR 时，唯一有效的是在同一个消息循环里把
+    /// `RasterizationScale` 先 +1e-5 再改回；顺序反了不会触发重排。
+    #[test]
+    fn webview_scale_refresh_nudges_scale_then_restores_it() {
+        let source = include_str!("window.rs");
+        let nudge = source
+            .find("SetRasterizationScale(scale + 1e-5)")
+            .expect("缺少 +1e-5 的栅格化缩放 nudge");
+        let restore = source
+            .find("SetRasterizationScale(scale)")
+            .expect("缺少恢复原缩放的第二次调用");
+        assert!(nudge < restore, "必须先 nudge 再恢复原值");
+        assert!(
+            source.contains("GetDpiForWindow"),
+            "当前 DPI 必须现取，不能信任缓存的 scale_factor"
+        );
+    }
+
+    /// 这个修复是「页面看得见但比例错」的静默故障：纯函数测不出来，钉住
+    /// 三条恢复路径都真的接线（托盘恢复 / 最小化恢复 / ScaleFactorChanged）。
+    #[test]
+    fn webview_scale_refresh_is_wired_to_all_restore_paths() {
+        let resident = include_str!("resident.rs");
+        assert!(resident.contains("refresh_webview_rasterization_scale"));
+        assert!(resident.contains("handle_main_window_event"));
+        let lib = include_str!("../lib.rs");
+        assert!(lib.contains("resident::handle_main_window_event"));
+        assert!(lib.contains("refresh_webview_rasterization_scale"));
     }
 }

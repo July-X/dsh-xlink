@@ -20,6 +20,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, Emitter, Manager};
+#[cfg(target_os = "windows")]
+use tauri::{Window, WindowEvent};
 
 /// 主管理窗口的 label（与 `tauri.conf.json`、其它命令保持一致）。
 pub const MAIN_WINDOW: &str = "main";
@@ -38,6 +40,12 @@ static RESTORE_HINT_SHOWN: AtomicBool = AtomicBool::new(false);
 /// 可解释。2026-10-05 用户反馈「提示经常触发」后的收紧：登录自启藏起壳后
 /// 的第一次唤回不再弹提示（见 [`consume_restore_hint`]）。
 static HIDDEN_BY_USER: AtomicBool = AtomicBool::new(false);
+
+/// 主窗上次的「最小化」状态。最小化期间显示器分辨率 / DPI 变化后，WebView2
+/// 页面会停旧尺寸（wry #1979）；恢复时 `Resized` 事件本身不会重排页面，必须
+/// 在这个状态迁移上补一次栅格化缩放。
+#[cfg(target_os = "windows")]
+static MAIN_WINDOW_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
 /// 用户主动收起时置位。见 [`consume_restore_hint`]。
 pub fn mark_hidden_by_user() {
@@ -154,6 +162,10 @@ pub(crate) fn restore_main_shell(app: &AppHandle) -> Result<(), String> {
     let _ = window.set_always_on_top(true);
     let _ = window.set_always_on_top(false);
     let focused = window.set_focus();
+    // 隐藏期间显示分辨率 / DPI 变过的话，页面可能还停在旧比例。恢复后再压一次；
+    // 失败不影响窗口已经显示出来。
+    #[cfg(target_os = "windows")]
+    crate::shell::window::refresh_webview_rasterization_scale(&window);
 
     // 「程序还在后台、去哪找它」这条提示的补发条件（2026-10-05 收紧，见
     // `consume_restore_hint`）：本进程发生过一次用户收起之后的第一次恢复。
@@ -167,6 +179,39 @@ pub(crate) fn restore_main_shell(app: &AppHandle) -> Result<(), String> {
         .and(unminimized)
         .and(focused)
         .map_err(|e| e.to_string())
+}
+
+/// `Resized` 事件里的最小化状态迁移：`Some(true)` 记下「现在最小化」，
+/// `Some(false)` 表示「刚从最小化恢复，需要补一次缩放校正」，`None` 无动作。
+#[cfg(target_os = "windows")]
+fn minimized_transition(was_minimized: bool, is_minimized: bool) -> Option<bool> {
+    if is_minimized {
+        Some(true)
+    } else if was_minimized {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 主窗的窗口事件补充：从最小化恢复时重设 WebView2 栅格化缩放。
+#[cfg(target_os = "windows")]
+pub(crate) fn handle_main_window_event(window: &Window, event: &WindowEvent) {
+    if window.label() != MAIN_WINDOW {
+        return;
+    }
+    let WindowEvent::Resized(_) = event else {
+        return;
+    };
+    let is_minimized = window.is_minimized().unwrap_or(false);
+    if let Some(state) =
+        minimized_transition(MAIN_WINDOW_MINIMIZED.load(Ordering::Relaxed), is_minimized)
+    {
+        MAIN_WINDOW_MINIMIZED.store(state, Ordering::Relaxed);
+        if !state {
+            crate::shell::window::refresh_webview_rasterization_scale(window);
+        }
+    }
 }
 
 /// 真正退出的发起方。
@@ -318,5 +363,17 @@ mod tests {
         // 收尾清旗，不给其它测试留状态。
         RESTORE_HINT_SHOWN.store(false, Ordering::Relaxed);
         HIDDEN_BY_USER.store(false, Ordering::Relaxed);
+    }
+
+    /// 最小化期间换分辨率 / DPI 后，恢复时只应触发一次缩放校正；普通拖拽
+    /// 改变窗口大小不能触发（否则用户每次调窗口都会闪两下重排）。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn minimized_restore_triggers_one_scale_refresh() {
+        assert_eq!(minimized_transition(false, false), None);
+        assert_eq!(minimized_transition(false, true), Some(true));
+        assert_eq!(minimized_transition(true, true), Some(true));
+        assert_eq!(minimized_transition(true, false), Some(false));
+        assert_eq!(minimized_transition(false, false), None);
     }
 }

@@ -119,6 +119,7 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 
 - Windows 收起与恢复的 `set_skip_taskbar(true)` / `(false)` 必须成对；`show()` 不会自动补回 `ITaskbarList::DeleteTab` 删除的任务栏按钮。
 - 收起时不广播页内提示，恢复时才发 `shell-restored-from-background`；仅本进程发生过用户收起后的首次恢复可发，登录自启隐藏不算。事件名变更同步 `App.vue` 与本文。
+- Windows 的 WebView2 在窗口隐藏或最小化期间遇到显示器分辨率 / DPI 变化时，页面可能停在旧的尺寸和 `devicePixelRatio`，而原生标题栏已经是新比例（wry #1979）。托盘恢复、任务栏最小化恢复和 `ScaleFactorChanged` 三条路径都要调 `shell/window.rs::refresh_webview_rasterization_scale`：用 `GetDpiForWindow` 现取 DPI，在同一个消息循环里把 `RasterizationScale` 先 +1e-5 再改回，强制 WebView2 重排。普通拖拽改窗口大小不触发，避免每次调窗口都闪两下。
 - 退出由 `shell/quit.rs` 发带 `request_id` 的 `request-quit-confirm`，仅主面板经 `acknowledge_quit_request` 认领，前端等应答成功再弹确认。两秒从发起请求开始计算，包含状态读取和事件发送；发送失败立即进入原生兜底，迟到应答拒绝。MiniMax 退出状态只检查启动锁、运行槽、配置、进程记录和运行占位，不触发 Node 或安装探测；状态无法确认时按需要停止处理。正常路径与兜底都复用 `stop_kernel` / `confirm_close_shell`，停止失败不得继续退出。
 - 通知激活的 Windows 管道交接和 macOS 激活观察都接 `notify::activate::serve`。回到工作台失败时，用 `kernel_running` 判断：内核未跑不提示故障，内核在跑却打不开才广播 `workbench-activate-failed` 给 `App.vue`；不匹配错误文案作判据。
 - 冷启动时 `harness_cmd::harness_open_loading` 先用 `kernel-loading.html` 创建加载态子 WebView。`commands::open_harness` 仍先校验监听者及本轮入口响应。Windows 用 WebView2 原生导航切入已确认的地址，导航调用失败时由 builder 建新视图；清空隔离档案的 Cookie 后已验证 303 跳转能进入工作台。macOS 继续创建新视图，因为从加载页跨站导航时，WKWebView 曾在 303 重定向后漏发 `SameSite=Strict` 会话 Cookie。两平台均保留此前的弹出状态。启动失败时由启动链清理加载态。`harness-health.js` 跳过加载页。手动刷新和故障重建仍创建全新视图。
