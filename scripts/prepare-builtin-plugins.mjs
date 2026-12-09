@@ -91,6 +91,13 @@ const BUILTINS = [
     // client 为工作台右栏临时侧聊标签、选区动作与头部按钮。默认关闭，仅 DSH 工作台。
     entries: ['host', 'client', 'package.json'],
   },
+  {
+    id: 'openai-keys',
+    // 本地 OpenAI API Key 管理：host 读写 DSH 凭据并按组织只读 costs/usage，
+    // client 是工作台设置页。locale/icon/README/patch 物化后工作台插件页才有
+    // 标题、图标、详情和可安装的完整包。默认关闭，由用户在壳插件页决定启用。
+    entries: ['host', 'client', 'locale', 'package.json', 'icon.svg', 'README.md', 'cordis.patch.yml'],
+  },
 ];
 
 function fail(message) {

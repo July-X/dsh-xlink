@@ -99,6 +99,8 @@ pub(crate) const MEMORY: &str = "memory";
 pub(crate) const OFFICIAL_CHAT: &str = "official-chat";
 /// 内置侧边提问与会话转正的 id 常量（默认关闭，仅 DSH 工作台 0.2.3-alpha.3+）。
 pub(crate) const SIDE_CHAT: &str = "side-chat";
+/// 内置 OpenAI API Key 管理的 id 常量（默认关闭，仅 DSH 工作台）。
+pub(crate) const OPENAI_KEYS: &str = "openai-keys";
 
 pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     id: "antigravity-native",
@@ -331,6 +333,34 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         has_account_card: false,
         upstream: None,
     },
+    BuiltinSpec {
+        id: OPENAI_KEYS,
+        row_id: "xlink-openai-keys",
+        // host 负责凭据记录、Key 切换与每组织 Admin key 的只读账单；client 是
+        // 工作台「设置 → OpenAI API Key 管理」页。package.json / icon / README /
+        // patch 都物化，工作台插件页才能读到标题、图标与详情。
+        entries: &[
+            "host",
+            "client",
+            "locale",
+            "package.json",
+            "icon.svg",
+            "README.md",
+            "cordis.patch.yml",
+        ],
+        // host 不静态 import 任何 `@deepseek-ai` 包，全部经 Cordis `ctx` 服务访问。
+        peers: &[],
+        entry: "host/index.js",
+        display_name: "OpenAI API Key 管理",
+        summary: "按组织管理多条 OpenAI API Key，切换当前生效的 Key；可选 Admin key 查看该组织的用量与费用",
+        note: "默认关闭，仅支持 DeepSeek 工作台。启用后可在工作台「设置 → OpenAI API Key 管理」中\
+               按组织添加 Key，并把选中的 Key 写入当前模型使用的凭据引用；每个组织可选填自己的\
+               Admin key，填了才查询该组织的 costs/usage，没填则账单留空。Credit grants 余额无法\
+               通过官方 API 读取，页面只提供 Billing 链接；完整 Key 仅保存在本机 DSH 凭据库，\
+               Admin key 是组织级高权限凭据，建议专用并定期轮换。",
+        has_account_card: false,
+        upstream: None,
+    },
 ];
 
 /// 按 id 取 spec。`None` 表示「这个 id 不是本版本的内置插件」——命令层据此
@@ -441,7 +471,8 @@ mod tests {
         );
     }
 
-    /// 四个内置插件是 OpenAI OAuth、Ponytail、本地记忆与官网对话引用——新增第五个时
+    /// 六个内置插件是 OpenAI OAuth、Ponytail、本地记忆、官网对话引用、侧边对话与
+    /// OpenAI API Key 管理——新增第七个时
     /// 这条要一起改，它逼着下一个加内置插件的人把话说清楚（而不是悄悄多一个）。
     ///
     /// 2026-10-14 加第三个（`memory`）：它与前两个不是一类——**没有上游内容**
@@ -455,14 +486,19 @@ mod tests {
     /// 「官方对话」来源）——所以 `entries` 里有 `client`，而 `peers` 是**空的**：
     /// 它的 host 半边不静态 import 任何内核包，client 半边 inject 的包由内核的
     /// 浏览器模块图提供，不走物化建链接那条路。
+    ///
+    /// 2026-12-09 加第六个（`openai-keys`）：本仓自有插件，没有上游内容；
+    /// host 只经 Cordis `ctx.credentials` / `ctx.connection` 访问能力，peers 为空；
+    /// 默认关闭，由用户在壳插件页决定是否启用。
     #[test]
     fn the_registry_carries_the_shipped_builtins() {
-        assert_eq!(BUILTINS.len(), 5, "改了登记表就在这里说一句为什么");
+        assert_eq!(BUILTINS.len(), 6, "改了登记表就在这里说一句为什么");
         assert!(find(OPENAI_OAUTH).is_some());
         assert!(find(PONYTAIL).is_some());
         assert!(find(MEMORY).is_some());
         assert!(find(OFFICIAL_CHAT).is_some());
         assert!(find(SIDE_CHAT).is_some());
+        assert!(find(OPENAI_KEYS).is_some());
         assert!(find("not-a-builtin").is_none());
     }
 
@@ -642,5 +678,66 @@ mod tests {
         assert!(wired.dir.join("host/index.js").is_file());
         assert!(wired.dir.join("client/client.js").is_file());
         assert!(wired.dir.join("package.json").is_file());
+    }
+
+    /// `openai-keys` 是第六个内置插件，也是第一个“默认关闭、由用户在壳插件页打开”
+    /// 且同时带 host/client/locale/icon/README 的本地插件。这里直接拿仓库里的真实
+    /// 插件源走一遍物化链，避免登记的文件集与源码实际文件集漂移。
+    #[test]
+    fn the_openai_keys_spec_materializes_through_the_real_chain() {
+        let spec = find(OPENAI_KEYS).expect("openai-keys 必须在登记表里");
+        assert_eq!(spec.row_id, "xlink-openai-keys");
+        assert!(spec.peers.is_empty(), "host 不 import 任何内核包");
+
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("plugins")
+            .join(spec.id);
+        assert!(
+            source.join("package.json").is_file(),
+            "插件源不存在：{}",
+            source.display()
+        );
+
+        let root = std::env::temp_dir().join(format!("oop-builtin-ok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("profiles/web")).unwrap();
+        let kernel = root.join("kernel");
+        for (pkg, version) in [("dsh", "0.2.1-alpha.1"), ("cordis", "4.0.5-alpha.1")] {
+            let dir = kernel.join("node_modules/@deepseek-ai").join(pkg);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("package.json"),
+                format!("{{\"version\":\"{version}\"}}"),
+            )
+            .unwrap();
+        }
+
+        let wired = crate::plugins::builtin::ensure_wired(spec, &source, &home, "web", &kernel)
+            .expect("真实物化链应当成功");
+        assert!(wired.row_added, "首次接线必须真的写进 patch");
+        assert_eq!(wired.plugin_version, "0.1.0");
+        for entry in spec.entries {
+            assert!(
+                wired.dir.join(entry).exists(),
+                "物化缺 {entry}：工作台插件页会缺标题/图标/详情"
+            );
+        }
+        assert!(wired.dir.join("host/index.js").is_file());
+        assert!(wired.dir.join("client/client.js").is_file());
+        assert!(wired.dir.join("locale/zh.json").is_file());
+        assert!(!wired.dir.join("node_modules").exists());
+
+        let patch = std::fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        let entry_rel = crate::plugins::builtin::materialize::relative_entry(
+            &home.join("profiles/web"),
+            &wired.dir.join(spec.entry),
+        );
+        assert!(patch.contains("- id: xlink-openai-keys"), "{patch}");
+        assert!(patch.contains(&entry_rel), "{patch}");
+        assert!(entry_rel.ends_with("host/index.js"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
