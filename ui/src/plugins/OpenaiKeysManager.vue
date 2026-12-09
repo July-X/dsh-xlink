@@ -536,7 +536,6 @@ watch(
               >
                 <span v-if="activeAccountId === account.id" class="ok-dot is-on" aria-hidden="true" />
                 <span>{{ account.label }}</span>
-                <span class="ok-muted">({{ accountKeys(account.id).length }})</span>
               </button>
             </div>
             <el-button text size="small" @click="addOrgOpen = !addOrgOpen">
@@ -576,7 +575,6 @@ watch(
                 <Building2 :size="15" aria-hidden="true" />
                 <strong>{{ account.label }}</strong>
                 <el-tag v-if="activeAccountId === account.id" type="success" size="small">生效中</el-tag>
-                <span class="ok-muted">{{ accountKeys(account.id).length }} 把 Key</span>
               </div>
 
               <div class="ok-row">
