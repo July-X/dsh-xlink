@@ -198,6 +198,74 @@ describe('真实 WebView 布局', function () {
     );
   });
 
+  it('OpenAI Key 管理弹窗在窄窗中折叠长掩码且不横向溢出', async () => {
+    // 折叠圆点后仍留一段超长的连续字符，单独验证浏览器能换行。
+    const prefix = 'e2e-mask-' + 'W'.repeat(120);
+    const suffix = 'E2E9';
+    const original = await browser.getWindowRect();
+    const frameWidth = original.width - await browser.execute(() => window.innerWidth);
+    try {
+      await browser.setWindowRect(null, null, 512 + frameWidth, original.height);
+      await browser.waitUntil(async () => {
+        const width = await browser.execute(() => window.innerWidth);
+        return Math.abs(width - 512) <= 16;
+      }, { timeout: 5_000, timeoutMsg: 'WebView 没有缩到约 512 CSS px' });
+
+      await browser.execute((masked) => {
+        // Tauri 的 invoke 不可改写。只替换状态请求的协议响应，其余 IPC 原样通过。
+        const fetch = window.fetch;
+        const endpoint = window.__TAURI__.core.convertFileSrc('openai_keys_rpc', 'ipc');
+        window.__restoreOpenaiKeysFetch = () => { window.fetch = fetch; };
+        window.fetch = (url, options) => {
+          if (url === endpoint && JSON.parse(options.body).method === 'state') {
+            return Promise.resolve(new Response(JSON.stringify({
+              accounts: [],
+              keys: [],
+              targetRef: 'OPENAI_API_KEY',
+              target: { ref: 'OPENAI_API_KEY', configured: true, writable: true, source: 'env', masked },
+            }), {
+              headers: { 'Content-Type': 'application/json', 'Tauri-Response': 'ok' },
+            }));
+          }
+          return fetch.call(window, url, options);
+        };
+      }, prefix + '•'.repeat(240) + suffix);
+
+      const opened = await runAsync("await window.__TAURI__.core.invoke('open_openai_keys_manager'); return true;");
+      if (opened !== true) failWith('原生入口未能打开 OpenAI Key 管理', true, opened);
+      await browser.waitUntil(async () => browser.execute((start, end) => {
+        const text = document.querySelector('.ok-dialog .ok-code')?.textContent.trim();
+        return !!text && text.startsWith(start) && text.endsWith(end);
+      }, prefix, suffix), { timeout: 15_000, timeoutMsg: '弹窗没有显示合成的外部凭据掩码' });
+
+      const layout = await browser.execute(() => {
+        const body = document.querySelector('.ok-dialog .el-dialog__body');
+        return {
+          text: body.querySelector('.ok-code').textContent.trim(),
+          scrollWidth: body.scrollWidth,
+          clientWidth: body.clientWidth,
+        };
+      });
+      const expectedMask = prefix + '…' + suffix;
+      if (layout.text !== expectedMask) {
+        failWith('外部凭据掩码没有折叠', expectedMask, layout.text);
+      }
+      if (layout.clientWidth <= 0 || layout.scrollWidth > layout.clientWidth + 1) {
+        failWith('OpenAI Key 管理弹窗内容横向溢出', '0 < clientWidth 且 scrollWidth ≤ clientWidth + 1', layout);
+      }
+    } finally {
+      try {
+        await browser.execute(() => {
+          window.__restoreOpenaiKeysFetch?.();
+          delete window.__restoreOpenaiKeysFetch;
+          document.querySelector('.ok-dialog .el-dialog__headerbtn')?.click();
+        });
+      } finally {
+        await browser.setWindowRect(original.x, original.y, original.width, original.height);
+      }
+    }
+  });
+
   it('布局检测器能抓到故意注入的横向溢出（反向验证）', async () => {
     const detected = await runAsync(
       'const main = document.querySelector("main");' +
