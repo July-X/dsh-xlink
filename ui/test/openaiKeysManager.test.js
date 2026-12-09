@@ -39,6 +39,19 @@ test('管理对话框居中、限高并由内部滚动，窄窗/缩放时不撑�
   assert.match(dialog, /@media \(max-width: 720px\)/);
 });
 
+test('外部凭据预览压缩长掩码，保留已有前缀和末尾辨识字符', async () => {
+  // openaiKeys.js 加载桌面桥时会读取 window；这里只测纯展示格式。
+  globalThis.window = {};
+  try {
+    const { formatOpenaiKeyMask } = await import('../src/plugins/openaiKeys.js');
+    assert.equal(formatOpenaiKeyMask('sk-proj-' + '•'.repeat(256) + 'ABCD'), 'sk-proj-…ABCD');
+    assert.equal(formatOpenaiKeyMask('••••'), '…');
+    assert.equal(formatOpenaiKeyMask('sk-…1234'), 'sk-…1234');
+  } finally {
+    delete globalThis.window;
+  }
+});
+
 test('组织用独立卡片；Admin key 未绑定时默认折叠', () => {
   const dialog = src('OpenaiKeysManager.vue');
   assert.match(dialog, /border-radius: 8px/);

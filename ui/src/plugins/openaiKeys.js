@@ -58,6 +58,10 @@ export function loadOpenaiBilling(accountId, refresh = false) {
   return rpc('billing', { accountId, refresh });
 }
 
+export function formatOpenaiKeyMask(masked) {
+  return masked.replace(/•{2,}/g, '…');
+}
+
 export function formatOpenaiMoney(value, currency) {
   const number = Number(value ?? 0);
   const code = String(currency ?? 'usd').toLowerCase();

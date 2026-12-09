@@ -24,6 +24,7 @@ import {
   activateOpenaiKey,
   clearOpenaiAdminKey,
   formatOpenaiCount,
+  formatOpenaiKeyMask,
   formatOpenaiMoney,
   formatOpenaiTime,
   formatOpenaiUnix,
@@ -466,7 +467,7 @@ watch(
               </template>
               <template v-else-if="view.target?.configured">
                 <span class="ok-sec">外部已有凭据</span>
-                <code v-if="view.target?.masked" class="ok-code">{{ view.target.masked }}</code>
+                <code v-if="view.target?.masked" class="ok-code">{{ formatOpenaiKeyMask(view.target.masked) }}</code>
               </template>
               <span v-else class="ok-muted">未指定生效 Key</span>
 
@@ -850,7 +851,7 @@ watch(
 .ok-key:hover { border-color: var(--border); }
 .ok-key.is-on { border-color: var(--success); background: var(--success-fill); }
 .ok-form .el-input { flex: 1 1 160px; }
-.ok-code { color: var(--text-secondary); font-family: var(--font-mono); }
+.ok-code { color: var(--text-secondary); font-family: var(--font-mono); overflow-wrap: anywhere; }
 .ok-notice {
   display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid var(--danger-line);
   border-radius: var(--radius-control); background: var(--danger-fill); color: var(--danger);
