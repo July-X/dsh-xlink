@@ -1758,6 +1758,21 @@ pub fn focus_main_shell(app: AppHandle, x: Option<f64>, y: Option<f64>) -> Resul
     Ok(())
 }
 
+/// 工作台设置页的「打开 dsh-xlink 管理面板」：显示主壳，并让插件页直接打开
+/// OpenAI Key 管理对话框。单纯 `focus_main_shell` 只会把窗口提到前面，用户还得
+/// 自己找插件页；这里把「打开管理面板」这个意图一次送到。
+#[tauri::command]
+pub fn open_openai_keys_manager(app: AppHandle) -> Result<(), String> {
+    let Some(window) = app.get_window("main") else {
+        return Err("主壳窗口不存在（label: main）".to_string());
+    };
+    crate::show_main_shell(&app);
+    window
+        .emit("open-openai-keys-manager", ())
+        .map_err(|error| format!("无法通知管理面板打开 OpenAI Key 管理：{error}"))?;
+    Ok(())
+}
+
 pub(crate) fn official_chat_mutation_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))

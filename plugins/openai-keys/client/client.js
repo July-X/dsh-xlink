@@ -37,6 +37,12 @@ window.__ModuleLoader__.load({
       loadFailed: "读取 Key 状态失败：",
       activateFailed: "切换 Key 失败：",
       appOnly: "只能在 dsh-xlink 工作台中使用。",
+      usageLoading: "用量读取中…",
+      usagePrefix: "本月",
+      usageLimit: "限额",
+      usageRateLimited: "用量暂不可用（限流）",
+      usageQuota: "额度或余额不足",
+      usageFailed: "用量暂时不可用",
     };
 
     const CSS = [
@@ -60,6 +66,7 @@ window.__ModuleLoader__.load({
       ".xok-org{display:grid;gap:8px;border-top:.5px solid var(--dsw-alias-border-l2);padding-top:10px;min-width:0}",
       ".xok-org:first-child{border-top:none;padding-top:0}",
       ".xok-orgHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}",
+      ".xok-usage{display:block;min-width:0;max-width:100%;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
       ".xok-keys{display:grid;gap:4px}",
       ".xok-key{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);cursor:pointer;min-width:0;max-width:100%;box-sizing:border-box}",
       ".xok-keyText{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap}",
@@ -94,21 +101,57 @@ window.__ModuleLoader__.load({
       return prefix + "…" + value.slice(-4);
     }
 
+    function formatMoney(value, currency) {
+      const number = Number(value ?? 0);
+      const code = String(currency ?? "usd").toLowerCase();
+      return code === "usd" ? "$" + number.toFixed(2) : number.toFixed(2) + " " + code.toUpperCase();
+    }
+
+    function formatCount(value) {
+      return new Intl.NumberFormat("zh-CN").format(Number(value ?? 0));
+    }
+
     function Section() {
       const [state, setState] = useState(null);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState("");
       const [busy, setBusy] = useState(false);
+      const [billing, setBilling] = useState({});
+
+      async function loadBilling(accountId) {
+        setBilling((previous) => ({ ...previous, [accountId]: { loading: true } }));
+        try {
+          const value = await call("billing", { accountId: accountId });
+          setBilling((previous) => ({ ...previous, [accountId]: value }));
+        } catch (failure) {
+          setBilling((previous) => ({
+            ...previous,
+            [accountId]: { error: { code: "rpc_failed", message: String(failure?.message || failure) } },
+          }));
+        }
+      }
+
+      async function loadBillingForAccounts(accounts) {
+        for (const account of accounts) {
+          if (account.adminKeyConfigured === true) await loadBilling(account.id);
+        }
+      }
 
       async function load() {
         setLoading(true);
         setError("");
+        let next = null;
         try {
-          setState(await call("state", {}));
+          next = await call("state", {});
+          setState(next);
         } catch (failure) {
           setError(L.loadFailed + String(failure?.message || failure));
         } finally {
           setLoading(false);
+        }
+        if (next !== null) {
+          setBilling({});
+          void loadBillingForAccounts(next.accounts || []);
         }
       }
 
@@ -132,7 +175,11 @@ window.__ModuleLoader__.load({
         try {
           const tauri = globalThis.__TAURI__?.core;
           if (!tauri || typeof tauri.invoke !== "function") throw new Error(L.appOnly);
-          await tauri.invoke("focus_main_shell");
+          try {
+            await tauri.invoke("open_openai_keys_manager");
+          } catch {
+            await tauri.invoke("focus_main_shell");
+          }
         } catch (failure) {
           setError(L.openFailed + String(failure?.message || failure));
         }
@@ -162,6 +209,27 @@ window.__ModuleLoader__.load({
 
       function accountKeys(accountId) {
         return keys.filter((key) => key.accountId === accountId);
+      }
+
+      function usageText(accountId) {
+        const value = billing[accountId];
+        if (value?.loading) return L.usageLoading;
+        if (value?.error) {
+          if (value.error.code === "rate_limited") return L.usageRateLimited;
+          if (value.error.code === "insufficient_quota") return L.usageQuota;
+          return L.usageFailed;
+        }
+        if (value?.available === false) return L.usageFailed;
+        if (value?.available === true) {
+          const limited = Array.isArray(value.rows) ? value.rows.find((row) => row?.spendLimit) : null;
+          const summary = L.usagePrefix + " " + formatMoney(value.totalCost, value.currency)
+            + " · " + formatCount(Number(value.inputTokens || 0) + Number(value.outputTokens || 0)) + " tok"
+            + " · " + formatCount(value.requests) + " 次";
+          return limited
+            ? summary + " · " + L.usageLimit + " " + formatMoney(limited.spendLimit.amount, limited.spendLimit.currency)
+            : summary;
+        }
+        return L.usageLoading;
       }
 
       return e("section", { className: "xok-section" },
@@ -199,6 +267,12 @@ window.__ModuleLoader__.load({
                 e("strong", null, account.label),
                 activeAccountId === account.id ? e("span", { className: "xok-tag" }, L.active) : null,
               ),
+              account.adminKeyConfigured === true
+                ? e("div", {
+                    className: "xok-usage",
+                    title: billing[account.id]?.error?.message || undefined,
+                  }, usageText(account.id))
+                : null,
               list.length === 0
                 ? e("p", { className: "xok-muted" }, L.noKey)
                 : e("div", { className: "xok-keys" },

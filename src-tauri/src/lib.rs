@@ -579,6 +579,7 @@ pub fn run() {
             commands::official_chat_tabs,
             commands::switch_official_chat_tab,
             commands::focus_main_shell,
+            commands::open_openai_keys_manager,
             // 磁盘占用报表（只读，无删除入口——见 diskusage.rs 的模块文档）。
             diskusage::disk_usage,
             // 磁盘用量下钻：某个条目下一层子项的占用（只读，路径限定在

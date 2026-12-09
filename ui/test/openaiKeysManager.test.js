@@ -48,3 +48,18 @@ test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () =>
   assert.doesNotMatch(actions, /localStorage/);
   assert.doesNotMatch(actions, /sessionStorage/);
 });
+
+test('工作台“打开管理面板”会切到插件页并直接打开 OpenAI Key 管理', () => {
+  const client = readFileSync(
+    fileURLToPath(new URL('../../plugins/openai-keys/client/client.js', import.meta.url)),
+    'utf8',
+  );
+  const app = readFileSync(fileURLToPath(new URL('../src/App.vue', import.meta.url)), 'utf8');
+  const panel = src('PluginsPanel.vue');
+  assert.match(client, /invoke\("open_openai_keys_manager"\)/);
+  assert.match(app, /open-openai-keys-manager/);
+  assert.match(app, /store\.activePanel = 'plugins'/);
+  assert.match(app, /openaiKeysRequested\.value = true/);
+  assert.match(panel, /watch\(openaiKeysRequested/);
+  assert.match(panel, /openaiKeysOpen\.value = true/);
+});

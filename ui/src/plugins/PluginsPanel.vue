@@ -46,6 +46,7 @@ import {
 } from './builtin.js';
 import OpenaiAccountActions from './OpenaiAccountActions.vue';
 import OpenaiKeysManager from './OpenaiKeysManager.vue';
+import { openaiKeysRequested } from './openaiKeys.js';
 import MinimaxPluginTarget from './MinimaxPluginTarget.vue';
 import { globalBusy, isLoading, withLoading } from '../shell/loading.js';
 import { openExternalLink } from '../shell/notify.js';
@@ -103,6 +104,14 @@ function openaiKeysManageTip(builtin) {
     ? '管理组织、绑定对话 Key 与 Admin key'
     : '先在 DeepSeek 列启用这个内置插件';
 }
+
+// 由工作台「打开 dsh-xlink 管理面板」触发。activePanel 可能刚切到 plugins，
+// 组件此时才挂载，所以 immediate 必须保留，否则第一次点击仍要用户再点一次。
+watch(openaiKeysRequested, (requested) => {
+  if (!requested) return;
+  openaiKeysRequested.value = false;
+  openaiKeysOpen.value = true;
+}, { immediate: true });
 
 // 当前内核的社区插件行：与内置行同表，内置在前、自装在后。
 const communityRows = computed(() => (view.value && view.value.rows) || []);

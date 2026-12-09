@@ -15,6 +15,7 @@ import {
   showIncident,
 } from './store.js';
 import { checkPluginUpdates } from './plugins/plugins.js';
+import { openaiKeysRequested } from './plugins/openaiKeys.js';
 import { loadInstances, loadKernelFamily } from './kernel/instance.js';
 import { mcodeExperience } from './kernel/experience.js';
 import { checkSkillUpdates } from './skills/skills.js';
@@ -330,6 +331,12 @@ onMounted(() => {
   });
   registerAppListener('session-surface-placement', ({ payload }) => applySessionPlacement(payload));
   registerAppListener('session-surface-closed', ({ payload }) => closeSessionSurface(payload));
+  // 工作台设置页的「打开 dsh-xlink 管理面板」：切到插件页，并由面板打开
+  // OpenAI Key 管理对话框。命令已经在 Rust 侧把主窗口提到前台。
+  registerAppListener('open-openai-keys-manager', () => {
+    store.activePanel = 'plugins';
+    openaiKeysRequested.value = true;
+  });
   // 任务完成通知的状态由 Rust 侧持有（角标也在那边），它每次变化都会广播
   // 一份快照；面板据此自动刷新未读数，不需要用户点「刷新」。
   registerAppListener('notification-status', (e) => applyNotificationStatus(e && e.payload));

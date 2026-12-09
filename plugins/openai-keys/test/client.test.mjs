@@ -71,13 +71,15 @@ test("client registers one settings section and keeps declarations scoped", () =
   assert.equal(typeof component, "function");
 });
 
-test("workbench client only switches keys; organization management stays in the shell panel", () => {
+test("workbench client switches keys and reads usage; management stays in the shell panel", () => {
   assert.match(source, /call\("activateKey"/);
   assert.match(source, /call\("state"/);
+  assert.match(source, /call\("billing"/);
   assert.doesNotMatch(source, /call\("addAccount"/);
   assert.doesNotMatch(source, /call\("addKey"/);
   assert.doesNotMatch(source, /call\("setAdminKey"/);
-  assert.doesNotMatch(source, /call\("billing"/);
+  assert.doesNotMatch(source, /call\("removeKey"/);
+  assert.doesNotMatch(source, /call\("setTargetRef"/);
 });
 
 test("workbench section cannot push the settings modal into horizontal scrolling", () => {

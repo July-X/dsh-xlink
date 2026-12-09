@@ -2,7 +2,13 @@
 //
 // 壳 Rust 的 `openai_keys_rpc` 只转发白名单方法；这里不缓存 Key、不拼凭据，
 // 只把插件返回的脱敏状态交给对话框。
+import { ref } from 'vue';
 import { invoke } from '../shell/bridge.js';
+
+// 工作台点「打开 dsh-xlink 管理面板」后，主壳用这个一次性请求把插件页
+// 切到 OpenAI Key 管理。用模块级 ref 而不是窗口事件：插件面板可能尚未挂载，
+// 直接广播事件会丢掉；ref 在面板挂载时由 immediate watch 接住。
+export const openaiKeysRequested = ref(false);
 
 function rpc(method, payload) {
   return invoke('openai_keys_rpc', { method, payload: payload || {} });
