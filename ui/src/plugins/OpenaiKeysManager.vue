@@ -500,7 +500,7 @@ watch(
 
           <div class="ok-sep ok-col is-xs">
             <p class="ok-sec ok-muted">
-              <strong>配置模型：</strong>工作台「设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选
+              <strong>配置模型：</strong>工作台「设置 → 模型 → 第三方模型提供商」选
               <code class="ok-code">openai</code>，填一把有效的对话 Key，配置好模型保存。
             </p>
             <div class="ok-row">

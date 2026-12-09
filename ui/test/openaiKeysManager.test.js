@@ -222,7 +222,7 @@ test('顶部展示固定引用并引导配置模型和切换 Key，不提供引�
   const dialog = src('OpenaiKeysManager.vue');
   const template = dialog.slice(dialog.indexOf('<template>'), dialog.indexOf('<style')).replace(/<!--[\s\S]*?-->/g, '');
   assert.match(template, /固定引用[\s\S]*?\{\{ view\.targetRef \}\}/);
-  assert.match(template, /设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选\s*<code[^>]*>openai<\/code>/);
+  assert.match(template, /设置 → 模型 → 第三方模型提供商」选\s*<code[^>]*>openai<\/code>/);
   assert.match(template, /设置 → OpenAI API Key」选好 Key，回会话里用 OpenAI 模型/);
   assert.doesNotMatch(template, /修改引用|保存引用|v-model="target/);
   assert.doesNotMatch(src('openaiKeys.js'), /rpc\('setTargetRef'/);
