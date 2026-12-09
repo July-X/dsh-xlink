@@ -280,7 +280,8 @@ watch(
                 <div class="openai-keys-metric"><span>Token</span><strong>{{ formatOpenaiCount(Number(billing[account.id].inputTokens || 0) + Number(billing[account.id].outputTokens || 0)) }}</strong></div>
                 <div class="openai-keys-metric"><span>请求</span><strong>{{ formatOpenaiCount(billing[account.id].requests) }}</strong></div>
               </div>
-              <table v-if="billing[account.id].rows?.length" class="openai-keys-table">
+              <div v-if="billing[account.id].rows?.length" class="openai-keys-table-wrap">
+              <table class="openai-keys-table">
                 <thead>
                   <tr><th>Key</th><th>费用</th><th>Token</th><th>月度限额</th><th>最近使用</th></tr>
                 </thead>
@@ -294,6 +295,7 @@ watch(
                   </tr>
                 </tbody>
               </table>
+              </div>
               <div v-else class="openai-keys-empty">本月没有可显示的用量记录。</div>
               <p class="openai-keys-hint">更新于 {{ formatOpenaiTime(billing[account.id].fetchedAt) }} · 仅统计本月（UTC）</p>
             </template>
@@ -463,9 +465,15 @@ watch(
 
 .openai-keys-table {
   width: 100%;
+  min-width: 620px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: var(--fs-3);
   line-height: 1.5;
+}
+
+.openai-keys-table-wrap {
+  overflow-x: auto;
 }
 
 .openai-keys-table th,
@@ -480,6 +488,12 @@ watch(
   color: var(--text-secondary);
   font-weight: 500;
 }
+
+.openai-keys-table th:nth-child(1) { width: 28%; }
+.openai-keys-table th:nth-child(2) { width: 14%; }
+.openai-keys-table th:nth-child(3) { width: 26%; }
+.openai-keys-table th:nth-child(4) { width: 16%; }
+.openai-keys-table th:nth-child(5) { width: 16%; }
 
 .openai-keys-table td:nth-child(3) {
   white-space: normal;
