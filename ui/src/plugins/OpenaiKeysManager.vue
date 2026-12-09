@@ -532,7 +532,7 @@ watch(
 
         <section class="ok-orgs ok-col">
           <div v-if="accounts.length > 0" class="ok-tabs-bar">
-            <div class="page-tabs ok-tabs" role="tablist" aria-label="组织页签" @keydown="onOrgTabKeydown">
+            <div class="page-tabs ok-tabs" role="tablist" aria-label="组织页签" @keydown="onOrgTabKeydown($event)">
               <button
                 v-for="account in accounts"
                 :key="account.id"
