@@ -19,6 +19,7 @@ pub(crate) fn configure(app: &tauri::AppHandle) {
         .chain(std::iter::once(&super::builtins::HOOK_ANALYSIS))
         .chain(std::iter::once(&super::builtins::SIDE_CHAT_PRESET))
         .chain(std::iter::once(&super::builtins::ANTIGRAVITY_NATIVE))
+        .chain(std::iter::once(&super::builtins::MODEL_SETUP))
         .filter_map(|spec| super::cmd::resolve_plugin_source(app, spec).map(|path| (spec.id, path)))
         .collect();
     let _ = SOURCES.set(map);
@@ -112,6 +113,16 @@ fn refresh_with_sources(
             "dsh-client-ui-conversation",
             "dsh-api-session-controller",
         ],
+        sources,
+        home,
+        profile,
+        kernel,
+    )?;
+    // 首次配置模型的引导：客户端模块只用内核自带的 slots / remote 两项服务，
+    // 没有额外依赖，因此不做包可用性检查——摘线只会让概览页少一条指引。
+    wire_internal(
+        &super::builtins::MODEL_SETUP,
+        &[],
         sources,
         home,
         profile,

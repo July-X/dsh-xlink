@@ -90,10 +90,22 @@ import {
   incidentRunId,
 } from '../incidents/incidents.js';
 import { tildePath } from './labels.js';
+import { toastActionError } from './notify.js';
+import { followModelSetup, modelSetup, openModelSettings, shouldShowModelSetup } from '../modelSetup.js';
 
 // 进度窗口是全局的（任何长任务都会让它可见），按钮的加载态必须绑定自己的
 // key，否则任何别的长任务都会让这个按钮转圈（P2-42）。
 const onInstallNode = () => withLoading('installNode', () => installNode());
+
+// 「还没配置模型」引导的退订函数：概览页可以被反复挂载，订阅随卸载释放。
+let stopModelSetup = null;
+
+// 「还没配置模型」的引导只在这几件事同时成立时出现：内核已经装好（没装内核时
+// 上面那条「选择并安装内核」才是唯一该给的下一步）、看的不是 MiniMax（那边没有
+// 「模型」页）、工作台没报过「已经有模型」。
+const showModelSetup = computed(
+  () => !isMcode.value && !noKernel.value && shouldShowModelSetup(modelSetup.configured),
+);
 
 // 模型用量（今日）：进入概览页就拉一次（60s 内复用，后端另有 90s 扫描
 // 新鲜度窗口——必须大于这里的 60s，否则每次轮询都穿透它去全量扫描，
@@ -107,8 +119,14 @@ onMounted(() => {
   // 挂载期间定期对账：此前这张卡片只在挂载时拉一次就再也不更新，而独立的
   // 「模型用量」窗口每次打开都重扫还带手动刷新——同一份统计于是长期对不上。
   setUsageAutoRefresh(true);
+  // 「还没配置模型」的引导：跟着工作台的实时上报走（用户在设置里配好模型后，
+  // 工作台会把新结论推过来），挂载时也读一次盘上的上次结论。
+  stopModelSetup = followModelSetup();
 });
-onUnmounted(() => setUsageAutoRefresh(false));
+onUnmounted(() => {
+  setUsageAutoRefresh(false);
+  stopModelSetup?.();
+});
 // 「今日」只走 usage.js 的 todayUsage（后端按本地日历日精确匹配的
 // today_tokens / today_requests），不在这里按 days 再找一天——概览与用量分析
 // 页必须显示同一份数。Top 3 同样来自后端 today_models，前端只取前三条并算占比。
@@ -391,6 +409,27 @@ function onToggle() {
   }
 }
 
+// 「去设置」：打开工作台，并把工作台的设置面板开到「模型」页。
+//
+// 内核没在跑时这条命令会失败，但「打开模型页」的意图已经记在壳这边——工作台
+// 起来时页面自己取，所以这里顺手把工作台拉起来，不必让用户点第二次。
+const goModelSettings = () =>
+  withLoading('modelSetup', async () => {
+    let failure = '';
+    try {
+      await openModelSettings();
+    } catch (error) {
+      failure = String(error?.message ?? error);
+    }
+    if (!running.value) {
+      await startWorkbench();
+      return;
+    }
+    if (failure) {
+      toastActionError('打不开工作台的模型设置', failure, '请先启动工作台，再点一次「去设置」');
+    }
+  });
+
 // 「选择并安装内核」跳到版本页并顺手拉取发布列表，
 // 用户到达时 npm 版本列表已就位。
 function goVersions() {
@@ -461,6 +500,35 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
               </el-button>
               <el-button :icon="Download" :loading="isLoading('firstRunLatest')" :disabled="globalBusy" @click="installLatestRelease">
                 安装最新版本
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+
+      <!-- 首次配置模型：一个模型都没有时给一条指路。指路的落点是工作台的
+           「设置 → 模型」页，所以按钮把工作台打开并直接落到那一页。 -->
+      <Transition name="panel">
+        <div v-if="showModelSetup" class="callout callout-firstrun" role="alert">
+          <div class="callout-icon" aria-hidden="true">
+            <el-icon><Warning /></el-icon>
+          </div>
+          <div class="callout-body">
+            <h3>还没配置模型</h3>
+            <p>工作台要有一个模型才能开始对话。</p>
+            <ol class="callout-steps">
+              <li>在工作台打开「设置」，进「模型」页</li>
+              <li>在「第三方模型提供商」里选 openai，填入 API 密钥</li>
+              <li>点「保存」</li>
+            </ol>
+            <div class="btn-row">
+              <el-button
+                type="primary"
+                :loading="isLoading('modelSetup')"
+                :disabled="globalBusy"
+                @click="goModelSettings"
+              >
+                去设置
               </el-button>
             </div>
           </div>
@@ -1300,5 +1368,14 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
    11px 把图标一起缩到 11px，三个入口的图形小到认不出是检测 / 图表 / 文件夹。 */
 .metrics :deep(.el-button .el-icon) {
   font-size: var(--fs-7);
+}
+/* 指引的步骤：跟 `.callout-body p` 同一档字号与颜色，只是多一个有序列表的
+   缩进——默认 ol 的 40px 缩进在 callout 里太深。 */
+.callout-steps {
+  margin: 0;
+  padding-left: 1.4em;
+  color: var(--text-secondary);
+  font-size: var(--fs-5);
+  line-height: 1.7;
 }
 </style>

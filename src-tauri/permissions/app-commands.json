@@ -334,7 +334,19 @@
           "hooks_analysis_take",
           "hooks_analysis_checkpoint",
           "hooks_analysis_report",
-          "hooks_analysis_sessions_report"
+          "hooks_analysis_sessions_report",
+          "model_setup_status",
+          "model_setup_state",
+          "open_model_settings"
+        ]
+      }
+    },
+    {
+      "identifier": "allow-model-setup",
+      "description": "Allow the DSH workbench page (kernel webui at http://127.0.0.1:<port>) to report one fact back to the management panel: whether the current instance has any usable model, read from the kernel's own model catalog. The management panel shows a first-run pointer ('no model yet, here is where to configure one') only while this answer is false, and the pointer's button asks the workbench to open Settings on the Models page. model_setup_state carries a single boolean and answers with a single boolean (whether an 'open the Models page' request is still waiting); no credential, no session body and no model name crosses this boundary. Split out of allow-local-commands because that set is granted to the management panel, while this one is granted to the remote-origin workbench page.",
+      "commands": {
+        "allow": [
+          "model_setup_state"
         ]
       }
     },
