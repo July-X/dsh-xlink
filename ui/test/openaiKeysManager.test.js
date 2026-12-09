@@ -53,6 +53,14 @@ test('对话框由内核按钮带着 true 首次挂载时也会立即读取状�
   assert.match(dialog, /watch\([\s\S]*?\{ immediate: true \}/);
 });
 
+test('刷新用量是局部刷新：保留旧快照，只在按钮上转 loading', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /const previous = billing\[accountId\]/);
+  assert.match(dialog, /refresh && previous \? \{ \.\.\.previous, loading: true \}/);
+  assert.match(dialog, /function hasBillingSnapshot\(accountId\)/);
+  assert.match(dialog, /billing\[account\.id\]\?\.loading && !hasBillingSnapshot\(account\.id\)/);
+});
+
 test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () => {
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);

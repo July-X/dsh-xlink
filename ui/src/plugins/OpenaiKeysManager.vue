@@ -82,7 +82,10 @@ function rowLimit(row) {
 }
 
 async function loadBilling(accountId, refresh = false) {
-  billing[accountId] = { loading: true };
+  const previous = billing[accountId];
+  // 局部刷新：保留上一份可用快照，按钮转 loading，数字与表格等新结果回来再替换。
+  // 只有首次读取（没有 available / error）才显示整块「读取用量中…」。
+  billing[accountId] = refresh && previous ? { ...previous, loading: true } : { loading: true };
   try {
     billing[accountId] = { ...(await loadOpenaiBilling(accountId, refresh)), loading: false };
   } catch (failure) {
@@ -92,6 +95,11 @@ async function loadBilling(accountId, refresh = false) {
       error: { code: 'rpc_failed', message: String(failure?.message ?? failure) },
     };
   }
+}
+
+function hasBillingSnapshot(accountId) {
+  const current = billing[accountId];
+  return Boolean(current && (current.available || current.error));
 }
 
 async function load() {
@@ -335,7 +343,7 @@ watch(
               </div>
 
               <div v-if="hasAdmin(account)" class="openai-keys-billing">
-                <div v-if="billing[account.id]?.loading" class="openai-keys-empty">读取用量中…</div>
+                <div v-if="billing[account.id]?.loading && !hasBillingSnapshot(account.id)" class="openai-keys-empty">读取用量中…</div>
                 <div v-else-if="billing[account.id]?.error" class="openai-keys-notice" :class="{ 'openai-keys-notice--warning': billing[account.id].error.code === 'rate_limited' }">
                   <CircleAlert :size="16" aria-hidden="true" />
                   <div class="openai-keys-notice-text">
