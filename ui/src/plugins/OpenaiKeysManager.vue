@@ -447,7 +447,7 @@ watch(
 
       <template v-if="view">
         <section class="ok-card ok-col">
-          <div class="ok-row ok-spread">
+          <div class="ok-row ok-status-row">
             <div class="ok-row">
               <span class="ok-dot" :class="{ 'is-on': !!activeKey }" aria-hidden="true" />
               <span class="ok-muted">当前生效</span>
@@ -815,6 +815,9 @@ watch(
 :global(.ok-dialog > .el-dialog__body) { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 12px 18px 16px; font-size: var(--fs-3); }
 .ok-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .ok-spread { justify-content: space-between; }
+/* 顶部状态块固定两行：当前生效一行、固定引用一行。切组织页签时右侧的
+   「定位」按钮出现与否不再把固定引用挤到另一行，整块的位置和高度保持不变。 */
+.ok-status-row { flex-direction: column; align-items: stretch; }
 .ok-grow { flex: 1 1 200px; }
 .ok-col { display: grid; gap: 8px; min-width: 0; }
 .ok-col.is-xs { gap: 4px; }

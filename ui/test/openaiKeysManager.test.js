@@ -228,6 +228,14 @@ test('顶部展示固定引用并引导配置模型和切换 Key，不提供引�
   assert.doesNotMatch(src('openaiKeys.js'), /rpc\('setTargetRef'/);
 });
 
+test('切组织页签不挪动顶部状态块：固定引用固定占第二行，定位按钮不再挤动它', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  // 状态行改成竖排：当前生效一行、固定引用一行。「定位」按钮只在别的组织时出现，
+  // 但它不再参与行的换行判断，所以整块的位置和高度在页签之间保持不变。
+  assert.match(dialog, /class="ok-row ok-status-row"/);
+  assert.match(dialog, /\.ok-status-row \{[^}]*flex-direction: column/);
+});
+
 test('已有 Key 组织的绑定表单默认折叠', () => {
   const dialog = src('OpenaiKeysManager.vue');
   assert.match(dialog, /const keyFormOpen = reactive\(\{\}\)/);
