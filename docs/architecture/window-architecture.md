@@ -99,7 +99,7 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 
 `shell/appearance.rs::set_window_appearance` 从调用者 WebView 获取当前宿主。工作台只更新调用者的 `prefers-color-scheme` 和底色；只有弹出后才同步自己的原生标题栏。macOS 分别设置 `WKWebView` 和弹出宿主的 `NSWindow` 外观，不改整个应用。Windows 对目标 WebView2 模拟颜色偏好，弹出标题栏单独用 DWM 设置，避免通过 Tauri 主题写入共享 profile。Windows 壳自有窗口同样按页面模拟配色、按 HWND 更新标题栏，无论工作台是否打开都同步；`system` 采用后端直接读取的 OS 配色并回传给 `theme.js`，避免旧版本档案中的固定配色残留；主窗原生 `ThemeChanged` 事件唤醒壳页面并触发会话同步，不依赖被模拟的媒体查询。Windows 建窗不设固定主题，避免污染共享 WebView2 profile。面板、工作台 IPC 和显示补发按 WebView 各自排队（不同窗口 / 页签并发，同一视图仍按调用顺序落地）；补发执行时读取最新壳偏好，DSH 的在途旧固定档也不能覆盖面板当前档。官网页签栏更新时同时同步独立宿主标题栏；弹出与归位会清除旧显示记录，并向迁移后的全部官网子视图补发当前配色。
 
-壳自有四窗首帧底色 `#0a100f` 不与工作台的 `CHROME_BACKDROP`（`#16171a`）混用。工作台浅色底色为 `#fff`，其余为 `#16171a`；页面未铺色的滚动条预留槽会露出这层底色。DSH 加载页（`ui/public/kernel-loading.html`）读壳主题同一个 localStorage 键，`system` 档按 `prefers-color-scheme` 解析；取不到偏好保持默认深色。壳偏好经 `report_shell_theme` / `get_shell_theme` 传递；Rust 直接向相应 WebView 派发 `dsh-shell-theme` DOM 事件，工作台镜像脚本还有轮询兜底，无需给远程视图开放 Tauri 事件监听权限。工作台页面的换色过渡也在镜像脚本里：`prefers-color-scheme` 变化或壳偏好切档时，给 `<html>` 挂 300ms 的 `data-dsh-theme-fade`，背景 / 文字 / 边框按 200ms 过渡；`prefers-reduced-motion: reduce` 时不加，避免长期接管页面自己的 transition。前端细则见 [ui/AGENTS.md](../../ui/AGENTS.md)。
+壳自有四窗首帧底色 `#0a100f` 不与工作台的 `CHROME_BACKDROP`（`#16171a`）混用。工作台浅色底色为 `#fff`，其余为 `#16171a`；页面未铺色的滚动条预留槽会露出这层底色。DSH 加载页（`ui/public/kernel-loading.html`）读壳主题同一个 localStorage 键，`system` 档按 `prefers-color-scheme` 解析；取不到偏好保持默认深色。壳偏好经 `report_shell_theme` / `get_shell_theme` 传递；Rust 直接向相应 WebView 派发 `dsh-shell-theme` DOM 事件，工作台镜像脚本还有轮询兜底，无需给远程视图开放 Tauri 事件监听权限。工作台页面的换色过渡也在镜像脚本里：`prefers-color-scheme` 变化或壳偏好切档时，给 `<html>` 挂 300ms 的 `data-dsh-theme-fade`，背景 / 文字 / 边框按 200ms 过渡；`prefers-reduced-motion: reduce` 时不加，避免长期接管页面自己的 transition。
 
 ### 标题：同一份原生标题
 

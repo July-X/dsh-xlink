@@ -4,7 +4,7 @@ import { extname, resolve } from 'node:path';
 import test from 'node:test';
 import { SRC, allRules, classesOf, effectiveDeclaration, stripComments } from './lib/css-cascade.mjs';
 
-// 卡片标题与内容之间必须有 1px 分割线（2026-10-06 用户拍板，见 ui/AGENTS.md §卡片）。
+// 卡片标题与内容之间必须有 1px 分割线（2026-10-06 用户拍板）。
 //
 // 这条判据有两个方向，缺一不可：
 //   ① 该有的地方要有——概览页与各面板里每张卡的标题都必须真的画出那条线
@@ -370,12 +370,4 @@ test('其余 3 个诊断页的 .diag-actions 仍在（它们的入口还没进�
   }
   // 类本身也不能从 CSS 里消失。
   assert.match(read('diagnostics/diagnostics.css'), /^\.diag-actions \{/m);
-});
-
-test('规范本身写在 ui/AGENTS.md 里，不只是代码里', () => {
-  const doc = readFileSync(resolve('ui/AGENTS.md'), 'utf8');
-  assert.match(doc, /主内容区的卡是\*\*账页段\*\*/, 'ui/AGENTS.md 必须写明主内容区的账页卡规范');
-  assert.match(doc, /1px `--border` 伪元素/, '必须写明卡头线是 1px --border 的伪元素');
-  assert.match(doc, /线色只有 `--border`/, '必须写明线色只有 --border 一种、不另开更深 token');
-  assert.match(doc, /5 个独立诊断窗口/, '必须写明覆盖范围不含那 5 个独立窗口');
 });

@@ -14,7 +14,7 @@ updated: 2026-11-04
 
 ## 1. 先读什么，按什么做决定
 
-1. 仓库根 [AGENTS.md](../../../AGENTS.md)。修改 Rust 前读 [src-tauri/AGENTS.md](../../../src-tauri/AGENTS.md)，修改管理面板前读 [ui/AGENTS.md](../../../ui/AGENTS.md)。
+1. 开发约束见[仓库根](../../../AGENTS.md)，具体 IPC 与窗口边界见[窗口架构](../../architecture/window-architecture.md)。
 2. [当前实现与剩余任务](official-chat-current-status.md)，再读[开发计划](official-chat-development-plan.md)：区分已交付、待验收与未实现内容。
 3. [P1 协议](official-chat-p1-protocol.md)、[P2 协议](official-chat-p2-protocol.md)、[P3 协议](official-chat-p3-protocol.md)、[P4 协议](official-chat-p4-protocol.md)：理解当前实际生效的契约及已批准的降级。
 4. 本文件的任务卡和验收矩阵。

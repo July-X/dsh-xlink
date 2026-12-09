@@ -39,6 +39,7 @@
 | 附件检查、预检物料复用、退出清理与通知开发 | [后续开发计划](operations/development-followup-2026-11-plan.md)（该轮排除第二内核与全历史搜索） |
 | 2026-11 优化任务的执行与状态 | [优化任务状态表](operations/optimization-2026-11-status.md)（任务书[原稿](operations/optimization-2026-11-taskbook.md)） |
 | 事故经过与历史证据 | [agent 复盘](reviews/agent-lessons.md)、[事故档案](incidents/) |
+| Agent 指令与文档审计 | [字节与主张清单](reviews/agent-text-inventory.md)、[盲测结果](reviews/agent-text-ablation-results.md) |
 
 ## 目录说明
 

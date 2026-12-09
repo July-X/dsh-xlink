@@ -29,7 +29,7 @@
 | 样例发送器与测试 | 拟放 `scripts/` 和相邻测试；Rust 模块单测、`ui/test/` | 凭据只从运行时输入读取；样例使用合成材料；不记录令牌、不读用户真实数据 |
 | 文档与索引 | 本目录、`docs/README.md`，功能落地后更新根 `README.md` | 设计不当成现有功能宣传；实施 PR 填真实状态与证据 |
 
-必读：[根开发约束](../../../AGENTS.md)、[Rust 约束](../../../src-tauri/AGENTS.md)、[UI 约束](../../../ui/AGENTS.md)、[运行时边界](../../architecture/runtime-boundaries.md)、[磁盘布局](../../architecture/kernel-data-layout.md)、[开发验证](../../operations/development.md)。前端遵守 [Kami 设计合同](../../ui/kami-implementation-2026-11/README.md)，明暗主题不另造判据。
+必读：[根开发约束](../../../AGENTS.md)、[运行时边界](../../architecture/runtime-boundaries.md)、[磁盘布局](../../architecture/kernel-data-layout.md)、[开发验证](../../operations/development.md)。前端遵守 [Kami 设计合同](../../ui/kami-implementation-2026-11/README.md)，明暗主题不另造判据。
 
 ## 3. 里程碑与依赖图
 

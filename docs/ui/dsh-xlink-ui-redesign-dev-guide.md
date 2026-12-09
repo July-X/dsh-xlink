@@ -6,7 +6,7 @@
 
 ## 使用顺序
 
-1. 先读仓库根目录 `AGENTS.md`；改 UI 时读 `ui/AGENTS.md`，改 Rust 或 IPC（进程间通信）时读 `src-tauri/AGENTS.md`。
+1. 先核对[当前约束](../../AGENTS.md)和[现行设计合同](kami-implementation-2026-11/README.md)；本稿只用于追溯。
 2. 对照本文件和设计稿确认页面入口、动作归属、状态边界。
 3. 在 `ui/src/` 中找到对应组件、store 和动作，再开始修改。
 4. 改完先运行 `npm run build:ui`；涉及 Rust 或 IPC（进程间通信）时，按仓库规则补充 Rust 检查。

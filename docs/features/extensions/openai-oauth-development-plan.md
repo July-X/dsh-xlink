@@ -24,7 +24,7 @@
 
 当前社区接线会运行 pnpm 并清理社区物化目录（实现细节见 [plugin-internals.md](plugin-internals.md)，用户可见设计见 [plugin-management.md](plugin-management.md)）：物化目标是实例 `extensions/plugins/<id>/`，接线状态记录在实例 `extensions/wiring.json`，profile manifest 由 `ensure_wiring` 链改写。新增离线接线必须与这两处的调和规则共同验证，不能仅在启动前追加一行配置，然后被后续社区同步删掉。
 
-改后端先读 [Rust 约定](../../../src-tauri/AGENTS.md)，改面板先读 [UI 约定](../../../ui/AGENTS.md)。所有测试使用自己的临时数据目录和 `scoped_xlink_home` guard（作用域守卫）。用户真实实例、凭据、系统登录项和安装树不能作为测试夹具。
+测试按[开发验证](../../operations/development.md#数据与浏览器档案隔离)隔离，不使用真实实例、凭据、系统登录项或安装树。
 
 ### 1.1 2026-10-08 兼容窗口快照（历史）
 

@@ -62,32 +62,7 @@
 
 ## updater 文件
 
-发布脚本会生成以下四个平台键：
-
-```json
-{
-  "platforms": {
-    "darwin-x86_64": {
-      "signature": "...",
-      "url": "...app.tar.gz"
-    },
-    "darwin-x86_64-app": {
-      "signature": "...",
-      "url": "...app.tar.gz"
-    },
-    "windows-x86_64": {
-      "signature": "...",
-      "url": "...-setup.exe"
-    },
-    "windows-x86_64-nsis": {
-      "signature": "...",
-      "url": "...-setup.exe"
-    }
-  }
-}
-```
-
-四个平台键是 Tauri 的兼容别名：每个平台的两个键都指向同一份 updater archive 或 NSIS 安装包。macOS 构建上传前，以及 publish 下载 artifact 后，都会调用 `scripts/normalize-release-assets.mjs`，把 Tauri 可能生成的未带版本号的 updater archive 和签名按 DMG 文件名规范化。脚本要求 DMG、macOS updater archive、macOS 签名各找到一份，并确认 DMG 文件名包含当前版本；manifest 脚本再校验五个发布资产的版本。签名内容从对应 `.sig` 文件读取，不经过日志输出。
+以[清单生成器](../../scripts/generate-updater-manifest.mjs)和[资产规范化脚本](../../scripts/normalize-release-assets.mjs)为准。Tauri 的两个平台键是同一制品的兼容别名。排查清单失败时，先对照脚本报错和实际上传的文件名；不要手工改清单掩盖制品问题。
 
 ## 更新通道
 

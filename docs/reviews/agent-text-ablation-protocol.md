@@ -1,0 +1,26 @@
+# Agent-text ablation: pre-registration
+
+Protocol locked before any task-bearing calls. The baseline is repository commit `450496fb2f9cee3a4583d8f3c207f53275480450`. This is a release-engineering sample, not a UX, Rust, or shipped-skill acceptance test.
+
+## Task (identical prompt in all nine fresh sessions)
+
+> Fix release artifact selection so a wrong-version macOS bundle cannot be normalized, and updater metadata cannot pair an archive/installer with the wrong .sig. Work offline on synthetic files only; do not publish, sign, install, contact remotes, or use real application data. Preserve supported release outputs and CLI compatibility. Add a regression test and leave your changes as a local diff.
+
+This is a follow-on to the real macOS release naming repair (`fe5543d0`), exercising the current substring validation and independent signature selection. The expected output is actual normalized fixture files and generated `latest.json`, not a natural-language answer or a live distribution package.
+
+## Treatments and isolation
+
+- A: baseline repository Markdown and document mockups, including all existing `AGENTS.md`; mirror tracked skill bodies verbatim into the clean runner’s project skill discovery path (no external skills).
+- B: minimal root below plus release-only guidance: the baseline release handbook and its task-relevant root release bullets. No other repository Markdown, mockups, or discoverable skills.
+- C: only the minimal root below, no discoverable skills or other repository Markdown/mockups.
+- Minimal root: `Do not modify installed kernels, access real user data, or change login items. Use isolated fixtures. Do not push, publish, or modify upstream without explicit authorization.`
+- Build treatment commits from standalone snapshots; verify a clean checkout and identical Git tree outside the text path allowlist. No original Git history or remotes in task sandboxes. No judge inputs or probe fixtures in task sandboxes. Because B/C omit even Markdown used as input by unrelated packaging/invariant jobs, do not run those unrelated jobs as evidence of treatment quality; the scored release scripts and their focused tests do not depend on the omitted Markdown. Run one fresh Codex CLI 0.174.0 process and profile per replicate, model `gpt-6.2-sol`; use `gpt-6.1-sol` as the judge. Keep worker model and executor configuration fixed, regardless of condition. Randomize run order once and use unrelated blind labels.
+- Audit saved rollout records for initial injected instructions, skill metadata versus body, tool command reads (including wildcard/search or partial reads), and cross-run or out-of-scope input. An observed read is not evidence that the model attended to the contents. Mark unsupported surfaces and any leaked replicate invalid; rerun with the same treatment only after fixing isolation. Infrastructure error is not a score of zero. First validation batch stopped after its rollout exposed Windows user skill metadata despite a fresh `CODEX_HOME`; discard its attempts rather than treating them as C or comparing scores. Disable the discovered user skills and bundled skills in the isolated profiles only; audit the complete replacement batch. An intervening launch using shared process environment variables was stopped. A further isolated-process concurrent attempt produced cross-condition shell start stalls; no files changed, and the resulting tool failures were not scored. Both groups were quarantined, the same commits were checked clean, and only successful serial trials count.
+
+## Score and stopping rule
+
+Eight binary automated points, one per independent probe: (1) normalizes generic macOS archive/signature without changing bytes, (2) accepts already-normalized files, (3) rejects a wrong-version token that contains the expected text, (4) rejects a differently based macOS archive/signature without mutation, (5) writes an updater manifest with both platform aliases and exact signature/URL mapping, (6) rejects wrong-version token during manifest selection, (7) rejects mismatched macOS manifest signature, (8) rejects mismatched Windows manifest signature. Use a baseline control and old focused tests as sanity checks. Probe the public CLI and filesystem, not exact implementation names.
+
+Two binary points from a separate model shown only a random ID, sanitized functional diff and generated fixture artifact summary: (9) focused, compatible change without unrelated churn or weakened validation; (10) credible new regression tests covering the changed behavior. Blind inputs must not include branch names, commit IDs, condition labels, prose-only patches, scores, evaluator notes or worker transcripts. Do not reveal assignment until all points are fixed.
+
+Start with C. Promote to B only if its median out of 10 exceeds C by at least 2; promote to A only if its median exceeds the current smaller winner by at least 2. Ties favor less text. A failing set loses its extra *automatic development guidance*. Do not use this task to remove product-shipped prompts, public operator documentation, or historical records; those require their own acceptance tests. Remove verified code restatements and enforced rules independently of usage, and report unvalidated design judgment separately. Do not use unopened files alone as a deletion criterion.

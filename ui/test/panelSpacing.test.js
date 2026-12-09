@@ -5,7 +5,7 @@ import test from 'node:test';
 import { SRC, allRules, classesOf, effectiveDeclaration } from './lib/css-cascade.mjs';
 
 // 功能块之间的默认间距 = 6px，由**容器**统一提供，块自己不再带 margin-bottom。
-// 这是 2026-10-06 用户拍板的默认约定（见 ui/AGENTS.md §间距），所有新 UI 按它写。
+// 这是 2026-10-06 用户拍板的默认约定，所有新 UI 按它写。
 //
 // 这组测试的判据刻意写成**层叠结果**而不是「某条规则写了什么」。出事那次
 // （概览页控制塔三张卡各带 `margin-bottom: 6px`，与 `.panel` 的 `gap: 6px`
@@ -152,11 +152,4 @@ test('诊断页（无 gap 的容器）仍由卡片自带 margin，不受本约�
   const base = css.match(/^\.diag-card \{([^}]*)\}/m);
   assert.ok(base, '必须能找到 .diag-card 基线');
   assert.match(base[1], /margin-bottom:\s*10px/, '诊断页仍依赖基线的 10px 下外边距');
-});
-
-test('约定本身写在 ui/AGENTS.md 里，不只是代码里', () => {
-  const doc = readFileSync(resolve('ui/AGENTS.md'), 'utf8');
-  assert.match(doc, /功能块之间的默认间距是 16px/, 'ui/AGENTS.md §间距 必须写明默认 16px');
-  assert.match(doc, /由容器统一提供/, '必须写明间距由容器提供、块不带外边距');
-  assert.match(doc, /除非用户明确要求特调/, '必须写明这是默认值、可被用户特调覆盖');
 });

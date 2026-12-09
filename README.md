@@ -278,8 +278,6 @@ Windows 和 macOS 的 `pnpm run dev` 共用仓库里的 Cargo 开发配置，无
 ├── pnpm-workspace.yaml       # 独立 pnpm 根（放行 esbuild）
 ├── vite.config.mjs           # 管理面板 dev server 与构建
 ├── AGENTS.md                 # 仓库级开发约定，改代码前必读
-│   ├── ui/AGENTS.md          #   前端分支细则
-│   └── src-tauri/AGENTS.md   #   后端分支细则
 ├── ui/                       # 管理面板前端（Vue 3 + Element Plus，Vite 构建）
 │   ├── index.html            # SPA 入口（加载 src/main.js）
 │   ├── public/               # 静态资源：whale-icon.png、header-ribbons.svg，

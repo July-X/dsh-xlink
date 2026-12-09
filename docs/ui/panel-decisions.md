@@ -4,19 +4,18 @@
 有字节预算（内核配置的 `agent-instructions.maxBytes`，现为 65536），而当时这份
 文件 114032 字节，**尾部（约 43%）从来没被读到过**。
 
-这里保留每条决定的时间、来源（用户要求 / 截图 / 实测）与被否掉的方案。**规则本身
-在 [ui/AGENTS.md](../../ui/AGENTS.md)**——下方旧稿保留供追溯，不作为现行规则。
+这里保留历史决定的时间、证据及被否掉的方案。下方旧稿不作为现行规则；当前行为以实现、测试与[设计合同](kami-implementation-2026-11/README.md)为准。
 
 ## 现行决定：恢复原生窗口装饰
 
 管理面板与日志 / 模型用量 / 套餐用量独立查看器使用系统绘制的标题栏、窗口控件、外轮廓和阴影。管理面板默认 1366×768，可调整大小、最大化和全屏。Vue 只画内容区；2px 的构建标识线保留在内容区顶部，不叠在系统标题栏上。最小化由系统处理；关闭管理面板才隐藏到后台，关闭独立查看器则直接关窗。工作台与官网对话不在这次变更范围。
 
-下方旧稿中的固定尺寸、自绘标题栏和仅可关闭副窗等决定只作历史记录；以[窗口架构](../architecture/window-architecture.md)及 [UI 约束](../../ui/AGENTS.md#窗口-chrome)为准。
+下方旧稿中的固定尺寸、自绘标题栏和仅可关闭副窗等决定只作历史记录；现行窗口规则以[窗口架构](../architecture/window-architecture.md)为准。
 
 ---
 # AGENTS.md — `ui/`（管理面板前端）
 
-根 [AGENTS.md](../AGENTS.md) 的前端分支。根文件里的「范围」「数据目录」「发布」各章对前端同样适用，这里只收改 `ui/**` 之前要知道的约束。后端见 [src-tauri/AGENTS.md](../src-tauri/AGENTS.md)。
+以下为早期前端说明的存档。
 
 技术栈：Vue 3 + Element Plus 单页应用，Vite 构建到 `ui/dist/`（即 `tauri.conf.json` 的 `frontendDist`）。
 
@@ -401,8 +400,8 @@ ui/src/
 
 这三条在两侧各有一半，改任一侧都要同时看另一份：
 
-- **右键策略按窗口族分两份**：壳自己的五个窗口走 `ui/src/shell/noContextMenu.js`（`main.js` 在 `app.mount` 之前调一次，一律取消），这一半归本文件；官方对话三个内容 webview 加载的是**别人的**页面，走 Rust 注入的 `no-context-menu.js`（一律取消，含页面自绘菜单）；**工作台**加载的是内核 Web UI、它自己有右键功能（JSON 树「选择复制方式」、右侧栏标签页菜单），走 Rust 注入的 `context-menu-fallback.js`：放行页面自绘菜单、压掉引擎原生菜单，页面没处理且现场可编辑 / 有选区时再 invoke `show_workbench_edit_menu` 弹壳的原生编辑菜单（撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选，只读选区只给复制）。`check-invariants` 第 16 项按「每条 `WebviewUrl::External` 建窗链」逐条查**接的是不是本族那一份**——**另一半见 [src-tauri/AGENTS.md §右键策略](../src-tauri/AGENTS.md)**。
-- **预检三态**：`precheck.rs` 的 `Verdict::as_str()` 与 `PrecheckDialog.vue` 的判定表靠字符串对齐，有测试钉死（`precheck::tests::verdict_strings_match_the_ui_contract`），改一边不改另一边会把"未通过"画成"通过"。判定为什么必须三态、基线为什么必须先跑，见 [src-tauri/AGENTS.md §预检](../src-tauri/AGENTS.md)。
+- **右键策略按窗口族分两份**：壳自己的五个窗口走 `ui/src/shell/noContextMenu.js`（`main.js` 在 `app.mount` 之前调一次，一律取消），这一半归本文件；官方对话三个内容 webview 加载的是**别人的**页面，走 Rust 注入的 `no-context-menu.js`（一律取消，含页面自绘菜单）；**工作台**加载的是内核 Web UI、它自己有右键功能（JSON 树「选择复制方式」、右侧栏标签页菜单），走 Rust 注入的 `context-menu-fallback.js`：放行页面自绘菜单、压掉引擎原生菜单，页面没处理且现场可编辑 / 有选区时再 invoke `show_workbench_edit_menu` 弹壳的原生编辑菜单（撤销 / 重做 / 剪切 / 复制 / 粘贴 / 全选，只读选区只给复制）。`check-invariants` 第 16 项按「每条 `WebviewUrl::External` 建窗链」逐条查**接的是不是本族那一份**——**另一半见 [当时的 Rust 约束](https://github.com/July-X/dsh-xlink/blob/450496fb2f9cee3a4583d8f3c207f53275480450/src-tauri/AGENTS.md#窗口与注入脚本)**。
+- **预检三态**：`precheck.rs` 的 `Verdict::as_str()` 与 `PrecheckDialog.vue` 的判定表靠字符串对齐，有测试钉死（`precheck::tests::verdict_strings_match_the_ui_contract`），改一边不改另一边会把"未通过"画成"通过"。判定为什么必须三态、基线为什么必须先跑，见 [当时的 Rust 预检约束](https://github.com/July-X/dsh-xlink/blob/450496fb2f9cee3a4583d8f3c207f53275480450/src-tauri/AGENTS.md#预检)。
 - **「今日用量」只有一套口径**：概览卡片与独立「模型用量」窗口都读后端的 `today_tokens` / `today_requests`（`usage.js::todayUsage`）。窗口此前取 `sliceDays(days, 1)` 的最后一天，而后端会把晚于今天的异常日期追加到序列末尾——同一份统计会显示成两个数。`check-invariants` 第 ⑦ 项之五钉住接线。
 
 ## 图标

@@ -43,7 +43,12 @@ test('静态检查不编译 Rust；发布总闸保留单测、零警告和 relea
   assert.ok(commands('check:static').every((command) => !command.includes('cargo ')));
   const ci = commands('check:rust:ci');
   assert.ok(ci.some((command) => /^cargo fmt\b/.test(command) && command.endsWith('--check')));
-  assert.ok(ci.some((command) => /^cargo test\b/.test(command) && command.includes('--locked')));
+  const rustTests = ci.filter((command) => /^cargo test\b/.test(command));
+  assert.ok(rustTests.length > 0);
+  for (const command of rustTests) {
+    assert.match(command, /(?:^| )--locked(?: |$)/);
+    assert.doesNotMatch(command, /(?:^| )--(?:release|profile)(?:[ =]|$)/, 'Rust 测试须使用默认测试 profile');
+  }
   assert.ok(ci.some((command) => /^cargo clippy\b/.test(command) && command.includes('--locked') && command.endsWith('-- -D warnings')));
   const full = commands('check');
   for (const command of [...commands('check:js'), ...ci]) {

@@ -61,6 +61,7 @@ import { fileURLToPath } from 'node:url';
 
 import { shellSourcePath, shellSourceLabel } from './lib/shell-source.mjs';
 import { stripComments } from './check-official-chat-p4-codes.mjs';
+import { bypassesTauriBridge } from './lib/ui-tauri-boundary.mjs';
 import {
   findDataDirectoryViolationsInFiles,
   findProfileViolationsInFiles,
@@ -210,8 +211,16 @@ for (const permission of permissions) {
   for (const command of permission.commands?.allow ?? []) grantedOutsideLocal.add(command);
 }
 
+const uiCallers = walk(join(root, 'ui/src'), ['.js', '.vue']);
+for (const file of uiCallers) {
+  const rel = show(file);
+  if (bypassesTauriBridge(rel, read(rel))) {
+    fail('tauri-bridge', `${rel} 绕过 ui/src/shell/bridge.js 访问 Tauri API`);
+  }
+}
+
 const callers = [
-  ...walk(join(root, 'ui/src'), ['.js', '.vue']),
+  ...uiCallers,
   // 注入到远程页面的初始化脚本同样会调用外壳命令。
   ...walk(join(root, 'src-tauri/src'), ['.js']),
   join(root, 'plugins/antigravity-native/client/client.js'),
@@ -447,7 +456,7 @@ const tableProtocolVersion = (lines) => {
 
 // --- 7. workflow 供应链：SHA 固定 + Dependabot ---------------------------------
 //
-// AGENTS.md 与 docs/operations/release.md 都承诺「workflow 中所有 `uses:` 固定到 40 位 commit
+// 发布手册约定「workflow 中所有 `uses:` 固定到 40 位 commit
 // SHA，升级走 Dependabot」。这两件事必须同时成立：SHA 固定把 action 冻在一个已知提交
 // 上，而没有 Dependabot 就没有任何东西会推进它——安全修复永远进不来，策略只剩文字。
 // 这类缺口不会让任何测试变红（仓库曾经就是这样：三份文档都写着「由 Dependabot 升级」，
@@ -479,7 +488,7 @@ const tableProtocolVersion = (lines) => {
   if (!existsSync(join(root, dependabot))) {
     fail(
       'supply-chain',
-      `缺少 ${dependabot}：钉死的 SHA 不会被任何东西自动升级，AGENTS.md 的「升级走 Dependabot」无从执行`,
+      `缺少 ${dependabot}：固定的 action SHA 没有自动升级路径`,
     );
   } else if (!/package-ecosystem:\s*github-actions/.test(read(dependabot))) {
     fail('supply-chain', `${dependabot} 没有 github-actions 条目，action 的 SHA 永远不会被推进`);
@@ -3018,10 +3027,15 @@ if (ungatedOsImports.length > 0) {
   for (const rel of ['AGENTS.md', 'ui/AGENTS.md', 'src-tauri/AGENTS.md']) {
     const agentsPath = join(root, rel);
     if (!existsSync(agentsPath)) {
-      note(`${rel} 不存在，跳过字节预算检查`);
+      if (rel === 'AGENTS.md') fail('agents-md-format', `缺少 ${rel}`);
       continue;
     }
-    const bytes = readFileSync(agentsPath).length;
+    const contents = readFileSync(agentsPath);
+    const text = contents.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(contents) || text.includes('\r') || !text.endsWith('\n') || text.endsWith('\n\n')) {
+      fail('agents-md-format', `${rel} 必须是 UTF-8、LF，文件末尾恰好一个换行`);
+    }
+    const bytes = contents.length;
     if (bytes > AGENTS_BYTE_BUDGET) {
       // 两种超法要说两句话：超本仓预算是「该搬故事了」，超运行时上限才是「尾部已经
       // 真的不会被读到」。混成一句就会在数字改小后开始说假话（反向验时见过）。
@@ -3417,7 +3431,7 @@ if (ungatedOsImports.length > 0) {
 // **声明与用法的差**——它是跨语言的（Rust 的 `peers` vs JS 的 `import`），
 // 编译器与打包器都看不见。
 //
-// 两条规则，与 `src-tauri/AGENTS.md` 的「peer 分必需与可选」逐字对应：
+// 必需与可选 peer 在装载时有不同的失败语义：
 //   ① 静态 import 的每个包都必须在 `peers` 里；
 //   ② 静态 import 的必须是 `required`——静态 import 一个可选 peer，缺包时
 //      整个插件加载失败，降级无从谈起（可选 peer 只许动态 `import()`）。
@@ -3509,7 +3523,7 @@ if (ungatedOsImports.length > 0) {
     fail(
       'builtin-peer-imports',
       `${problems.join('；')}。静态 import 的包登记成 \`PeerSpec::required\`；` +
-        '确实该可选就改成动态 \`import()\` 再降级（见 src-tauri/AGENTS.md「peer 分必需与可选」）。',
+        '确实该可选就改成动态 \`import()\` 再降级。',
     );
   } else {
     note('内置插件的 peers 覆盖了 host 静态 import 的每个 @deepseek-ai 包');

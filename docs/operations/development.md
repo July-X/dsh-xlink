@@ -4,19 +4,15 @@
 
 ## 按改动选择检查
 
-日常开发和提交只执行命中的检查；同一代码状态通过后不重复运行。UI 改动按 `ui/AGENTS.md` 跑相关测试和 `npm run build:ui`；Rust 改动跑相关用例，按需执行编译检查、格式与 Clippy；规则或共享层变化补对应的 `check:invariants` / `check:duplicates`；Rust 改动还要跑 `check:cfg-gates`——它穷举 OS × 架构 × test × debug_assertions × feature 共 80 个环境，断言「impl 块生效 ⇒ 被实现的类型也存在」，跨平台编译错误在本机就能发现，不必烧一次完整发布。
+按影响面选检查：UI 运行相关测试与 `npm run build:ui`，Rust 运行相关用例、编译和条件编译检查。CI 与本地复用 [package.json](../../package.json#L19) 的脚本清单，不另维护一份顺序。
 
-`npm run check` 只在版本发布前完整跑一次，发布 commit 必须全绿。判据组合以 `package.json` 为准，不手工拼一份替代门禁：
-
-- `check:js` 覆盖静态规则、协议夹具构建、脚本 / UI / smoke / 插件 / 探针测试、UI 构建与产物预算。协议夹具由 `src-tauri/protocol-fixture` 独立 crate 构建，直接引用生产 `protocol.rs` 和 `digest.rs`，不编译 Tauri；产物路径仍是 `src-tauri/target/debug/examples/p1_protocol_fixture`。缺少产物仍报未执行，不算通过。
-- `check:rust:ci` 组合 `check:rust:fmt` 与 `check:rust:tests`，覆盖应用与夹具格式、debug 单测和 Clippy 零警告。CI 将格式检查放在恢复大型缓存之前，快速暴露错误。
-- `check:rust` 在 CI 共用检查上补 `cargo check --release --all-targets`。
+发布前完整运行 `npm run check`。只验协议夹具时用 `npm run build:protocol-fixture`，不需要编译 Tauri。
 
 `test:ui` 不使用 `--test-force-exit`：Node 24.22.1 下该选项会在文件末尾用例尚未完整报告时退出，同一文件集出现不同通过数。必须让测试自然结束；若遗留句柄阻止退出，应修复测试生命周期而不是强制退出。CI 的 Node 版本按 workflow 的 `node-version: 24`；本轮完整 TAP 与此前强制退出的计数不能作为同范围覆盖比较。
 
 CI 负责平台兜底；本机通过只证明当前平台与配置。debug 和 release 的条件编译覆盖面不同，release 编译检查不可移除。
 
-日常 CI 与发布质量检查使用两个并行 job：JavaScript / 协议夹具 / UI，以及 macOS Rust。`Quality gates` 保留原检查名称，仅在两者都成功时成功；任一失败、取消、跳过或缺失均失败。Windows 的完整 Rust 单测独立保留。不使用文档路径过滤，避免依赖、资源或必需检查被误跳过。
+检查失败时按 [CI 作业](../../.github/workflows/desktop-ci.yml) 定位。不要用文档路径过滤必需作业，避免资源或检查被误跳过。
 
 ### Rust 测试 profile
 
@@ -85,12 +81,7 @@ WebDriver 拉起的窗口在后台，不调度 `requestAnimationFrame`，`App.vu
 
 ### 四组高频 IPC 契约
 
-`contracts/ipc-contract.json` 是唯一来源，覆盖四组：状态查询（`get_status`）、内核启停（`start_kernel` / `stop_kernel`）、记忆列表（`memory_list`）、用量查询（`get_model_usage`）。每条命令记录 Rust DTO 来源、前端消费方、请求/响应字段、必需与可空字段、枚举、错误码与 Channel 终止语义。
-
-- Rust：`src-tauri/src/shell/ipc_contract.rs`（仅测试构建）把真实 DTO 序列化后按契约校验字段名、必需字段、枚举与额外字段；`cargo test --locked --lib ipc_contract`。
-- 前端：`ui/src/shell/ipc-schema.js` 是通用校验器，`ui/src/shell/ipc-contract.js` 的 `ipcCall` 校验请求与响应；已切换的四个调用点是 `store.js` 的 `get_status` / `start_kernel` / `stop_kernel`、`memory.js` 的 `memory_list`、`usage.js` 的两处 `get_model_usage`。**其余命令仍走裸 `bridge.invoke`**，本轮不做全量迁移。
-- 失败分三类：`contract`（请求/响应不符，调用不会到达 Rust 或结果被拒收）、`transport`（桥未注入 / invoke 没到 Rust）、`business`（后端 `Err(String)`，保留原文）。错误码来自契约的 `errorCodes`。
-- 反向验证：`ui/test/ipcContract.test.js` 人为改参数名、必需字段与枚举必须失败；`ui/test/ipcCall.test.js` / `ipcTransport.test.js` 覆盖正常、请求非法、业务失败、响应漂移与桥未注入。
+命令和字段表只维护在 [IPC 契约](../../contracts/ipc-contract.json)。定向检查：`cargo test --locked --lib ipc_contract` 及 `node --test ui/test/ipcContract.test.js ui/test/ipcCall.test.js ui/test/ipcTransport.test.js`。
 - 真实行为：`e2e/specs/ipc.spec.mjs` 在隔离壳里逐组调用并复用同一份契约校验；空数据（0 / `[]`）是合法响应，空 home 的启动失败按业务错误验证，Channel 只发字符串且命令 settle 后不再有事件。Channel 的「命令结束后不再有事件」用**页面内实时计数器**判：命令 settle 后从浏览器读一次计数、隔一小段再读一次，两次必须相等（把浏览器数组序列化到 Node 再等同一份快照是假判据，2026-11 FIX-11）；反向验证是在 settle 后注入一条迟到事件，计数必须不相等。
 - 改 DTO：同步契约与 Rust 对照测试；不要在前端再手抄一份字段表，也不要把四组之外的命令顺手接进来。
 

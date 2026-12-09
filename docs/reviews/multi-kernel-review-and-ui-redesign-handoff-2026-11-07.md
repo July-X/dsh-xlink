@@ -31,7 +31,7 @@
 - 用量分析 / 插件 / 技能 / 设置是公共页：不读内核状态，也不出现切换器。
 - 内核选择每页各一份（`instance.js` 的 `pageFamilies`，`FamilySwitch` 是受控组件）：在概览切到 MiniMax 不影响记忆页和内核版本页；落盘仍只有一个 `kernel-selection.json` 值，只当启动时给三页播的种子。
 - 逐屏决定与被否掉的方案在 [panel-decisions](../../ui/panel-decisions.md) 的「内核维度从页面级降成控件级」
-  一节；规则沉淀在 [ui/AGENTS.md](../../ui/AGENTS.md) 的「内核维度是控件的属性，不是页面的属性」。
+  一节；规则沉淀在 [存档的 UI 约束](https://github.com/July-X/dsh-xlink/blob/450496fb2f9cee3a4583d8f3c207f53275480450/ui/AGENTS.md) 的「内核维度是控件的属性，不是页面的属性」。
 
 ## 验证状态（`4cf611f3` 提交时的读数）
 
