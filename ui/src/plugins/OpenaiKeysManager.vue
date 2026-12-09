@@ -45,7 +45,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 const OPENAI_BILLING_URL = 'https://platform.openai.com/settings/organization/billing/overview';
 const TARGET_TIP =
-  '凭据引用（apiKeyEnv）固定，不可修改。「可写」指允许切换 Key，不代表提供商或模型已配置。';
+  '凭据引用（apiKeyEnv）是固定的，改不了。「可写」只表示这里能换 Key。';
 
 const visible = computed({
   get: () => props.modelValue,
@@ -176,7 +176,7 @@ function billingErrorTitle(errorValue) {
   if (errorValue?.code === 'rate_limited') return 'OpenAI 管理接口暂时限流';
   if (errorValue?.code === 'local_rate_limited') return '用量查询已自动限频';
   if (errorValue?.code === 'insufficient_quota') return '组织额度或余额不足';
-  if (errorValue?.code === 'admin_key_invalid') return 'Admin key 无效或没有权限';
+  if (errorValue?.code === 'admin_key_invalid') return 'Admin key 无效，或没有读用量的权限';
   return '用量读取失败';
 }
 
@@ -426,7 +426,7 @@ watch(
         <span class="ok-badge" aria-hidden="true"><KeyRound :size="16" /></span>
         <div class="ok-col is-xs">
           <span class="ok-kpi ok-serif">OpenAI API Key 管理</span>
-          <span class="ok-muted">按组织管理对话 Key，并跟踪本月费用与 Token 用量</span>
+          <span class="ok-muted">对话 Key 按组织分组，当前生效哪把可以随时切</span>
         </div>
       </div>
     </template>
@@ -500,18 +500,18 @@ watch(
 
           <div class="ok-sep ok-col is-xs">
             <p class="ok-sec ok-muted">
-              <strong>配置模型：</strong>在 DSH 工作台「设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择
-              <code class="ok-code">openai</code>，首次填入一把有效的对话 Key，配置模型并保存。
+              <strong>配置模型：</strong>工作台「设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选
+              <code class="ok-code">openai</code>，填一把有效的对话 Key，配置好模型保存。
             </p>
             <div class="ok-row">
               <el-button size="small" type="primary" plain :loading="isLoading('openHarness')" @click="openHarnessWindow">去工作台配置 OpenAI 模型</el-button>
-              <span class="ok-muted">只用一把 Key？在模型页保存后可直接对话，无需再绑定。</span>
+              <span class="ok-muted">只有一把 Key 的话，在模型页保存后就能直接用，不用在这里再绑。</span>
             </div>
             <p class="ok-sec ok-muted">
-              <strong>切换并对话：</strong>在工作台「设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型。切换从下一次请求生效。
+              <strong>切换并对话：</strong>在工作台「设置 → OpenAI API Key」选好 Key，回会话里用 OpenAI 模型。换 Key 从下一次请求生效。
             </p>
             <p class="ok-muted">
-              API 只提供组织级费用与 Token；余额、付款方式和发票请到
+              API 只给到组织级的费用和 Token；余额、付款方式、发票去
               <el-button link type="primary" size="small" @click="openExternalLink(OPENAI_BILLING_URL, 'OpenAI Billing')">
                 <ExternalLink :size="12" aria-hidden="true" />OpenAI Billing
               </el-button>
@@ -554,11 +554,11 @@ watch(
           </div>
 
           <div v-if="accounts.length === 0" class="ok-form-box ok-col">
-            <strong class="ok-lbl">需要管理多把 Key？</strong>
+            <strong class="ok-lbl">管理多把 Key</strong>
             <div class="ok-sec ok-col">
-              <div class="ok-row"><span class="ok-step">1</span><span>在上方添加组织分组（例如「个人」或「工作团队」）。</span></div>
-              <div class="ok-row"><span class="ok-step">2</span><span>绑定用于模型对话的 API Key，并随时一键切换当前生效 Key。</span></div>
-              <div class="ok-row"><span class="ok-step">3</span><span>按需绑定组织 Admin key，在本地查看本月费用、Token 与请求数。</span></div>
+              <div class="ok-row"><span class="ok-step">1</span><span>先加一个组织分组，比如「个人」或「工作团队」。</span></div>
+              <div class="ok-row"><span class="ok-step">2</span><span>绑定用于对话的 API Key，之后可随时切当前生效的那把。</span></div>
+              <div class="ok-row"><span class="ok-step">3</span><span>想看费用再绑组织的 Admin key，费用、Token 和请求数在本地就能读。</span></div>
             </div>
           </div>
 
@@ -615,7 +615,7 @@ watch(
               </div>
 
               <div v-if="accountKeys(account.id).length === 0" class="ok-muted">
-                还没有绑定对话 Key；绑定第一把后会自动设为当前生效。
+                这个组织还没有对话 Key。绑第一把会自动设为当前生效。
               </div>
 
               <div v-if="accountKeys(account.id).length > 0" class="ok-col is-xs">
@@ -648,7 +648,7 @@ watch(
 
               <div v-if="isKeyFormVisible(account.id)" class="ok-form-box">
                 <div class="ok-row ok-form">
-                  <el-input v-model="keyLabel[account.id]" placeholder="备注（可选，例如：日常主力）" maxlength="80" />
+                  <el-input v-model="keyLabel[account.id]" placeholder="备注，例如：日常主力" maxlength="80" />
                   <el-input v-model="keyValue[account.id]" type="password" show-password placeholder="sk-..." autocomplete="new-password" @keyup.enter="bindKey(account)" />
                   <el-button type="primary" :loading="busy === 'key:' + account.id" :disabled="String(keyValue[account.id] || '').trim() === ''" @click="bindKey(account)">
                     <KeyRound :size="14" aria-hidden="true" />绑定 Key
@@ -660,7 +660,7 @@ watch(
 
             <div v-if="accountKeys(account.id).length > 0" class="ok-col ok-sep">
               <strong v-if="hasAdmin(account) || adminOpen[account.id]" class="ok-row ok-sec">
-                <ShieldCheck :size="14" aria-hidden="true" />Admin key（可选，用于查看 token 用量）
+                <ShieldCheck :size="14" aria-hidden="true" />Admin key · 查用量
               </strong>
               <div v-if="hasAdmin(account)" class="ok-row">
                 <code class="ok-code">{{ account.adminKeyMasked }}</code>
@@ -672,7 +672,7 @@ watch(
                 <el-button text size="small" @click="adminReplaceOpen[account.id] = !adminReplaceOpen[account.id]">
                   {{ adminReplaceOpen[account.id] ? '收起' : '更换' }}
                 </el-button>
-                <el-popconfirm title="清除该组织的 Admin key？清除后将不再查询账单。" confirm-button-text="清除" cancel-button-text="取消" @confirm="clearAdmin(account)">
+                <el-popconfirm title="清除该组织的 Admin key？清除后不再查这个组织的用量。" confirm-button-text="清除" cancel-button-text="取消" @confirm="clearAdmin(account)">
                   <template #reference>
                     <el-button text type="danger" size="small" :loading="busy === 'admin-clear:' + account.id" :disabled="Boolean(busy)">
                       <Trash2 :size="13" aria-hidden="true" />清除
@@ -690,7 +690,7 @@ watch(
                 </div>
               </div>
               <div v-if="!hasAdmin(account) && !adminOpen[account.id]" class="ok-row ok-spread">
-                <span class="ok-row ok-muted"><ShieldCheck :size="14" aria-hidden="true" />Admin key（可选，用于查看 token 用量）</span>
+                <span class="ok-row ok-muted"><ShieldCheck :size="14" aria-hidden="true" />Admin key · 查用量</span>
                 <el-button text size="small" @click="adminOpen[account.id] = true">绑定 Admin key</el-button>
               </div>
               <div v-if="!hasAdmin(account) && adminOpen[account.id]" class="ok-form-box">
@@ -734,7 +734,7 @@ watch(
                     <div class="ok-box ok-col is-xs">
                       <span class="ok-row ok-muted"><Cpu :size="12" aria-hidden="true" />Token</span>
                       <strong class="ok-kpi">{{ formatOpenaiCount(Number(billing[account.id].inputTokens || 0) + Number(billing[account.id].outputTokens || 0)) }}</strong>
-                      <small class="ok-kpi-sub">入 {{ formatOpenaiCount(billing[account.id].inputTokens) }} · 出 {{ formatOpenaiCount(billing[account.id].outputTokens) }}</small>
+                      <small class="ok-kpi-sub">输入 {{ formatOpenaiCount(billing[account.id].inputTokens) }} · 输出 {{ formatOpenaiCount(billing[account.id].outputTokens) }}</small>
                     </div>
                     <div class="ok-box ok-col is-xs">
                       <span class="ok-row ok-muted"><Activity :size="12" aria-hidden="true" />请求</span>
@@ -783,26 +783,23 @@ watch(
                   <div class="ok-row ok-spread">
                     <p class="ok-muted">更新于 {{ formatOpenaiTime(billing[account.id].fetchedAt) }} · 仅统计本月（UTC）</p>
                     <div class="ok-row">
-                      <span class="ok-muted">最近使用</span>
+                      <span class="ok-muted">最近使用时间</span>
                       <el-select v-model="recentFilter" size="small" class="ok-filter" aria-label="按最近使用时间筛选">
                         <el-option v-for="option in RECENT_OPTIONS" :key="option.value" :label="option.label" :value="option.value" />
                       </el-select>
                     </div>
                   </div>
                 </template>
-                <div v-else class="ok-muted">未配置 Admin key，账单留空。</div>
+                <div v-else class="ok-muted">没配 Admin key，这里没有数据。</div>
               </div>
             </div>
           </div>
 
-          <p class="ok-muted">
-            Credit grants 余额 OpenAI 官方 API 不提供读取，只能在 Billing 网页查看。
-          </p>
         </section>
       </template>
       <el-empty
         v-else
-        :description="hostMissing ? '管理数据由当前内核的插件维护；当前内核未运行。' : '无法读取组织与 Key 状态；请确认内置插件已启用、工作台正在运行。'"
+        :description="hostMissing ? '管理数据在内核插件里，当前内核没跑。' : '读不到组织和 Key 状态，确认内置插件已启用、工作台正在运行。'"
         :image-size="38"
       >
         <el-button v-if="hostMissing" type="primary" :loading="startingHost" @click="startHostAndLoad">启动当前内核并管理</el-button>

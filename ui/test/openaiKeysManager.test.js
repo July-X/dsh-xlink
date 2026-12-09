@@ -88,11 +88,13 @@ test('管理对话框先添加组织，再绑定对话 Key，最后才提示 Adm
   const template = dialog.slice(dialog.indexOf('<template>'));
   const org = template.indexOf('添加组织');
   const key = template.indexOf('绑定 Key');
-  const admin = template.indexOf('Admin key（可选');
-  const billing = template.indexOf('Credit grants 余额');
+  const admin = template.indexOf('Admin key · 查用量');
+  const billing = template.indexOf('API 只给到组织级的费用和 Token');
+  const usage = template.indexOf('本月费用');
   assert.ok(org >= 0 && key > org, '组织入口必须早于对话 Key 绑定');
   assert.ok(admin > key, 'Admin key 必须在对话 Key 之后出现');
-  assert.ok(billing > admin, '账单说明必须在管理区末尾');
+  assert.ok(billing < admin, '费用口径说明放在弹窗顶部');
+  assert.ok(usage > admin, '用量统计必须在 Admin key 之后');
   assert.match(dialog, /v-if="accountKeys\(account\.id\)\.length > 0"/);
   assert.match(dialog, /addOpenaiKey\(/);
   assert.match(dialog, /setOpenaiAdminKey\(/);
@@ -154,7 +156,7 @@ test('按最近使用时间筛选用量表，并保持紧凑的卡片密度', ()
   assert.match(dialog, /--el-component-size: 30px/);
   assert.match(dialog, /<details v-if="visibleRows\(account\.id\)\.length" class="openai-keys-details">/);
   assert.doesNotMatch(dialog, /<details[^>]*\bopen\b/);
-  assert.match(dialog, /API 只提供组织级费用与 Token/);
+  assert.match(dialog, /API 只给到组织级的费用和 Token/);
 });
 
 test('内核未运行时给出启动当前内核的入口，而不是死路', () => {
@@ -220,8 +222,8 @@ test('顶部展示固定引用并引导配置模型和切换 Key，不提供引�
   const dialog = src('OpenaiKeysManager.vue');
   const template = dialog.slice(dialog.indexOf('<template>'), dialog.indexOf('<style')).replace(/<!--[\s\S]*?-->/g, '');
   assert.match(template, /固定引用[\s\S]*?\{\{ view\.targetRef \}\}/);
-  assert.match(template, /设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择\s*<code[^>]*>openai<\/code>/);
-  assert.match(template, /设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型/);
+  assert.match(template, /设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选\s*<code[^>]*>openai<\/code>/);
+  assert.match(template, /设置 → OpenAI API Key」选好 Key，回会话里用 OpenAI 模型/);
   assert.doesNotMatch(template, /修改引用|保存引用|v-model="target/);
   assert.doesNotMatch(src('openaiKeys.js'), /rpc\('setTargetRef'/);
 });
