@@ -641,6 +641,8 @@ pub fn run() {
             plugins::builtin::cmd::builtin_status,
             plugins::builtin::cmd::builtin_set_enabled,
             plugins::builtin::cmd::builtin_check_upstream,
+            // 管理面板 → 运行中的内核 → 内置 OpenAI Key 管理插件的本地 RPC 代理。
+            openai::keys_bridge::openai_keys_rpc,
             // 内嵌 openai-oauth 的授权命令面（P2）。
             openai::cmd::openai_account_status,
             openai::cmd::openai_authorize_start,

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "OpenAI API Key 管理",
-    "description": "按组织管理多条 OpenAI API Key，切换当前生效的 Key；每个组织可选填自己的 Admin key，填了才显示该组织的用量与费用。Credit grants 余额仍需在 OpenAI Billing 网页查看。"
+    "description": "在 dsh-xlink 管理面板按组织绑定对话 Key，并可选填该组织的 Admin key 查看用量与费用；DSH 工作台设置只切换当前生效的 Key。Credit grants 余额仍需在 OpenAI Billing 网页查看。"
   }
 }

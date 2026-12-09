@@ -353,11 +353,12 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         entry: "host/index.js",
         display_name: "OpenAI API Key 管理",
         summary: "按组织管理多条 OpenAI API Key，切换当前生效的 Key；可选 Admin key 查看该组织的用量与费用",
-        note: "默认关闭，仅支持 DeepSeek 工作台。启用后可在工作台「设置 → OpenAI API Key 管理」中\
-               按组织添加 Key，并把选中的 Key 写入当前模型使用的凭据引用；每个组织可选填自己的\
-               Admin key，填了才查询该组织的 costs/usage，没填则账单留空。Credit grants 余额无法\
-               通过官方 API 读取，页面只提供 Billing 链接；完整 Key 仅保存在本机 DSH 凭据库，\
-               Admin key 是组织级高权限凭据，建议专用并定期轮换。",
+        note: "默认关闭，仅支持 DeepSeek 工作台。启用后在壳管理面板的「插件 → OpenAI API Key\
+               管理 → 管理」里先添加组织、再绑定对话 Key；需要 token 用量时再绑定该组织自己的\
+               Admin key，没填则账单留空。工作台「设置 → OpenAI API Key」只切换当前生效的\
+               Key，把选中的 Key 写入当前模型使用的凭据引用。Credit grants 余额无法通过官方\
+               API 读取，页面只提供 Billing 链接；完整 Key 仅保存在本机 DSH 凭据库，Admin key\
+               是组织级高权限凭据，建议专用并定期轮换。",
         has_account_card: false,
         upstream: None,
     },

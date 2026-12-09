@@ -269,6 +269,7 @@
           "builtin_status",
           "builtin_set_enabled",
           "builtin_check_upstream",
+          "openai_keys_rpc",
           "openai_account_status",
           "openai_authorize_start",
           "openai_authorize_cancel",

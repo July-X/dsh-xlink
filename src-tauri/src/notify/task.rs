@@ -1022,7 +1022,7 @@ fn record_status(
 // ---------------------------------------------------------------------------
 
 /// 用 launch token 换取浏览器认证 cookie（与工作台 webview 走同一条路）。
-fn fetch_auth_cookie(launch_url: &str, port: u16) -> Result<String, String> {
+pub(crate) fn fetch_auth_cookie(launch_url: &str, port: u16) -> Result<String, String> {
     let agent = loopback_agent(Duration::from_secs(8));
     let response = agent.get(launch_url).call().map_err(|error| {
         format!(
@@ -1109,7 +1109,7 @@ fn fetch_session_titles(cookie: &str, port: u16) -> Result<TitlesSnapshot, Strin
 }
 
 /// 只访问回环地址、不跟随重定向、不读系统代理的 agent。
-fn loopback_agent(timeout: Duration) -> ureq::Agent {
+pub(crate) fn loopback_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .proxy(None)

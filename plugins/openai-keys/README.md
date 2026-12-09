@@ -20,10 +20,11 @@
 
 ## 使用
 
-1. 在「设置 → OpenAI API Key 管理」里添加组织，再添加 Key。
-2. 确认“当前模型引用”与 Models 页对应 provider 的 `apiKeyEnv` 一致（默认 `OPENAI_API_KEY`）。
-3. 第一把 Key 添加后点启用；之后可以随时切换。
-4. 需要自动费用/用量时，给对应组织填 Admin key；不需要就留空。
+1. 在 **dsh-xlink 管理面板 → 插件 → OpenAI API Key 管理 → 管理** 里先添加自定义组织名。
+2. 给这个组织绑定用于模型对话的 API Key；第一把会自动成为当前生效的 Key。
+3. 需要查看该组织 token 用量时，再绑定它自己的 Admin key；不绑定就留空。
+4. **DSH 工作台的「设置 → OpenAI API Key」只做一件事：切换生效的组织/Key**，不再重复添加/编辑表单。
+5. 确认管理面板里的“当前模型引用”与 Models 页对应 provider 的 `apiKeyEnv` 一致（默认 `OPENAI_API_KEY`）。
 
 ## 安全边界
 

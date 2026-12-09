@@ -45,6 +45,7 @@ import {
   toggleBuiltin,
 } from './builtin.js';
 import OpenaiAccountActions from './OpenaiAccountActions.vue';
+import OpenaiKeysManager from './OpenaiKeysManager.vue';
 import MinimaxPluginTarget from './MinimaxPluginTarget.vue';
 import { globalBusy, isLoading, withLoading } from '../shell/loading.js';
 import { openExternalLink } from '../shell/notify.js';
@@ -92,6 +93,16 @@ async function togglePrecheck(value) {
 // 同时想起两个地方，而抄的那份不参与任何 Rust 侧测试。`hasAccountCard` 同理——
 // 「要不要在工作台里画账户卡」是插件自己的能力，由后端说，模板只画拿到的。
 const builtinList = computed(() => builtinStore.list || []);
+
+// OpenAI API Key 管理的管理入口：只有内置插件在 DeepSeek 目标启用后才可打开。
+// 具体组织 / Key / Admin key 操作在外面的管理对话框里，不塞进这一行。
+const openaiKeysOpen = ref(false);
+
+function openaiKeysManageTip(builtin) {
+  return builtin.requestedEnabled
+    ? '管理组织、绑定对话 Key 与 Admin key'
+    : '先在 DeepSeek 列启用这个内置插件';
+}
 
 // 当前内核的社区插件行：与内置行同表，内置在前、自装在后。
 const communityRows = computed(() => (view.value && view.value.rows) || []);
@@ -381,6 +392,21 @@ const installActionsTip =
               <OpenaiAccountActions v-if="builtin.hasAccountCard" :plugin-view="builtin" />
               <!-- 记忆权限统一在记忆页修改：这一行只给一个入口。 -->
               <el-button v-if="builtin.id === 'memory'" size="small" plain @click="store.activePanel = 'memory'">记忆设置</el-button>
+              <el-tooltip
+                v-if="builtin.id === 'openai-keys'"
+                placement="top"
+                effect="dark"
+                :content="openaiKeysManageTip(builtin)"
+              >
+                <span>
+                  <el-button
+                    size="small"
+                    plain
+                    :disabled="!builtin.requestedEnabled"
+                    @click="openaiKeysOpen = true"
+                  >管理</el-button>
+                </span>
+              </el-tooltip>
               <el-button
                 v-if="builtin.upstream"
                 size="small"
@@ -392,7 +418,7 @@ const installActionsTip =
               >
                 检查更新
               </el-button>
-              <span v-if="!builtin.hasAccountCard && !builtin.upstream && builtin.id !== 'memory'" class="plugin-none">—</span>
+              <span v-if="!builtin.hasAccountCard && !builtin.upstream && builtin.id !== 'memory' && builtin.id !== 'openai-keys'" class="plugin-none">—</span>
             </div>
           </div>
 
@@ -575,6 +601,7 @@ const installActionsTip =
         </div>
       </section>
     </div>
+    <OpenaiKeysManager v-model="openaiKeysOpen" />
   </section>
 </template>
 

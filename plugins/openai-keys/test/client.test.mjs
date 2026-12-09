@@ -70,3 +70,12 @@ test("client registers one settings section and keeps declarations scoped", () =
   assert.equal(typeof options.label, "function");
   assert.equal(typeof component, "function");
 });
+
+test("workbench client only switches keys; organization management stays in the shell panel", () => {
+  assert.match(source, /call\("activateKey"/);
+  assert.match(source, /call\("state"/);
+  assert.doesNotMatch(source, /call\("addAccount"/);
+  assert.doesNotMatch(source, /call\("addKey"/);
+  assert.doesNotMatch(source, /call\("setAdminKey"/);
+  assert.doesNotMatch(source, /call\("billing"/);
+});

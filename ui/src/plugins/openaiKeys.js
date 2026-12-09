@@ -1,0 +1,73 @@
+// OpenAI API Key 管理：管理面板与内置插件 Host 之间的唯一动作面。
+//
+// 壳 Rust 的 `openai_keys_rpc` 只转发白名单方法；这里不缓存 Key、不拼凭据，
+// 只把插件返回的脱敏状态交给对话框。
+import { invoke } from '../shell/bridge.js';
+
+function rpc(method, payload) {
+  return invoke('openai_keys_rpc', { method, payload: payload || {} });
+}
+
+export function loadOpenaiKeys() {
+  return rpc('state');
+}
+
+export function addOpenaiAccount(label) {
+  return rpc('addAccount', { label });
+}
+
+export function removeOpenaiAccount(accountId) {
+  return rpc('removeAccount', { accountId });
+}
+
+export function addOpenaiKey(accountId, label, key) {
+  return rpc('addKey', { accountId, label, key });
+}
+
+export function activateOpenaiKey(keyId) {
+  return rpc('activateKey', { keyId });
+}
+
+export function removeOpenaiKey(keyId) {
+  return rpc('removeKey', { keyId });
+}
+
+export function setOpenaiAdminKey(accountId, key) {
+  return rpc('setAdminKey', { accountId, key });
+}
+
+export function clearOpenaiAdminKey(accountId) {
+  return rpc('clearAdminKey', { accountId });
+}
+
+export function setOpenaiTargetRef(ref) {
+  return rpc('setTargetRef', { ref });
+}
+
+export function loadOpenaiBilling(accountId, refresh = false) {
+  return rpc('billing', { accountId, refresh });
+}
+
+export function formatOpenaiMoney(value, currency) {
+  const number = Number(value ?? 0);
+  const code = String(currency ?? 'usd').toLowerCase();
+  return code === 'usd'
+    ? '$' + number.toFixed(2)
+    : number.toFixed(2) + ' ' + code.toUpperCase();
+}
+
+export function formatOpenaiCount(value) {
+  return new Intl.NumberFormat('zh-CN').format(Number(value ?? 0));
+}
+
+export function formatOpenaiTime(value) {
+  if (typeof value !== 'string' || value.length === 0) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN');
+}
+
+export function formatOpenaiUnix(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return '—';
+  return new Date(number * 1000).toLocaleString('zh-CN');
+}
