@@ -1,0 +1,36 @@
+{
+  "name": "xlink-openai-keys",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "dsh-xlink 本地 OpenAI API Key 管理：多组织 Key 切换、可选 Admin key 用量与费用查询",
+  "main": "host/index.js",
+  "exports": {
+    ".": "./host/index.js",
+    "./client": "./client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "host",
+    "client",
+    "locale/*.json",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "package.json"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  }
+}

@@ -1,0 +1,4 @@
+- insert:
+    - id: xlink-openai-keys
+      name: xlink-openai-keys
+      config: {}

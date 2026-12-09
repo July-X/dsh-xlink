@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenAI API Key 管理",
+    "description": "按组织管理多条 OpenAI API Key，切换当前生效的 Key；每个组织可选填自己的 Admin key，填了才显示该组织的用量与费用。Credit grants 余额仍需在 OpenAI Billing 网页查看。"
+  }
+}

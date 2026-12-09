@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+
+const source = readFileSync(new URL("../client/client.js", import.meta.url), "utf8");
+
+function loadRegistration() {
+  let registration;
+  const context = {
+    window: {
+      __ModuleLoader__: {
+        load(value) {
+          registration = value;
+        },
+      },
+    },
+    navigator: { language: "zh-CN" },
+    console,
+    fetch: async () => {
+      throw new Error("fetch must not run during registration");
+    },
+    setTimeout,
+    clearTimeout,
+  };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  // client-hmr re-evaluates this file in the page's global lexical scope; a
+  // second pass must not throw a duplicate top-level declaration.
+  vm.runInContext(source, context);
+  return registration;
+}
+
+test("client registers one settings section and keeps declarations scoped", () => {
+  const registration = loadRegistration();
+  assert.equal(registration.id, "xlink-openai-keys");
+  assert.equal(typeof registration.factory, "function");
+
+  const React = {
+    createElement() { return null; },
+    Fragment: {},
+    useState() { return [undefined, () => {}]; },
+    useEffect() {},
+    useCallback(value) { return value; },
+  };
+  const plugin = registration.factory((name) => {
+    assert.equal(name, "react");
+    return React;
+  });
+  assert.equal(plugin.inject.length, 1);
+  assert.equal(plugin.inject[0], "slots");
+
+  let options;
+  let component;
+  plugin.apply({
+    slots: {
+      inject(name, register) {
+        assert.equal(name, "settings.section");
+        register();
+      },
+      register(next, view) {
+        options = next;
+        component = view;
+        return () => {};
+      },
+    },
+  });
+  assert.equal(options.name, "settings.section");
+  assert.equal(options.id, "xlink-openai-keys");
+  assert.equal(typeof options.label, "function");
+  assert.equal(typeof component, "function");
+});

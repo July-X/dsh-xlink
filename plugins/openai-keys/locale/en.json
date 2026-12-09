@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "OpenAI API keys",
+    "description": "Manage OpenAI API keys grouped by organization and switch the active key. Each organization can optionally store its own Admin key to show that organization's usage and costs. Credit grants remain visible only on the OpenAI Billing page."
+  }
+}

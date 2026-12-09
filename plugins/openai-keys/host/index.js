@@ -1,0 +1,343 @@
+/**
+ * xlink-openai-keys Host 半边。
+ *
+ * 三条纪律：
+ * 1. 完整 Key / Admin key 只在本进程和 DSH 凭据记录里；RPC 响应只给掩码。
+ * 2. 切换 Key 只写目标凭据引用，不改模型配置；下一次模型请求生效。
+ * 3. 没有 Admin key 的组织不发任何账单请求；有也只读 costs/usage/项目 Key。
+ */
+
+import { randomUUID } from "node:crypto";
+
+import {
+  BILLING_TTL_MS,
+  cleanLabel,
+  fail,
+  normalizeState,
+  publicState,
+  validateRef,
+  validateSecret,
+} from "./core.js";
+import { fetchBilling } from "./openai.js";
+
+export const name = "xlink-openai-keys";
+export const inject = ["credentials", "connection"];
+
+const ROUTE_PATH = "/api/xlink-openai-keys";
+const STATE_KEY = "xlink-openai-keys/state";
+const METHOD_PATTERN = /^[A-Za-z0-9_$.-]+$/;
+
+/** 账单缓存只在内存里；财务数据不落盘。 */
+const billingCache = new Map();
+const billingInflight = new Map();
+
+function safeMessage(error) {
+  return String(error?.message ?? error);
+}
+
+async function readState(ctx) {
+  const record = await ctx.credentials.readRecord(STATE_KEY);
+  return normalizeState(record?.kind === "grant" ? record.payload : undefined);
+}
+
+async function updateState(ctx, mutate) {
+  let result;
+  await ctx.credentials.modifyRecord(STATE_KEY, (record) => {
+    const state = normalizeState(record?.kind === "grant" ? record.payload : undefined);
+    result = mutate(state);
+    return { kind: "grant", payload: state };
+  });
+  return result;
+}
+
+async function describeTarget(ctx, ref) {
+  try {
+    const info = await ctx.credentials.describe(ref);
+    return {
+      ref,
+      configured: info?.configured === true,
+      writable: info?.writable === true,
+      source: typeof info?.source === "string" ? info.source : null,
+      masked: typeof info?.masked === "string" ? info.masked : null,
+    };
+  } catch (error) {
+    return { ref, configured: false, writable: false, source: null, masked: null, error: safeMessage(error) };
+  }
+}
+
+async function stateView(ctx) {
+  const state = await readState(ctx);
+  return publicState(state, await describeTarget(ctx, state.targetRef));
+}
+
+function findAccount(state, id) {
+  const account = state.accounts.find((entry) => entry.id === id);
+  if (account === undefined) throw fail("account_not_found", "组织不存在，可能已被删除");
+  return account;
+}
+
+function findKey(state, id) {
+  const key = state.keys.find((entry) => entry.id === id);
+  if (key === undefined) throw fail("key_not_found", "Key 不存在，可能已被删除");
+  return key;
+}
+
+async function writeCredential(ctx, ref, secret) {
+  try {
+    await ctx.credentials.set(ref, secret);
+  } catch {
+    // 底层错误可能把写入的值带进 message；这里只给稳定事实，不把值外发。
+    throw fail("credential_write_failed", `写入凭据 ${ref} 失败：凭据存储不可写或写入被拒绝`);
+  }
+}
+
+async function addAccount(ctx, payload) {
+  const label = cleanLabel(payload.label, "OpenAI organization");
+  const account = { id: `acct-${randomUUID()}`, label, adminKeyAddedAt: null };
+  await updateState(ctx, (state) => {
+    state.accounts.push(account);
+  });
+  return { state: await stateView(ctx), accountId: account.id };
+}
+
+async function renameAccount(ctx, payload) {
+  const label = cleanLabel(payload.label, "OpenAI organization");
+  await updateState(ctx, (state) => {
+    findAccount(state, payload.accountId).label = label;
+  });
+  return stateView(ctx);
+}
+
+async function removeAccount(ctx, payload) {
+  await updateState(ctx, (state) => {
+    const account = findAccount(state, payload.accountId);
+    if (state.keys.some((key) => key.accountId === account.id)) {
+      throw fail("account_not_empty", "先删除或移走这个组织下的 Key");
+    }
+    state.accounts = state.accounts.filter((entry) => entry.id !== account.id);
+  });
+  billingCache.delete(payload.accountId);
+  billingInflight.delete(payload.accountId);
+  return stateView(ctx);
+}
+
+async function addKey(ctx, payload) {
+  const secret = validateSecret(payload.key);
+  const keyId = `key-${randomUUID()}`;
+  let label = "OpenAI key";
+  await updateState(ctx, (state) => {
+    findAccount(state, payload.accountId);
+    if (state.keys.some((key) => key.secret === secret)) {
+      throw fail("duplicate_key", "这把 Key 已经在列表里");
+    }
+    label = cleanLabel(payload.label, `Key ${state.keys.length + 1}`);
+    state.keys.push({
+      id: keyId,
+      accountId: payload.accountId,
+      label,
+      secret,
+      last4: secret.slice(-4),
+      addedAt: new Date().toISOString(),
+    });
+  });
+  billingCache.delete(payload.accountId);
+  return { state: await stateView(ctx), keyId };
+}
+
+async function renameKey(ctx, payload) {
+  const label = cleanLabel(payload.label, "OpenAI key");
+  let accountId = "";
+  await updateState(ctx, (state) => {
+    const key = findKey(state, payload.keyId);
+    accountId = key.accountId;
+    key.label = label;
+  });
+  billingCache.delete(accountId);
+  return stateView(ctx);
+}
+
+async function removeKey(ctx, payload) {
+  let accountId = "";
+  await updateState(ctx, (state) => {
+    const key = findKey(state, payload.keyId);
+    if (state.activeKeyId === key.id) {
+      throw fail("active_key", "这是当前生效的 Key；先切换到另一把再删除");
+    }
+    accountId = key.accountId;
+    state.keys = state.keys.filter((entry) => entry.id !== key.id);
+  });
+  billingCache.delete(accountId);
+  return stateView(ctx);
+}
+
+async function activateKey(ctx, payload) {
+  const state = await readState(ctx);
+  const key = findKey(state, payload.keyId);
+  const target = await ctx.credentials.describe(state.targetRef);
+  if (target?.writable !== true) {
+    throw fail("target_read_only", `凭据 ${state.targetRef} 当前不可写，请到 Models 设置检查`);
+  }
+  let current = null;
+  try {
+    current = await ctx.credentials.resolve(state.targetRef);
+  } catch {
+    current = null;
+  }
+  const backup = current?.value !== undefined
+    && current.value.length > 0
+    && current.value !== key.secret
+    && state.original === undefined
+    ? { key: current.value, ref: state.targetRef, savedAt: new Date().toISOString() }
+    : state.original;
+  await writeCredential(ctx, state.targetRef, key.secret);
+  await updateState(ctx, (next) => {
+    next.activeKeyId = key.id;
+    if (backup === undefined) delete next.original;
+    else next.original = backup;
+  });
+  return stateView(ctx);
+}
+
+async function restoreOriginal(ctx) {
+  const state = await readState(ctx);
+  if (state.original === undefined) throw fail("no_original", "没有可恢复的原 Key");
+  await writeCredential(ctx, state.original.ref, state.original.key);
+  await updateState(ctx, (next) => {
+    next.activeKeyId = null;
+    delete next.original;
+  });
+  return stateView(ctx);
+}
+
+async function setTargetRef(ctx, payload) {
+  const ref = validateRef(payload.ref);
+  await updateState(ctx, (state) => {
+    state.targetRef = ref;
+    state.activeKeyId = null;
+    delete state.original;
+  });
+  return stateView(ctx);
+}
+
+async function setAdminKey(ctx, payload) {
+  const adminKey = validateSecret(payload.key, "Admin key");
+  await updateState(ctx, (state) => {
+    const account = findAccount(state, payload.accountId);
+    account.adminKey = adminKey;
+    account.adminKeyAddedAt = new Date().toISOString();
+  });
+  billingCache.delete(payload.accountId);
+  billingInflight.delete(payload.accountId);
+  return stateView(ctx);
+}
+
+async function clearAdminKey(ctx, payload) {
+  await updateState(ctx, (state) => {
+    const account = findAccount(state, payload.accountId);
+    delete account.adminKey;
+    account.adminKeyAddedAt = null;
+  });
+  billingCache.delete(payload.accountId);
+  billingInflight.delete(payload.accountId);
+  return stateView(ctx);
+}
+
+async function billing(ctx, payload) {
+  const state = await readState(ctx);
+  const account = findAccount(state, payload.accountId);
+  const storedKeys = state.keys.filter((key) => key.accountId === account.id);
+  if (typeof account.adminKey !== "string") {
+    return { available: false, reason: "no_admin_key" };
+  }
+  const cached = billingCache.get(account.id);
+  if (payload.refresh !== true && cached !== undefined && Date.now() - cached.cachedAt < BILLING_TTL_MS) {
+    return cached.value;
+  }
+  const running = billingInflight.get(account.id);
+  if (running !== undefined) return running;
+  const pending = fetchBilling({ adminKey: account.adminKey, storedKeys })
+    .then((value) => {
+      const result = { available: true, ...value };
+      billingCache.set(account.id, { cachedAt: Date.now(), value: result });
+      return result;
+    })
+    .catch((error) => ({
+      available: true,
+      fetchedAt: new Date().toISOString(),
+      error: { code: error?.code ?? "billing_failed", message: safeMessage(error) },
+    }))
+    .finally(() => {
+      billingInflight.delete(account.id);
+    });
+  billingInflight.set(account.id, pending);
+  return pending;
+}
+
+export function createHandlers(ctx) {
+  return {
+    state: () => stateView(ctx),
+    addAccount: (payload) => addAccount(ctx, payload),
+    renameAccount: (payload) => renameAccount(ctx, payload),
+    removeAccount: (payload) => removeAccount(ctx, payload),
+    addKey: (payload) => addKey(ctx, payload),
+    renameKey: (payload) => renameKey(ctx, payload),
+    removeKey: (payload) => removeKey(ctx, payload),
+    activateKey: (payload) => activateKey(ctx, payload),
+    restoreOriginal: () => restoreOriginal(ctx),
+    setTargetRef: (payload) => setTargetRef(ctx, payload),
+    setAdminKey: (payload) => setAdminKey(ctx, payload),
+    clearAdminKey: (payload) => clearAdminKey(ctx, payload),
+    billing: (payload) => billing(ctx, payload),
+  };
+}
+
+function badRequest(rpcId, message) {
+  return Response.json(
+    { type: "server-response", rpcId, result: { ok: false, error: { code: "bad_request", message } } },
+    { status: 400 },
+  );
+}
+
+/** exact fetch route 的信封层；业务逻辑在 createHandlers。 */
+export function createFetchHandler(ctx) {
+  const handlers = createHandlers(ctx);
+  return async function handle(request) {
+    let message = null;
+    try {
+      message = await request.json();
+    } catch {
+      return badRequest("invalid-request", "body 不是合法 JSON");
+    }
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
+      return badRequest("invalid-request", "body 不是对象");
+    }
+    const rpcId = typeof message.rpcId === "string" ? message.rpcId : "";
+    const method = typeof message.method === "string" ? message.method : "";
+    if (message.type !== "client-request" || rpcId.length === 0 || !METHOD_PATTERN.test(method)) {
+      return badRequest(rpcId, "请求信封不合法");
+    }
+    let result;
+    try {
+      const handler = handlers[method];
+      if (typeof handler !== "function") throw fail("unknown_method", `未知命令：${method}`);
+      const payload = message.payload !== null && typeof message.payload === "object" ? message.payload : {};
+      result = { ok: true, value: await handler(payload) };
+    } catch (error) {
+      result = { ok: false, error: { code: error?.code ?? "internal", message: safeMessage(error) } };
+    }
+    return Response.json({ type: "server-response", rpcId, result });
+  };
+}
+
+export function apply(ctx) {
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      kind: "exact",
+      path: ROUTE_PATH,
+      methods: ["POST"],
+      requestBody: "buffered",
+      fetch: createFetchHandler(ctx),
+    }),
+    `${name}: ${ROUTE_PATH} exact fetch route`,
+  );
+}
