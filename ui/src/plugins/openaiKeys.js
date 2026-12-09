@@ -22,6 +22,10 @@ export function addOpenaiAccount(label) {
   return rpc('addAccount', { label });
 }
 
+export function renameOpenaiAccount(accountId, label) {
+  return rpc('renameAccount', { accountId, label });
+}
+
 export function removeOpenaiAccount(accountId) {
   return rpc('removeAccount', { accountId });
 }

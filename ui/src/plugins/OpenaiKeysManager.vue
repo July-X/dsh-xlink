@@ -31,6 +31,7 @@ import {
   loadOpenaiKeys,
   removeOpenaiAccount,
   removeOpenaiKey,
+  renameOpenaiAccount,
   restoreOriginalOpenaiKey,
   setOpenaiAdminKey,
 } from './openaiKeys.js';
@@ -59,7 +60,9 @@ const view = ref(null);
 const hostMissing = computed(() => /工作台还没有打开/.test(error.value));
 const orgDraft = ref('');
 const addOrgOpen = ref(false);
+const renameDraft = ref(null);
 const selectedAccountId = ref('');
+watch(selectedAccountId, () => { renameDraft.value = null; });
 const keyLabel = reactive({});
 const keyValue = reactive({});
 const keyFormOpen = reactive({});
@@ -249,6 +252,7 @@ async function load() {
 }
 
 async function run(key, action) {
+  if (busy.value) return;
   busy.value = key;
   error.value = '';
   try {
@@ -297,6 +301,16 @@ async function addAccount() {
     keyFormOpen[added.accountId] = true;
     adminValue[added.accountId] = '';
     toastSuccess('已添加组织，接下来绑定对话 API Key');
+  });
+}
+
+async function renameAccount(account) {
+  const label = renameDraft.value?.trim();
+  if (!label || label === account.label || refreshing.value) return;
+  await run('rename-account', async () => {
+    view.value = await renameOpenaiAccount(account.id, label);
+    renameDraft.value = null;
+    toastSuccess('已修改组织名称');
   });
 }
 
@@ -388,6 +402,7 @@ watch(
     } else {
       loadSeq += 1;
       addOrgOpen.value = false;
+      renameDraft.value = null;
     }
   },
   { immediate: true },
@@ -475,7 +490,7 @@ watch(
                   <InfoFilled />
                 </el-icon>
               </el-tooltip>
-              <el-button text size="small" :loading="refreshing" aria-label="刷新 Key 状态" title="刷新 Key 状态" @click="refresh">
+              <el-button text size="small" :loading="refreshing" :disabled="Boolean(busy)" aria-label="刷新 Key 状态" title="刷新 Key 状态" @click="refresh">
                 <RefreshCw :size="14" aria-hidden="true" />
               </el-button>
             </div>
@@ -558,25 +573,34 @@ watch(
                 <span class="ok-muted">{{ accountKeys(account.id).length }} 把 Key</span>
               </div>
 
-              <el-popconfirm
-                v-if="accountKeys(account.id).length === 0"
-                title="删除这个组织？"
-                confirm-button-text="删除"
-                cancel-button-text="取消"
-                @confirm="removeAccount(account)"
-              >
-                <template #reference>
-                  <el-button text type="danger" size="small" :loading="busy === 'remove-account:' + account.id" :disabled="Boolean(busy)">
-                    <Trash2 :size="13" aria-hidden="true" />删除组织
-                  </el-button>
-                </template>
-              </el-popconfirm>
-              <el-tooltip v-else content="请先删除该组织下的所有对话 Key 后再删除组织" placement="top">
-                <span>
-                  <el-button text type="danger" size="small" disabled><Trash2 :size="13" aria-hidden="true" />删除组织</el-button>
-                </span>
-              </el-tooltip>
+              <div class="ok-row">
+                <el-button v-if="renameDraft === null" text size="small" :disabled="Boolean(busy)" @click="renameDraft = account.label">重命名</el-button>
+                <el-popconfirm
+                  v-if="accountKeys(account.id).length === 0"
+                  title="删除这个组织？"
+                  confirm-button-text="删除"
+                  cancel-button-text="取消"
+                  @confirm="removeAccount(account)"
+                >
+                  <template #reference>
+                    <el-button text type="danger" size="small" :loading="busy === 'remove-account:' + account.id" :disabled="Boolean(busy)">
+                      <Trash2 :size="13" aria-hidden="true" />删除组织
+                    </el-button>
+                  </template>
+                </el-popconfirm>
+                <el-tooltip v-else content="请先删除该组织下的所有对话 Key 后再删除组织" placement="top">
+                  <span>
+                    <el-button text type="danger" size="small" disabled><Trash2 :size="13" aria-hidden="true" />删除组织</el-button>
+                  </span>
+                </el-tooltip>
+              </div>
             </div>
+
+            <form v-if="renameDraft !== null" class="ok-row ok-form ok-form-box" @submit.prevent="renameAccount(account)">
+              <el-input v-model="renameDraft" aria-label="组织名称" maxlength="80" :disabled="Boolean(busy)" />
+              <el-button native-type="submit" type="primary" :loading="busy === 'rename-account'" :disabled="Boolean(busy) || refreshing || !renameDraft.trim() || renameDraft.trim() === account.label">保存名称</el-button>
+              <el-button text :disabled="Boolean(busy)" @click="renameDraft = null">取消</el-button>
+            </form>
 
             <div class="ok-col">
               <div class="ok-row ok-spread">
@@ -785,9 +809,9 @@ watch(
 </template>
 
 <style scoped>
-.ok-dialog { display: flex; flex-direction: column; max-height: 90vh; }
-.ok-dialog :deep(.el-dialog__header) { flex: none; margin-right: 0; padding: 14px 18px 10px; border-bottom: 1px solid var(--border-soft); }
-.ok-dialog :deep(.el-dialog__body) { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 18px 16px; font-size: var(--fs-3); }
+:global(.el-dialog.ok-dialog) { display: flex; flex-direction: column; height: min(800px, calc(100dvh - 32px)); }
+:global(.ok-dialog > .el-dialog__header) { flex: none; margin-right: 0; padding: 14px 18px 10px; border-bottom: 1px solid var(--border-soft); }
+:global(.ok-dialog > .el-dialog__body) { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 12px 18px 16px; font-size: var(--fs-3); }
 .ok-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .ok-spread { justify-content: space-between; }
 .ok-grow { flex: 1 1 200px; }
@@ -803,8 +827,8 @@ watch(
 .ok-card { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-subtle); --el-component-size: 30px; }
 .ok-org.is-on { box-shadow: inset 3px 0 0 var(--success); }
 .ok-org-hd { padding-bottom: 6px; border-bottom: 1px solid var(--border-soft); }
-.ok-org-name strong { font-size: var(--fs-6); }
-.ok-lbl { font-size: var(--fs-5); font-weight: 500; }
+.ok-org-name strong { font-size: var(--fs-6); overflow-wrap: anywhere; }
+.ok-lbl { font-size: var(--fs-5); font-weight: 500; overflow-wrap: anywhere; }
 .ok-sec { color: var(--text-secondary); font-size: var(--fs-4); }
 .ok-muted { margin: 0; color: var(--text-muted); }
 .ok-dot { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--text-muted); }

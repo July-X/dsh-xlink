@@ -27,6 +27,7 @@
 | 路径、实例、dev / release 隔离与搬迁 | [内核磁盘布局](architecture/kernel-data-layout.md#8-路径解析与隔离契约) |
 | 窗口主题、托盘、退出与登录自启 | [窗口架构](architecture/window-architecture.md) |
 | 本机 Codex 许可、外部工具用量与缓存诊断 | [本机用量来源契约](features/subscription/local-usage-sources.md) |
+| OpenAI API Key 管理 | [添加组织、重命名与切换 Key](../plugins/openai-keys/README.md) |
 | 官网登录、浏览器档案与引用链路 | [官网对话开发指南](features/official-chat/official-chat-agent-guide.md) |
 | 定向检查、实跑隔离、证据与反向验证 | [开发验证](operations/development.md) |
 | 版本、tag、流水线、资产与发布后核验 | [发布手册](operations/release.md) |

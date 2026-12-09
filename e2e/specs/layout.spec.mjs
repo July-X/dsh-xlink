@@ -198,7 +198,7 @@ describe('真实 WebView 布局', function () {
     );
   });
 
-  it('OpenAI Key 管理弹窗在窄窗中折叠长掩码且不横向溢出', async () => {
+  it('OpenAI Key 管理弹窗在窄窗中固定尺寸并折叠长掩码', async () => {
     // 折叠圆点后仍留一段超长的连续字符，单独验证浏览器能换行。
     const prefix = 'e2e-mask-' + 'W'.repeat(120);
     const suffix = 'E2E9';
@@ -239,9 +239,26 @@ describe('真实 WebView 布局', function () {
       }, prefix, suffix), { timeout: 15_000, timeoutMsg: '弹窗没有显示合成的外部凭据掩码' });
 
       const layout = await browser.execute(() => {
-        const body = document.querySelector('.ok-dialog .el-dialog__body');
+        const dialog = document.querySelector('.ok-dialog');
+        const body = dialog.querySelector('.el-dialog__body');
+        const text = body.querySelector('.ok-code').textContent.trim();
+        const content = body.firstElementChild;
+        const size = () => [dialog.offsetWidth, dialog.offsetHeight];
+        content.style.display = 'none';
+        const emptySize = size();
+        const emptyBodyWidth = body.clientWidth;
+        content.style.removeProperty('display');
+        const spacer = document.createElement('div');
+        spacer.style.height = '200vh';
+        body.appendChild(spacer);
+        const filledSize = size();
+        const filledBodyWidth = body.clientWidth;
+        body.scrollTop = body.scrollHeight;
+        const internalScroll = body.scrollTop > 0;
+        spacer.remove();
+        body.scrollTop = 0;
         return {
-          text: body.querySelector('.ok-code').textContent.trim(),
+          text, emptySize, filledSize, emptyBodyWidth, filledBodyWidth, internalScroll,
           scrollWidth: body.scrollWidth,
           clientWidth: body.clientWidth,
         };
@@ -253,6 +270,9 @@ describe('真实 WebView 布局', function () {
       if (layout.clientWidth <= 0 || layout.scrollWidth > layout.clientWidth + 1) {
         failWith('OpenAI Key 管理弹窗内容横向溢出', '0 < clientWidth 且 scrollWidth ≤ clientWidth + 1', layout);
       }
+      expect(layout.filledSize).toEqual(layout.emptySize);
+      expect(layout.filledBodyWidth).toBe(layout.emptyBodyWidth);
+      expect(layout.internalScroll).toBe(true);
     } finally {
       try {
         await browser.execute(() => {

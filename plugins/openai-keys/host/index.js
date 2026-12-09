@@ -139,7 +139,8 @@ async function addAccount(ctx, payload) {
 }
 
 async function renameAccount(ctx, payload) {
-  const label = cleanLabel(payload.label, "OpenAI organization");
+  const label = typeof payload.label === "string" ? cleanLabel(payload.label, "") : "";
+  if (label === "") throw fail("invalid_label", "请输入组织名称");
   await updateState(ctx, (state) => {
     findAccount(state, payload.accountId).label = label;
   });

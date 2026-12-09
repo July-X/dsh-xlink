@@ -80,6 +80,26 @@ test("active key cannot be removed and a non-empty account cannot be removed", a
   await assert.rejects(handlers.removeAccount({ accountId: addedAccount.accountId }), { code: "account_not_empty" });
 });
 
+test("renameAccount persists only the organization label", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  const { accountId } = await handlers.addAccount({ label: "Team" });
+  const { keyId } = await handlers.addKey({ accountId, key: "sk-team-selected-2222" });
+  await handlers.setAdminKey({ accountId, key: "sk-admin-team-3333" });
+  await handlers.activateKey({ keyId });
+  const before = await handlers.state();
+
+  await assert.rejects(handlers.renameAccount({ accountId, label: "  " }), { code: "invalid_label" });
+  await assert.rejects(handlers.renameAccount({ accountId, label: {} }), { code: "invalid_label" });
+  await assert.rejects(handlers.renameAccount({ accountId: "missing", label: "新名称" }), { code: "account_not_found" });
+  assert.deepEqual(await handlers.state(), before);
+
+  before.accounts[0].label = "新名称";
+  assert.deepEqual(await handlers.renameAccount({ accountId, label: "  新名称  " }), before);
+  assert.deepEqual(await createHandlers(ctx).state(), before);
+  assert.equal(ctx.credentials.refs.get("OPENAI_API_KEY"), "sk-team-selected-2222");
+});
+
 test("a Models-page credential change allows selecting the previously active key again", async () => {
   const ctx = makeCtx();
   const handlers = createHandlers(ctx);

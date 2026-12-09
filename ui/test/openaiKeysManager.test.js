@@ -29,13 +29,15 @@ test('管理对话框先添加组织，再绑定对话 Key，最后才提示 Adm
   assert.match(dialog, /loadOpenaiBilling\(/);
 });
 
-test('管理对话框居中、限高并由内部滚动，窄窗/缩放时不撑出外页滚动条', () => {
+test('管理对话框尺寸不随内容变化，窄窗/缩放时在内部滚动', () => {
   const dialog = src('OpenaiKeysManager.vue');
   assert.match(dialog, /align-center/);
   assert.match(dialog, /width="min\(860px, calc\(100vw - 32px\)\)"/);
-  assert.match(dialog, /max-height: 90vh/);
-  assert.match(dialog, /overflow-y: auto/);
-  assert.match(dialog, /min-height: 0/);
+  assert.match(dialog, /:global\(\.el-dialog\.ok-dialog\)\s*\{[^}]*; height: min\(\d+px, calc\(100dvh - \d+px\)\)/);
+  const body = dialog.match(/:global\(\.ok-dialog > \.el-dialog__body\)\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(body, /overflow-y: auto/);
+  assert.match(body, /min-height: 0/);
+  assert.match(body, /scrollbar-gutter: stable/);
   assert.match(dialog, /@media \(max-width: 720px\)/);
 });
 
@@ -100,6 +102,7 @@ test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () =>
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);
   assert.match(actions, /rpc\('addAccount'/);
+  assert.match(actions, /rpc\('renameAccount', \{ accountId, label \}\)/);
   assert.match(actions, /rpc\('addKey'/);
   assert.match(actions, /rpc\('setAdminKey'/);
   assert.doesNotMatch(actions, /localStorage/);
