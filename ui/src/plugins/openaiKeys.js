@@ -34,6 +34,10 @@ export function activateOpenaiKey(keyId) {
   return rpc('activateKey', { keyId });
 }
 
+export function restoreOriginalOpenaiKey() {
+  return rpc('restoreOriginal');
+}
+
 export function removeOpenaiKey(keyId) {
   return rpc('removeKey', { keyId });
 }

@@ -107,3 +107,35 @@ test('工作台“打开管理面板”会切到插件页并直接打开 OpenAI 
   assert.match(panel, /watch\(openaiKeysRequested/);
   assert.match(panel, /openaiKeysOpen\.value = true/);
 });
+
+test('load() 非阻塞拉取用量并防止弹窗关闭或并发请求覆盖新状态', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /let loadSeq = 0/);
+  assert.match(dialog, /async function loadAllBilling\(accountList, seq\)/);
+  assert.match(dialog, /if \(seq !== loadSeq \|\| !visible\.value\) return/);
+  assert.match(dialog, /loading\.value = false;\s*void loadAllBilling\(/);
+});
+
+test('管理面板支持直接切换生效 Key 与恢复原 Key，破坏性动作带二次确认', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  const actions = src('openaiKeys.js');
+  assert.match(actions, /export function restoreOriginalOpenaiKey\(/);
+  assert.match(actions, /rpc\('restoreOriginal'\)/);
+  assert.match(dialog, /async function selectKey\(key\)/);
+  assert.match(dialog, /设为生效/);
+  assert.match(dialog, /async function restoreOriginal\(/);
+  assert.match(dialog, /恢复原 Key/);
+  assert.match(dialog, /@confirm="removeAccount\(account\)"/);
+  assert.match(dialog, /@confirm="clearAdmin\(account\)"/);
+  assert.match(dialog, /@confirm="restoreOriginal"/);
+});
+
+test('顶部模型引用编辑器与已有 Key 组织的绑定表单默认渐进折叠', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /const targetEditing = ref\(false\)/);
+  assert.match(dialog, /v-if="targetEditing" class="ok-target-edit/);
+  assert.match(dialog, /const keyFormOpen = reactive\(\{\}\)/);
+  assert.match(dialog, /function isKeyFormVisible\(accountId\)/);
+  assert.match(dialog, /return accountKeys\(accountId\)\.length === 0 \|\| keyFormOpen\[accountId\] === true/);
+  assert.match(dialog, /v-if="isKeyFormVisible\(account\.id\)" class="ok-form-box"/);
+});
