@@ -69,6 +69,15 @@ test('按最近使用时间筛选用量表，并保持紧凑的卡片密度', ()
   assert.match(dialog, /--el-component-size: 30px/);
 });
 
+test('内核未运行时给出启动当前内核的入口，而不是死路', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /工作台还没有打开/);
+  assert.match(dialog, /startHostAndLoad/);
+  assert.match(dialog, /启动当前内核并管理/);
+  assert.match(dialog, /startWorkbench/);
+  assert.match(dialog, /openWindow: false/);
+});
+
 test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () => {
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);

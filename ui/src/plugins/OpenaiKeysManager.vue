@@ -28,6 +28,7 @@ import {
   setOpenaiTargetRef,
 } from './openaiKeys.js';
 import { toastSuccess } from '../shell/notify.js';
+import { startWorkbench, store } from '../store.js';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -40,9 +41,11 @@ const visible = computed({
 });
 
 const loading = ref(false);
+const startingHost = ref(false);
 const busy = ref('');
 const error = ref('');
 const view = ref(null);
+const hostMissing = computed(() => /工作台还没有打开/.test(error.value));
 const targetDraft = ref('');
 const orgDraft = ref('');
 const keyLabel = reactive({});
@@ -173,6 +176,25 @@ async function run(key, action) {
 
 async function refresh() {
   await load();
+}
+
+// 管理数据只由当前内核的插件 Host 持有。壳不复制一组状态、也不直接改
+// `.credentials.yaml`；这里给一个明确的启动入口，用户不用先去概览页手动
+// 启动工作台。
+async function startHostAndLoad() {
+  startingHost.value = true;
+  error.value = '';
+  try {
+    await startWorkbench({ openWindow: false });
+    if (!(store.view && store.view.kernel && store.view.kernel.running)) {
+      throw new Error('当前内核没有启动成功；请查看启动日志，或到概览页重试');
+    }
+    await load();
+  } catch (failure) {
+    error.value = String(failure?.message ?? failure);
+  } finally {
+    startingHost.value = false;
+  }
 }
 
 async function addAccount() {
@@ -439,7 +461,10 @@ watch(
           </p>
         </section>
       </template>
-      <el-empty v-else description="无法读取组织与 Key 状态；请确认内置插件已启用、工作台正在运行。" :image-size="38" />
+          <el-empty v-else :description="hostMissing ? '管理数据由当前内核的插件维护；当前内核未运行。' : '无法读取组织与 Key 状态；请确认内置插件已启用、工作台正在运行。'" :image-size="38">
+            <el-button v-if="hostMissing" type="primary" :loading="startingHost" @click="startHostAndLoad">启动当前内核并管理</el-button>
+            <el-button v-else @click="load">重试</el-button>
+          </el-empty>
     </template>
   </el-dialog>
 </template>

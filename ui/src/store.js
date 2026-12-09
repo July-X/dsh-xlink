@@ -389,7 +389,7 @@ export function installLatestRelease() {
 
 // 启动编排。start_kernel 内置启动看护：命令返回时端口必然就绪（或带事故
 // 报告），看护重试含 pnpm 重装、可能数分钟，阶段消息经 channel 流进进度面板。
-export function startWorkbench() {
+export function startWorkbench({ openWindow = true } = {}) {
   const run = withExclusive(async () => {
     store.starting = true;
     const channel = makeChannel((msg) => {
@@ -410,7 +410,7 @@ export function startWorkbench() {
       // 先把工作台窗口开出来（壳自己的加载态页），内核就绪后 open_harness 会
       // 拆掉它、换成内核地址那扇窗。**开不出来也不该挡住启动**：open_harness 会照常开真的
       // 那扇窗，失败原因壳侧已落进事件日志（「查看日志」里查得到）。
-      await invoke('harness_open_loading').catch(() => {});
+      if (openWindow) await invoke('harness_open_loading').catch(() => {});
       const report = await ipcCall('start_kernel', channel ? { onEvent: channel } : {});
       // 记住后端回填的 runId（设计 §4.3）：它是「刚才这条」的权威标识。
       // 诊断页据此按 id 拉详情，而不是取「最近一条」——两次启动挨得近时
@@ -423,9 +423,11 @@ export function startWorkbench() {
         error.report = report;
         throw error;
       }
-      await invoke('open_harness');
+      if (openWindow) await invoke('open_harness');
       progress.hide();
-      toastSuccess(report.incident ? '工作台已以安全模式启动' : '工作台已启动');
+      toastSuccess(openWindow
+        ? (report.incident ? '工作台已以安全模式启动' : '工作台已启动')
+        : '当前内核已启动，可以继续管理');
       // 非致命异常（例如句柄槽位里原来那个内核还活着）：内核确实起来了，不该打断
       // 启动，但两个内核同时占着同一个数据目录需要用户去处理——此前它只写进 stderr，
       // 面板上完全看不到。后端文案自带下一步，原样展示。
