@@ -50,6 +50,45 @@ const keyValue = reactive({});
 const adminValue = reactive({});
 const adminOpen = reactive({});
 const billing = reactive({});
+const recentFilter = ref('all');
+
+const RECENT_OPTIONS = [
+  { value: 'all', label: '全部时间' },
+  { value: 'today', label: '今天' },
+  { value: 'yesterday', label: '昨天' },
+  { value: 'week', label: '本周至今' },
+  { value: 'month', label: '本月至今' },
+  { value: '7', label: '最近 7 天' },
+  { value: '14', label: '最近 14 天' },
+  { value: '30', label: '最近 30 天' },
+  { value: '90', label: '最近 90 天' },
+];
+
+function recentRange(value) {
+  if (value === 'all') return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const day = 86_400_000;
+  if (value === 'today') return { from: today, to: null };
+  if (value === 'yesterday') return { from: today - day, to: today };
+  if (value === 'week') {
+    const mondayOffset = (new Date(today).getDay() + 6) % 7;
+    return { from: today - mondayOffset * day, to: null };
+  }
+  if (value === 'month') return { from: new Date(now.getFullYear(), now.getMonth(), 1).getTime(), to: null };
+  const days = Number(value);
+  return Number.isFinite(days) ? { from: today - (days - 1) * day, to: null } : null;
+}
+
+function visibleRows(accountId) {
+  const rows = billing[accountId]?.rows || [];
+  const range = recentRange(recentFilter.value);
+  if (range === null) return rows;
+  return rows.filter((row) => {
+    const usedAt = Number(row.lastUsedAt) * 1000;
+    return Number.isFinite(usedAt) && usedAt >= range.from && (range.to === null || usedAt < range.to);
+  });
+}
 
 const accounts = computed(() => view.value?.accounts || []);
 const activeKey = computed(() => view.value?.keys?.find((key) => key.active) || null);
@@ -65,6 +104,7 @@ function hasAdmin(account) {
 
 function billingErrorTitle(errorValue) {
   if (errorValue?.code === 'rate_limited') return 'OpenAI 管理接口暂时限流';
+  if (errorValue?.code === 'local_rate_limited') return '用量查询已自动限频';
   if (errorValue?.code === 'insufficient_quota') return '组织额度或余额不足';
   if (errorValue?.code === 'admin_key_invalid') return 'Admin key 无效或没有权限';
   return '用量读取失败';
@@ -268,11 +308,17 @@ watch(
               <Building2 :size="16" aria-hidden="true" />
               <h3>组织</h3>
             </div>
-            <div class="openai-keys-org-add">
-              <el-input v-model="orgDraft" placeholder="例如：个人 / 团队 A" maxlength="80" @keyup.enter="addAccount" />
-              <el-button type="primary" :loading="busy === 'add-account'" :disabled="orgDraft.trim() === ''" @click="addAccount">
-                <Plus :size="14" aria-hidden="true" />添加组织
-              </el-button>
+            <div class="openai-keys-section-actions">
+              <span class="openai-keys-filter-label">最近使用</span>
+              <el-select v-model="recentFilter" size="small" class="openai-keys-recent-filter" aria-label="按最近使用时间筛选">
+                <el-option v-for="option in RECENT_OPTIONS" :key="option.value" :label="option.label" :value="option.value" />
+              </el-select>
+              <div class="openai-keys-org-add">
+                <el-input v-model="orgDraft" placeholder="例如：个人 / 团队 A" maxlength="80" @keyup.enter="addAccount" />
+                <el-button type="primary" :loading="busy === 'add-account'" :disabled="orgDraft.trim() === ''" @click="addAccount">
+                  <Plus :size="14" aria-hidden="true" />添加组织
+                </el-button>
+              </div>
             </div>
           </div>
 
@@ -316,7 +362,7 @@ watch(
             </div>
 
             <div v-if="accountKeys(account.id).length > 0" class="openai-keys-block">
-              <div class="openai-keys-block-title">
+              <div v-if="hasAdmin(account) || adminOpen[account.id]" class="openai-keys-block-title">
                 <ShieldCheck :size="14" aria-hidden="true" />Admin key（可选，用于查看 token 用量）
               </div>
               <div v-if="hasAdmin(account)" class="openai-keys-admin-row">
@@ -330,8 +376,8 @@ watch(
                   <Trash2 :size="13" aria-hidden="true" />清除
                 </el-button>
               </div>
-              <div v-else class="openai-keys-admin-collapsed">
-                <span class="openai-keys-admin-hint"><ShieldCheck :size="14" aria-hidden="true" />绑定 Admin key 可查看该组织 token 用量</span>
+              <div v-if="!hasAdmin(account) && !adminOpen[account.id]" class="openai-keys-admin-collapsed">
+                <span class="openai-keys-admin-hint"><ShieldCheck :size="14" aria-hidden="true" />Admin key（可选，用于查看 token 用量）</span>
                 <el-button v-if="!adminOpen[account.id]" text size="small" @click="adminOpen[account.id] = true">绑定 Admin key</el-button>
               </div>
               <div v-if="!hasAdmin(account) && adminOpen[account.id]" class="openai-keys-form-row">
@@ -344,7 +390,7 @@ watch(
 
               <div v-if="hasAdmin(account)" class="openai-keys-billing">
                 <div v-if="billing[account.id]?.loading && !hasBillingSnapshot(account.id)" class="openai-keys-empty">读取用量中…</div>
-                <div v-else-if="billing[account.id]?.error" class="openai-keys-notice" :class="{ 'openai-keys-notice--warning': billing[account.id].error.code === 'rate_limited' }">
+                <div v-else-if="billing[account.id]?.error" class="openai-keys-notice" :class="{ 'openai-keys-notice--warning': ['rate_limited', 'local_rate_limited'].includes(billing[account.id].error.code) }">
                   <CircleAlert :size="16" aria-hidden="true" />
                   <div class="openai-keys-notice-text">
                     <strong>{{ billingErrorTitle(billing[account.id].error) }}</strong>
@@ -357,7 +403,7 @@ watch(
                     <div class="openai-keys-metric"><span>Token</span><strong>{{ formatOpenaiCount(Number(billing[account.id].inputTokens || 0) + Number(billing[account.id].outputTokens || 0)) }}</strong></div>
                     <div class="openai-keys-metric"><span>请求</span><strong>{{ formatOpenaiCount(billing[account.id].requests) }}</strong></div>
                   </div>
-                  <div v-if="billing[account.id].rows?.length" class="openai-keys-table-wrap">
+                  <div v-if="visibleRows(account.id).length" class="openai-keys-table-wrap">
                     <table class="openai-keys-table">
                       <colgroup>
                         <col style="width: 28%" />
@@ -370,7 +416,7 @@ watch(
                         <tr><th>Key</th><th>费用</th><th>Token</th><th>月度限额</th><th>最近使用</th></tr>
                       </thead>
                       <tbody>
-                        <tr v-for="row in billing[account.id].rows" :key="row.storedKeyId || row.apiKeyId || rowName(row)">
+                        <tr v-for="row in visibleRows(account.id)" :key="row.storedKeyId || row.apiKeyId || rowName(row)">
                           <td>{{ rowName(row) }}</td>
                           <td>{{ formatOpenaiMoney(row.cost, billing[account.id].currency) }}</td>
                           <td>{{ formatOpenaiCount(row.inputTokens) }} in / {{ formatOpenaiCount(row.outputTokens) }} out</td>
@@ -380,7 +426,7 @@ watch(
                       </tbody>
                     </table>
                   </div>
-                  <div v-else class="openai-keys-empty">本月没有可显示的用量记录。</div>
+                  <div v-else class="openai-keys-empty">{{ recentFilter === 'all' ? '本月没有可显示的用量记录。' : '该时间范围内没有使用记录。' }}</div>
                   <p class="openai-keys-hint">更新于 {{ formatOpenaiTime(billing[account.id].fetchedAt) }} · 仅统计本月（UTC）</p>
                 </template>
                 <div v-else class="openai-keys-empty">未配置 Admin key，账单留空。</div>
@@ -425,7 +471,8 @@ watch(
 
 .openai-keys-target {
   display: grid;
-  gap: 6px;
+  gap: 4px;
+  --el-component-size: 30px;
 }
 
 .openai-keys-target-head,
@@ -467,6 +514,15 @@ watch(
   flex: 1 1 160px;
 }
 
+.openai-keys-org-add,
+.openai-keys-form-row {
+  gap: 6px;
+}
+
+.openai-keys-org-add {
+  --el-component-size: 30px;
+}
+
 .openai-keys-hint {
   margin: 0;
   color: var(--text-muted);
@@ -477,13 +533,30 @@ watch(
 .openai-keys-org-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  margin-top: 14px;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .openai-keys-section-head {
   justify-content: space-between;
-  align-items: flex-end;
+  align-items: center;
+}
+
+.openai-keys-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.openai-keys-filter-label {
+  color: var(--text-muted);
+  font-size: var(--fs-2);
+}
+
+.openai-keys-recent-filter {
+  width: 122px;
 }
 
 .openai-keys-section-title h3 {
@@ -494,24 +567,25 @@ watch(
 
 .openai-keys-org {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--surface-subtle);
+  --el-component-size: 30px;
 }
 
 .openai-keys-org-head {
-  padding-bottom: 6px;
+  padding-bottom: 4px;
   border-bottom: 1px solid var(--border-soft);
 }
 
 .openai-keys-block {
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 
 .openai-keys-code {
@@ -549,7 +623,7 @@ watch(
 .openai-keys-admin-collapsed {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -574,19 +648,19 @@ watch(
 
 .openai-keys-billing {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
 .openai-keys-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
 }
 
 .openai-keys-metric {
   display: grid;
   gap: 2px;
-  padding: 7px 9px;
+  padding: 5px 7px;
   border: 1px solid var(--border-soft);
   border-radius: 6px;
 }
@@ -600,7 +674,7 @@ watch(
 }
 
 .openai-keys-metric strong {
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   font-weight: 600;
 }
 

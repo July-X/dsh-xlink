@@ -215,7 +215,7 @@ window.__ModuleLoader__.load({
         const value = billing[accountId];
         if (value?.loading) return L.usageLoading;
         if (value?.error) {
-          if (value.error.code === "rate_limited") return L.usageRateLimited;
+          if (value.error.code === "rate_limited" || value.error.code === "local_rate_limited") return L.usageRateLimited;
           if (value.error.code === "insufficient_quota") return L.usageQuota;
           return L.usageFailed;
         }

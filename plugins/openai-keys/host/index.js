@@ -31,6 +31,36 @@ const METHOD_PATTERN = /^[A-Za-z0-9_$.-]+$/;
 const billingCache = new Map();
 const billingInflight = new Map();
 const billingCooldown = new Map();
+// 同一个进程里可能同时有管理面板与工作台设置页在查用量。所有真正发网的
+// 账单查询串行化，并在两次查询之间留出间隔：每次查询本身最多 4 发
+// （costs + usage + 1 个项目 + 1 页 Key），30 次/分钟的上限下 1.5s 间隔
+// 仍能留出余量，也不会因为多个组织同时打开而瞬间打满。
+const BILLING_GAP_MS = 1_500;
+// 每次 fetchBilling 最多 6 发管理接口请求；一分钟最多起 4 次组织刷新
+// （4 × 6 = 24），给 costs/usage 的分页和并发留余量。超出的在本地
+// 直接返回限频错误，不再拿 OpenAI 的 429 当第一道闸。
+const BILLING_MAX_FETCHES_PER_MINUTE = 4;
+let billingChain = Promise.resolve();
+let billingLastFinishedAt = 0;
+let billingGlobalCooldown = null;
+const billingStarts = [];
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function queueBilling(task) {
+  const run = billingChain.then(async () => {
+    const wait = Math.max(0, billingLastFinishedAt + BILLING_GAP_MS - Date.now());
+    if (wait > 0) await delay(wait);
+    return task();
+  });
+  billingChain = run.then(
+    () => { billingLastFinishedAt = Date.now(); },
+    () => { billingLastFinishedAt = Date.now(); },
+  );
+  return run;
+}
 
 function safeMessage(error) {
   return String(error?.message ?? error);
@@ -234,6 +264,7 @@ async function setAdminKey(ctx, payload) {
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
   billingCooldown.delete(payload.accountId);
+  billingGlobalCooldown = null;
   return stateView(ctx);
 }
 
@@ -246,6 +277,7 @@ async function clearAdminKey(ctx, payload) {
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
   billingCooldown.delete(payload.accountId);
+  billingGlobalCooldown = null;
   return stateView(ctx);
 }
 
@@ -256,15 +288,34 @@ async function billing(ctx, payload) {
   if (typeof account.adminKey !== "string") {
     return { available: false, reason: "no_admin_key" };
   }
-  const cooldown = billingCooldown.get(account.id);
-  if (cooldown !== undefined && cooldown.until > Date.now()) return cooldown.value;
   const cached = billingCache.get(account.id);
   if (payload.refresh !== true && cached !== undefined && Date.now() - cached.cachedAt < BILLING_TTL_MS) {
     return cached.value;
   }
+  const cooldown = billingCooldown.get(account.id);
+  if (cooldown !== undefined && cooldown.until > Date.now()) return cooldown.value;
+  if (billingGlobalCooldown !== null && billingGlobalCooldown.until > Date.now()) {
+    return billingGlobalCooldown.value;
+  }
   const running = billingInflight.get(account.id);
   if (running !== undefined) return running;
-  const pending = fetchBilling({ adminKey: account.adminKey, storedKeys })
+  const now = Date.now();
+  while (billingStarts.length > 0 && now - billingStarts[0] >= 60_000) billingStarts.shift();
+  if (billingStarts.length >= BILLING_MAX_FETCHES_PER_MINUTE) {
+    const wait = Math.max(1, Math.ceil((60_000 - (now - billingStarts[0])) / 1000));
+    return {
+      available: true,
+      fetchedAt: new Date().toISOString(),
+      error: {
+        code: "local_rate_limited",
+        message: `用量查询已自动限频（每分钟最多 ${BILLING_MAX_FETCHES_PER_MINUTE} 次组织刷新），请等待约 ${wait} 秒后再试。这不是组织余额或费用不足。`,
+        retryAfterSeconds: wait,
+        retryAt: new Date(now + wait * 1000).toISOString(),
+      },
+    };
+  }
+  billingStarts.push(now);
+  const pending = queueBilling(() => fetchBilling({ adminKey: account.adminKey, storedKeys }))
     .then((value) => {
       const result = { available: true, ...value };
       billingCache.set(account.id, { cachedAt: Date.now(), value: result });
@@ -286,6 +337,7 @@ async function billing(ctx, payload) {
       };
       if (error?.code === "rate_limited" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
         billingCooldown.set(account.id, { until: Date.now() + retryAfterSeconds * 1000, value });
+        billingGlobalCooldown = { until: Date.now() + retryAfterSeconds * 1000, value };
       }
       return value;
     })

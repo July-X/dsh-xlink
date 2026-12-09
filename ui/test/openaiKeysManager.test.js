@@ -61,6 +61,14 @@ test('刷新用量是局部刷新：保留旧快照，只在按钮上转 loading
   assert.match(dialog, /billing\[account\.id\]\?\.loading && !hasBillingSnapshot\(account\.id\)/);
 });
 
+test('按最近使用时间筛选用量表，并保持紧凑的卡片密度', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /const recentFilter = ref\('all'\)/);
+  assert.match(dialog, /最近 30 天/);
+  assert.match(dialog, /visibleRows\(account\.id\)/);
+  assert.match(dialog, /--el-component-size: 30px/);
+});
+
 test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () => {
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);

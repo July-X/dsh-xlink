@@ -87,4 +87,5 @@ test("workbench section cannot push the settings modal into horizontal scrolling
   assert.match(source, /overflow-wrap:anywhere/);
   assert.match(source, /function shortMask\(/);
   assert.match(source, /shortMask\(state\.target\.masked\)/);
+  assert.match(source, /local_rate_limited/);
 });
