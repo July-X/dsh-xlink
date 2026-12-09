@@ -1,11 +1,11 @@
 # OpenAI API Key 管理
 
-按 OpenAI 组织分组管理多条 API Key，并把选中的 Key 写入当前模型使用的凭据引用，下一次模型请求生效。
+按 OpenAI 组织分组管理多条 API Key。选中的 Key 写入固定凭据引用 `OPENAI_API_KEY`，供 DSH 的 OpenAI 提供商在下一次模型请求时使用。
 
 ## 能做什么
 
 - 多个组织、每个组织多条 Key；全局只有一条 active Key。
-- 切换 active Key 时只改 DSH 凭据存储里的值，不改模型 provider/model/baseURL。
+- 切换 Key 只更新 DSH 凭据库中的 `OPENAI_API_KEY`，不能修改引用，也不改提供商、模型或 API 地址。
 - 首次接管前把目标引用当前的值备份为“原 Key”，可一键恢复。
 - 每个组织可选填自己的 Admin key；填了才查询该组织的 costs/usage，没填就留空。
 - 显示每把 Key 的 `spend_limit`、`last_used_at`，以及本月费用与 token 用量。
@@ -20,11 +20,11 @@
 
 ## 使用
 
-1. 在 **dsh-xlink 管理面板 → 插件 → OpenAI API Key 管理 → 管理** 里先添加自定义组织名。
-2. 给这个组织绑定用于模型对话的 API Key；第一把会自动成为当前生效的 Key。
-3. 需要查看该组织 token 用量时，再绑定它自己的 Admin key；不绑定就留空。
-4. **DSH 工作台的「设置 → OpenAI API Key」只做一件事：切换生效的组织/Key**，不再重复添加/编辑表单。
-5. 确认管理面板里的“当前模型引用”与 Models 页对应 provider 的 `apiKeyEnv` 一致（默认 `OPENAI_API_KEY`）。
+1. 在 **DSH 工作台 → 设置 → 模型 → 添加模型提供商 → 第三方模型提供商** 选择 `openai`。首次填入有效的对话 API Key，配置要用的模型并保存。内核会为该提供商记录 `apiKeyEnv: OPENAI_API_KEY`；不是 ChatGPT 登录，也不需要新建自定义模型 API。
+2. 在 **dsh-xlink 管理面板 → 插件 → OpenAI API Key 管理 → 管理** 添加组织并绑定对话 Key。凭据库可写时，第一把会自动生效。需要组织用量时才绑定该组织的 Admin key。
+3. 在 **DSH 工作台 → 设置 → OpenAI API Key** 选择已绑定的一把 Key，再回会话选择该 `openai` 提供商下的模型。切换从下一次请求生效，无需重启。
+
+旧版用过其他引用时，升级保留组织、Key 和旧引用的备份，不改旧引用的值，也不会把旧 Key 自动切到 `OPENAI_API_KEY`。请确认会话使用的 `openai` 提供商引用 `OPENAI_API_KEY`，然后重新选择 Key。插件的「恢复原 Key」只恢复 `OPENAI_API_KEY` 先前的值；其他引用不参与切换或恢复。
 
 ## 用量读取与 429
 

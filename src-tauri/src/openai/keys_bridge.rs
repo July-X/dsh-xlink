@@ -27,7 +27,6 @@ const ALLOWED_METHODS: &[&str] = &[
     "removeKey",
     "activateKey",
     "restoreOriginal",
-    "setTargetRef",
     "setAdminKey",
     "clearAdminKey",
     "billing",
@@ -196,6 +195,7 @@ mod tests {
         assert!(validate_method("removeAccount").is_ok());
         assert!(validate_method("removeKey").is_ok());
         assert!(validate_method("renameKey").is_err());
+        assert!(validate_method("setTargetRef").is_err());
     }
 
     #[test]

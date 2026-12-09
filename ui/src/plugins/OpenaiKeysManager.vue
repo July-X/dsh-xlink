@@ -9,7 +9,6 @@ import {
   ExternalLink,
   KeyRound,
   Link2,
-  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -34,7 +33,6 @@ import {
   removeOpenaiKey,
   restoreOriginalOpenaiKey,
   setOpenaiAdminKey,
-  setOpenaiTargetRef,
 } from './openaiKeys.js';
 import { openExternalLink, toastSuccess } from '../shell/notify.js';
 import { startWorkbench, store } from '../store.js';
@@ -45,8 +43,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 const OPENAI_BILLING_URL = 'https://platform.openai.com/settings/organization/billing/overview';
 const TARGET_TIP =
-  '与 Models 页对应 provider 的 apiKeyEnv 一致；切换生效 Key 会更新该凭据引用，并在下一次模型请求生效。' +
-  'API 只提供组织级费用与 Token；余额、付款方式和发票请到 OpenAI Billing 查看。';
+  '凭据引用（apiKeyEnv）固定，不可修改。「可写」指允许切换 Key，不代表提供商或模型已配置。';
 
 const visible = computed({
   get: () => props.modelValue,
@@ -60,8 +57,6 @@ const busy = ref('');
 const error = ref('');
 const view = ref(null);
 const hostMissing = computed(() => /工作台还没有打开/.test(error.value));
-const targetDraft = ref('');
-const targetEditing = ref(false);
 const orgDraft = ref('');
 const addOrgOpen = ref(false);
 const selectedAccountId = ref('');
@@ -236,9 +231,6 @@ async function load() {
     if (seq !== loadSeq) return;
     view.value = next;
     syncSelectedAccount(next);
-    if (!targetEditing.value) {
-      targetDraft.value = next.targetRef || 'OPENAI_API_KEY';
-    }
     loading.value = false;
     void loadAllBilling(selectedAccount.value ? [selectedAccount.value] : [], seq);
   } catch (failure) {
@@ -328,12 +320,13 @@ async function bindKey(account) {
   if (key === '') return;
   await run('key:' + account.id, async () => {
     const added = await addOpenaiKey(account.id, keyLabel[account.id] || '', key);
-    let next = added.state;
+    view.value = added.state;
     keyLabel[account.id] = '';
     keyValue[account.id] = '';
     keyFormOpen[account.id] = false;
-    if (next.activeKeyId === null) next = await activateOpenaiKey(added.keyId);
-    view.value = next;
+    if (added.state.keys.length === 1 && added.state.target.writable) {
+      view.value = await activateOpenaiKey(added.keyId);
+    }
     toastSuccess('已绑定对话 API Key');
   });
 }
@@ -383,24 +376,6 @@ async function clearAdmin(account) {
   });
 }
 
-function toggleTargetEdit() {
-  targetDraft.value = view.value?.targetRef || 'OPENAI_API_KEY';
-  targetEditing.value = !targetEditing.value;
-}
-
-async function saveTarget() {
-  const nextRef = targetDraft.value.trim();
-  if (!nextRef || nextRef === view.value?.targetRef) {
-    targetEditing.value = false;
-    return;
-  }
-  await run('target', async () => {
-    view.value = await setOpenaiTargetRef(nextRef);
-    targetEditing.value = false;
-    toastSuccess('已保存模型引用');
-  });
-}
-
 function refreshBilling(account) {
   return loadBilling(account.id, true);
 }
@@ -412,7 +387,6 @@ watch(
       void load();
     } else {
       loadSeq += 1;
-      targetEditing.value = false;
       addOrgOpen.value = false;
     }
   },
@@ -489,15 +463,13 @@ watch(
             <div class="ok-row">
               <span class="ok-row ok-box ok-pill">
                 <Link2 :size="13" aria-hidden="true" />
+                <span class="ok-muted">固定引用</span>
                 <code class="ok-code">{{ view.targetRef }}</code>
               </span>
               <el-tag size="small" :type="view.target.configured ? 'success' : 'info'" effect="plain">
                 {{ view.target.configured ? '已配置' : '未配置' }}
               </el-tag>
               <el-tag size="small" type="info" effect="plain">{{ view.target.writable ? '可写' : '只读' }}</el-tag>
-              <el-button text size="small" :disabled="Boolean(busy)" @click="toggleTargetEdit">
-                <Pencil :size="13" aria-hidden="true" />{{ targetEditing ? '收起' : '修改引用' }}
-              </el-button>
               <el-tooltip placement="top" effect="dark" :content="TARGET_TIP">
                 <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="TARGET_TIP">
                   <InfoFilled />
@@ -509,18 +481,14 @@ watch(
             </div>
           </div>
 
-          <div v-if="targetEditing" class="ok-target-edit ok-sep ok-col is-xs">
-            <div class="ok-row">
-              <el-input v-model="targetDraft" class="ok-grow" placeholder="OPENAI_API_KEY" spellcheck="false" @keyup.enter="saveTarget" />
-              <el-button type="primary" :loading="busy === 'target'" :disabled="targetDraft.trim() === '' || targetDraft.trim() === view.targetRef" @click="saveTarget">
-                保存引用
-              </el-button>
-              <el-button text @click="targetEditing = false">取消</el-button>
-            </div>
-            <p class="ok-muted">与 Models 页对应 provider 的 apiKeyEnv 一致；修改引用会清空当前生效标记，需重新选择生效 Key。</p>
-          </div>
-
-          <div class="ok-sep">
+          <div class="ok-sep ok-col is-xs">
+            <p class="ok-sec ok-muted">
+              <strong>配置模型：</strong>在 DSH 工作台「设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择
+              <code class="ok-code">openai</code>，首次填入一把有效的对话 Key，配置模型并保存。
+            </p>
+            <p class="ok-sec ok-muted">
+              <strong>切换并对话：</strong>在工作台「设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型。切换从下一次请求生效。
+            </p>
             <p class="ok-muted">
               API 只提供组织级费用与 Token；余额、付款方式和发票请到
               <el-button link type="primary" size="small" @click="openExternalLink(OPENAI_BILLING_URL, 'OpenAI Billing')">

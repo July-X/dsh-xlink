@@ -5,7 +5,7 @@
  * 带出去的形状都必须在 `publicState` 里被裁掉。
  */
 
-export const DEFAULT_REF = "OPENAI_API_KEY";
+export const TARGET_REF = "OPENAI_API_KEY";
 export const STATE_VERSION = 1;
 export const BILLING_TTL_MS = 5 * 60 * 1000;
 
@@ -26,14 +26,6 @@ export function maskKey(value) {
   const chars = Array.from(String(value ?? ""));
   if (chars.length <= 8) return "••••••••";
   return `••••••${chars.slice(-4).join("")}`;
-}
-
-export function validateRef(raw) {
-  const value = String(raw ?? "").trim();
-  if (!REF_PATTERN.test(value) || value.length > 128) {
-    throw fail("invalid_ref", "凭据引用必须是 POSIX 变量名，例如 OPENAI_API_KEY");
-  }
-  return value;
 }
 
 export function validateSecret(raw, label = "API key") {
@@ -89,29 +81,22 @@ export function normalizeState(raw) {
   const keys = Array.isArray(source.keys)
     ? source.keys.map((key) => normalizeKey(key, accountIds)).filter(Boolean)
     : [];
-  const activeKeyId = keys.some((key) => key.id === source.activeKeyId) ? source.activeKeyId : null;
-  const original = isObject(source.original)
-    && typeof source.original.key === "string"
-    && source.original.key.length >= 8
-    && source.original.key.length <= MAX_SECRET_LENGTH
-    && SECRET_PATTERN.test(source.original.key)
-    && typeof source.original.ref === "string"
-    && REF_PATTERN.test(source.original.ref)
-    ? {
-        key: source.original.key,
-        ref: source.original.ref,
-        savedAt: typeof source.original.savedAt === "string" ? source.original.savedAt : null,
-      }
-    : null;
+  const activeKeyId = (source.targetRef ?? TARGET_REF) === TARGET_REF
+    && keys.some((key) => key.id === source.activeKeyId) ? source.activeKeyId : null;
+  // 旧引用的原值留在私密记录里，不作为固定引用的恢复候选。
+  const backups = [source.original, source.legacyOriginal].filter((backup) =>
+    isObject(backup) && typeof backup.key === "string" && backup.key.length > 0
+    && typeof backup.ref === "string" && REF_PATTERN.test(backup.ref));
+  const original = backups.find((backup) => backup.ref === TARGET_REF);
+  const legacyOriginal = backups.find((backup) => backup.ref !== TARGET_REF);
   return {
     version: STATE_VERSION,
-    targetRef: typeof source.targetRef === "string" && REF_PATTERN.test(source.targetRef)
-      ? source.targetRef
-      : DEFAULT_REF,
+    targetRef: TARGET_REF,
     accounts,
     keys,
     activeKeyId,
     ...(original ? { original } : {}),
+    ...(legacyOriginal ? { legacyOriginal } : {}),
   };
 }
 
@@ -137,7 +122,7 @@ export function publicState(state, target) {
     })),
     activeKeyId: state.activeKeyId,
     original: state.original
-      ? { configured: true, masked: maskKey(state.original.key), savedAt: state.original.savedAt }
+      ? { configured: true, masked: maskKey(state.original.key), savedAt: typeof state.original.savedAt === "string" ? state.original.savedAt : null }
       : null,
   };
 }

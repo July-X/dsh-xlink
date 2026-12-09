@@ -50,10 +50,6 @@ export function clearOpenaiAdminKey(accountId) {
   return rpc('clearAdminKey', { accountId });
 }
 
-export function setOpenaiTargetRef(ref) {
-  return rpc('setTargetRef', { ref });
-}
-
 export function loadOpenaiBilling(accountId, refresh = false) {
   return rpc('billing', { accountId, refresh });
 }

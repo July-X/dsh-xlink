@@ -143,10 +143,18 @@ test('管理面板支持直接切换生效 Key 与恢复原 Key，破坏性动�
   assert.match(dialog, /@confirm="restoreOriginal"/);
 });
 
-test('顶部模型引用编辑器与已有 Key 组织的绑定表单默认渐进折叠', () => {
+test('顶部展示固定引用并引导配置模型和切换 Key，不提供引用编辑', () => {
   const dialog = src('OpenaiKeysManager.vue');
-  assert.match(dialog, /const targetEditing = ref\(false\)/);
-  assert.match(dialog, /v-if="targetEditing" class="ok-target-edit/);
+  const template = dialog.slice(dialog.indexOf('<template>'), dialog.indexOf('<style')).replace(/<!--[\s\S]*?-->/g, '');
+  assert.match(template, /固定引用[\s\S]*?\{\{ view\.targetRef \}\}/);
+  assert.match(template, /设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择\s*<code[^>]*>openai<\/code>/);
+  assert.match(template, /设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型/);
+  assert.doesNotMatch(template, /修改引用|保存引用|v-model="target/);
+  assert.doesNotMatch(src('openaiKeys.js'), /rpc\('setTargetRef'/);
+});
+
+test('已有 Key 组织的绑定表单默认折叠', () => {
+  const dialog = src('OpenaiKeysManager.vue');
   assert.match(dialog, /const keyFormOpen = reactive\(\{\}\)/);
   assert.match(dialog, /function isKeyFormVisible\(accountId\)/);
   assert.match(dialog, /return accountKeys\(accountId\)\.length === 0 \|\| keyFormOpen\[accountId\] === true/);

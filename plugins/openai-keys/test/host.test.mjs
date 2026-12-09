@@ -80,17 +80,64 @@ test("active key cannot be removed and a non-empty account cannot be removed", a
   await assert.rejects(handlers.removeAccount({ accountId: addedAccount.accountId }), { code: "account_not_empty" });
 });
 
-test("changing the target reference clears active and original", async () => {
+test("a Models-page credential change allows selecting the previously active key again", async () => {
   const ctx = makeCtx();
   const handlers = createHandlers(ctx);
-  ctx.credentials.refs.set("OPENAI_API_KEY", "sk-old-original-3333");
   const account = await handlers.addAccount({ label: "A" });
-  const key = await handlers.addKey({ accountId: account.accountId, label: "k", key: "sk-new-4444" });
+  const key = await handlers.addKey({ accountId: account.accountId, key: "sk-selected-4444" });
   await handlers.activateKey({ keyId: key.keyId });
-  const state = await handlers.setTargetRef({ ref: "OPENAI_OTHER_KEY" });
-  assert.equal(state.targetRef, "OPENAI_OTHER_KEY");
+  await ctx.credentials.set("OPENAI_API_KEY", "sk-from-models-4444");
+  assert.equal((await handlers.state()).keys[0].active, false);
+  const reapplied = await handlers.activateKey({ keyId: key.keyId });
+  assert.equal(reapplied.keys[0].active, true);
+  assert.equal(ctx.credentials.refs.get("OPENAI_API_KEY"), "sk-selected-4444");
+});
+
+test("legacy keys can switch only the fixed ref and keep the old backup private", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  const oldRef = "OPENAI_OTHER_KEY";
+  const fixedRef = "OPENAI_API_KEY";
+  const recordKey = "xlink-openai-keys/state";
+  const oldBackup = { ref: oldRef, key: "legacy", savedAt: null };
+  ctx.credentials.refs.set(oldRef, "sk-legacy-selected-4444");
+  ctx.credentials.refs.set(fixedRef, "sk-fixed-original-3333");
+  ctx.credentials.records.set(recordKey, { kind: "grant", payload: {
+    targetRef: oldRef,
+    activeKeyId: "k",
+    accounts: [{ id: "a", label: "A" }],
+    keys: [{ id: "k", accountId: "a", label: "K", secret: "sk-legacy-selected-4444" }],
+    original: oldBackup,
+  } });
+  const state = await handlers.state();
+  assert.equal(state.targetRef, fixedRef);
+  assert.equal(state.target.ref, fixedRef);
   assert.equal(state.activeKeyId, null);
   assert.equal(state.original, null);
+  assert.equal(state.keys[0].id, "k");
+  assert.equal(state.legacyOriginal, undefined);
+  assert.equal(ctx.credentials.records.get(recordKey).payload.targetRef, oldRef);
+  await assert.rejects(handlers.restoreOriginal({}), { code: "no_original" });
+
+  const switched = await handlers.activateKey({ keyId: "k", ref: oldRef });
+  assert.equal(switched.activeKeyId, "k");
+  assert.equal(ctx.credentials.refs.get(fixedRef), "sk-legacy-selected-4444");
+  await handlers.restoreOriginal({});
+  assert.equal(ctx.credentials.refs.get(fixedRef), "sk-fixed-original-3333");
+  assert.equal(ctx.credentials.refs.get(oldRef), "sk-legacy-selected-4444");
+  assert.deepEqual(ctx.credentials.records.get(recordKey).payload.legacyOriginal, oldBackup);
+});
+
+test("activation leaves the original credential untouched when backup fails", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  ctx.credentials.refs.set("OPENAI_API_KEY", "sk-original-3333");
+  const account = await handlers.addAccount({ label: "A" });
+  const key = await handlers.addKey({ accountId: account.accountId, key: "sk-selected-4444" });
+  ctx.credentials.modifyRecord = async () => { throw new Error("disk full"); };
+  await assert.rejects(handlers.activateKey({ keyId: key.keyId }), { code: "credential_backup_failed" });
+  assert.equal(ctx.credentials.refs.get("OPENAI_API_KEY"), "sk-original-3333");
+  assert.equal((await handlers.state()).activeKeyId, null);
 });
 
 test("billing stays blank without an Admin key", async () => {
@@ -121,7 +168,7 @@ test("RPC state response is masked and unknown methods fail cleanly", async () =
   const unknownResponse = await handler(new Request("http://localhost/api/xlink-openai-keys", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ type: "client-request", rpcId: "r2", method: "nope", payload: {} }),
+    body: JSON.stringify({ type: "client-request", rpcId: "r2", method: "setTargetRef", payload: { ref: "OTHER_KEY" } }),
   }));
   const unknownBody = await unknownResponse.json();
   assert.equal(unknownBody.result.ok, false);
