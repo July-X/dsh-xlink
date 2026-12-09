@@ -3,19 +3,23 @@ import test from "node:test";
 
 import { fetchBilling } from "../host/openai.js";
 
-function json(body, status = 200) {
+function json(body, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
   });
 }
 
-function fakeOpenAI({ status = 200 } = {}) {
+function fakeOpenAI({ status = 200, retryAfter = null, errorCode = null } = {}) {
   const calls = [];
   async function fetchImpl(url, init) {
     calls.push({ url, auth: init.headers.authorization });
     if (status !== 200) {
-      return json({ error: { message: "denied" } }, status);
+      return json(
+        { error: { message: "denied", ...(errorCode === null ? {} : { code: errorCode }) } },
+        status,
+        retryAfter === null ? {} : { "retry-after": String(retryAfter) },
+      );
     }
     if (url.includes("/organization/costs")) {
       return json({
@@ -66,6 +70,7 @@ test("fetchBilling uses the account's Admin key and merges per-key rows", async 
   assert.equal(result.rows[0].storedKeyId, "k1");
   assert.equal(result.rows[0].spendLimit.amount, 10);
   assert.equal(calls.length > 0, true);
+  assert.equal(calls.length <= 6, true, "一次刷新不能把 30 次/分钟的管理接口打满");
   assert.equal(calls.every((call) => call.auth === "Bearer admin-A-secret"), true);
   assert.equal(JSON.stringify(result).includes("admin-A-secret"), false);
 });
@@ -75,6 +80,34 @@ test("fetchBilling surfaces a 403 as admin_key_invalid", async () => {
   await assert.rejects(
     fetchBilling({ adminKey: "bad-admin", storedKeys: [], fetchImpl }),
     { code: "admin_key_invalid" },
+  );
+});
+
+test("fetchBilling turns 429 into a friendly rate_limited error, not a balance error", async () => {
+  const { fetchImpl } = fakeOpenAI({ status: 429, retryAfter: 42 });
+  await assert.rejects(
+    fetchBilling({ adminKey: "admin-A", storedKeys: [], fetchImpl }),
+    (error) => {
+      assert.equal(error.code, "rate_limited");
+      assert.equal(error.retryAfterSeconds, 42);
+      assert.match(error.message, /每分钟 30 次/);
+      assert.match(error.message, /不是组织余额或费用不足/);
+      assert.match(error.message, /42 秒/);
+      return true;
+    },
+  );
+});
+
+test("fetchBilling keeps a genuine insufficient_quota distinct from rate limiting", async () => {
+  const { fetchImpl } = fakeOpenAI({ status: 429, errorCode: "insufficient_quota" });
+  await assert.rejects(
+    fetchBilling({ adminKey: "admin-A", storedKeys: [], fetchImpl }),
+    (error) => {
+      assert.equal(error.code, "insufficient_quota");
+      assert.match(error.message, /额度或余额不足/);
+      assert.match(error.message, /不是接口限流/);
+      return true;
+    },
   );
 });
 

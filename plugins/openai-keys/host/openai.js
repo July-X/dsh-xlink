@@ -10,8 +10,11 @@ import { buildBilling, fail, monthRange, parseCosts, parseUsage } from "./core.j
 
 const API_BASE = "https://api.openai.com/v1";
 const REQUEST_TIMEOUT_MS = 20_000;
-const MAX_PROJECTS = 50;
-const MAX_PROJECT_KEYS = 200;
+// OpenAI 组织管理员接口是 30 次/分钟；一次账单刷新会打 costs + usage，再补项目 Key
+// 元数据。项目 Key 只用于把 api_key_id 对回用户备注，不值得为它把额度打满：
+// 最多 1 个项目、10 把 Key（各 1 页），单次刷新最多 4 发。
+const MAX_PROJECTS = 1;
+const MAX_PROJECT_KEYS = 10;
 
 function safeMessage(error) {
   return String(error?.message ?? error);
@@ -41,6 +44,26 @@ async function requestJson(url, adminKey, fetchImpl) {
     body = null;
   }
   if (!response.ok) {
+    if (response.status === 429) {
+      const providerCode = body?.error?.code;
+      const providerMessage = body?.error?.message;
+      const quotaExceeded = providerCode === "insufficient_quota"
+        || (typeof providerMessage === "string" && /insufficient quota|exceeded your current quota|billing/i.test(providerMessage));
+      if (quotaExceeded) {
+        throw fail(
+          "insufficient_quota",
+          "OpenAI 返回 429：这个组织的额度或余额不足，不是接口限流。请检查 Billing 余额/额度后再刷新。",
+        );
+      }
+      const header = Number(response.headers.get("retry-after"));
+      const wait = Number.isFinite(header) && header > 0 ? Math.min(Math.ceil(header), 300) : 60;
+      const error = fail(
+        "rate_limited",
+        `OpenAI 管理接口限流（每分钟 30 次请求）。这不是组织余额或费用不足；请等待约 ${wait} 秒后再刷新用量。`,
+      );
+      error.retryAfterSeconds = wait;
+      throw error;
+    }
     const detail = body?.error?.message;
     const safeDetail = detail === undefined
       ? null
@@ -87,7 +110,7 @@ async function fetchUsage(adminKey, range, fetchImpl) {
 async function listProjects(adminKey, fetchImpl) {
   const projects = [];
   let after;
-  for (let page = 0; page < 5; page += 1) {
+  for (let page = 0; page < 1; page += 1) {
     const suffix = after === undefined ? "" : `&after=${encodeURIComponent(after)}`;
     const body = await requestJson(`${API_BASE}/organization/projects?limit=100${suffix}`, adminKey, fetchImpl);
     if (Array.isArray(body?.data)) projects.push(...body.data);
@@ -107,7 +130,7 @@ async function listProjectKeys(adminKey, fetchImpl) {
   for (const project of projects) {
     if (typeof project?.id !== "string" || keys.length >= MAX_PROJECT_KEYS) break;
     let after;
-    for (let page = 0; page < 2 && keys.length < MAX_PROJECT_KEYS; page += 1) {
+    for (let page = 0; page < 1 && keys.length < MAX_PROJECT_KEYS; page += 1) {
       const suffix = after === undefined ? "" : `&after=${encodeURIComponent(after)}`;
       const body = await requestJson(
         `${API_BASE}/organization/projects/${encodeURIComponent(project.id)}/api_keys?limit=100${suffix}`,

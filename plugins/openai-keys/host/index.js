@@ -30,6 +30,7 @@ const METHOD_PATTERN = /^[A-Za-z0-9_$.-]+$/;
 /** 账单缓存只在内存里；财务数据不落盘。 */
 const billingCache = new Map();
 const billingInflight = new Map();
+const billingCooldown = new Map();
 
 function safeMessage(error) {
   return String(error?.message ?? error);
@@ -118,6 +119,7 @@ async function removeAccount(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
+  billingCooldown.delete(payload.accountId);
   return stateView(ctx);
 }
 
@@ -141,6 +143,7 @@ async function addKey(ctx, payload) {
     });
   });
   billingCache.delete(payload.accountId);
+  billingCooldown.delete(payload.accountId);
   return { state: await stateView(ctx), keyId };
 }
 
@@ -153,6 +156,7 @@ async function renameKey(ctx, payload) {
     key.label = label;
   });
   billingCache.delete(accountId);
+  billingCooldown.delete(accountId);
   return stateView(ctx);
 }
 
@@ -167,6 +171,7 @@ async function removeKey(ctx, payload) {
     state.keys = state.keys.filter((entry) => entry.id !== key.id);
   });
   billingCache.delete(accountId);
+  billingCooldown.delete(accountId);
   return stateView(ctx);
 }
 
@@ -228,6 +233,7 @@ async function setAdminKey(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
+  billingCooldown.delete(payload.accountId);
   return stateView(ctx);
 }
 
@@ -239,6 +245,7 @@ async function clearAdminKey(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
+  billingCooldown.delete(payload.accountId);
   return stateView(ctx);
 }
 
@@ -249,6 +256,8 @@ async function billing(ctx, payload) {
   if (typeof account.adminKey !== "string") {
     return { available: false, reason: "no_admin_key" };
   }
+  const cooldown = billingCooldown.get(account.id);
+  if (cooldown !== undefined && cooldown.until > Date.now()) return cooldown.value;
   const cached = billingCache.get(account.id);
   if (payload.refresh !== true && cached !== undefined && Date.now() - cached.cachedAt < BILLING_TTL_MS) {
     return cached.value;
@@ -259,13 +268,27 @@ async function billing(ctx, payload) {
     .then((value) => {
       const result = { available: true, ...value };
       billingCache.set(account.id, { cachedAt: Date.now(), value: result });
+      billingCooldown.delete(account.id);
       return result;
     })
-    .catch((error) => ({
-      available: true,
-      fetchedAt: new Date().toISOString(),
-      error: { code: error?.code ?? "billing_failed", message: safeMessage(error) },
-    }))
+    .catch((error) => {
+      const retryAfterSeconds = Number(error?.retryAfterSeconds);
+      const value = {
+        available: true,
+        fetchedAt: new Date().toISOString(),
+        error: {
+          code: error?.code ?? "billing_failed",
+          message: safeMessage(error),
+          ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+            ? { retryAfterSeconds, retryAt: new Date(Date.now() + retryAfterSeconds * 1000).toISOString() }
+            : {}),
+        },
+      };
+      if (error?.code === "rate_limited" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+        billingCooldown.set(account.id, { until: Date.now() + retryAfterSeconds * 1000, value });
+      }
+      return value;
+    })
     .finally(() => {
       billingInflight.delete(account.id);
     });

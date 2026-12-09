@@ -15,10 +15,11 @@ test('OpenAI Key 的组织/Key/Admin 管理入口在壳插件页', () => {
 
 test('管理对话框先添加组织，再绑定对话 Key，最后才提示 Admin key 和用量', () => {
   const dialog = src('OpenaiKeysManager.vue');
-  const org = dialog.indexOf('>添加组织</el-button>');
-  const key = dialog.indexOf('绑定 Key');
-  const admin = dialog.indexOf('Admin key（可选');
-  const billing = dialog.indexOf('Credit grants 余额');
+  const template = dialog.slice(dialog.indexOf('<template>'));
+  const org = template.indexOf('添加组织');
+  const key = template.indexOf('绑定 Key');
+  const admin = template.indexOf('Admin key（可选');
+  const billing = template.indexOf('Credit grants 余额');
   assert.ok(org >= 0 && key > org, '组织入口必须早于对话 Key 绑定');
   assert.ok(admin > key, 'Admin key 必须在对话 Key 之后出现');
   assert.ok(billing > admin, '账单说明必须在管理区末尾');
@@ -26,6 +27,16 @@ test('管理对话框先添加组织，再绑定对话 Key，最后才提示 Adm
   assert.match(dialog, /addOpenaiKey\(/);
   assert.match(dialog, /setOpenaiAdminKey\(/);
   assert.match(dialog, /loadOpenaiBilling\(/);
+});
+
+test('管理对话框居中、限高并由内部滚动，窄窗/缩放时不撑出外页滚动条', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /align-center/);
+  assert.match(dialog, /width="min\(860px, calc\(100vw - 32px\)\)"/);
+  assert.match(dialog, /max-height: 90vh/);
+  assert.match(dialog, /overflow-y: auto/);
+  assert.match(dialog, /min-height: 0/);
+  assert.match(dialog, /@media \(max-width: 720px\)/);
 });
 
 test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () => {
