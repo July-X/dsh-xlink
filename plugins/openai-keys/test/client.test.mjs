@@ -79,3 +79,10 @@ test("workbench client only switches keys; organization management stays in the 
   assert.doesNotMatch(source, /call\("setAdminKey"/);
   assert.doesNotMatch(source, /call\("billing"/);
 });
+
+test("workbench section cannot push the settings modal into horizontal scrolling", () => {
+  assert.match(source, /max-width:100%/);
+  assert.match(source, /overflow-wrap:anywhere/);
+  assert.match(source, /function shortMask\(/);
+  assert.match(source, /shortMask\(state\.target\.masked\)/);
+});
