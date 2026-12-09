@@ -70,6 +70,8 @@ DSH、MiniMax 与官网网页版首次打开时，默认显示在 `main` 管理�
 
 macOS 的两个嵌入工作台按原生槽位坐标从管理面板文档裁掉被覆盖的矩形。旧版 [WebKit #315425](https://bugs.webkit.org/show_bug.cgi?id=315425) 会让同窗的重叠 WebView 覆盖光标；这能阻止底层页面在槽位内持续产生错误的光标请求，但不能撤回跨越视图边界前已发出的请求。裁剪随成功提交的槽位更新，浮层遮挡、离开会话页或弹出时恢复；Windows 和官网网页版不使用这项规避。
 
+裁剪只去掉元素级光标：槽位内 `elementFromPoint` 最终返回 `html`，根节点仍会持续请求默认箭头，指针在工作台上移动时依旧和子页面自己的 text / pointer 互抢（2026-12-09 用户再报）。因此指针进入槽位时，壳经 WebKit 私有 `_setIgnoresMouseMoveEvents:` 让主面板暂时忽略鼠标移动，离开槽位的那一拍恢复（`harness/session_cursor.rs`，按槽位矩形与窗口坐标判断）；SPI 不存在时保持裁剪并写一条 `session-cursor` 日志，不阻断任何操作。
+
 「弹出独立窗口」和「归位到面板」不重新加载页面、不结束会话。关闭弹出宿主时拦截 `CloseRequested` 并走归位路径；成功迁回 `main` 后销毁空宿主。若 `reparent` 失败，Tauri 不会恢复运行时登记，壳会清理受影响的 WebView 组和空宿主、保留 `main`，由用户从「概览」重开，诊断见 `session-surface` 日志。停止工作台或关闭官网网页版仍是「概览」的动作。临时授权弹窗和三个独立查看器都不参与迁移；查看器的屏幕坐标吸附仍走 `shell/window.rs`。
 
 ### 会话 IPC 权限

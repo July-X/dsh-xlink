@@ -515,6 +515,8 @@ fn clear_slot(kind: Kind) {
     let mut slot = crate::lock(&SLOT);
     if slot.is_some_and(|(selected, _)| selected == kind) {
         *slot = None;
+        drop(slot);
+        super::session_cursor::clear();
     }
 }
 
@@ -561,6 +563,12 @@ pub async fn set_session_surface_slot(
     tauri::async_runtime::spawn_blocking(move || {
         on_ui(&app, move || {
             *crate::lock(&SLOT) = slot;
+            super::session_cursor::set_slot(
+                &handle,
+                slot.and_then(|(kind, bounds)| {
+                    matches!(kind, Harness | McodeWorkbench).then_some(bounds)
+                }),
+            );
             for kind in [Harness, McodeWorkbench, OfficialChat] {
                 if detached(&handle, kind).is_none() {
                     refresh(&handle, kind);
