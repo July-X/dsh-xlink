@@ -48,6 +48,11 @@ test('组织用独立卡片；Admin key 未绑定时默认折叠', () => {
   assert.match(dialog, /v-if="!hasAdmin\(account\) && adminOpen\[account\.id\]"/);
 });
 
+test('对话框由内核按钮带着 true 首次挂载时也会立即读取状态', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /watch\([\s\S]*?\{ immediate: true \}/);
+});
+
 test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () => {
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);

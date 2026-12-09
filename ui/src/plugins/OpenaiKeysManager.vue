@@ -207,6 +207,7 @@ watch(
   (open) => {
     if (open) void load();
   },
+  { immediate: true },
 );
 </script>
 
