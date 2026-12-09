@@ -36,7 +36,8 @@ import {
   setOpenaiAdminKey,
 } from './openaiKeys.js';
 import { openExternalLink, toastSuccess } from '../shell/notify.js';
-import { startWorkbench, store } from '../store.js';
+import { isLoading } from '../shell/loading.js';
+import { openHarnessWindow, startWorkbench } from '../store.js';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -275,11 +276,11 @@ async function startHostAndLoad() {
   startingHost.value = true;
   error.value = '';
   try {
-    await startWorkbench({ openWindow: false });
-    if (!(store.view && store.view.kernel && store.view.kernel.running)) {
-      throw new Error('当前内核没有启动成功；请查看启动日志，或到概览页重试');
+    if (await startWorkbench({ openWindow: false })) {
+      if (visible.value) await load();
+    } else {
+      error.value = '工作台还没有打开；请查看启动日志后重试';
     }
-    await load();
   } catch (failure) {
     error.value = String(failure?.message ?? failure);
   } finally {
@@ -431,6 +432,7 @@ watch(
     </template>
 
     <div v-if="loading && !view">
+      <p class="ok-muted" role="status">正在连接 OpenAI API Key 插件…</p>
       <el-skeleton :rows="5" animated />
     </div>
     <div v-else class="ok-col">
@@ -501,6 +503,10 @@ watch(
               <strong>配置模型：</strong>在 DSH 工作台「设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择
               <code class="ok-code">openai</code>，首次填入一把有效的对话 Key，配置模型并保存。
             </p>
+            <div class="ok-row">
+              <el-button size="small" type="primary" plain :loading="isLoading('openHarness')" @click="openHarnessWindow">去工作台配置 OpenAI 模型</el-button>
+              <span class="ok-muted">只用一把 Key？在模型页保存后可直接对话，无需再绑定。</span>
+            </div>
             <p class="ok-sec ok-muted">
               <strong>切换并对话：</strong>在工作台「设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型。切换从下一次请求生效。
             </p>
@@ -549,7 +555,7 @@ watch(
           </div>
 
           <div v-if="accounts.length === 0" class="ok-form-box ok-col">
-            <strong class="ok-lbl">从这里开始集中管理 OpenAI API Key</strong>
+            <strong class="ok-lbl">需要管理多把 Key？</strong>
             <div class="ok-sec ok-col">
               <div class="ok-row"><span class="ok-step">1</span><span>在上方添加组织分组（例如「个人」或「工作团队」）。</span></div>
               <div class="ok-row"><span class="ok-step">2</span><span>绑定用于模型对话的 API Key，并随时一键切换当前生效 Key。</span></div>

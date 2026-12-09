@@ -46,7 +46,7 @@ import {
 } from './builtin.js';
 import OpenaiAccountActions from './OpenaiAccountActions.vue';
 import OpenaiKeysManager from './OpenaiKeysManager.vue';
-import { openaiKeysRequested } from './openaiKeys.js';
+import { openaiKeysRequested, prepareOpenaiKeys } from './openaiKeys.js';
 import MinimaxPluginTarget from './MinimaxPluginTarget.vue';
 import { globalBusy, isLoading, withLoading } from '../shell/loading.js';
 import { openExternalLink } from '../shell/notify.js';
@@ -95,14 +95,17 @@ async function togglePrecheck(value) {
 // 「要不要在工作台里画账户卡」是插件自己的能力，由后端说，模板只画拿到的。
 const builtinList = computed(() => builtinStore.list || []);
 
-// OpenAI API Key 管理的管理入口：只有内置插件在 DeepSeek 目标启用后才可打开。
-// 具体组织 / Key / Admin key 操作在外面的管理对话框里，不塞进这一行。
 const openaiKeysOpen = ref(false);
 
-function openaiKeysManageTip(builtin) {
-  return builtin.requestedEnabled
-    ? '管理组织、绑定对话 Key 与 Admin key'
-    : '先在 DeepSeek 列启用这个内置插件';
+async function openOpenaiKeys(builtin) {
+  if (await prepareOpenaiKeys(builtin)) openaiKeysOpen.value = true;
+}
+
+function changeBuiltin(builtin, enabled, event) {
+  if (builtin.id !== 'openai-keys') return toggleBuiltin(builtin.id, enabled);
+  // 等后端回填，取消重启时也不留下原生复选框的临时选中态。
+  if (event?.target instanceof HTMLInputElement) event.target.checked = builtin.requestedEnabled;
+  return enabled ? openOpenaiKeys(builtin) : toggleBuiltin(builtin.id, false);
 }
 
 // 由工作台「打开 dsh-xlink 管理面板」触发。activePanel 可能刚切到 plugins，
@@ -391,7 +394,7 @@ const installActionsTip =
                 :model-value="builtin.requestedEnabled"
                 :disabled="globalBusy || isLoading('builtinToggle:' + builtin.id) || !!builtinStore.error || !builtin.pluginSourceAvailable || !!builtin.stateError"
                 :aria-label="'DeepSeek 启用或停用 ' + builtin.displayName"
-                @change="(value) => toggleBuiltin(builtin.id, value)"
+                @change="(value, event) => changeBuiltin(builtin, value, event)"
               ><span class="deepseek-wordmark">{{ isLoading('builtinToggle:' + builtin.id) ? 'DeepSeek · 处理中' : 'DeepSeek' }}</span></el-checkbox>
             </div>
             <!-- MiniMax 目标控件自带 `v-if="mcodeExperience"`：体验关着时整列都没渲染，
@@ -401,21 +404,14 @@ const installActionsTip =
               <OpenaiAccountActions v-if="builtin.hasAccountCard" :plugin-view="builtin" />
               <!-- 记忆权限统一在记忆页修改：这一行只给一个入口。 -->
               <el-button v-if="builtin.id === 'memory'" size="small" plain @click="store.activePanel = 'memory'">记忆设置</el-button>
-              <el-tooltip
+              <el-button
                 v-if="builtin.id === 'openai-keys'"
-                placement="top"
-                effect="dark"
-                :content="openaiKeysManageTip(builtin)"
-              >
-                <span>
-                  <el-button
-                    size="small"
-                    plain
-                    :disabled="!builtin.requestedEnabled"
-                    @click="openaiKeysOpen = true"
-                  >管理</el-button>
-                </span>
-              </el-tooltip>
+                size="small"
+                plain
+                :loading="isLoading('openaiKeysSetup')"
+                :disabled="globalBusy || (!builtin.requestedEnabled && (!!builtinStore.error || !builtin.pluginSourceAvailable || !!builtin.stateError))"
+                @click="openOpenaiKeys(builtin)"
+              >{{ !builtin.requestedEnabled ? '启用并配置' : store.view?.kernel?.running ? '管理' : '启动并配置' }}</el-button>
               <el-button
                 v-if="builtin.upstream"
                 size="small"
