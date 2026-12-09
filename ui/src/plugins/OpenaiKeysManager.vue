@@ -62,6 +62,8 @@ const hostMissing = computed(() => /工作台还没有打开/.test(error.value))
 const targetDraft = ref('');
 const targetEditing = ref(false);
 const orgDraft = ref('');
+const addOrgOpen = ref(false);
+const selectedAccountId = ref('');
 const keyLabel = reactive({});
 const keyValue = reactive({});
 const keyFormOpen = reactive({});
@@ -116,6 +118,47 @@ const activeAccountId = computed(() => activeKey.value?.accountId || '');
 const activeAccount = computed(() =>
   accounts.value.find((account) => account.id === activeAccountId.value) || null,
 );
+const selectedAccount = computed(() =>
+  accounts.value.find((account) => account.id === selectedAccountId.value)
+  || activeAccount.value
+  || accounts.value[0]
+  || null,
+);
+const visibleAccounts = computed(() => (selectedAccount.value ? [selectedAccount.value] : []));
+
+function syncSelectedAccount(state) {
+  const list = state?.accounts || [];
+  if (list.some((account) => account.id === selectedAccountId.value)) return;
+  const activeAcct = state?.keys?.find((key) => key.active)?.accountId || '';
+  selectedAccountId.value = list.some((account) => account.id === activeAcct)
+    ? activeAcct
+    : (list[0]?.id || '');
+}
+
+function selectAccount(accountId) {
+  selectedAccountId.value = accountId;
+  const account = accounts.value.find((entry) => entry.id === accountId);
+  if (account && hasAdmin(account) && !hasBillingSnapshot(accountId) && !billing[accountId]?.loading) {
+    void loadBilling(accountId);
+  }
+}
+
+function onOrgTabKeydown(event) {
+  const list = accounts.value;
+  if (list.length === 0) return;
+  const buttons = Array.from(event.currentTarget.querySelectorAll('[role="tab"]'));
+  const index = buttons.indexOf(event.target);
+  if (index < 0) return;
+  let next = -1;
+  if (event.key === 'ArrowRight') next = (index + 1) % list.length;
+  else if (event.key === 'ArrowLeft') next = (index - 1 + list.length) % list.length;
+  else if (event.key === 'Home') next = 0;
+  else if (event.key === 'End') next = list.length - 1;
+  if (next < 0) return;
+  event.preventDefault();
+  selectAccount(list[next].id);
+  buttons[next]?.focus();
+}
 
 function accountKeys(accountId) {
   return (view.value?.keys || []).filter((key) => key.accountId === accountId);
@@ -191,11 +234,12 @@ async function load() {
     const next = await loadOpenaiKeys();
     if (seq !== loadSeq) return;
     view.value = next;
+    syncSelectedAccount(next);
     if (!targetEditing.value) {
       targetDraft.value = next.targetRef || 'OPENAI_API_KEY';
     }
     loading.value = false;
-    void loadAllBilling(next.accounts || [], seq);
+    void loadAllBilling(selectedAccount.value ? [selectedAccount.value] : [], seq);
   } catch (failure) {
     if (seq !== loadSeq) return;
     const message = String(failure?.message ?? failure);
@@ -252,7 +296,9 @@ async function addAccount() {
   await run('add-account', async () => {
     const added = await addOpenaiAccount(label);
     orgDraft.value = '';
+    addOrgOpen.value = false;
     view.value = added.state;
+    selectedAccountId.value = added.accountId;
     keyLabel[added.accountId] = '';
     keyValue[added.accountId] = '';
     keyFormOpen[added.accountId] = true;
@@ -268,6 +314,10 @@ async function removeAccount(account) {
     delete keyFormOpen[account.id];
     delete adminOpen[account.id];
     delete adminReplaceOpen[account.id];
+    syncSelectedAccount(view.value);
+    if (selectedAccount.value && hasAdmin(selectedAccount.value) && !hasBillingSnapshot(selectedAccount.value.id) && !billing[selectedAccount.value.id]?.loading) {
+      void loadBilling(selectedAccount.value.id);
+    }
     toastSuccess('已删除组织');
   });
 }
@@ -362,6 +412,7 @@ watch(
     } else {
       loadSeq += 1;
       targetEditing.value = false;
+      addOrgOpen.value = false;
     }
   },
   { immediate: true },
@@ -411,6 +462,7 @@ watch(
               <template v-if="activeKey">
                 <strong class="ok-lbl">{{ activeAccount ? activeAccount.label + ' · ' : '' }}{{ activeKey.label }}</strong>
                 <code class="ok-code">sk-...{{ activeKey.last4 }}</code>
+                <el-button v-if="activeAccount && selectedAccount && activeAccount.id !== selectedAccount.id" link type="primary" size="small" @click="selectAccount(activeAccount.id)">定位</el-button>
               </template>
               <template v-else-if="view.target?.configured">
                 <span class="ok-sec">外部已有凭据</span>
@@ -479,29 +531,56 @@ watch(
         </section>
 
         <section class="ok-orgs ok-col">
-          <div class="ok-row ok-spread">
-            <div class="ok-row">
-              <Building2 :size="16" aria-hidden="true" />
-              <h3 class="ok-sec-t ok-serif">组织<span v-if="accounts.length > 0" class="ok-muted">（{{ accounts.length }}）</span></h3>
+          <div v-if="accounts.length > 0" class="ok-tabs-bar">
+            <div class="page-tabs ok-tabs" role="tablist" aria-label="组织页签" @keydown="onOrgTabKeydown">
+              <button
+                v-for="account in accounts"
+                :key="account.id"
+                type="button"
+                role="tab"
+                class="plugin-tab ok-tab-btn"
+                :class="{ 'is-active': selectedAccount?.id === account.id }"
+                :aria-selected="selectedAccount?.id === account.id"
+                :tabindex="selectedAccount?.id === account.id ? 0 : -1"
+                @click="selectAccount(account.id)"
+              >
+                <span v-if="activeAccountId === account.id" class="ok-dot is-on" aria-hidden="true" />
+                <span>{{ account.label }}</span>
+                <span class="ok-muted">({{ accountKeys(account.id).length }})</span>
+              </button>
             </div>
-            <div class="ok-row ok-org-add">
+            <el-button text size="small" @click="addOrgOpen = !addOrgOpen">
+              <Plus :size="13" aria-hidden="true" />{{ addOrgOpen ? '收起' : '添加组织' }}
+            </el-button>
+          </div>
+
+          <div v-if="addOrgOpen || accounts.length === 0" class="ok-form-box">
+            <div class="ok-row ok-form">
               <el-input v-model="orgDraft" placeholder="新组织名称，例如：个人 / 团队 A" maxlength="80" @keyup.enter="addAccount" />
               <el-button type="primary" :loading="busy === 'add-account'" :disabled="orgDraft.trim() === ''" @click="addAccount">
                 <Plus :size="14" aria-hidden="true" />添加组织
               </el-button>
+              <el-button v-if="accounts.length > 0" text @click="addOrgOpen = false">取消</el-button>
             </div>
           </div>
 
           <div v-if="accounts.length === 0" class="ok-form-box ok-col">
             <strong class="ok-lbl">从这里开始集中管理 OpenAI API Key</strong>
             <div class="ok-sec ok-col">
-              <div class="ok-row"><span class="ok-step">1</span><span>在右上角添加组织分组（例如「个人」或「工作团队」）。</span></div>
+              <div class="ok-row"><span class="ok-step">1</span><span>在上方添加组织分组（例如「个人」或「工作团队」）。</span></div>
               <div class="ok-row"><span class="ok-step">2</span><span>绑定用于模型对话的 API Key，并随时一键切换当前生效 Key。</span></div>
               <div class="ok-row"><span class="ok-step">3</span><span>按需绑定组织 Admin key，在本地查看本月费用、Token 与请求数。</span></div>
             </div>
           </div>
 
-          <div v-for="account in accounts" :key="account.id" class="ok-card ok-col ok-org" :class="{ 'is-on': activeAccountId === account.id }">
+          <div
+            v-for="account in visibleAccounts"
+            :key="account.id"
+            role="tabpanel"
+            :aria-label="account.label"
+            class="ok-card ok-col ok-org"
+            :class="{ 'is-on': activeAccountId === account.id }"
+          >
             <div class="ok-row ok-spread ok-org-hd">
               <div class="ok-row ok-org-name">
                 <Building2 :size="15" aria-hidden="true" />
@@ -752,7 +831,6 @@ watch(
 .ok-step { width: 20px; height: 20px; border-radius: 999px; font-size: var(--fs-2); font-weight: 600; }
 .ok-serif { font-family: var(--font-serif); font-weight: 600; }
 .ok-kpi { font-size: var(--fs-8); font-weight: 600; }
-.ok-sec-t { margin: 0; font-size: var(--fs-7); }
 .ok-card { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-subtle); --el-component-size: 30px; }
 .ok-org.is-on { box-shadow: inset 3px 0 0 var(--success); }
 .ok-org-hd { padding-bottom: 6px; border-bottom: 1px solid var(--border-soft); }
@@ -765,11 +843,13 @@ watch(
 .ok-box, .openai-keys-details { border: 1px solid var(--border-soft); border-radius: var(--radius-control); background: var(--surface-raised); padding: 8px 12px; }
 .ok-pill { padding: 2px 7px; gap: 5px; }
 .ok-sep { padding-top: 7px; border-top: 1px solid var(--border-soft); }
-.ok-org-add { flex: 1 1 260px; justify-content: flex-end; gap: 6px; }
+.ok-tabs-bar { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); }
+.ok-tabs { flex: 1; min-width: 0; overflow-x: auto; border-bottom: 0; }
+.ok-tab-btn { flex: none; white-space: nowrap; gap: 6px; padding: 0 10px; }
 .ok-form-box { padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--radius-control); background: var(--surface); }
 .ok-key:hover { border-color: var(--border); }
 .ok-key.is-on { border-color: var(--success); background: var(--success-fill); }
-.ok-form .el-input, .ok-org-add .el-input { flex: 1 1 160px; }
+.ok-form .el-input { flex: 1 1 160px; }
 .ok-code { color: var(--text-secondary); font-family: var(--font-mono); }
 .ok-notice {
   display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; border: 1px solid var(--danger-line);

@@ -139,3 +139,16 @@ test('顶部模型引用编辑器与已有 Key 组织的绑定表单默认渐进
   assert.match(dialog, /return accountKeys\(accountId\)\.length === 0 \|\| keyFormOpen\[accountId\] === true/);
   assert.match(dialog, /v-if="isKeyFormVisible\(account\.id\)" class="ok-form-box"/);
 });
+
+test('多个组织采用 Tab 页签切换并按选中组织按需读取账单', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /const selectedAccountId = ref\(''\)/);
+  assert.match(dialog, /const visibleAccounts = computed/);
+  assert.match(dialog, /role="tablist"/);
+  assert.match(dialog, /role="tab"/);
+  assert.match(dialog, /role="tabpanel"/);
+  assert.match(dialog, /v-for="account in visibleAccounts"/);
+  assert.match(dialog, /void loadAllBilling\(selectedAccount\.value \? \[selectedAccount\.value\] : \[\], seq\)/);
+  assert.match(dialog, /function selectAccount\(accountId\)/);
+  assert.match(dialog, /selectedAccountId\.value = added\.accountId/);
+});
