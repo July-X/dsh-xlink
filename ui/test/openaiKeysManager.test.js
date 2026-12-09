@@ -67,6 +67,9 @@ test('按最近使用时间筛选用量表，并保持紧凑的卡片密度', ()
   assert.match(dialog, /最近 30 天/);
   assert.match(dialog, /visibleRows\(account\.id\)/);
   assert.match(dialog, /--el-component-size: 30px/);
+  assert.match(dialog, /<details v-if="visibleRows\(account\.id\)\.length" class="openai-keys-details">/);
+  assert.doesNotMatch(dialog, /<details[^>]*\bopen\b/);
+  assert.match(dialog, /API 只提供组织级费用与 Token/);
 });
 
 test('内核未运行时给出启动当前内核的入口，而不是死路', () => {

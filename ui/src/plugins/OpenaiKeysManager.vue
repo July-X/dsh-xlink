@@ -27,13 +27,14 @@ import {
   setOpenaiAdminKey,
   setOpenaiTargetRef,
 } from './openaiKeys.js';
-import { toastSuccess } from '../shell/notify.js';
+import { openExternalLink, toastSuccess } from '../shell/notify.js';
 import { startWorkbench, store } from '../store.js';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
 });
 const emit = defineEmits(['update:modelValue']);
+const OPENAI_BILLING_URL = 'https://platform.openai.com/settings/organization/billing/overview';
 
 const visible = computed({
   get: () => props.modelValue,
@@ -322,6 +323,11 @@ watch(
             </el-button>
           </div>
           <p class="openai-keys-hint">与 Models 页 provider 的 apiKeyEnv 一致；切换生效 Key 在 DSH 工作台设置里完成。</p>
+          <p class="openai-keys-hint">
+            API 只提供组织级费用与 Token；余额、付款方式和发票请到
+            <el-button link type="primary" size="small" @click="openExternalLink(OPENAI_BILLING_URL, 'OpenAI Billing')">OpenAI Billing</el-button>
+            查看。
+          </p>
         </section>
 
         <section class="openai-keys-org-section">
@@ -425,7 +431,9 @@ watch(
                     <div class="openai-keys-metric"><span>Token</span><strong>{{ formatOpenaiCount(Number(billing[account.id].inputTokens || 0) + Number(billing[account.id].outputTokens || 0)) }}</strong></div>
                     <div class="openai-keys-metric"><span>请求</span><strong>{{ formatOpenaiCount(billing[account.id].requests) }}</strong></div>
                   </div>
-                  <div v-if="visibleRows(account.id).length" class="openai-keys-table-wrap">
+                  <details v-if="visibleRows(account.id).length" class="openai-keys-details">
+                    <summary class="openai-keys-hint">Key 明细（{{ visibleRows(account.id).length }}）</summary>
+                    <div class="openai-keys-table-wrap">
                     <table class="openai-keys-table">
                       <colgroup>
                         <col style="width: 28%" />
@@ -447,7 +455,8 @@ watch(
                         </tr>
                       </tbody>
                     </table>
-                  </div>
+                    </div>
+                  </details>
                   <div v-else class="openai-keys-empty">{{ recentFilter === 'all' ? '本月没有可显示的用量记录。' : '该时间范围内没有使用记录。' }}</div>
                   <p class="openai-keys-hint">更新于 {{ formatOpenaiTime(billing[account.id].fetchedAt) }} · 仅统计本月（UTC）</p>
                 </template>
