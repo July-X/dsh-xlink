@@ -1,11 +1,11 @@
 # OpenAI API Key 管理
 
-按 OpenAI 组织分组管理多条 API Key，并把选中的 Key 写入当前模型使用的凭据引用，下一次模型请求生效。
+按 OpenAI 组织分组管理多条 API Key。选中的 Key 写入固定凭据引用 `OPENAI_API_KEY`，供 DSH 的 OpenAI 提供商在下一次模型请求时使用。
 
 ## 能做什么
 
 - 多个组织、每个组织多条 Key；全局只有一条 active Key。
-- 切换 active Key 时只改 DSH 凭据存储里的值，不改模型 provider/model/baseURL。
+- 切换 Key 只更新 DSH 凭据库中的 `OPENAI_API_KEY`，不能修改引用，也不改提供商、模型或 API 地址。
 - 首次接管前把目标引用当前的值备份为“原 Key”，可一键恢复。
 - 每个组织可选填自己的 Admin key；填了才查询该组织的 costs/usage，没填就留空。
 - 显示每把 Key 的 `spend_limit`、`last_used_at`，以及本月费用与 token 用量。
@@ -20,11 +20,13 @@
 
 ## 使用
 
-1. 在 **dsh-xlink 管理面板 → 插件 → OpenAI API Key 管理 → 管理** 里先添加自定义组织名。
-2. 给这个组织绑定用于模型对话的 API Key；第一把会自动成为当前生效的 Key。
-3. 需要查看该组织 token 用量时，再绑定它自己的 Admin key；不绑定就留空。
-4. **DSH 工作台的「设置 → OpenAI API Key」可切换生效的组织/Key，并查看组织本月用量**，不再重复添加/编辑表单。
-5. 确认管理面板里的“当前模型引用”与 Models 页对应 provider 的 `apiKeyEnv` 一致（默认 `OPENAI_API_KEY`）。
+1. 在 **dsh-xlink 管理面板 → 插件 → OpenAI API Key 管理** 点「启用并配置」。工作台已启动时，确认后会重启一次；未启动时直接后台启动，不用手动来回切页。已启用但未启动时，点「启动并配置」即可。
+2. 弹窗中点「去工作台配置 OpenAI 模型」，在 **DSH 工作台 → 设置 → 模型 → 添加模型提供商 → 第三方模型提供商** 选择 `openai`。首次填入有效的对话 API Key，配置要用的模型并保存。内核会记录 `apiKeyEnv: OPENAI_API_KEY`。只用一把 Key 时，保存后即可在会话选择 OpenAI 模型，不需要再绑定。
+3. 需要切换多把 Key 时，在「管理」里添加组织并绑定更多对话 Key，再到 **工作台 → 设置 → OpenAI API Key** 切换；从下一次请求生效，无需重启。需要组织用量时才绑定 Admin key。
+
+在管理弹窗中切到对应组织，点组织标题旁的「重命名」，输入新名称并保存。此操作只改本地分组名称，不改 OpenAI 上的组织名称、已绑定的 Key 或当前生效的 Key。弹窗尺寸随窗口大小适配，不随表单、账单或明细的展开而变化；内容超出时在弹窗内部滚动。
+
+旧版用过其他引用时，升级保留组织、Key 和旧引用的备份，不改旧引用的值，也不会把旧 Key 自动切到 `OPENAI_API_KEY`。请确认会话使用的 `openai` 提供商引用 `OPENAI_API_KEY`，然后重新选择 Key。插件的「恢复原 Key」只恢复 `OPENAI_API_KEY` 先前的值；其他引用不参与切换或恢复。
 
 ## 用量读取与 429
 

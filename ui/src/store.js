@@ -389,9 +389,8 @@ export function installLatestRelease() {
 
 // 启动编排。start_kernel 内置启动看护：命令返回时端口必然就绪（或带事故
 // 报告），看护重试含 pnpm 重装、可能数分钟，阶段消息经 channel 流进进度面板。
-export function startWorkbench({ openWindow = true } = {}) {
+export function startWorkbench({ openWindow = true, enablePlugin } = {}) {
   const run = withExclusive(async () => {
-    store.starting = true;
     const channel = makeChannel((msg) => {
       // 启动通道里现在混着两种消息：结构化诊断事件（后端阶段推送）与纯文本。
       // 两者都要能显示——诊断事件取它的 message，纯文本原样进日志区。
@@ -400,12 +399,35 @@ export function startWorkbench({ openWindow = true } = {}) {
       progress.appendLog(text);
       progress.set(text.length > 60 ? text.slice(0, 57) + '…' : text);
     });
-    progress.resetLog();
-    // 换一次启动就换一条时间线：上一次的事件留在流里会被读成这次也卡在
-    // 同一个阶段。
-    clearLiveEvents();
-    progress.set('正在启动工作台…');
+    let stage = '启动';
     try {
+      let restart = false;
+      if (enablePlugin) {
+        stage = '检查工作台状态';
+        const { kernel } = await ipcCall('get_status');
+        restart = kernel.running;
+        if (restart && !await confirmDialog(
+          '重启工作台并继续配置？',
+          '启用插件需要重启工作台，会中断正在进行的对话和任务。请先保存未发送的内容。',
+          '重启并继续',
+        )) return false;
+      }
+      store.starting = true;
+      progress.resetLog();
+      // 不把上一轮启动的诊断事件混入本轮。
+      clearLiveEvents();
+      if (restart) {
+        stage = '停止工作台';
+        progress.set('正在停止工作台…');
+        await ipcCall('stop_kernel');
+      }
+      if (enablePlugin) {
+        stage = '启用插件';
+        progress.set('正在启用插件…');
+        await enablePlugin();
+      }
+      stage = '启动';
+      progress.set('正在启动工作台…');
       // 内核冷启动实测 55 秒（内核派生到端口就绪），这段时间用户面前只有面板。
       // 先把工作台窗口开出来（壳自己的加载态页），内核就绪后 open_harness 会
       // 拆掉它、换成内核地址那扇窗。**开不出来也不该挡住启动**：open_harness 会照常开真的
@@ -439,19 +461,24 @@ export function startWorkbench({ openWindow = true } = {}) {
         showIncident(report.incident);
       }
       lastRunning = true;
+      return true;
     } catch (e) {
       // 失败路径：进度面板保持开放（约定），事故面板覆盖其上解释原因。
       const message = e && e.message ? e.message : String(e);
-      progress.fail('启动失败：' + message);
-      toastActionError('启动失败', e, '请按事故面板给出的处置建议操作；完整输出见「查看日志」', 8000);
+      if (!store.starting) progress.resetLog();
+      progress.fail(`${stage}失败：${message}`);
+      toastActionError(`${stage}失败`, e, '关闭进度面板后可重试；完整输出见「查看日志」', 8000);
       if (e && e.report && e.report.incident) {
         showIncident(e.report.incident);
-      } else {
+      } else if (stage === '启动') {
         showLogs();
       }
+      return false;
     } finally {
-      store.starting = false;
-      await refreshAll();
+      if (store.starting) {
+        store.starting = false;
+        await refreshAll({ fresh: !!enablePlugin });
+      }
     }
   });
   return run === undefined ? Promise.resolve(false) : run;

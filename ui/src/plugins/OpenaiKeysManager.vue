@@ -9,7 +9,6 @@ import {
   ExternalLink,
   KeyRound,
   Link2,
-  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -32,12 +31,13 @@ import {
   loadOpenaiKeys,
   removeOpenaiAccount,
   removeOpenaiKey,
+  renameOpenaiAccount,
   restoreOriginalOpenaiKey,
   setOpenaiAdminKey,
-  setOpenaiTargetRef,
 } from './openaiKeys.js';
 import { openExternalLink, toastSuccess } from '../shell/notify.js';
-import { startWorkbench, store } from '../store.js';
+import { isLoading } from '../shell/loading.js';
+import { openHarnessWindow, startWorkbench } from '../store.js';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -45,8 +45,7 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 const OPENAI_BILLING_URL = 'https://platform.openai.com/settings/organization/billing/overview';
 const TARGET_TIP =
-  '与 Models 页对应 provider 的 apiKeyEnv 一致；切换生效 Key 会更新该凭据引用，并在下一次模型请求生效。' +
-  'API 只提供组织级费用与 Token；余额、付款方式和发票请到 OpenAI Billing 查看。';
+  '凭据引用（apiKeyEnv）固定，不可修改。「可写」指允许切换 Key，不代表提供商或模型已配置。';
 
 const visible = computed({
   get: () => props.modelValue,
@@ -60,11 +59,11 @@ const busy = ref('');
 const error = ref('');
 const view = ref(null);
 const hostMissing = computed(() => /工作台还没有打开/.test(error.value));
-const targetDraft = ref('');
-const targetEditing = ref(false);
 const orgDraft = ref('');
 const addOrgOpen = ref(false);
+const renameDraft = ref(null);
 const selectedAccountId = ref('');
+watch(selectedAccountId, () => { renameDraft.value = null; });
 const keyLabel = reactive({});
 const keyValue = reactive({});
 const keyFormOpen = reactive({});
@@ -236,9 +235,6 @@ async function load() {
     if (seq !== loadSeq) return;
     view.value = next;
     syncSelectedAccount(next);
-    if (!targetEditing.value) {
-      targetDraft.value = next.targetRef || 'OPENAI_API_KEY';
-    }
     loading.value = false;
     void loadAllBilling(selectedAccount.value ? [selectedAccount.value] : [], seq);
   } catch (failure) {
@@ -257,6 +253,7 @@ async function load() {
 }
 
 async function run(key, action) {
+  if (busy.value) return;
   busy.value = key;
   error.value = '';
   try {
@@ -279,11 +276,11 @@ async function startHostAndLoad() {
   startingHost.value = true;
   error.value = '';
   try {
-    await startWorkbench({ openWindow: false });
-    if (!(store.view && store.view.kernel && store.view.kernel.running)) {
-      throw new Error('当前内核没有启动成功；请查看启动日志，或到概览页重试');
+    if (await startWorkbench({ openWindow: false })) {
+      if (visible.value) await load();
+    } else {
+      error.value = '工作台还没有打开；请查看启动日志后重试';
     }
-    await load();
   } catch (failure) {
     error.value = String(failure?.message ?? failure);
   } finally {
@@ -308,6 +305,16 @@ async function addAccount() {
   });
 }
 
+async function renameAccount(account) {
+  const label = renameDraft.value?.trim();
+  if (!label || label === account.label || refreshing.value) return;
+  await run('rename-account', async () => {
+    view.value = await renameOpenaiAccount(account.id, label);
+    renameDraft.value = null;
+    toastSuccess('已修改组织名称');
+  });
+}
+
 async function removeAccount(account) {
   await run('remove-account:' + account.id, async () => {
     view.value = await removeOpenaiAccount(account.id);
@@ -328,12 +335,13 @@ async function bindKey(account) {
   if (key === '') return;
   await run('key:' + account.id, async () => {
     const added = await addOpenaiKey(account.id, keyLabel[account.id] || '', key);
-    let next = added.state;
+    view.value = added.state;
     keyLabel[account.id] = '';
     keyValue[account.id] = '';
     keyFormOpen[account.id] = false;
-    if (next.activeKeyId === null) next = await activateOpenaiKey(added.keyId);
-    view.value = next;
+    if (added.state.keys.length === 1 && added.state.target.writable) {
+      view.value = await activateOpenaiKey(added.keyId);
+    }
     toastSuccess('已绑定对话 API Key');
   });
 }
@@ -383,24 +391,6 @@ async function clearAdmin(account) {
   });
 }
 
-function toggleTargetEdit() {
-  targetDraft.value = view.value?.targetRef || 'OPENAI_API_KEY';
-  targetEditing.value = !targetEditing.value;
-}
-
-async function saveTarget() {
-  const nextRef = targetDraft.value.trim();
-  if (!nextRef || nextRef === view.value?.targetRef) {
-    targetEditing.value = false;
-    return;
-  }
-  await run('target', async () => {
-    view.value = await setOpenaiTargetRef(nextRef);
-    targetEditing.value = false;
-    toastSuccess('已保存模型引用');
-  });
-}
-
 function refreshBilling(account) {
   return loadBilling(account.id, true);
 }
@@ -412,8 +402,8 @@ watch(
       void load();
     } else {
       loadSeq += 1;
-      targetEditing.value = false;
       addOrgOpen.value = false;
+      renameDraft.value = null;
     }
   },
   { immediate: true },
@@ -442,6 +432,7 @@ watch(
     </template>
 
     <div v-if="loading && !view">
+      <p class="ok-muted" role="status">正在连接 OpenAI API Key 插件…</p>
       <el-skeleton :rows="5" animated />
     </div>
     <div v-else class="ok-col">
@@ -489,38 +480,36 @@ watch(
             <div class="ok-row">
               <span class="ok-row ok-box ok-pill">
                 <Link2 :size="13" aria-hidden="true" />
+                <span class="ok-muted">固定引用</span>
                 <code class="ok-code">{{ view.targetRef }}</code>
               </span>
               <el-tag size="small" :type="view.target.configured ? 'success' : 'info'" effect="plain">
                 {{ view.target.configured ? '已配置' : '未配置' }}
               </el-tag>
               <el-tag size="small" type="info" effect="plain">{{ view.target.writable ? '可写' : '只读' }}</el-tag>
-              <el-button text size="small" :disabled="Boolean(busy)" @click="toggleTargetEdit">
-                <Pencil :size="13" aria-hidden="true" />{{ targetEditing ? '收起' : '修改引用' }}
-              </el-button>
               <el-tooltip placement="top" effect="dark" :content="TARGET_TIP">
                 <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="TARGET_TIP">
                   <InfoFilled />
                 </el-icon>
               </el-tooltip>
-              <el-button text size="small" :loading="refreshing" aria-label="刷新 Key 状态" title="刷新 Key 状态" @click="refresh">
+              <el-button text size="small" :loading="refreshing" :disabled="Boolean(busy)" aria-label="刷新 Key 状态" title="刷新 Key 状态" @click="refresh">
                 <RefreshCw :size="14" aria-hidden="true" />
               </el-button>
             </div>
           </div>
 
-          <div v-if="targetEditing" class="ok-target-edit ok-sep ok-col is-xs">
+          <div class="ok-sep ok-col is-xs">
+            <p class="ok-sec ok-muted">
+              <strong>配置模型：</strong>在 DSH 工作台「设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择
+              <code class="ok-code">openai</code>，首次填入一把有效的对话 Key，配置模型并保存。
+            </p>
             <div class="ok-row">
-              <el-input v-model="targetDraft" class="ok-grow" placeholder="OPENAI_API_KEY" spellcheck="false" @keyup.enter="saveTarget" />
-              <el-button type="primary" :loading="busy === 'target'" :disabled="targetDraft.trim() === '' || targetDraft.trim() === view.targetRef" @click="saveTarget">
-                保存引用
-              </el-button>
-              <el-button text @click="targetEditing = false">取消</el-button>
+              <el-button size="small" type="primary" plain :loading="isLoading('openHarness')" @click="openHarnessWindow">去工作台配置 OpenAI 模型</el-button>
+              <span class="ok-muted">只用一把 Key？在模型页保存后可直接对话，无需再绑定。</span>
             </div>
-            <p class="ok-muted">与 Models 页对应 provider 的 apiKeyEnv 一致；修改引用会清空当前生效标记，需重新选择生效 Key。</p>
-          </div>
-
-          <div class="ok-sep">
+            <p class="ok-sec ok-muted">
+              <strong>切换并对话：</strong>在工作台「设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型。切换从下一次请求生效。
+            </p>
             <p class="ok-muted">
               API 只提供组织级费用与 Token；余额、付款方式和发票请到
               <el-button link type="primary" size="small" @click="openExternalLink(OPENAI_BILLING_URL, 'OpenAI Billing')">
@@ -547,7 +536,6 @@ watch(
               >
                 <span v-if="activeAccountId === account.id" class="ok-dot is-on" aria-hidden="true" />
                 <span>{{ account.label }}</span>
-                <span class="ok-muted">({{ accountKeys(account.id).length }})</span>
               </button>
             </div>
             <el-button text size="small" @click="addOrgOpen = !addOrgOpen">
@@ -566,7 +554,7 @@ watch(
           </div>
 
           <div v-if="accounts.length === 0" class="ok-form-box ok-col">
-            <strong class="ok-lbl">从这里开始集中管理 OpenAI API Key</strong>
+            <strong class="ok-lbl">需要管理多把 Key？</strong>
             <div class="ok-sec ok-col">
               <div class="ok-row"><span class="ok-step">1</span><span>在上方添加组织分组（例如「个人」或「工作团队」）。</span></div>
               <div class="ok-row"><span class="ok-step">2</span><span>绑定用于模型对话的 API Key，并随时一键切换当前生效 Key。</span></div>
@@ -587,28 +575,36 @@ watch(
                 <Building2 :size="15" aria-hidden="true" />
                 <strong>{{ account.label }}</strong>
                 <el-tag v-if="activeAccountId === account.id" type="success" size="small">生效中</el-tag>
-                <span class="ok-muted">{{ accountKeys(account.id).length }} 把 Key</span>
               </div>
 
-              <el-popconfirm
-                v-if="accountKeys(account.id).length === 0"
-                title="删除这个组织？"
-                confirm-button-text="删除"
-                cancel-button-text="取消"
-                @confirm="removeAccount(account)"
-              >
-                <template #reference>
-                  <el-button text type="danger" size="small" :loading="busy === 'remove-account:' + account.id" :disabled="Boolean(busy)">
-                    <Trash2 :size="13" aria-hidden="true" />删除组织
-                  </el-button>
-                </template>
-              </el-popconfirm>
-              <el-tooltip v-else content="请先删除该组织下的所有对话 Key 后再删除组织" placement="top">
-                <span>
-                  <el-button text type="danger" size="small" disabled><Trash2 :size="13" aria-hidden="true" />删除组织</el-button>
-                </span>
-              </el-tooltip>
+              <div class="ok-row">
+                <el-button v-if="renameDraft === null" text size="small" :disabled="Boolean(busy)" @click="renameDraft = account.label">重命名</el-button>
+                <el-popconfirm
+                  v-if="accountKeys(account.id).length === 0"
+                  title="删除这个组织？"
+                  confirm-button-text="删除"
+                  cancel-button-text="取消"
+                  @confirm="removeAccount(account)"
+                >
+                  <template #reference>
+                    <el-button text type="danger" size="small" :loading="busy === 'remove-account:' + account.id" :disabled="Boolean(busy)">
+                      <Trash2 :size="13" aria-hidden="true" />删除组织
+                    </el-button>
+                  </template>
+                </el-popconfirm>
+                <el-tooltip v-else content="请先删除该组织下的所有对话 Key 后再删除组织" placement="top">
+                  <span>
+                    <el-button text type="danger" size="small" disabled><Trash2 :size="13" aria-hidden="true" />删除组织</el-button>
+                  </span>
+                </el-tooltip>
+              </div>
             </div>
+
+            <form v-if="renameDraft !== null" class="ok-row ok-form ok-form-box" @submit.prevent="renameAccount(account)">
+              <el-input v-model="renameDraft" aria-label="组织名称" maxlength="80" :disabled="Boolean(busy)" />
+              <el-button native-type="submit" type="primary" :loading="busy === 'rename-account'" :disabled="Boolean(busy) || refreshing || !renameDraft.trim() || renameDraft.trim() === account.label">保存名称</el-button>
+              <el-button text :disabled="Boolean(busy)" @click="renameDraft = null">取消</el-button>
+            </form>
 
             <div class="ok-col">
               <div class="ok-row ok-spread">
@@ -817,9 +813,9 @@ watch(
 </template>
 
 <style scoped>
-.ok-dialog { display: flex; flex-direction: column; max-height: 90vh; }
-.ok-dialog :deep(.el-dialog__header) { flex: none; margin-right: 0; padding: 14px 18px 10px; border-bottom: 1px solid var(--border-soft); }
-.ok-dialog :deep(.el-dialog__body) { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 18px 16px; font-size: var(--fs-3); }
+:global(.el-dialog.ok-dialog) { display: flex; flex-direction: column; height: min(800px, calc(100dvh - 32px)); }
+:global(.ok-dialog > .el-dialog__header) { flex: none; margin-right: 0; padding: 14px 18px 10px; border-bottom: 1px solid var(--border-soft); }
+:global(.ok-dialog > .el-dialog__body) { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 12px 18px 16px; font-size: var(--fs-3); }
 .ok-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .ok-spread { justify-content: space-between; }
 .ok-grow { flex: 1 1 200px; }
@@ -835,8 +831,8 @@ watch(
 .ok-card { padding: 12px 14px; border: 1px solid var(--border-soft); border-radius: 8px; background: var(--surface-subtle); --el-component-size: 30px; }
 .ok-org.is-on { box-shadow: inset 3px 0 0 var(--success); }
 .ok-org-hd { padding-bottom: 6px; border-bottom: 1px solid var(--border-soft); }
-.ok-org-name strong { font-size: var(--fs-6); }
-.ok-lbl { font-size: var(--fs-5); font-weight: 500; }
+.ok-org-name strong { font-size: var(--fs-6); overflow-wrap: anywhere; }
+.ok-lbl { font-size: var(--fs-5); font-weight: 500; overflow-wrap: anywhere; }
 .ok-sec { color: var(--text-secondary); font-size: var(--fs-4); }
 .ok-muted { margin: 0; color: var(--text-muted); }
 .ok-dot { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--text-muted); }

@@ -10,7 +10,6 @@ import {
   parseCosts,
   parseUsage,
   publicState,
-  validateRef,
   validateSecret,
 } from "../host/core.js";
 
@@ -52,11 +51,9 @@ test("normalizeState drops keys with an unknown account", () => {
   assert.equal(state.activeKeyId, "good");
 });
 
-test("validation rejects header-breaking secrets and bad references", () => {
+test("validation rejects header-breaking secrets", () => {
   assert.throws(() => validateSecret("short"), { code: "invalid_key" });
   assert.throws(() => validateSecret("sk-ok\r\nX-Injected: 1"), { code: "invalid_key" });
-  assert.throws(() => validateRef("not a ref"), { code: "invalid_ref" });
-  assert.equal(validateRef("OPENAI_API_KEY"), "OPENAI_API_KEY");
 });
 
 test("maskKey keeps only the final four code points", () => {

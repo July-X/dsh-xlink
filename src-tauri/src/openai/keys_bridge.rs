@@ -22,12 +22,12 @@ const RESPONSE_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 const ALLOWED_METHODS: &[&str] = &[
     "state",
     "addAccount",
+    "renameAccount",
     "removeAccount",
     "addKey",
     "removeKey",
     "activateKey",
     "restoreOriginal",
-    "setTargetRef",
     "setAdminKey",
     "clearAdminKey",
     "billing",
@@ -193,9 +193,11 @@ mod tests {
         assert!(validate_method("state").is_ok());
         assert!(validate_method("billing").is_ok());
         assert!(validate_method("setAdminKey").is_ok());
+        assert!(validate_method("renameAccount").is_ok());
         assert!(validate_method("removeAccount").is_ok());
         assert!(validate_method("removeKey").is_ok());
         assert!(validate_method("renameKey").is_err());
+        assert!(validate_method("setTargetRef").is_err());
     }
 
     #[test]

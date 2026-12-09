@@ -11,12 +11,12 @@ import { randomUUID } from "node:crypto";
 
 import {
   BILLING_TTL_MS,
+  TARGET_REF,
   cleanLabel,
   fail,
   monthRange,
   normalizeState,
   publicState,
-  validateRef,
   validateSecret,
 } from "./core.js";
 import { fetchBilling } from "./openai.js";
@@ -72,23 +72,30 @@ async function updateState(ctx, mutate) {
   return result;
 }
 
-async function describeTarget(ctx, ref) {
+async function describeTarget(ctx) {
   try {
-    const info = await ctx.credentials.describe(ref);
+    const info = await ctx.credentials.describe(TARGET_REF);
     return {
-      ref,
+      ref: TARGET_REF,
       configured: info?.configured === true,
       writable: info?.writable === true,
       source: typeof info?.source === "string" ? info.source : null,
       masked: typeof info?.masked === "string" ? info.masked : null,
     };
   } catch (error) {
-    return { ref, configured: false, writable: false, source: null, masked: null, error: safeMessage(error) };
+    return { ref: TARGET_REF, configured: false, writable: false, source: null, masked: null, error: safeMessage(error) };
   }
 }
 
 async function stateView(ctx, includeSnapshots = false) {
   const state = await readState(ctx);
+  const target = await describeTarget(ctx);
+  // 内核「模型」页也能写凭据；上次选过的 Key 不一定仍在生效。
+  const selected = state.keys.find((key) => key.id === state.activeKeyId);
+  if (selected !== undefined) {
+    const current = await ctx.credentials.resolve(TARGET_REF).catch(() => undefined);
+    if (current?.value !== selected.secret) state.activeKeyId = null;
+  }
   const snapshots = [];
   if (includeSnapshots) {
     const now = Date.now();
@@ -104,7 +111,7 @@ async function stateView(ctx, includeSnapshots = false) {
       }]);
     }
   }
-  const view = publicState(state, await describeTarget(ctx, state.targetRef));
+  const view = publicState(state, target);
   return includeSnapshots ? { ...view, billingSnapshots: Object.fromEntries(snapshots) } : view;
 }
 
@@ -120,12 +127,12 @@ function findKey(state, id) {
   return key;
 }
 
-async function writeCredential(ctx, ref, secret) {
+async function writeCredential(ctx, secret) {
   try {
-    await ctx.credentials.set(ref, secret);
+    await ctx.credentials.set(TARGET_REF, secret);
   } catch {
     // 底层错误可能把写入的值带进 message；这里只给稳定事实，不把值外发。
-    throw fail("credential_write_failed", `写入凭据 ${ref} 失败：凭据存储不可写或写入被拒绝`);
+    throw fail("credential_write_failed", `写入凭据 ${TARGET_REF} 失败；请检查本地 DSH 凭据库的写入权限后重试`);
   }
 }
 
@@ -139,7 +146,8 @@ async function addAccount(ctx, payload) {
 }
 
 async function renameAccount(ctx, payload) {
-  const label = cleanLabel(payload.label, "OpenAI organization");
+  const label = typeof payload.label === "string" ? cleanLabel(payload.label, "") : "";
+  if (label === "") throw fail("invalid_label", "请输入组织名称");
   await updateState(ctx, (state) => {
     findAccount(state, payload.accountId).label = label;
   });
@@ -214,27 +222,27 @@ async function removeKey(ctx, payload) {
 async function activateKey(ctx, payload) {
   const state = await readState(ctx);
   const key = findKey(state, payload.keyId);
-  const target = await ctx.credentials.describe(state.targetRef);
-  if (target?.writable !== true) {
-    throw fail("target_read_only", `凭据 ${state.targetRef} 当前不可写，请到 Models 设置检查`);
+  const target = await describeTarget(ctx);
+  if (!target.writable) {
+    throw fail("target_read_only", `凭据 ${TARGET_REF} 当前不可写；请检查工作台「设置 → 模型」中的 OpenAI 凭据后重试`);
   }
-  let current = null;
-  try {
-    current = await ctx.credentials.resolve(state.targetRef);
-  } catch {
-    current = null;
+  if (state.original === undefined) {
+    try {
+      const current = await ctx.credentials.resolve(TARGET_REF);
+      if (target.configured && !current?.value) throw fail("missing_credential", "凭据状态已变化");
+      if (current?.value && current.value !== key.secret) {
+        // 先持久化原值，备份失败时不覆盖凭据。
+        await updateState(ctx, (next) => {
+          next.original ??= { key: current.value, ref: TARGET_REF, savedAt: new Date().toISOString() };
+        });
+      }
+    } catch {
+      throw fail("credential_backup_failed", `无法备份 ${TARGET_REF} 的原值，未切换 Key；请检查 DSH 凭据库后重试`);
+    }
   }
-  const backup = current?.value !== undefined
-    && current.value.length > 0
-    && current.value !== key.secret
-    && state.original === undefined
-    ? { key: current.value, ref: state.targetRef, savedAt: new Date().toISOString() }
-    : state.original;
-  await writeCredential(ctx, state.targetRef, key.secret);
+  await writeCredential(ctx, key.secret);
   await updateState(ctx, (next) => {
     next.activeKeyId = key.id;
-    if (backup === undefined) delete next.original;
-    else next.original = backup;
   });
   return stateView(ctx);
 }
@@ -242,20 +250,10 @@ async function activateKey(ctx, payload) {
 async function restoreOriginal(ctx) {
   const state = await readState(ctx);
   if (state.original === undefined) throw fail("no_original", "没有可恢复的原 Key");
-  await writeCredential(ctx, state.original.ref, state.original.key);
+  await writeCredential(ctx, state.original.key);
   await updateState(ctx, (next) => {
     next.activeKeyId = null;
     delete next.original;
-  });
-  return stateView(ctx);
-}
-
-async function setTargetRef(ctx, payload) {
-  const ref = validateRef(payload.ref);
-  await updateState(ctx, (state) => {
-    state.targetRef = ref;
-    state.activeKeyId = null;
-    delete state.original;
   });
   return stateView(ctx);
 }
@@ -354,7 +352,6 @@ export function createHandlers(ctx) {
     removeKey: (payload) => removeKey(ctx, payload),
     activateKey: (payload) => activateKey(ctx, payload),
     restoreOriginal: () => restoreOriginal(ctx),
-    setTargetRef: (payload) => setTargetRef(ctx, payload),
     setAdminKey: (payload) => setAdminKey(ctx, payload),
     clearAdminKey: (payload) => clearAdminKey(ctx, payload),
     billing: (payload) => billing(ctx, payload),

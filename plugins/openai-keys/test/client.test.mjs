@@ -76,6 +76,8 @@ test("workbench client switches keys and reads usage; management stays in the sh
   assert.match(source, /call\("activateKey"/);
   assert.match(source, /call\("state"/);
   assert.match(source, /call\("billing"/);
+  assert.match(source, /第三方模型提供商」选择 openai/);
+  assert.match(source, /在本页切换已绑定的 Key，回到会话选择 OpenAI 模型/);
   assert.doesNotMatch(source, /call\("addAccount"/);
   assert.doesNotMatch(source, /call\("addKey"/);
   assert.doesNotMatch(source, /call\("setAdminKey"/);

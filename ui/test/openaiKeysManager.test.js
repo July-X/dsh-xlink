@@ -2,15 +2,85 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 
 const src = (name) => readFileSync(fileURLToPath(new URL('../src/plugins/' + name, import.meta.url)), 'utf8');
+
+test('首次配置在同一个动作里启停；取消和停机失败不会启用，启动失败只重试启动', async () => {
+  const storeSource = readFileSync(new URL('../src/store.js', import.meta.url), 'utf8');
+  const start = storeSource.slice(storeSource.indexOf('export function startWorkbench'), storeSource.indexOf('export async function stopWorkbench')).replace('export ', '');
+  const actions = src('openaiKeys.js');
+  const prepare = actions.slice(actions.indexOf('export function prepareOpenaiKeys'), actions.indexOf('function rpc')).replace('export ', '');
+  const plugin = { id: 'openai-keys', requestedEnabled: false };
+  const store = { view: { kernel: { running: false } }, starting: false };
+  const calls = [];
+  let running, confirmed, failure;
+  const noop = () => {};
+  const run = runInNewContext(start + prepare + 'prepareOpenaiKeys', {
+    store,
+    withLoading: (_key, task) => task(),
+    withExclusive: (task) => task(),
+    confirmDialog: async () => { calls.push('confirm'); return confirmed; },
+    progress: { resetLog: noop, set: noop, hide: noop, fail: (message) => calls.push(message) },
+    makeChannel: noop, clearLiveEvents: noop, setLastRunId: noop, toastSuccess: noop,
+    toastActionError: noop, showLogs: noop, lastRunning: null,
+    refreshAll: async () => { store.view.kernel.running = running; },
+    invoke: async (command) => { calls.push(command); },
+    ipcCall: async (command) => {
+      calls.push(command);
+      if (command === failure) throw new Error('操作失败');
+      if (command === 'get_status') return { kernel: { running } };
+      if (command === 'stop_kernel') running = false;
+      if (command === 'start_kernel') return { running: running = true };
+    },
+    setBuiltinEnabled: async () => {
+      calls.push('enable');
+      if (failure === 'enable') throw new Error('操作失败');
+      plugin.requestedEnabled = true;
+    },
+    loadBuiltinStatus: noop,
+  });
+
+  running = true;
+  confirmed = false;
+  assert.equal(await run(plugin), false);
+  assert.deepEqual(calls.splice(0), ['get_status', 'confirm']);
+
+  confirmed = true;
+  failure = 'stop_kernel';
+  assert.equal(await run(plugin), false);
+  assert.deepEqual(calls.splice(0), ['get_status', 'confirm', 'stop_kernel', '停止工作台失败：操作失败']);
+  assert.equal(plugin.requestedEnabled, false);
+
+  failure = 'start_kernel';
+  assert.equal(await run(plugin), false);
+  assert.deepEqual(calls.splice(0), ['get_status', 'confirm', 'stop_kernel', 'enable', 'start_kernel', '启动失败：操作失败']);
+  assert.equal(plugin.requestedEnabled, true);
+
+  failure = undefined;
+  assert.equal(await run(plugin), true);
+  assert.deepEqual(calls.splice(0), ['start_kernel', 'resolve_harness_url']);
+  assert.equal(await run(plugin), true);
+  assert.deepEqual(calls.splice(0), []);
+
+  plugin.requestedEnabled = false;
+  running = false;
+  failure = 'enable';
+  assert.equal(await run(plugin), false);
+  assert.deepEqual(calls.splice(0), ['get_status', 'enable', '启用插件失败：操作失败']);
+  failure = undefined;
+  assert.equal(await run(plugin), true);
+  assert.deepEqual(calls, ['get_status', 'enable', 'start_kernel', 'resolve_harness_url']);
+});
 
 test('OpenAI Key 的组织/Key/Admin 管理入口在壳插件页', () => {
   const panel = src('PluginsPanel.vue');
   assert.match(panel, /import OpenaiKeysManager from '\.\/OpenaiKeysManager\.vue'/);
   assert.match(panel, /<OpenaiKeysManager v-model="openaiKeysOpen" \/>/);
   assert.match(panel, /builtin\.id === 'openai-keys'/);
-  assert.match(panel, /openaiKeysOpen = true/);
+  assert.match(panel, /if \(await prepareOpenaiKeys\(builtin\)\) openaiKeysOpen\.value = true/);
+  assert.match(panel, /@click="openOpenaiKeys\(builtin\)"[^>]*>[^<]*启用并配置/);
+  assert.match(src('OpenaiKeysManager.vue'), /@click="openHarnessWindow">去工作台配置 OpenAI 模型/);
 });
 
 test('管理对话框先添加组织，再绑定对话 Key，最后才提示 Admin key 和用量', () => {
@@ -29,13 +99,15 @@ test('管理对话框先添加组织，再绑定对话 Key，最后才提示 Adm
   assert.match(dialog, /loadOpenaiBilling\(/);
 });
 
-test('管理对话框居中、限高并由内部滚动，窄窗/缩放时不撑出外页滚动条', () => {
+test('管理对话框尺寸不随内容变化，窄窗/缩放时在内部滚动', () => {
   const dialog = src('OpenaiKeysManager.vue');
   assert.match(dialog, /align-center/);
   assert.match(dialog, /width="min\(860px, calc\(100vw - 32px\)\)"/);
-  assert.match(dialog, /max-height: 90vh/);
-  assert.match(dialog, /overflow-y: auto/);
-  assert.match(dialog, /min-height: 0/);
+  assert.match(dialog, /:global\(\.el-dialog\.ok-dialog\)\s*\{[^}]*; height: min\(\d+px, calc\(100dvh - \d+px\)\)/);
+  const body = dialog.match(/:global\(\.ok-dialog > \.el-dialog__body\)\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(body, /overflow-y: auto/);
+  assert.match(body, /min-height: 0/);
+  assert.match(body, /scrollbar-gutter: stable/);
   assert.match(dialog, /@media \(max-width: 720px\)/);
 });
 
@@ -100,6 +172,7 @@ test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () =>
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);
   assert.match(actions, /rpc\('addAccount'/);
+  assert.match(actions, /rpc\('renameAccount', \{ accountId, label \}\)/);
   assert.match(actions, /rpc\('addKey'/);
   assert.match(actions, /rpc\('setAdminKey'/);
   assert.doesNotMatch(actions, /localStorage/);
@@ -143,10 +216,18 @@ test('管理面板支持直接切换生效 Key 与恢复原 Key，破坏性动�
   assert.match(dialog, /@confirm="restoreOriginal"/);
 });
 
-test('顶部模型引用编辑器与已有 Key 组织的绑定表单默认渐进折叠', () => {
+test('顶部展示固定引用并引导配置模型和切换 Key，不提供引用编辑', () => {
   const dialog = src('OpenaiKeysManager.vue');
-  assert.match(dialog, /const targetEditing = ref\(false\)/);
-  assert.match(dialog, /v-if="targetEditing" class="ok-target-edit/);
+  const template = dialog.slice(dialog.indexOf('<template>'), dialog.indexOf('<style')).replace(/<!--[\s\S]*?-->/g, '');
+  assert.match(template, /固定引用[\s\S]*?\{\{ view\.targetRef \}\}/);
+  assert.match(template, /设置 → 模型 → 添加模型提供商 → 第三方模型提供商」选择\s*<code[^>]*>openai<\/code>/);
+  assert.match(template, /设置 → OpenAI API Key」选择已绑定的 Key，再回到会话选用 OpenAI 模型/);
+  assert.doesNotMatch(template, /修改引用|保存引用|v-model="target/);
+  assert.doesNotMatch(src('openaiKeys.js'), /rpc\('setTargetRef'/);
+});
+
+test('已有 Key 组织的绑定表单默认折叠', () => {
+  const dialog = src('OpenaiKeysManager.vue');
   assert.match(dialog, /const keyFormOpen = reactive\(\{\}\)/);
   assert.match(dialog, /function isKeyFormVisible\(accountId\)/);
   assert.match(dialog, /return accountKeys\(accountId\)\.length === 0 \|\| keyFormOpen\[accountId\] === true/);
