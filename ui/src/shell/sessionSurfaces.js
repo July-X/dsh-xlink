@@ -71,7 +71,8 @@ export function toggleSessionPlacement() {
 
 const writeSlot = createSessionSlotWriter(async (slot) => {
   await invoke('set_session_surface_slot', slot);
-  // shortcut: 旧版 WKWebView 会替重叠视图设置光标（#315425）；支持版本均修复后可移除裁剪。
+  // shortcut: 旧版 WKWebView 会替重叠视图设置光标（#315425）；裁剪挡元素级光标，
+  // 根节点默认箭头由 Rust 侧 session_cursor 在指针进入槽位时忽略鼠标移动兜住。
   if (/Macintosh/.test(navigator.userAgent)) document.documentElement.style.clipPath = sessionSlotClipPath(slot);
 });
 
