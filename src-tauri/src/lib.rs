@@ -563,6 +563,7 @@ pub fn run() {
             commands::stop_mcode,
             commands::stop_kernel,
             commands::open_harness,
+            commands::resolve_harness_url,
             harness::harness_cmd::harness_open_loading,
             harness::session_surface::set_session_surface_slot,
             harness::session_surface::set_session_surface_popped_out,

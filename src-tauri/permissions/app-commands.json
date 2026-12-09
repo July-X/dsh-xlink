@@ -180,6 +180,7 @@
           "stop_mcode",
           "stop_kernel",
           "open_harness",
+          "resolve_harness_url",
           "harness_open_loading",
           "harness_force_reload",
           "harness_reload_backoff",

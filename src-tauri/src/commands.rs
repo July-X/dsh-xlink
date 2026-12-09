@@ -1564,6 +1564,39 @@ pub async fn open_harness(app: AppHandle) -> Result<(), String> {
     .await
 }
 
+/// 只为管理类调用解析内核入口地址并记到 `harness_url`，不创建、不显示工作台
+/// 窗口。`open_harness` 建窗时顺带做这件事，但 OpenAI Key 管理只需要插件 HTTP
+/// 路由，不需要把工作台窗口打开；内核已经在后台启动时，这条命令让管理面板能
+/// 直接连上同一份插件状态。
+#[tauri::command]
+pub async fn resolve_harness_url(app: AppHandle) -> Result<String, String> {
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    blocking(move || -> Result<String, String> {
+        let state = app.state::<AppState>();
+        let _lifecycle_guard = crate::lock(&state.lifecycle);
+        if shell::shutdown::is_shutting_down() {
+            return Err("应用正在退出，请重启后再试".into());
+        }
+        let settings = settings::load_for_shell(settings::current_mode());
+        if !kernel::lifecycle::port_open(settings.port) {
+            return Err(format!(
+                "内核未在运行（端口 {}），请先启动当前内核",
+                settings.port
+            ));
+        }
+        if let Some(reason) = harness_port_conflict(
+            settings.port,
+            kernel::lifecycle::port_listener_identity(settings.port),
+        ) {
+            return Err(reason);
+        }
+        let resolved = kernel_workbench_url(&data_dir, settings.port)?;
+        *crate::lock(&state.harness_url) = Some(resolved.clone());
+        Ok(resolved)
+    })
+    .await
+}
+
 /// 已有工作台时把它带到台前，返回 `false` 表示还没有可复用的文档。
 ///
 /// 这个入口的语义是「把它带到台前」，不是重新加载：导航会丢掉工作台前端的

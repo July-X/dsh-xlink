@@ -424,6 +424,7 @@ export function startWorkbench({ openWindow = true } = {}) {
         throw error;
       }
       if (openWindow) await invoke('open_harness');
+      else await invoke('resolve_harness_url');
       progress.hide();
       toastSuccess(openWindow
         ? (report.incident ? '工作台已以安全模式启动' : '工作台已启动')
