@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 
 import { createFetchHandler, createHandlers } from "../host/index.js";
@@ -132,4 +133,78 @@ test("RPC state response is masked and unknown methods fail cleanly", async () =
     body: "not json",
   }));
   assert.equal(badResponse.status, 400);
+});
+
+test("organization starts overlap without bypassing spacing, quotas or cooldown", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date("2026-03-31T23:00:00Z") });
+  const handlers = createHandlers(makeCtx());
+  const accounts = [];
+  for (const label of ["slow", "fast", "third", "fourth", "fifth"]) {
+    const { accountId } = await handlers.addAccount({ label });
+    await handlers.setAdminKey({ accountId, key: `sk-admin-test-${label}` });
+    accounts.push(accountId);
+  }
+  const [slow, fast, third, fourth, fifth] = accounts;
+  const calls = [];
+  let releaseSlow;
+  const slowResponse = new Promise((resolve) => { releaseSlow = resolve; });
+  let rateLimited = false;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const label = options.headers.authorization.slice("Bearer sk-admin-test-".length);
+    if (url.includes("/costs?")) calls.push(label);
+    if (label === "slow") await slowResponse;
+    if (rateLimited && label === "fast") {
+      return Response.json({ error: { message: "rate limited" } }, { status: 429, headers: { "retry-after": "60" } });
+    }
+    return Response.json({ data: url.includes("/costs?") ? [{ results: [{ amount: { value: 5, currency: "usd" } }] }] : [] });
+  });
+  const bill = (accountId) => handlers.billing({ accountId });
+  const snapshots = async () => (await handlers.state({ billingSnapshots: true })).billingSnapshots;
+  async function tick(ms) {
+    t.mock.timers.tick(ms);
+    await setImmediate();
+  }
+  const first = bill(slow);
+  const duplicate = bill(slow);
+  const second = bill(fast);
+  const pendingThird = bill(third);
+  const pendingFourth = bill(fourth);
+  const pendingFifth = bill(fifth);
+  await setImmediate();
+  assert.deepEqual(calls, ["slow"]);
+  await tick(1499);
+  assert.deepEqual(calls, ["slow"]);
+  await tick(1);
+  assert.equal((await second).totalCost, 5);
+  assert.deepEqual(calls, ["slow", "fast"]);
+  assert.equal((await snapshots())[fast].stale, false);
+  assert.equal((await snapshots())[slow], undefined);
+  await tick(1500);
+  await tick(1500);
+  await Promise.all([pendingThird, pendingFourth]);
+  await tick(1500);
+  assert.equal((await pendingFifth).error.code, "local_rate_limited");
+  assert.deepEqual(calls, ["slow", "fast", "third", "fourth"]);
+
+  // Clearing a credential while its old request is running cannot refill the cache.
+  await handlers.clearAdminKey({ accountId: slow });
+  releaseSlow();
+  assert.equal((await first).available, false);
+  assert.equal((await duplicate).available, false);
+  assert.equal((await snapshots())[slow], undefined);
+
+  await tick(5 * 60_000);
+  assert.equal((await snapshots())[fast].stale, true);
+  rateLimited = true;
+  const providerLimited = bill(fast);
+  const queuedBefore429 = bill(fifth);
+  assert.equal((await providerLimited).error.code, "rate_limited");
+  await tick(1500);
+  assert.equal((await queuedBefore429).error.code, "rate_limited");
+  assert.deepEqual(calls, ["slow", "fast", "third", "fourth", "fast"]);
+  const saved = (await snapshots())[fast];
+  assert.equal(saved.totalCost, 5);
+  assert.equal(saved.stale, true);
+  await tick(60 * 60_000);
+  assert.deepEqual(await snapshots(), {});
 });

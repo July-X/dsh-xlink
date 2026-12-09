@@ -13,6 +13,7 @@ import {
   BILLING_TTL_MS,
   cleanLabel,
   fail,
+  monthRange,
   normalizeState,
   publicState,
   validateRef,
@@ -30,18 +31,10 @@ const METHOD_PATTERN = /^[A-Za-z0-9_$.-]+$/;
 /** 账单缓存只在内存里；财务数据不落盘。 */
 const billingCache = new Map();
 const billingInflight = new Map();
-const billingCooldown = new Map();
-// 同一个进程里可能同时有管理面板与工作台设置页在查用量。所有真正发网的
-// 账单查询串行化，并在两次查询之间留出间隔：每次查询本身最多 4 发
-// （costs + usage + 1 个项目 + 1 页 Key），30 次/分钟的上限下 1.5s 间隔
-// 仍能留出余量，也不会因为多个组织同时打开而瞬间打满。
+// 管理面板和工作台共用发起间隔与额度；慢组织不阻塞其他组织。
 const BILLING_GAP_MS = 1_500;
-// 每次 fetchBilling 最多 6 发管理接口请求；一分钟最多起 4 次组织刷新
-// （4 × 6 = 24），给 costs/usage 的分页和并发留余量。超出的在本地
-// 直接返回限频错误，不再拿 OpenAI 的 429 当第一道闸。
 const BILLING_MAX_FETCHES_PER_MINUTE = 4;
 let billingChain = Promise.resolve();
-let billingLastFinishedAt = 0;
 let billingGlobalCooldown = null;
 const billingStarts = [];
 
@@ -51,15 +44,13 @@ function delay(ms) {
 
 function queueBilling(task) {
   const run = billingChain.then(async () => {
-    const wait = Math.max(0, billingLastFinishedAt + BILLING_GAP_MS - Date.now());
+    const wait = (billingStarts.at(-1) ?? -Infinity) + BILLING_GAP_MS - Date.now();
     if (wait > 0) await delay(wait);
-    return task();
+    return { result: task() };
   });
-  billingChain = run.then(
-    () => { billingLastFinishedAt = Date.now(); },
-    () => { billingLastFinishedAt = Date.now(); },
-  );
-  return run;
+  // The queue waits for admission, not for the nested network promise.
+  billingChain = run.then(() => {}, () => {});
+  return run.then(({ result }) => result);
 }
 
 function safeMessage(error) {
@@ -96,9 +87,25 @@ async function describeTarget(ctx, ref) {
   }
 }
 
-async function stateView(ctx) {
+async function stateView(ctx, includeSnapshots = false) {
   const state = await readState(ctx);
-  return publicState(state, await describeTarget(ctx, state.targetRef));
+  const snapshots = [];
+  if (includeSnapshots) {
+    const now = Date.now();
+    const { month } = monthRange(new Date(now));
+    for (const account of state.accounts) {
+      const cached = billingCache.get(account.id);
+      if (!account.adminKey || cached?.value.month !== month) continue;
+      const { fetchedAt, totalCost, currency, inputTokens, outputTokens, requests, rows } = cached.value;
+      snapshots.push([account.id, {
+        fetchedAt, totalCost, currency, inputTokens, outputTokens, requests,
+        spendLimit: rows.find((row) => row.spendLimit)?.spendLimit,
+        stale: now - cached.cachedAt >= BILLING_TTL_MS,
+      }]);
+    }
+  }
+  const view = publicState(state, await describeTarget(ctx, state.targetRef));
+  return includeSnapshots ? { ...view, billingSnapshots: Object.fromEntries(snapshots) } : view;
 }
 
 function findAccount(state, id) {
@@ -149,7 +156,6 @@ async function removeAccount(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
-  billingCooldown.delete(payload.accountId);
   return stateView(ctx);
 }
 
@@ -173,7 +179,7 @@ async function addKey(ctx, payload) {
     });
   });
   billingCache.delete(payload.accountId);
-  billingCooldown.delete(payload.accountId);
+  billingInflight.delete(payload.accountId);
   return { state: await stateView(ctx), keyId };
 }
 
@@ -186,7 +192,7 @@ async function renameKey(ctx, payload) {
     key.label = label;
   });
   billingCache.delete(accountId);
-  billingCooldown.delete(accountId);
+  billingInflight.delete(accountId);
   return stateView(ctx);
 }
 
@@ -201,7 +207,7 @@ async function removeKey(ctx, payload) {
     state.keys = state.keys.filter((entry) => entry.id !== key.id);
   });
   billingCache.delete(accountId);
-  billingCooldown.delete(accountId);
+  billingInflight.delete(accountId);
   return stateView(ctx);
 }
 
@@ -263,8 +269,6 @@ async function setAdminKey(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
-  billingCooldown.delete(payload.accountId);
-  billingGlobalCooldown = null;
   return stateView(ctx);
 }
 
@@ -276,8 +280,6 @@ async function clearAdminKey(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
-  billingCooldown.delete(payload.accountId);
-  billingGlobalCooldown = null;
   return stateView(ctx);
 }
 
@@ -289,68 +291,61 @@ async function billing(ctx, payload) {
     return { available: false, reason: "no_admin_key" };
   }
   const cached = billingCache.get(account.id);
-  if (payload.refresh !== true && cached !== undefined && Date.now() - cached.cachedAt < BILLING_TTL_MS) {
+  const now = new Date();
+  if (payload.refresh !== true && cached?.value.month === monthRange(now).month && +now - cached.cachedAt < BILLING_TTL_MS) {
     return cached.value;
-  }
-  const cooldown = billingCooldown.get(account.id);
-  if (cooldown !== undefined && cooldown.until > Date.now()) return cooldown.value;
-  if (billingGlobalCooldown !== null && billingGlobalCooldown.until > Date.now()) {
-    return billingGlobalCooldown.value;
   }
   const running = billingInflight.get(account.id);
   if (running !== undefined) return running;
-  const now = Date.now();
-  while (billingStarts.length > 0 && now - billingStarts[0] >= 60_000) billingStarts.shift();
-  if (billingStarts.length >= BILLING_MAX_FETCHES_PER_MINUTE) {
-    const wait = Math.max(1, Math.ceil((60_000 - (now - billingStarts[0])) / 1000));
-    return {
-      available: true,
-      fetchedAt: new Date().toISOString(),
-      error: {
-        code: "local_rate_limited",
-        message: `用量查询已自动限频（每分钟最多 ${BILLING_MAX_FETCHES_PER_MINUTE} 次组织刷新），请等待约 ${wait} 秒后再试。这不是组织余额或费用不足。`,
-        retryAfterSeconds: wait,
-        retryAt: new Date(now + wait * 1000).toISOString(),
-      },
-    };
-  }
-  billingStarts.push(now);
-  const pending = queueBilling(() => fetchBilling({ adminKey: account.adminKey, storedKeys }))
-    .then((value) => {
+  if (billingGlobalCooldown?.until > +now) return billingGlobalCooldown.value;
+
+  const invalidated = { available: false, reason: "billing_changed" };
+  const pending = queueBilling(() => {
+    if (billingInflight.get(account.id) !== pending) return invalidated;
+    const start = Date.now();
+    if (billingGlobalCooldown?.until > start) return billingGlobalCooldown.value;
+    while (billingStarts.length > 0 && start - billingStarts[0] >= 60_000) billingStarts.shift();
+    if (billingStarts.length >= BILLING_MAX_FETCHES_PER_MINUTE) {
+      const wait = Math.ceil((billingStarts[0] + 60_000 - start) / 1000);
+      const error = fail("local_rate_limited", `用量查询已自动限频（每分钟最多 ${BILLING_MAX_FETCHES_PER_MINUTE} 次组织刷新），请等待约 ${wait} 秒后再试。这不是组织余额或费用不足。`);
+      error.retryAfterSeconds = wait;
+      throw error;
+    }
+    billingStarts.push(start);
+    return fetchBilling({ adminKey: account.adminKey, storedKeys }).then((value) => {
+      if (billingInflight.get(account.id) !== pending) return invalidated;
       const result = { available: true, ...value };
       billingCache.set(account.id, { cachedAt: Date.now(), value: result });
-      billingCooldown.delete(account.id);
       return result;
-    })
-    .catch((error) => {
-      const retryAfterSeconds = Number(error?.retryAfterSeconds);
-      const value = {
-        available: true,
-        fetchedAt: new Date().toISOString(),
-        error: {
-          code: error?.code ?? "billing_failed",
-          message: safeMessage(error),
-          ...(Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-            ? { retryAfterSeconds, retryAt: new Date(Date.now() + retryAfterSeconds * 1000).toISOString() }
-            : {}),
-        },
-      };
-      if (error?.code === "rate_limited" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
-        billingCooldown.set(account.id, { until: Date.now() + retryAfterSeconds * 1000, value });
-        billingGlobalCooldown = { until: Date.now() + retryAfterSeconds * 1000, value };
-      }
-      return value;
-    })
-    .finally(() => {
-      billingInflight.delete(account.id);
     });
+  }).catch((error) => {
+    const now = Date.now();
+    const retryAfterSeconds = Number(error?.retryAfterSeconds);
+    const until = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+      ? now + retryAfterSeconds * 1000 : 0;
+    const value = {
+      available: true,
+      fetchedAt: new Date(now).toISOString(),
+      error: {
+        code: error?.code ?? "billing_failed",
+        message: safeMessage(error),
+        ...(until > 0 ? { retryAfterSeconds, retryAt: new Date(until).toISOString() } : {}),
+      },
+    };
+    if (error?.code === "rate_limited" && until > (billingGlobalCooldown?.until ?? 0)) {
+      billingGlobalCooldown = { until, value };
+    }
+    return billingInflight.get(account.id) === pending ? value : invalidated;
+  }).finally(() => {
+    if (billingInflight.get(account.id) === pending) billingInflight.delete(account.id);
+  });
   billingInflight.set(account.id, pending);
   return pending;
 }
 
 export function createHandlers(ctx) {
   return {
-    state: () => stateView(ctx),
+    state: (payload) => stateView(ctx, payload?.billingSnapshots === true),
     addAccount: (payload) => addAccount(ctx, payload),
     renameAccount: (payload) => renameAccount(ctx, payload),
     removeAccount: (payload) => removeAccount(ctx, payload),

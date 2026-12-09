@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require("react");
     const e = React.createElement;
-    const { useEffect, useState } = React;
+    const { useEffect, useRef, useState } = React;
     const ROUTE = "/api/xlink-openai-keys";
 
     const L = {
@@ -43,6 +43,10 @@ window.__ModuleLoader__.load({
       usageRateLimited: "用量暂不可用（限流）",
       usageQuota: "额度或余额不足",
       usageFailed: "用量暂时不可用",
+      usageRefreshing: "更新中…",
+      usageRefreshLimited: "刷新受限，显示上次数据",
+      usageRefreshFailed: "更新失败，显示上次数据",
+      usageUpdated: "上次更新：",
     };
 
     const CSS = [
@@ -118,45 +122,53 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false);
       const [billing, setBilling] = useState({});
 
-      async function loadBilling(accountId) {
-        setBilling((previous) => ({ ...previous, [accountId]: { loading: true } }));
-        try {
-          const value = await call("billing", { accountId: accountId });
-          setBilling((previous) => ({ ...previous, [accountId]: value }));
-        } catch (failure) {
-          setBilling((previous) => ({
-            ...previous,
-            [accountId]: { error: { code: "rpc_failed", message: String(failure?.message || failure) } },
-          }));
-        }
-      }
+      const loadSeq = useRef(0);
 
-      async function loadBillingForAccounts(accounts) {
-        for (const account of accounts) {
-          if (account.adminKeyConfigured === true) await loadBilling(account.id);
+      async function loadBilling(accountId, snapshot, seq) {
+        let result;
+        try {
+          const value = await call("billing", { accountId });
+          result = value.error ? { value: snapshot, error: value.error }
+            : value.available ? { value } : { error: {} };
+        } catch (failure) {
+          result = { value: snapshot, error: { message: String(failure?.message || failure) } };
+        }
+        if (seq === loadSeq.current) {
+          setBilling((previous) => ({ ...previous, [accountId]: result }));
         }
       }
 
       async function load() {
+        const seq = ++loadSeq.current;
         setLoading(true);
         setError("");
-        let next = null;
         try {
-          next = await call("state", {});
+          const next = await call("state", { billingSnapshots: true });
+          if (seq !== loadSeq.current) return;
+          const entries = (next.accounts || []).filter((account) => account.adminKeyConfigured === true).map(({ id }) => {
+            const value = next.billingSnapshots?.[id];
+            return [id, { value, loading: !value || value.stale }];
+          });
+          setBilling(Object.fromEntries(entries));
           setState(next);
+          for (const [id, entry] of entries) {
+            if (entry.loading) void loadBilling(id, entry.value, seq);
+          }
         } catch (failure) {
-          setError(L.loadFailed + String(failure?.message || failure));
+          if (seq === loadSeq.current) {
+            setError(L.loadFailed + String(failure?.message || failure));
+            setBilling((previous) => Object.fromEntries(Object.entries(previous).map(([id, entry]) => [
+              id, entry.loading ? { value: entry.value, error: {} } : entry,
+            ])));
+          }
         } finally {
-          setLoading(false);
-        }
-        if (next !== null) {
-          setBilling({});
-          void loadBillingForAccounts(next.accounts || []);
+          if (seq === loadSeq.current) setLoading(false);
         }
       }
 
       useEffect(() => {
         void load();
+        return () => { loadSeq.current++; };
       }, []);
 
       async function activate(keyId) {
@@ -185,7 +197,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      if (loading) {
+      if (loading && state === null) {
         return e("section", { className: "xok-section" },
           e("style", null, CSS),
           e("p", { className: "xok-muted" }, L.loading),
@@ -211,25 +223,22 @@ window.__ModuleLoader__.load({
         return keys.filter((key) => key.accountId === accountId);
       }
 
-      function usageText(accountId) {
-        const value = billing[accountId];
-        if (value?.loading) return L.usageLoading;
-        if (value?.error) {
-          if (value.error.code === "rate_limited" || value.error.code === "local_rate_limited") return L.usageRateLimited;
-          if (value.error.code === "insufficient_quota") return L.usageQuota;
+      function usageText(entry = {}) {
+        const { value, loading, error } = entry;
+        const rateLimited = error?.code === "rate_limited" || error?.code === "local_rate_limited";
+        if (!value && error) {
+          if (rateLimited) return L.usageRateLimited;
+          if (error.code === "insufficient_quota") return L.usageQuota;
           return L.usageFailed;
         }
-        if (value?.available === false) return L.usageFailed;
-        if (value?.available === true) {
-          const limited = Array.isArray(value.rows) ? value.rows.find((row) => row?.spendLimit) : null;
-          const summary = L.usagePrefix + " " + formatMoney(value.totalCost, value.currency)
-            + " · " + formatCount(Number(value.inputTokens || 0) + Number(value.outputTokens || 0)) + " tok"
-            + " · " + formatCount(value.requests) + " 次";
-          return limited
-            ? summary + " · " + L.usageLimit + " " + formatMoney(limited.spendLimit.amount, limited.spendLimit.currency)
-            : summary;
-        }
-        return L.usageLoading;
+        if (!value) return L.usageLoading;
+        const limit = value.spendLimit ?? value.rows?.find((row) => row.spendLimit)?.spendLimit;
+        const summary = L.usagePrefix + " " + formatMoney(value.totalCost, value.currency)
+          + " · " + formatCount(Number(value.inputTokens || 0) + Number(value.outputTokens || 0)) + " tok"
+          + " · " + formatCount(value.requests) + " 次";
+        const status = loading ? L.usageRefreshing
+          : rateLimited ? L.usageRefreshLimited : error ? L.usageRefreshFailed : "";
+        return [summary, status, limit && L.usageLimit + " " + formatMoney(limit.amount, limit.currency)].filter(Boolean).join(" · ");
       }
 
       return e("section", { className: "xok-section" },
@@ -254,7 +263,7 @@ window.__ModuleLoader__.load({
           e("p", { className: "xok-muted" }, L.targetHint),
           e("div", { className: "xok-actions" },
             e("button", { type: "button", className: "xok-button", onClick: openManager }, L.manage),
-            e("button", { type: "button", className: "xok-button", disabled: busy, onClick: load }, L.refresh),
+            e("button", { type: "button", className: "xok-button", disabled: busy || loading, onClick: load }, L.refresh),
           ),
         ),
 
@@ -262,6 +271,8 @@ window.__ModuleLoader__.load({
           e("div", { className: "xok-cardHead" }, e("h3", { className: "xok-cardTitle" }, "组织")),
           accounts.length === 0 ? e("p", { className: "xok-muted" }, L.empty) : accounts.map((account) => {
             const list = accountKeys(account.id);
+            const usage = billing[account.id];
+            const updated = usage?.value?.fetchedAt;
             return e("div", { className: "xok-org", key: account.id },
               e("div", { className: "xok-orgHead" },
                 e("strong", null, account.label),
@@ -270,8 +281,8 @@ window.__ModuleLoader__.load({
               account.adminKeyConfigured === true
                 ? e("div", {
                     className: "xok-usage",
-                    title: billing[account.id]?.error?.message || undefined,
-                  }, usageText(account.id))
+                    title: [updated && L.usageUpdated + new Date(updated).toLocaleString("zh-CN"), usage?.error?.message].filter(Boolean).join("\n") || undefined,
+                  }, usageText(usage))
                 : null,
               list.length === 0
                 ? e("p", { className: "xok-muted" }, L.noKey)
@@ -282,7 +293,7 @@ window.__ModuleLoader__.load({
                         type: "radio",
                         name: "xok-active-key",
                         checked: key.active === true,
-                        disabled: busy,
+                        disabled: busy || loading,
                         onChange: () => activate(key.id),
                         "aria-label": key.label,
                       }),
