@@ -48,6 +48,7 @@ const orgDraft = ref('');
 const keyLabel = reactive({});
 const keyValue = reactive({});
 const adminValue = reactive({});
+const adminOpen = reactive({});
 const billing = reactive({});
 
 const accounts = computed(() => view.value?.accounts || []);
@@ -175,6 +176,7 @@ async function bindAdmin(account) {
   await run('admin:' + account.id, async () => {
     view.value = await setOpenaiAdminKey(account.id, key);
     adminValue[account.id] = '';
+    adminOpen[account.id] = false;
     await loadBilling(account.id, true);
     toastSuccess('已绑定 Admin key，正在读取该组织用量');
   });
@@ -184,6 +186,7 @@ async function clearAdmin(account) {
   await run('admin-clear:' + account.id, async () => {
     view.value = await clearOpenaiAdminKey(account.id);
     delete billing[account.id];
+    adminOpen[account.id] = false;
     toastSuccess('已清除 Admin key，账单不再查询');
   });
 }
@@ -318,11 +321,16 @@ watch(
                   <Trash2 :size="13" aria-hidden="true" />清除
                 </el-button>
               </div>
-              <div v-else class="openai-keys-form-row">
+              <div v-else class="openai-keys-admin-collapsed">
+                <span class="openai-keys-admin-hint"><ShieldCheck :size="14" aria-hidden="true" />绑定 Admin key 可查看该组织 token 用量</span>
+                <el-button v-if="!adminOpen[account.id]" text size="small" @click="adminOpen[account.id] = true">绑定 Admin key</el-button>
+              </div>
+              <div v-if="!hasAdmin(account) && adminOpen[account.id]" class="openai-keys-form-row">
                 <el-input v-model="adminValue[account.id]" type="password" show-password placeholder="sk-admin-..." autocomplete="new-password" />
                 <el-button :loading="busy === 'admin:' + account.id" :disabled="String(adminValue[account.id] || '').trim() === ''" @click="bindAdmin(account)">
                   <ShieldCheck :size="14" aria-hidden="true" />绑定 Admin key
                 </el-button>
+                <el-button text @click="adminOpen[account.id] = false">取消</el-button>
               </div>
 
               <div v-if="hasAdmin(account)" class="openai-keys-billing">
@@ -459,6 +467,7 @@ watch(
 
 .openai-keys-org-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   margin-top: 14px;
 }
@@ -477,8 +486,18 @@ watch(
 .openai-keys-org {
   display: grid;
   gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-soft);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.openai-keys-org-head {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .openai-keys-block {
@@ -516,6 +535,26 @@ watch(
 .openai-keys-notice--warning {
   border-color: var(--warning);
   color: var(--warning);
+}
+
+.openai-keys-admin-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.openai-keys-admin-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+}
+
+.openai-keys-admin-collapsed .el-button {
+  margin-left: auto;
 }
 
 .openai-keys-notice-text {

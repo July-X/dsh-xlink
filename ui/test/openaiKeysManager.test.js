@@ -39,6 +39,15 @@ test('管理对话框居中、限高并由内部滚动，窄窗/缩放时不撑�
   assert.match(dialog, /@media \(max-width: 720px\)/);
 });
 
+test('组织用独立卡片；Admin key 未绑定时默认折叠', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  assert.match(dialog, /border-radius: 8px/);
+  assert.match(dialog, /background: var\(--surface-subtle\)/);
+  assert.match(dialog, /const adminOpen = reactive/);
+  assert.match(dialog, /adminOpen\[account\.id\] = true/);
+  assert.match(dialog, /v-if="!hasAdmin\(account\) && adminOpen\[account\.id\]"/);
+});
+
 test('管理动作只经 Tauri 的 openai_keys_rpc，不在前端存 Key', () => {
   const actions = src('openaiKeys.js');
   assert.match(actions, /invoke\('openai_keys_rpc'/);
