@@ -4,7 +4,7 @@ import { FolderOpen, History, Monitor, Network } from '@lucide/vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { formatBytes } from '../shell/labels.js';
-import { confirmDialog, formatActionError } from '../shell/notify.js';
+import { confirmDialog, formatActionError, toastActionError, toastSuccess } from '../shell/notify.js';
 import LanPeers from './LanPeers.vue';
 import LanTransferActivity from './LanTransferActivity.vue';
 import LanTransferHistory from './LanTransferHistory.vue';
@@ -89,6 +89,15 @@ async function addPeer() {
   const entered = peerCode.value;
   if (canPair.value &&
     await act('add_peer', { code: entered.trim() }) && peerCode.value === entered) peerCode.value = '';
+}
+
+async function copyPairingCode() {
+  try {
+    await navigator.clipboard.writeText(snapshot.value.pairing_code);
+    toastSuccess('配对码已复制');
+  } catch (error) {
+    toastActionError('复制配对码失败', error, '可在对端手动输入六位数字');
+  }
 }
 
 onMounted(() => {
@@ -209,8 +218,19 @@ onBeforeUnmount(() => {
               <el-button link :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code', { direct: true })">使用长码直连</el-button>
             </div>
             <template v-if="snapshot.pairing_code">
-              <label for="lan-pairing-code">{{ snapshot.pairing_code.startsWith('XL1-') ? '长配对码' : '六位配对码' }}</label>
-              <el-input id="lan-pairing-code" :model-value="snapshot.pairing_code" readonly />
+              <template v-if="snapshot.pairing_code.startsWith('XL1-')">
+                <label for="lan-pairing-code">长配对码</label>
+                <el-input id="lan-pairing-code" :model-value="snapshot.pairing_code" readonly />
+              </template>
+              <template v-else>
+                <span id="lan-pin-label">六位配对码</span>
+                <div class="lan-pin-row">
+                  <code class="lan-pin" aria-describedby="lan-pin-label">
+                    <span v-for="(digit, index) in snapshot.pairing_code" :key="index">{{ digit }}</span>
+                  </code>
+                  <el-button link type="primary" @click="copyPairingCode">复制配对码</el-button>
+                </div>
+              </template>
               <p>仅通过可信渠道分享，2 分钟内有效，成功后立即失效。</p>
             </template>
           </div>
@@ -270,6 +290,15 @@ onBeforeUnmount(() => {
 }
 :global(.lan-interface-options .el-select-dropdown__item) { height: auto; padding-block: 8px; line-height: 1.5; }
 .lan-share { border-top: 1px solid var(--border); padding-top: 12px; width: 100%; }
+.lan-pin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; min-width: 0; }
+.lan-pin {
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; width: min(100%, 18rem);
+  color: var(--text); font: 600 24px/1 var(--font-mono);
+}
+.lan-pin span {
+  display: grid; place-items: center; height: 48px;
+  border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface-sunken);
+}
 .lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: 8px; }
 .lan-alert, .lan-warning { padding: 8px 12px; border-radius: 8px; }
 .lan-transfer > .lan-alert { position: sticky; top: 0; z-index: 1; margin: 0; }

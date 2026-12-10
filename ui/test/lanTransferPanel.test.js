@@ -119,7 +119,8 @@ test('restores local state and never redirects a native drop to a shifted or off
   click('生成六位配对码');
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'create_code' });
-  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], '004307');
+  const tiles = () => find((node) => node.tag === 'code' && node.props['aria-describedby'] === 'lan-pin-label');
+  assert.deepEqual(walk(tiles()).filter((node) => node.tag === 'span').map(text), [...'004307']);
   const code = () => find((node) => node.props.id === 'lan-peer-code');
   for (const invalid of ['12345', '12345a', '1234567']) {
     code().props['onUpdate:modelValue'](invalid);
@@ -135,6 +136,8 @@ test('restores local state and never redirects a native drop to a shifted or off
   click('使用长码直连');
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'create_code', direct: true });
+  assert.equal(tiles(), undefined);
+  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], 'XL1-synthetic-direct');
   code().props['onUpdate:modelValue']('XL1-synthetic-direct');
   await settle();
   find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
