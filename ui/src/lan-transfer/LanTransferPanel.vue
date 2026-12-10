@@ -168,18 +168,17 @@ onBeforeUnmount(() => {
       >
         <div v-if="settings === 'network'" class="lan-settings">
           <p>本机设备编号：<strong>{{ snapshot.device }}</strong></p>
-          <div class="lan-controls">
-            <label for="lan-interface">绑定网卡</label>
-            <el-select
-              id="lan-interface" :model-value="snapshot.network_error ? '' : interfaceKey(snapshot.selected)"
-              placeholder="请选择本地网卡" :disabled="busy || !snapshot.interfaces.length" @change="selectInterface"
-            >
-              <el-option
-                v-for="binding in snapshot.interfaces" :key="interfaceKey(binding)"
-                :label="`${binding.name} · ${binding.address}`" :value="interfaceKey(binding)"
-              />
-            </el-select>
-          </div>
+          <label for="lan-interface">绑定网卡</label>
+          <el-select
+            id="lan-interface" class="lan-interface" popper-class="lan-interface-options" fit-input-width
+            :model-value="snapshot.network_error ? '' : interfaceKey(snapshot.selected)"
+            placeholder="请选择本地网卡" :disabled="busy || !snapshot.interfaces.length" @change="selectInterface"
+          >
+            <el-option
+              v-for="binding in snapshot.interfaces" :key="interfaceKey(binding)"
+              :label="`${binding.name} · ${binding.address}`" :value="interfaceKey(binding)"
+            />
+          </el-select>
           <p v-if="snapshot.network_error || snapshot.network_warning">{{ snapshot.network_error || snapshot.network_warning }}</p>
           <p v-else-if="snapshot.selected">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
           <p v-else>请先确认一张可用的局域网网卡。仅打开此页面不会开启接收。</p>
@@ -256,9 +255,15 @@ onBeforeUnmount(() => {
 .lan-files li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--surface-sunken); }
 .lan-files small { flex: none; color: var(--text-secondary); }
 .lan-settings { display: grid; justify-items: start; gap: 10px; overflow-wrap: anywhere; }
-.lan-settings :is(p, .el-select) { margin: 0; }
+.lan-settings p { margin: 0; }
 .lan-settings :is(form, .el-input) { width: 100%; }
-.lan-controls .el-select { width: min(100%, 16rem); }
+.lan-interface { width: 100%; min-width: 0; }
+.lan-interface :deep(.el-select__placeholder) { position: static; transform: none; }
+.lan-interface :deep(.el-select__placeholder),
+:global(.lan-interface-options .el-select-dropdown__item) {
+  white-space: normal; overflow-wrap: anywhere;
+}
+:global(.lan-interface-options .el-select-dropdown__item) { height: auto; padding-block: 8px; line-height: 1.5; }
 .lan-share { border-top: 1px solid var(--border); padding-top: 12px; width: 100%; }
 .lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: 8px; }
 .lan-alert, .lan-warning { padding: 8px 12px; border-radius: 8px; }
