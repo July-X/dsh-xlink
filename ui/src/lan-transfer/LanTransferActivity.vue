@@ -1,31 +1,32 @@
 <script setup>
+import { Download } from '@lucide/vue';
 import { formatBytes } from '../shell/labels.js';
 
 defineProps({
   transfers: { type: Array, required: true },
-  history: { type: Array, required: true },
   busy: Boolean,
 });
-const emit = defineEmits(['cancel', 'open-folder', 'clear-history']);
+const emit = defineEmits(['cancel']);
 const stateLabels = {
   waiting: '等待确认', running: '传输中', delivered: '已送达', saved: '已保存', partial: '部分完成',
   unconfirmed: '未确认送达', failed: '传输失败', canceled: '已取消',
 };
 const directions = { sent: '发送给', received: '接收自' };
-const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 function running(transfer) {
   return transfer.state === 'waiting' || transfer.state === 'running';
 }
 </script>
 
 <template>
-  <details class="card lan-activity" open>
-    <summary>传输进度（{{ transfers.length }}）</summary>
-    <p v-if="!transfers.length">暂时没有传输任务。</p>
-    <ul v-else class="lan-activity-list">
+  <details class="lan-activity" open>
+    <summary><Download :size="16" aria-hidden="true" /> 传输进度（{{ transfers.length }}）</summary>
+    <ul class="lan-activity-list">
       <li v-for="transfer in transfers" :key="transfer.id">
         <h3>{{ directions[transfer.direction] }}设备 {{ transfer.device }}</h3>
-        <p role="status">{{ stateLabels[transfer.state] ?? transfer.state }}</p>
+        <p class="lan-transfer-state" role="status">
+          {{ stateLabels[transfer.state] ?? transfer.state }}
+          <strong v-if="transfer.state === 'running' && transfer.total > 0">{{ Math.floor(100 * transfer.bytes / transfer.total) }}%</strong>
+        </p>
         <progress
           v-if="transfer.state === 'running'" :value="transfer.total > 0 ? transfer.bytes : undefined"
           :max="transfer.total || 1" :aria-label="`设备 ${transfer.device} 的传输进度`"
@@ -40,32 +41,17 @@ function running(transfer) {
       </li>
     </ul>
   </details>
-
-  <section class="card lan-activity" aria-labelledby="lan-history-heading">
-    <h2 id="lan-history-heading">本机传输历史</h2>
-    <p v-if="!history.length">暂时没有传输记录。</p>
-    <template v-else>
-      <el-button :disabled="busy" @click="emit('clear-history')">清除历史</el-button>
-      <ul class="lan-activity-list">
-        <li v-for="entry in history" :key="entry.id">
-          <h3>{{ directions[entry.direction] }}设备 {{ entry.device }}</h3>
-          <p>{{ dateTime.format(entry.finished_at) }} · {{ entry.partial ? '部分完成' : entry.direction === 'received' ? '已保存' : '已送达' }}</p>
-          <ul><li v-for="(file, index) in entry.files" :key="index">{{ file }}</li></ul>
-          <el-button
-            v-if="entry.direction === 'received'" :disabled="busy" @click="emit('open-folder', entry.id)"
-          >打开所在文件夹</el-button>
-        </li>
-      </ul>
-    </template>
-  </section>
 </template>
 
 <style scoped>
-.lan-activity :is(h2, h3) { margin: 0 0 8px; }
-.lan-activity p { margin: 4px 0 8px; }
-.lan-activity ul { margin: 4px 0 8px; padding-inline-start: 1.25rem; }
-.lan-activity summary { cursor: pointer; font-weight: 600; }
-.lan-activity .lan-activity-list { padding-inline-start: 0; list-style: none; }
-.lan-activity-list > li { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--el-border-color); }
-.lan-activity progress { width: min(100%, 22rem); accent-color: var(--el-color-primary); }
+.lan-activity { padding: 16px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface); }
+.lan-activity summary { cursor: pointer; font-size: 15px; font-weight: 600; }
+.lan-activity summary svg { vertical-align: -3px; }
+.lan-activity-list { margin: 0; padding: 0; list-style: none; }
+.lan-activity-list > li { display: grid; justify-items: start; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.lan-activity-list :is(h3, p) { margin: 0; font-size: 13px; }
+.lan-activity-list p { color: var(--text-secondary); }
+.lan-transfer-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.lan-transfer-state strong { color: var(--accent); font-size: 22px; font-variant-numeric: tabular-nums; }
+.lan-activity progress { width: 100%; height: 8px; accent-color: var(--accent); }
 </style>

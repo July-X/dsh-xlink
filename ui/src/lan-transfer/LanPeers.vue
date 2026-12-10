@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
+import { Monitor, Search, Upload, UserPlus } from '@lucide/vue';
 import { listenFileDrop } from '../shell/bridge.js';
 import { formatActionError } from '../shell/notify.js';
 
@@ -8,11 +9,9 @@ const props = defineProps({
   onlinePeers: { type: Array, required: true },
   networkReady: Boolean,
   busy: Boolean,
-  addPeer: { type: Function, required: true },
 });
-const emit = defineEmits(['remove', 'pick', 'drop', 'drag']);
+const emit = defineEmits(['pair', 'remove', 'pick', 'drop', 'drag']);
 const cards = shallowRef(null);
-const code = shallowRef('');
 const search = shallowRef('');
 const hover = shallowRef('');
 const dropError = shallowRef('');
@@ -25,13 +24,6 @@ const matchingPeers = computed(() => {
   const query = search.value.trim().toLowerCase();
   return props.peers.filter(({ device, ip }) => device.toLowerCase().includes(query) || ip?.includes(query));
 });
-
-async function add() {
-  const entered = code.value;
-  if (!props.busy && props.networkReady && entered.trim() && await props.addPeer(entered.trim()) && code.value === entered) {
-    code.value = '';
-  }
-}
 
 function hit(position) {
   if (!position) return;
@@ -95,64 +87,86 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="card lan-peers" aria-labelledby="lan-peers-heading">
-    <h2 id="lan-peers-heading">已配对设备</h2>
-    <form class="lan-controls" @submit.prevent="add">
-      <label for="lan-peer-code">配对码</label>
-      <el-input id="lan-peer-code" v-model="code" autocomplete="off" placeholder="粘贴对端的配对码" />
-      <el-button native-type="submit" :disabled="busy || !networkReady || !code.trim()">添加设备</el-button>
-    </form>
-    <div class="lan-controls">
-      <label for="lan-peer-search">筛选设备</label>
+  <section class="lan-peers" aria-label="已配对设备">
+    <div class="lan-peer-toolbar">
       <el-input
-        id="lan-peer-search" v-model="search" placeholder="输入设备编号或 IP 片段"
-        :disabled="dragging" clearable
+        id="lan-peer-search" v-model="search" :prefix-icon="Search" placeholder="按设备编号或 IP 筛选"
+        aria-label="按设备编号或 IP 筛选" aria-controls="lan-peer-list" :disabled="dragging" clearable
       />
+      <el-button :icon="UserPlus" aria-haspopup="dialog" @click="emit('pair')">配对设备</el-button>
     </div>
-    <p>将普通文件拖到在线设备卡片上，或使用「选文件发送」。</p>
-    <p v-if="dropError" class="lan-drop-error" role="alert">{{ dropError }}</p>
-    <p v-if="!matchingPeers.length">{{ peers.length ? '没有符合筛选条件的设备' : '还没有配对设备' }}</p>
-    <ul ref="cards" class="lan-peer-grid">
-      <li v-for="peer in matchingPeers" :key="peer.id" :data-lan-peer="peer.id" :class="{ target: hover === peer.id }">
-        <h3>设备 {{ peer.device }}</h3>
-        <p>{{ peer.ip ? `在线 · ${peer.ip}` : '离线或未开启接收' }}</p>
-        <div class="lan-controls">
-          <el-button
+    <div class="lan-board">
+      <div v-if="!matchingPeers.length" class="lan-empty" role="status">
+        <Monitor :size="28" aria-hidden="true" />
+        <strong>{{ peers.length ? '没有符合筛选条件的设备' : '还没有配对设备' }}</strong>
+        <span>{{ peers.length ? '试试其他设备编号或 IP。' : '配对后，就可以把文件拖到在线设备上。' }}</span>
+      </div>
+      <ul id="lan-peer-list" ref="cards" v-show="matchingPeers.length" class="lan-peer-grid">
+        <li v-for="peer in matchingPeers" :key="peer.id" class="lan-peer">
+          <button
+            type="button" class="lan-device" :data-lan-peer="peer.id"
+            :class="{ target: hover === peer.id, offline: !networkReady || !peer.ip }"
             :disabled="busy || !networkReady || !peer.ip" :aria-label="`向设备 ${peer.device} 选文件发送`"
             @click="emit('pick', peer.id)"
-          >选文件发送</el-button>
-          <el-button link :disabled="busy" :aria-label="`移除设备 ${peer.device}`" @click="emit('remove', peer.id)">移除</el-button>
-        </div>
-      </li>
-    </ul>
+          >
+            <Monitor :size="27" aria-hidden="true" />
+            <strong>{{ peer.device }}</strong>
+            <span>{{ networkReady && peer.ip ? peer.ip : '暂不可接收' }}</span>
+            <span class="lan-send"><Upload v-if="hover === peer.id" :size="12" aria-hidden="true" />{{ hover === peer.id ? '松手即发送' : '选文件发送' }}</span>
+          </button>
+          <el-button class="lan-remove" link :disabled="busy" :aria-label="`移除设备 ${peer.device}`" @click="emit('remove', peer.id)">移除</el-button>
+        </li>
+      </ul>
+    </div>
+    <p v-if="dropError" class="lan-drop-error" role="alert">{{ dropError }}</p>
   </section>
 </template>
 
 <style scoped>
-.lan-peers { display: grid; gap: 8px; }
-.lan-peers :is(h2, h3, p) { margin: 0; }
-.lan-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.lan-controls .el-input { width: min(100%, 22rem); }
-.lan-controls .el-button + .el-button { margin-inline-start: 0; }
+.lan-peers { display: grid; gap: 12px; min-width: 0; container-type: inline-size; }
+.lan-peer-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lan-peer-toolbar .el-input { width: min(100%, 290px); }
+.lan-board {
+  display: grid; align-items: center; min-width: 0; min-height: 360px;
+  border: 1px solid var(--border); border-radius: 15px;
+  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, var(--surface)) 1px, transparent 1px) 0 0 / 24px 24px, var(--surface);
+}
+.lan-empty { display: grid; justify-items: center; gap: 8px; padding: 20px; text-align: center; color: var(--text-secondary); }
+.lan-empty svg { color: var(--accent); }
+.lan-empty strong { color: var(--text); font-size: 16px; }
 .lan-peer-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 8px;
+  list-style: none; margin: 0; padding: 26px 12px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  align-items: start; gap: 16px 6px;
 }
-.lan-peer-grid li {
-  padding: 12px;
-  display: grid;
-  gap: 8px;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
+.lan-peer {
+  display: grid; justify-items: center; gap: 4px; min-width: 0;
+  --device-ink: var(--accent-strong); --device-tint: var(--accent-fill);
 }
-.lan-peer-grid li.target {
-  outline: 2px solid var(--el-color-primary);
-  outline-offset: -2px;
-  background: var(--el-color-primary-light-9);
+.lan-peer:nth-child(4n + 2) { --device-ink: var(--success-strong); --device-tint: var(--success-fill); }
+.lan-peer:nth-child(4n + 3) { --device-ink: var(--warning); --device-tint: var(--warning-fill); }
+.lan-peer:nth-child(4n + 4) { --device-ink: var(--builtin); --device-tint: var(--builtin-fill); }
+.lan-device {
+  display: grid; place-content: center; justify-items: center; gap: 3px;
+  width: min(100%, 136px); aspect-ratio: 1; padding: 6px; border: 0;
+  border-radius: 50%; clip-path: circle(50%); background: linear-gradient(var(--device-tint), var(--device-tint)), var(--surface);
+  color: var(--device-ink);
+  font: inherit; line-height: 1.2; cursor: pointer;
 }
-.lan-drop-error { color: var(--danger-strong); }
+.lan-device > * { max-width: 100%; }
+.lan-device strong { font-size: 13px; }
+.lan-device span { font-size: 11px; }
+.lan-send { display: flex; align-items: center; gap: 3px; min-height: 14px; }
+.lan-device:is(:hover:not(:disabled), :focus-visible, .target) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
+.lan-device:disabled { cursor: default; }
+.lan-device.offline { --device-tint: var(--overlay-soft); color: var(--text-muted); }
+.lan-device.offline .lan-send { visibility: hidden; }
+.lan-remove { font-size: 12px; }
+.lan-drop-error { margin: 0; color: var(--danger-strong); }
+@container (min-width: 480px) {
+  .lan-board { min-height: 440px; }
+  .lan-peer-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lan-peer:nth-child(3n + 1) { margin-top: 22px; }
+  .lan-peer:nth-child(3n + 3) { margin-top: 34px; }
+}
 </style>

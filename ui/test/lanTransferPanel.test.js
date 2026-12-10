@@ -8,7 +8,7 @@ import { compileScript, parse } from 'vue/compiler-sfc';
 // Mount the actual SFCs; replace only the DOM, Element Plus controls, and native IPC.
 function mount(Panel) {
   const create = (tag, text) => ({
-    tag, text, children: [], props: {},
+    tag, text, children: [], props: {}, style: {},
     get dataset() { return { lanPeer: this.props['data-lan-peer'] }; },
     closest(selector) { return this.dataset.lanPeer ? this : this.parent?.closest(selector); },
     querySelectorAll() { return walk(this).filter((el) => el.dataset.lanPeer); },
@@ -39,6 +39,9 @@ function mount(Panel) {
     control.inheritAttrs = false;
     app.component(tag, control);
   }
+  const dialog = (attrs, { slots }) => attrs['model-value'] ? h('dialog', attrs, slots.default()) : null;
+  dialog.inheritAttrs = false;
+  app.component('el-dialog', dialog);
   app.mount(root);
   return { root, unmount: () => app.unmount() };
 }
@@ -73,6 +76,7 @@ test('restores local state and never redirects a native drop to a shifted or off
         if (request.action === 'pick_and_send') throw new Error('请检查文件权限');
         if (request.action === 'snapshot' && delaySnapshot) return delaySnapshot;
         if (request.action === 'accept') snapshot = { ...snapshot, invitation: null };
+        if (request.action === 'add_peer') assert.equal(request.code, 'test-peer-code');
         return snapshot;
       } },
       webview: { getCurrentWebview: () => ({ async onDragDropEvent(fn) {
@@ -95,15 +99,39 @@ test('restores local state and never redirects a native drop to a shifted or off
   const { root, unmount } = mount(Panel);
   t.after(() => { if (!unlistened) unmount(); });
   const find = (predicate) => walk(root).find(predicate);
-  const click = (label) => find((node) => node.tag === 'el-button' && text(node) === label).props.onClick();
+  const click = (label) => find((node) => ['el-button', 'button'].includes(node.tag) && text(node) === label).props.onClick();
+  const dialogWith = (title) => find((node) => node.tag === 'dialog' && node.props.title === title);
+  const close = (title) => dialogWith(title).props['onUpdate:modelValue'](false);
   const cards = () => walk(root).filter((node) => node.dataset.lanPeer);
   const emitDrop = (type) => dropEvent({ payload: { type, position: { x: 60, y: 40 }, paths: ['C:/isolated/sample.txt'] } });
   await settle();
   assert.deepEqual(calls, [{ action: 'snapshot' }]);
   for (const value of ['LOCAL', 'fixture.txt', 'C:/isolated/received']) assert.ok(text(root).includes(value));
-  assert.match(text(root), /传输中.*部分完成.*old.txt/);
-  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], 'synthetic-code');
+  assert.match(text(root), /传输中.*12%/);
+  assert.doesNotMatch(text(root), /old.txt/);
+  find((node) => node.tag === 'button' && text(node).includes('局域网 IP')).props.onClick();
+  await settle();
+  assert.ok(dialogWith('本机与网络'));
   assert.equal(find((node) => node.tag === 'el-switch').props['model-value'], true);
+  close('本机与网络');
+  click('配对设备');
+  await settle();
+  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], 'synthetic-code');
+  const code = () => find((node) => node.props.id === 'lan-peer-code');
+  code().props['onUpdate:modelValue'](' test-peer-code ');
+  await settle();
+  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'add_peer', code: 'test-peer-code' });
+  assert.equal(code().props.modelValue, '');
+  close('配对设备');
+  click('保存位置');
+  await settle();
+  assert.ok(text(dialogWith('默认保存位置')).includes('C:/isolated/received'));
+  click('选择目录');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'pick_folder' });
+  close('默认保存位置');
   let resolveStale;
   delaySnapshot = new Promise((resolve) => { resolveStale = resolve; });
   t.mock.timers.tick(1000);
@@ -115,15 +143,19 @@ test('restores local state and never redirects a native drop to a shifted or off
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'accept', id: 'incoming' });
   assert.doesNotMatch(text(root), /fixture.txt/);
+  click('历史记录');
+  await settle();
+  assert.match(text(dialogWith('本机传输历史')), /old.txt.*部分完成/);
   click('打开所在文件夹');
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'open_folder', id: 'history' });
+  close('本机传输历史');
 
   const search = find((node) => node.props.id === 'lan-peer-search');
   search.props['onUpdate:modelValue']('.7.4');
   await settle();
   assert.deepEqual(cards().map((card) => card.dataset.lanPeer), [b.id]);
-  click('选文件发送');
+  find((node) => node.props['aria-label'] === `向设备 ${b.device} 选文件发送`).props.onClick();
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'pick_and_send', peer: b.id });
   assert.match(text(find((node) => node.props.role === 'alert')), /请检查文件权限/);
