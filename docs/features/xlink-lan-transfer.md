@@ -67,4 +67,22 @@
 | 文件和恢复 | 多文件、零字节、中文和长文件名、路径穿越、网络盘、重解析点、并发同名、磁盘满及源文件改变；断链或进程退出清理当次暂存，不删除已提交文件；不能确认回执时显示未确认或部分完成。 |
 | 桌面与数据边界 | 资源管理器拖放、键盘发送和接受、DPI 与浅深主题下目标一致；更改保存位置不影响在途任务；远程 WebView 不能调用传输命令；检查网络、通知、日志和持久化内容未泄漏上述字段。 |
 
-落地时补 Rust 定向测试（绑定失效、配对与撤销、会话幂等、零覆盖落盘）、面板与 IPC 契约测试（拖放目标、状态恢复、远程页面权限），并用 Windows 本地安装包复验托盘、通知和防火墙；构建和单测均不替代两机实测。
+Rust 定向测试和面板、IPC 契约测试不替代两机实测；托盘、通知和防火墙还需用 Windows 本地安装包复验。
+
+### 双机互传的最小样本
+
+两端使用同一提交的预览构建，保留操作系统原有防火墙配置。先在发送端用 PowerShell 生成两份合成文件并记录大小和 SHA-256：
+
+```powershell
+$src = Join-Path ([IO.Path]::GetTempPath()) ("xlink-lan-accept-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $src -ErrorAction Stop | Out-Null
+[IO.File]::WriteAllBytes((Join-Path $src "空文件.bin"), [byte[]]@())
+$data = [Text.Encoding]::ASCII.GetBytes("XLinkSender fixture" * 65536)
+[IO.File]::WriteAllBytes((Join-Path $src "多文件.txt"), $data)
+Get-ChildItem -LiteralPath $src -File | ForEach-Object {
+    [pscustomobject]@{ Name = $_.Name; Bytes = $_.Length; SHA256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
+}
+$src
+```
+
+发送端选中输出目录中的两个文件。接收端接受后，从隔离数据根下的默认 `received/` 中对实际保存的两个文件执行 `Get-FileHash -Algorithm SHA256 -LiteralPath <文件路径>`，并检查字节数与发送端一致。记录接收端「已保存」和发送端「已送达」；重复发送一批，核对新旧两批均存在且哈希不变。交换两端角色再做一次，记录两端版本、Windows 版本、网卡类型及防火墙配置类别，不记录配对码。
