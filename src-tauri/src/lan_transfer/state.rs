@@ -69,8 +69,14 @@ pub(super) struct Ticket {
 }
 pub(super) struct Code {
     pub(super) ticket: Ticket,
+    pub(super) pin: Option<String>,
     pub(super) until: Instant,
     pub(super) tries: u8,
+}
+impl Code {
+    pub(super) fn active(&self) -> bool {
+        self.until > Instant::now() && self.tries > 0
+    }
 }
 pub(super) struct Receiver {
     pub(super) tcp: TcpListener,

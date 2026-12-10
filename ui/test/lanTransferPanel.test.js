@@ -56,7 +56,7 @@ test('restores local state and never redirects a native drop to a shifted or off
   const a = { id: 'full-fingerprint-a', ip: '192.168.7.3', device: 'AA01' };
   const b = { id: 'full-fingerprint-b', ip: '192.168.7.4', device: 'AA02' };
   let snapshot = { supported: true, device: 'LOCAL', interfaces: [binding], selected: binding, network_error: null, network_warning: null,
-    receiving: true, pairing_code: 'synthetic-code', peers: [a, b], folder: 'C:/isolated/received',
+    receiving: true, pairing_code: null, peers: [a, b], folder: 'C:/isolated/received',
     invitation: { id: 'incoming', device: b.device, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
     transfers: [{ id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null }],
     history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
@@ -76,7 +76,7 @@ test('restores local state and never redirects a native drop to a shifted or off
         if (request.action === 'pick_and_send') throw new Error('请检查文件权限');
         if (request.action === 'snapshot' && delaySnapshot) return delaySnapshot;
         if (request.action === 'accept') snapshot = { ...snapshot, invitation: null };
-        if (request.action === 'add_peer') assert.equal(request.code, 'test-peer-code');
+        if (request.action === 'create_code') snapshot = { ...snapshot, pairing_code: request.direct ? 'XL1-synthetic-direct' : '004307' };
         return snapshot;
       } },
       webview: { getCurrentWebview: () => ({ async onDragDropEvent(fn) {
@@ -116,14 +116,30 @@ test('restores local state and never redirects a native drop to a shifted or off
   close('本机与网络');
   click('配对设备');
   await settle();
-  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], 'synthetic-code');
+  click('生成六位配对码');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'create_code' });
+  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], '004307');
   const code = () => find((node) => node.props.id === 'lan-peer-code');
-  code().props['onUpdate:modelValue'](' test-peer-code ');
+  for (const invalid of ['12345', '12345a', '1234567']) {
+    code().props['onUpdate:modelValue'](invalid);
+    await settle();
+    assert.equal(find((node) => node.props['native-type'] === 'submit').props.disabled, true);
+  }
+  code().props['onUpdate:modelValue'](' 004307 ');
   await settle();
   find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
   await settle();
-  assert.deepEqual(calls.at(-1), { action: 'add_peer', code: 'test-peer-code' });
+  assert.deepEqual(calls.at(-1), { action: 'add_peer', code: '004307' });
   assert.equal(code().props.modelValue, '');
+  click('使用长码直连');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'create_code', direct: true });
+  code().props['onUpdate:modelValue']('XL1-synthetic-direct');
+  await settle();
+  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'add_peer', code: 'XL1-synthetic-direct' });
   close('配对设备');
   click('保存位置');
   await settle();

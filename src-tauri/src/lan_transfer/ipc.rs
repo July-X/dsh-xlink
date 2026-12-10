@@ -36,19 +36,43 @@ fn consume_drop(paths: &[PathBuf]) -> bool {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
     Snapshot,
-    SelectInterface { interface: LanInterface },
-    SetReceive { enabled: bool },
-    CreateCode,
-    AddPeer { code: String },
-    RemovePeer { peer: String },
-    PickAndSend { peer: String },
-    SendDropped { peer: String, paths: Vec<PathBuf> },
-    Accept { id: String },
-    Reject { id: String },
-    Cancel { id: String },
+    SelectInterface {
+        interface: LanInterface,
+    },
+    SetReceive {
+        enabled: bool,
+    },
+    CreateCode {
+        #[serde(default)]
+        direct: bool,
+    },
+    AddPeer {
+        code: String,
+    },
+    RemovePeer {
+        peer: String,
+    },
+    PickAndSend {
+        peer: String,
+    },
+    SendDropped {
+        peer: String,
+        paths: Vec<PathBuf>,
+    },
+    Accept {
+        id: String,
+    },
+    Reject {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
     PickFolder,
     ResetFolder,
-    OpenFolder { id: String },
+    OpenFolder {
+        id: String,
+    },
     ClearHistory,
 }
 
@@ -103,7 +127,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             state.warning = discovered
                 .as_ref()
                 .err()
-                .map(|_| "无法启用组播发现；可用配对码直连，请检查网卡及防火墙".into());
+                .map(|_| "无法启用组播发现；请检查网卡及防火墙，或使用长配对码直连".into());
             state.receiver = Some(Receiver {
                 tcp,
                 discover: discovered.ok(),
@@ -111,8 +135,11 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             });
         }
         Action::SetReceive { .. } => {}
-        Action::CreateCode => {
+        Action::CreateCode { direct } => {
             let receiver = state.receiver.as_ref().ok_or("请先开启接收")?;
+            if !direct && receiver.discover.is_none() {
+                return Err("无法发现本机，请改用长配对码直连".into());
+            }
             let SocketAddr::V4(endpoint) = receiver
                 .tcp
                 .local_addr()
@@ -127,13 +154,19 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                     secret: rand::random(),
                 },
                 until: Instant::now() + CODE_TIME,
+                pin: (!direct).then(|| format!("{:06}", rand::random_range(0..1_000_000))),
                 tries: 6,
             });
         }
         Action::AddPeer { code } => {
-            let ticket = decode(&code)?;
+            let code = code.trim();
             let binding = state.binding.clone().ok_or("请先确认网卡")?;
             let generation = state.generation;
+            if super::pairing::valid(code) {
+                drop(state);
+                return super::pairing::connect(service, &binding, generation, code);
+            }
+            let ticket = decode(code)?;
             if !state.local.peers.contains_key(&ticket.peer) && state.local.peers.len() >= MAX_PEERS
             {
                 return Err("已达到配对设备上限".into());
@@ -306,14 +339,14 @@ fn encode(ticket: &Ticket) -> String {
         + &URL_SAFE_NO_PAD.encode(serde_json::to_vec(ticket).expect("serializable ticket"))
 }
 fn decode(code: &str) -> Result<Ticket, String> {
-    let code = code.trim();
+    const INVALID: &str = "请输入六位数字，或粘贴完整的长配对码";
     if code.len() > 1024 {
-        return Err("配对码格式无效".into());
+        return Err(INVALID.into());
     }
     code.strip_prefix(CODE_PREFIX)
         .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
         .and_then(|data| serde_json::from_slice(&data).ok())
-        .ok_or_else(|| "配对码格式无效".into())
+        .ok_or_else(|| INVALID.into())
 }
 fn snapshot(service: &Service) -> Value {
     let (interfaces, interface_error) = match network::interfaces() {
@@ -337,7 +370,8 @@ fn snapshot(service: &Service) -> Value {
     json!({
         "supported": true, "device": wire::device(&service.id), "interfaces": interfaces,
         "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_ref().or(interface_error.as_ref()),
-        "receiving": state.receiver.is_some(), "network_warning": state.warning, "pairing_code": state.code.as_ref().filter(|c| c.until > Instant::now() && c.tries > 0).map(|c| encode(&c.ticket)),
+        "receiving": state.receiver.is_some(), "network_warning": state.warning,
+        "pairing_code": state.code.as_ref().filter(|c| c.active()).map(|c| c.pin.clone().unwrap_or_else(|| encode(&c.ticket))),
         "peers": peers, "invitation": state.pending.as_ref().filter(|p| p.until > Instant::now()).map(|p| &p.view),
         "transfers": state.transfers, "folder": service.folder(&state), "history": history
     })

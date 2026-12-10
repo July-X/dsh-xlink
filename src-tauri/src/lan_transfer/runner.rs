@@ -13,6 +13,7 @@ use std::{
 use tauri::AppHandle;
 
 const DISCOVERY: &[u8; 4] = b"XL\x01\x00";
+const PAIR_DISCOVERY: &[u8; 4] = b"XL\x01\x01";
 const PERIOD: Duration = Duration::from_secs(4);
 const NOTICE: &str = "有一项局域网文件传输邀请，请到 XLinkSender 查看。";
 
@@ -24,6 +25,7 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
     let mut next_check = Instant::now();
     let mut next_scan = Instant::now();
     let mut next_response = Instant::now();
+    let mut next_pair_response = next_response;
     let mut next_accept = Instant::now();
     let mut discovery = None;
     let mut worker: Option<std::thread::JoinHandle<()>> = None;
@@ -38,11 +40,7 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
             discovery = None;
             next_scan = now;
         }
-        if state
-            .code
-            .as_ref()
-            .is_some_and(|c| c.until <= now || c.tries == 0)
-        {
+        if state.code.as_ref().is_some_and(|c| c.until <= now) {
             state.code = None;
         }
         if state.pending.as_ref().is_some_and(|p| p.until <= now) {
@@ -77,8 +75,18 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
                             Ok(_) => continue,
                             Err(_) => break,
                         };
-                        if &bytes[..4] != DISCOVERY
-                            || now < next_response
+                        let short_pairing = &bytes[..4] == PAIR_DISCOVERY
+                            && state
+                                .code
+                                .as_ref()
+                                .is_some_and(|c| c.active() && c.pin.is_some());
+                        let deadline = if short_pairing {
+                            &mut next_pair_response
+                        } else {
+                            &mut next_response
+                        };
+                        if (&bytes[..4] != DISCOVERY && !short_pairing)
+                            || now < *deadline
                             || !binding.direct(*from.ip())
                         {
                             continue;
@@ -87,7 +95,7 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
                             bytes[12..14].copy_from_slice(&addr.port().to_be_bytes());
                             let _ = rx.reply.send_to(&bytes[..14], from);
                         }
-                        next_response = now + Duration::from_millis(100);
+                        *deadline = now + Duration::from_millis(100);
                     }
                 }
             }
@@ -141,6 +149,57 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
     }
 }
 
+pub(super) fn pairing_hints(binding: &Binding) -> std::io::Result<Vec<SocketAddrV4>> {
+    Ok(discover(
+        binding,
+        &binding.discover_socket()?,
+        PAIR_DISCOVERY,
+        4,
+    ))
+}
+
+fn discover(
+    binding: &Binding,
+    udp: &std::net::UdpSocket,
+    kind: &[u8; 4],
+    limit: usize,
+) -> Vec<SocketAddrV4> {
+    let mut query = [0; 12];
+    query[..4].copy_from_slice(kind);
+    query[4..].copy_from_slice(&rand::random::<[u8; 8]>());
+    let mut hints = Vec::new();
+    let timeout = if kind == PAIR_DISCOVERY { 400 } else { 100 };
+    if udp
+        .set_read_timeout(Some(Duration::from_millis(timeout)))
+        .is_err()
+        || udp.set_nonblocking(false).is_err()
+    {
+        return hints;
+    }
+    if udp.send_to(&query, GROUP).is_ok() {
+        let end = Instant::now() + Duration::from_millis(400);
+        for _ in 0..48 {
+            if Instant::now() >= end || hints.len() >= limit {
+                break;
+            }
+            let mut bytes = [0; 64];
+            match udp.recv_from(&mut bytes) {
+                Ok((14, SocketAddr::V4(from))) if bytes[..12] == query => {
+                    let port = u16::from_be_bytes([bytes[12], bytes[13]]);
+                    let endpoint = SocketAddrV4::new(*from.ip(), port);
+                    if port != 0 && binding.direct(*from.ip()) && !hints.contains(&endpoint) {
+                        hints.push(endpoint);
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    let _ = udp.set_nonblocking(true);
+    hints
+}
+
 fn scan(
     service: Arc<Service>,
     binding: Binding,
@@ -148,34 +207,11 @@ fn scan(
     pins: std::collections::HashMap<String, Option<SocketAddrV4>>,
     udp: Option<std::net::UdpSocket>,
 ) {
-    let mut hints = HashSet::new();
-    if let Some(udp) = udp.filter(|_| binding.unchanged()) {
-        let mut query = [0; 12];
-        query[..4].copy_from_slice(DISCOVERY);
-        query[4..].copy_from_slice(&rand::random::<[u8; 8]>());
-        if udp.send_to(&query, GROUP).is_ok() {
-            let _ = udp.set_nonblocking(false);
-            let _ = udp.set_read_timeout(Some(Duration::from_millis(100)));
-            let end = Instant::now() + Duration::from_millis(400);
-            for _ in 0..48 {
-                if Instant::now() >= end || hints.len() >= MAX_PEERS {
-                    break;
-                }
-                let mut bytes = [0; 64];
-                match udp.recv_from(&mut bytes) {
-                    Ok((14, SocketAddr::V4(from))) if bytes[..12] == query => {
-                        let port = u16::from_be_bytes([bytes[12], bytes[13]]);
-                        if port != 0 && binding.direct(*from.ip()) {
-                            hints.insert(SocketAddrV4::new(*from.ip(), port));
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
-                }
-            }
-            let _ = udp.set_nonblocking(true);
-        }
-    }
+    let hints = udp
+        .filter(|_| binding.unchanged())
+        .map_or_else(Vec::new, |udp| {
+            discover(&binding, &udp, DISCOVERY, MAX_PEERS)
+        });
     // Refresh already verified peers first, then try fresh discovery and saved endpoints.
     // Probe each endpoint once with the set of approved keys, not once per key.
     let state = service.state.lock().unwrap();

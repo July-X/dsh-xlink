@@ -186,6 +186,9 @@ objc2-user-notifications = "0.3"
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+pakery-core = "0.6.2"
+pakery-crypto = { version = "0.6.2", default-features = false, features = ["p256", "spake2"] }
+pakery-spake2 = "0.6.2"
 rcgen = { version = "0.13", default-features = false, features = ["ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 socket2 = "0.6"

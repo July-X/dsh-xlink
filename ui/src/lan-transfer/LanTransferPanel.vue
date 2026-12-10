@@ -23,6 +23,8 @@ const loadError = shallowRef('');
 const actionError = shallowRef('');
 const settings = shallowRef('');
 const peerCode = shallowRef('');
+const canPair = computed(() => !busy.value && snapshot.value?.selected && !snapshot.value.network_error &&
+  /^(?:[0-9]{6}|XL1-[A-Za-z0-9_-]+)$/.test(peerCode.value.trim()));
 const settingsTitles = { network: '本机与网络', pairing: '配对设备', folder: '默认保存位置', history: '本机传输历史' };
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
 const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
@@ -85,7 +87,7 @@ function freezeCards(dragging) {
 
 async function addPeer() {
   const entered = peerCode.value;
-  if (snapshot.value.selected && !snapshot.value.network_error && entered.trim() &&
+  if (canPair.value &&
     await act('add_peer', { code: entered.trim() }) && peerCode.value === entered) peerCode.value = '';
 }
 
@@ -198,15 +200,18 @@ onBeforeUnmount(() => {
           </p>
           <form class="lan-settings" @submit.prevent="addPeer">
             <label for="lan-peer-code">对端配对码</label>
-            <el-input id="lan-peer-code" v-model="peerCode" autocomplete="off" placeholder="粘贴对端的配对码" />
-            <el-button type="primary" native-type="submit" :disabled="busy || !snapshot.selected || !!snapshot.network_error || !peerCode.trim()">添加设备</el-button>
+            <el-input id="lan-peer-code" v-model="peerCode" inputmode="numeric" autocomplete="off" :maxlength="1024" placeholder="输入六位配对码，或粘贴长配对码" />
+            <el-button type="primary" native-type="submit" :disabled="!canPair">添加设备</el-button>
           </form>
           <div class="lan-settings lan-share">
-            <el-button :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code')">生成本机配对码</el-button>
+            <div class="lan-controls">
+              <el-button :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code')">生成六位配对码</el-button>
+              <el-button link :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code', { direct: true })">使用长码直连</el-button>
+            </div>
             <template v-if="snapshot.pairing_code">
-              <label for="lan-pairing-code">一次性配对码</label>
+              <label for="lan-pairing-code">{{ snapshot.pairing_code.startsWith('XL1-') ? '长配对码' : '六位配对码' }}</label>
               <el-input id="lan-pairing-code" :model-value="snapshot.pairing_code" readonly />
-              <p>请通过可信渠道分享。配对码仅能使用一次，短时有效。</p>
+              <p>仅通过可信渠道分享，2 分钟内有效，成功后立即失效。</p>
             </template>
           </div>
         </div>

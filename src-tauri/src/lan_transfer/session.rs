@@ -121,6 +121,9 @@ pub(super) fn incoming(
     network::configure(&socket)?;
     let (peer, mut stream) = wire::accept(service.server.clone(), socket)?;
     let request: Request = wire::read(&mut stream)?;
+    if let Request::PairPin { point } = &request {
+        return super::pairing::accept(&session, &peer, &mut stream, point);
+    }
     let local_id = nonce();
     let decision = {
         let mut state = service.state.lock().unwrap();
@@ -129,6 +132,7 @@ pub(super) fn incoming(
         }
         session.associate(&mut state, &peer, None, network::TIMEOUT)?;
         let result = match request {
+            Request::PairPin { .. } => unreachable!(),
             Request::Pair { secret } => Err(pair_in(service, &mut state, &peer, secret)),
             _ if !session.authorized(&state, &peer) => Err(Reply::Denied),
             Request::Probe => Err(if state.receiver.is_some() {
@@ -279,9 +283,11 @@ fn pair_in(service: &Service, state: &mut State, peer: &str, secret: [u8; 32]) -
     let Some(code) = state.code.as_mut() else {
         return Reply::Expired;
     };
-    if code.until <= Instant::now() || code.tries == 0 {
-        state.code = None;
+    if !code.active() {
         return Reply::Expired;
+    }
+    if code.pin.is_some() {
+        return Reply::Denied;
     }
     code.tries -= 1;
     // Use the standard constant-time MAC verifier for the fixed-length secret.
@@ -795,6 +801,7 @@ mod tests {
                                     secret,
                                 },
                                 until: Instant::now(),
+                                pin: None,
                                 tries: 1,
                             });
                         }
@@ -806,6 +813,7 @@ mod tests {
                                     secret,
                                 },
                                 until: Instant::now() + CODE_TIME,
+                                pin: None,
                                 tries: 1,
                             });
                         }

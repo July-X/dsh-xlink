@@ -560,6 +560,9 @@
               "enabled": {
                 "type": "boolean"
               },
+              "direct": {
+                "type": "boolean"
+              },
               "code": {
                 "type": "string"
               },

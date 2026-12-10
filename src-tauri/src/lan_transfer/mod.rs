@@ -8,6 +8,8 @@ mod ipc;
 #[cfg(windows)]
 mod network;
 #[cfg(windows)]
+mod pairing;
+#[cfg(windows)]
 mod runner;
 #[cfg(windows)]
 mod secret;

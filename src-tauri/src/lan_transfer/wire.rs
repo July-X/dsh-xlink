@@ -75,15 +75,30 @@ impl Identity {
     }
     pub(super) fn connect_known(
         &self,
-        mut socket: TcpStream,
+        socket: TcpStream,
         pins: Vec<String>,
+    ) -> io::Result<(String, StreamOwned<ClientConnection, TcpStream>)> {
+        self.connect_with_pins(socket, Some(pins))
+    }
+
+    pub(super) fn connect_pairing(
+        &self,
+        socket: TcpStream,
+    ) -> io::Result<(String, StreamOwned<ClientConnection, TcpStream>)> {
+        self.connect_with_pins(socket, None)
+    }
+
+    fn connect_with_pins(
+        &self,
+        mut socket: TcpStream,
+        pins: Option<Vec<String>>,
     ) -> io::Result<(String, StreamOwned<ClientConnection, TcpStream>)> {
         let mut cfg =
             ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
                 .with_protocol_versions(&[&rustls::version::TLS13])
                 .map_err(tls_error)?
                 .dangerous()
-                .with_custom_certificate_verifier(Arc::new(PeerProof(Some(pins))))
+                .with_custom_certificate_verifier(Arc::new(PeerProof(pins)))
                 .with_client_auth_cert(self.chain(), self.key())
                 .map_err(tls_error)?;
         cfg.alpn_protocols = vec![ALPN.to_vec()];
@@ -123,21 +138,23 @@ pub(super) fn accept(
     Ok((id, StreamOwned::new(conn, socket)))
 }
 
-// This is proof of possession, not a CA trust policy. The client pins before
-// sending any request; the server separately authorizes the verified fingerprint.
+// TLS proves key possession. Only short-code pairing may defer trust to PAKE.
 #[derive(Debug)]
 struct PeerProof(Option<Vec<String>>);
 impl ServerCertVerifier for PeerProof {
     fn verify_server_cert(
         &self,
         leaf: &CertificateDer<'_>,
-        _: &[CertificateDer<'_>],
+        chain: &[CertificateDer<'_>],
         _: &ServerName<'_>,
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
+        if leaf.len() > 4096 || !chain.is_empty() {
+            return Err(Error::General("invalid device certificate".into()));
+        }
         let pin = fingerprint(leaf.as_ref())?;
-        if !self.0.as_ref().is_some_and(|pins| pins.contains(&pin)) {
+        if self.0.as_ref().is_some_and(|pins| !pins.contains(&pin)) {
             return Err(Error::General("device fingerprint mismatch".into()));
         }
         Ok(ServerCertVerified::assertion())
@@ -242,6 +259,7 @@ pub(super) struct File {
 #[serde(rename_all = "snake_case", tag = "op")]
 pub(super) enum Request {
     Pair { secret: [u8; 32] },
+    PairPin { point: Vec<u8> },
     Probe,
     Offer { id: String, files: Vec<File> },
     Receipt { id: String },
@@ -250,6 +268,10 @@ pub(super) enum Request {
 #[serde(rename_all = "snake_case", tag = "result")]
 pub(super) enum Reply {
     Ok,
+    PairPoint {
+        point: Vec<u8>,
+        proof: Vec<u8>,
+    },
     Denied,
     Busy,
     Expired,
