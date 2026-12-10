@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XLinkSender · 交互原型</title>
+<style>
+  :root{color-scheme:light;--bg:#edf0f8;--surface:#fff;--canvas:#f6f7fc;--text:#19233e;--muted:#535f77;--line:#dde3ef;--accent:#4654d6;--tint:#eef0ff;--good:#177457;--good-bg:#e7f6ef;--dot:#cbd4ea;--shadow:0 22px 60px #18274c19}
+  :root[data-theme=dark]{color-scheme:dark;--bg:#101420;--surface:#1b2232;--canvas:#151b29;--text:#eff2ff;--muted:#b4bfd7;--line:#343e56;--accent:#a7b4ff;--tint:#293457;--good:#8ce2bd;--good-bg:#1e423a;--dot:#353e55;--shadow:0 22px 60px #0005}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 'Segoe UI','Microsoft YaHei UI',system-ui,sans-serif}
+  button{font:inherit;cursor:pointer;color:inherit}button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}[hidden]{display:none!important}
+  .icon-sprite{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}.ui-icon{width:var(--icon-size,1.15em);height:var(--icon-size,1.15em);flex:none;fill:currentColor}.with-icon{display:inline-flex;align-items:center;gap:5px}.title h1 .ui-icon{--icon-size:.85em;color:var(--accent)}
+  h1,h2,p{margin:0}h1{font-size:33px;letter-spacing:-.04em;line-height:1.25}h2{font-size:17px}.muted{color:var(--muted)}.small{font-size:12px}.truncate{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .window{max-width:1184px;margin:34px auto;background:var(--surface);border:1px solid var(--line);border-radius:17px;box-shadow:var(--shadow);overflow:hidden}
+  .titlebar,.row{display:flex;justify-content:space-between;align-items:center;gap:12px}.titlebar{height:46px;padding:0 21px;border-bottom:1px solid var(--line);font-size:13px;font-weight:650}.brand{display:flex;align-items:center;gap:9px}.mark{display:grid;place-items:center;width:23px;height:23px;border-radius:7px;color:#fff;background:#5363eb;font-weight:700}
+  .window-controls{display:flex;align-items:center;gap:14px;color:var(--muted);user-select:none}.window-controls .ui-icon{--icon-size:13px}.content{padding:26px 34px 27px;position:relative}.title{margin-bottom:19px;align-items:flex-start}.title p{margin-top:6px}
+  .status-actions,.toolbar-actions{display:flex;align-items:center;flex-wrap:wrap;min-width:0}.status-actions{justify-content:flex-end;gap:14px}.toolbar-actions{gap:8px}
+  .office-status{display:grid;justify-items:start;gap:3px;min-width:0;max-width:100%;padding:7px 10px;border:1px solid color-mix(in srgb,var(--good) 17%,var(--line));border-radius:10px;background:color-mix(in srgb,var(--good-bg) 58%,var(--surface));--icon-size:14px}.office-connection{color:var(--good);font-size:12px;font-weight:650;white-space:nowrap}
+  .office-details{min-width:0}.office-ip{font-family:Consolas,monospace;white-space:nowrap}
+  .device-filter{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}.filter-box{position:relative;width:min(290px,100%)}.filter-icon{position:absolute;left:11px;top:9px;color:var(--muted);pointer-events:none;--icon-size:18px}
+  .filter-box input{box-sizing:border-box;width:100%;height:36px;padding:6px 10px 6px 33px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font:inherit;color:var(--text)}.filter-box input::placeholder{color:var(--muted)}.filter-box input:focus-visible{outline:2px solid var(--accent);outline-offset:1px}.empty-board{display:flex;align-items:center;justify-content:center;gap:8px;min-height:180px;margin:0;color:var(--muted);text-align:center}
+  .button{border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:6px 12px;min-height:34px}.button:hover{border-color:var(--accent)}.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:650}:root[data-theme=dark] .primary{color:#151b29}
+  .close{display:inline-grid;place-items:center;min-width:28px;min-height:28px;border:0;background:transparent;border-radius:6px;padding:4px;color:var(--muted);--icon-size:16px}.close:hover{background:var(--tint)}
+  .layout{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;position:relative;align-items:start}.layout:has(.downloads:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(240px,300px)}
+  .board{container-type:inline-size;background:radial-gradient(circle,var(--dot) 1px,transparent 1.25px) 1px 1px/24px 24px,var(--canvas);border:1px solid var(--line);border-radius:15px;overflow:hidden}
+  .field{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:35px;padding:20px 12px 18px;align-items:start}
+  .recipient{min-width:0;text-align:center;grid-column:auto / span 2;grid-row:auto / span 5;position:relative;top:var(--nudge,0px)}
+  .recipient:nth-child(1){grid-area:2 / 2 / span 5 / span 2}.recipient:nth-child(2){grid-area:1 / 6 / span 5 / span 2}.recipient:nth-child(3){grid-area:3 / 10 / span 5 / span 2}.recipient:nth-child(4){grid-area:8 / 1 / span 5 / span 2}.recipient:nth-child(5){grid-area:7 / 5 / span 5 / span 2}.recipient:nth-child(6){grid-area:9 / 9 / span 5 / span 2}
+  .device-target{position:relative;width:136px;aspect-ratio:1;border:0;padding:0;border-radius:50%;clip-path:circle(50%);display:inline-grid;place-items:center;background:#e7ebff;color:#3746bd;cursor:default;vertical-align:top}
+  .device-target:focus-visible{outline:none;box-shadow:inset 0 0 0 5px var(--accent)}.device-target-labels{width:78%;min-width:0;display:grid;gap:5px;text-align:center;line-height:1.2}.device-target-labels>.ui-icon{justify-self:center;--icon-size:30px}.device-number,.device-ip{font-family:Consolas,monospace}.device-number{font-size:14px}.device-ip{font-size:11px;color:#46536b}
+  .drop-label{display:none;position:absolute;inset:auto 0 11px;font-size:10px;font-weight:700;line-height:1.2;text-align:center}.deviceTarget.drag-over{box-shadow:inset 0 0 0 4px #4654d6,inset 0 0 0 9px #c5caff;background:#e3e7ff;color:#293bb4}.deviceTarget.drag-over .drop-label{display:inline-flex;justify-content:center;gap:3px}
+  .mint{background:#dff2eb;color:#24654f}.peach{background:#f8eadd;color:#85532f}.rose{background:#f8e7f0;color:#884265}.slate{background:#e5edfb;color:#3b577e}
+  .downloads,.invitation,.outbox{padding:16px;border:1px solid var(--line);border-radius:13px;background:var(--surface)}.downloads .row:first-child,.invitation .row:first-child{margin-bottom:9px}.downloads .row:nth-child(2){align-items:baseline}.downloads progress,.outbox progress{display:block;width:100%;height:10px;accent-color:var(--accent);margin:9px 0 4px}.download-state{font-size:25px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums}
+  .files{list-style:none;margin:12px 0;padding:0;display:grid;gap:6px}.files li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 9px;border-radius:7px;background:var(--canvas)}.files li small{flex:none;color:var(--muted)}
+  .footer{border-top:1px solid var(--line);display:grid;gap:9px;padding-top:11px}.footer .button{justify-self:start}.invitation{position:absolute;bottom:20px;right:20px;z-index:2;width:min(325px,calc(100% - 40px));box-shadow:var(--shadow)}.invitation .primary{margin-top:12px}.outbox{margin-top:12px}.notice:not(:empty){margin-top:9px;color:var(--accent)}
+  .save-path{display:grid;gap:2px;overflow-wrap:anywhere}.location{width:min(454px,calc(100vw - 28px));border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--text);padding:20px;box-shadow:var(--shadow)}.location::backdrop{background:#171f4066}.location-fields{display:grid;gap:12px}.location label{font-weight:650}.location input{width:100%;min-width:0;padding:9px 10px;margin-top:5px;border:1px solid var(--line);border-radius:8px;background:var(--canvas);color:var(--text);font:inherit}.location input:focus-visible{outline:2px solid var(--accent)}.location .actions{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.location-error{color:#ad3428}:root[data-theme=dark] .location-error{color:#ffb5ad}
+  .transfer-history{width:min(760px,calc(100vw - 28px));border:1px solid var(--line);border-radius:16px;background:var(--surface);color:var(--text);padding:20px;box-shadow:var(--shadow)}.transfer-history::backdrop{background:#171f4066}.history-heading{margin-bottom:16px}.history-heading h2{font-size:21px}
+  .history-list{overflow:auto;max-height:min(540px,66vh);border:1px solid var(--line);border-radius:10px}.history-row{display:grid;grid-template-columns:72px minmax(104px,.8fr) minmax(0,1.5fr) 112px;align-items:start;gap:10px;padding:12px;border-bottom:1px solid var(--line)}.history-row:last-child{border-bottom:none}.history-labels{background:var(--canvas);color:var(--muted);font-size:12px}.history-time{justify-content:flex-end;font-size:12px;color:var(--muted);white-space:nowrap}
+  .history-direction{justify-self:start;gap:3px;padding:2px 6px;border-radius:6px;font-size:12px;color:var(--accent);background:var(--tint)}.history-direction.received{color:var(--good);background:var(--good-bg)}.history-files{min-width:0;display:grid;justify-items:start;gap:4px}.history-file{max-width:100%;text-align:left;border:0;padding:2px 5px;background:none;border-radius:4px;color:var(--accent)}.history-file span{text-decoration:underline;text-underline-offset:3px}.history-file:hover,.history-file:focus-visible{background:var(--tint)}
+  .history-tooltip{position:fixed;z-index:4;max-width:min(420px,calc(100vw - 16px));display:grid;gap:4px;padding:11px 14px;border:1px solid var(--line);background:var(--surface);border-radius:9px;box-shadow:var(--shadow);overflow-wrap:anywhere;pointer-events:none}.history-tooltip .path{font-family:Consolas,monospace;font-size:12px;color:var(--text)}.history-tooltip .file-status{font-size:12px;font-weight:650;color:var(--good)}.history-tooltip[data-status=missing] .file-status{color:#a2521b}:root[data-theme=dark] .history-tooltip[data-status=missing] .file-status{color:#ffc68c}.history-tooltip[data-status=unknown] .file-status{color:var(--muted)}
+  @media(max-width:1240px){.window{margin:22px 24px}}
+  @container(max-width:740px){.field{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:auto;gap:48px 10px;padding:27px 12px 37px}.recipient:nth-child(n){grid-area:auto;top:var(--nudge)}.recipient:nth-child(2n){margin-top:18px}.device-target{width:112px;max-width:100%}.device-target-labels>.ui-icon{--icon-size:24px}.device-number{font-size:12px}.drop-label{bottom:8px}}
+  @container(max-width:530px){.field{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  @media(max-width:760px){.window{margin:12px}.content{padding:17px}.layout:has(.downloads:not([hidden])){grid-template-columns:minmax(0,1fr)}.downloads{position:absolute;z-index:1;top:8px;right:8px;width:min(282px,calc(100% - 16px));box-shadow:var(--shadow)}.title{flex-wrap:wrap}.status-actions{width:100%;justify-content:space-between}}
+  @media(max-width:510px){.status-actions{flex-direction:column;align-items:flex-start;gap:8px}}
+  @media(max-width:630px){.transfer-history{padding:13px}.history-row{grid-template-columns:66px minmax(0,1fr) auto;gap:6px;padding:8px}.history-labels{display:none}.history-files{grid-row:2;grid-column:2/-1}.history-time{grid-row:1;grid-column:3}}
+  @media(prefers-reduced-motion:no-preference){
+    .device-target{translate:var(--pull-x,0px) var(--pull-y,0px);animation:float-device-target 5.6s ease-in-out var(--float-delay,0s) infinite}
+    .field.file-dragging .device-target,.device-target:focus-visible{animation-play-state:paused}
+  }
+  @keyframes float-device-target{
+    0%,100%{transform:translate(-3px,-5px)}
+    32%{transform:translate(5px,-1px)}
+    66%{transform:translate(0,6px)}
+  }
+</style>
+<body>
+<!-- Material Icons via @vicons/material, Apache 2.0. See material-icons-LICENSE.txt. -->
+<svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+  <symbol id="icon-send" viewBox="0 0 24 24"><path d="M4.01 6.03l7.51 3.22l-7.52-1l.01-2.22m7.5 8.72L4 17.97v-2.22l7.51-1M2.01 3L2 10l15 2l-15 2l.01 7L23 12L2.01 3z"/></symbol>
+  <symbol id="icon-history" viewBox="0 0 24 24"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89l.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7s-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.25 2.52l.77-1.28l-3.52-2.09V8z"/></symbol>
+  <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M9.17 6l2 2H20v10H4V6h5.17M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></symbol>
+  <symbol id="icon-folder-open" viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"/></symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M18 15v3H6v-3H4v3c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-3h-2zm-1-4l-1.41-1.41L13 12.17V4h-2v8.17L8.41 9.59L7 11l5 5l5-5z"/></symbol>
+  <symbol id="icon-network" viewBox="0 0 24 24"><path d="M13 22h8v-7h-3v-4h-5V9h3V2H8v7h3v2H6v4H3v7h8v-7H8v-2h8v2h-3v7zM10 7V4h4v3h-4zM9 17v3H5v-3h4zm10 0v3h-4v-3h4z"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5A6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5S14 7.01 14 9.5S11.99 14 9.5 14z"/></symbol>
+  <symbol id="icon-no-match" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5A6.5 6.5 0 0 0 9.5 3C6.08 3 3.28 5.64 3.03 9h2.02C5.3 6.75 7.18 5 9.5 5C11.99 5 14 7.01 14 9.5S11.99 14 9.5 14c-.17 0-.33-.03-.5-.05v2.02c.17.02.33.03.5.03c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5z"/><path d="M6.47 10.82L4 13.29l-2.47-2.47l-.71.71L3.29 14L.82 16.47l.71.71L4 14.71l2.47 2.47l.71-.71L4.71 14l2.47-2.47z"/></symbol>
+  <symbol id="icon-computer" viewBox="0 0 24 24"><path d="M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z"/></symbol>
+  <symbol id="icon-inbox" viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5v-3h3.56c.69 1.19 1.97 2 3.45 2s2.75-.81 3.45-2H19v3zm0-5h-4.99c0 1.1-.9 2-2 2s-2-.9-2-2H5V5h14v9z"/></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="M19 6.41L17.59 5L12 10.59L6.41 5L5 6.41L10.59 12L5 17.59L6.41 19L12 13.41L17.59 19L19 17.59L13.41 12L19 6.41z"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19L21 7l-1.41-1.41L9 16.17z"/></symbol>
+  <symbol id="icon-sent" viewBox="0 0 24 24"><path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8l-8 8z"/></symbol>
+  <symbol id="icon-received" viewBox="0 0 24 24"><path d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8l8-8z"/></symbol>
+
+  <symbol id="icon-file" viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zM6 20V4h7v5h5v11H6z"/></symbol>
+  <symbol id="icon-video" viewBox="0 0 24 24"><path d="M4 6.47L5.76 10H20v8H4V6.47M22 4h-4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4z"/></symbol>
+  <symbol id="icon-archive" viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-4 10h2v-2h-2v-2h2v-2h-2V8h4v10h-4v-2zm0 0h-2v2H4V6h5.17l2 2H14v2h2v2h-2v2h2v2z"/></symbol>
+  <symbol id="icon-pdf" viewBox="0 0 24 24"><path d="M20 2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12zM4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm12 6V9c0-.55-.45-1-1-1h-2v5h2c.55 0 1-.45 1-1zm-2-3h1v3h-1V9zm4 2h1v-1h-1V9h1V8h-2v5h1zm-8 0h1c.55 0 1-.45 1-1V9c0-.55-.45-1-1-1H9v5h1v-2zm0-2h1v1h-1V9z"/></symbol>
+  <symbol id="icon-clock" viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8s8 3.58 8 8s-3.58 8-8 8zm.5-13H11v6l5.25 3.15l.75-1.23l-4.5-2.67z"/></symbol>
+  <symbol id="icon-confirmed" viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10s10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8s8 3.59 8 8s-3.59 8-8 8zm4.59-12.42L10 14.17l-2.59-2.58L6 13l4 4l8-8z"/></symbol>
+  <symbol id="icon-warning" viewBox="0 0 24 24"><path d="M11 15h2v2h-2v-2zm0-8h2v6h-2V7zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8s8 3.58 8 8s-3.58 8-8 8z"/></symbol>
+  <symbol id="icon-unknown" viewBox="0 0 24 24"><path d="M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10s10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8s8 3.59 8 8s-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5c0-2.21-1.79-4-4-4z"/></symbol>
+  <symbol id="icon-reset" viewBox="0 0 24 24"><path d="M13 3a9 9 0 0 0-9 9H1l4 3.99L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7s-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.25 2.52l.77-1.28l-3.52-2.09V8z"/></symbol>
+  <symbol id="icon-save" viewBox="0 0 24 24"><path d="M17 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm2 16H5V5h11.17L19 7.83V19zm-7-7c-1.66 0-3 1.34-3 3s1.34 3 3 3s3-1.34 3-3s-1.34-3-3-3zM6 6h9v4H6z"/></symbol>
+  <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm4 18H6V4h7v5h5v11zM8 15.01l1.41 1.41L11 14.84V19h2v-4.16l1.59 1.59L16 15.01L12.01 11L8 15.01z"/></symbol>
+  <symbol id="icon-direction" viewBox="0 0 24 24"><path d="M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3zm7 14.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z"/></symbol>
+  <symbol id="icon-minimize" viewBox="0 0 24 24"><path d="M19 13H5v-2h14v2z"/></symbol>
+  <symbol id="icon-maximize" viewBox="0 0 24 24"><path d="M18 4H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H6V6h12v12z"/></symbol>
+</svg>
+<main class="window">
+  <div class="titlebar"><span class="brand"><span class="mark" aria-hidden="true">x</span>XLink</span><span class="window-controls" aria-hidden="true"><span data-icon="minimize"></span><span data-icon="maximize"></span><span data-icon="close"></span></span></div>
+  <div class="content">
+    <header class="title row">
+      <div><h1 data-icon="send">XLinkSender</h1><p class="muted">把文件拖到目标设备上，发起局域网传输。</p></div>
+      <div class="status-actions">
+        <div class="toolbar-actions">
+          <button class="button small" type="button" id="showHistory" aria-haspopup="dialog" data-icon="history">历史记录</button>
+          <button class="button small" type="button" id="showLocation" aria-haspopup="dialog" data-icon="folder">保存位置</button>
+          <button class="button small" type="button" id="showDownloads" hidden aria-controls="downloads" aria-expanded="false" data-icon="download">下载</button>
+        </div>
+        <div class="office-status" role="group" aria-label="本机设备信息">
+          <span class="office-connection" data-icon="network">局域网 IP <span class="office-ip">192.168.32.47</span></span>
+          <div class="office-details muted small" data-icon="computer"><span class="truncate">本机 XL-23E1</span></div>
+        </div>
+      </div>
+    </header>
+    <div class="device-filter" role="search" aria-label="筛选可接收文件的设备">
+      <div class="filter-box"><span class="filter-icon" aria-hidden="true" data-icon="search"></span><input id="deviceFilter" type="search" aria-label="按设备编号或 IP 筛选" placeholder="按设备编号或 IP 筛选" autocomplete="off" spellcheck="false" aria-controls="deviceList"></div>
+      <output id="filterCount" class="muted small" for="deviceFilter"></output>
+    </div>
+    <div class="layout">
+      <section class="board" aria-label="可接收文件的设备"><div class="field" id="deviceList"></div><p class="empty-board" id="filterEmpty" role="status" data-icon="no-match" hidden>没有匹配的设备</p></section>
+      <aside class="downloads" id="downloads" aria-labelledby="downloadTitle" hidden>
+        <header class="row"><h2 id="downloadTitle" tabindex="-1" data-icon="download">下载</h2><button class="close" id="hideDownloads" type="button" aria-label="收起下载" data-icon="close"></button></header>
+        <div class="row"><p class="truncate" data-icon="computer">来自设备 <span id="downloadDevice"></span></p><span class="download-state" id="downloadPercent" aria-hidden="true">0%</span></div>
+        <progress id="downloadProgress" max="100" value="0" aria-label="下载进度"></progress>
+        <p class="muted small" id="downloadStatus"></p>
+        <ul class="files" id="downloadFiles" aria-label="下载文件"></ul>
+        <footer class="footer"><div class="save-path"><span class="muted small" data-icon="folder">本次保存到</span><strong id="downloadPath"></strong></div><button class="button" id="downloadAction" type="button" data-icon="close">取消下载</button></footer>
+      </aside>
+      <section class="invitation" id="invitation" aria-labelledby="inviteTitle" hidden>
+        <div class="row"><h2 id="inviteTitle"></h2><button class="close" id="declineIncoming" type="button" aria-label="拒绝邀请" data-icon="close"></button></div>
+        <p class="muted small" data-icon="file">2 个文件 · 256.0 MB</p>
+        <p class="truncate" data-icon="archive">灯光参考.zip 等 2 个文件</p>
+        <button class="button primary" id="acceptIncoming" type="button" data-icon="check">接受</button>
+      </section>
+    </div>
+    <p class="notice" id="notice" role="status"></p>
+    <section class="outbox" id="outbox" aria-label="发送状态" hidden>
+      <div class="row"><div><strong id="outTitle"></strong><p class="muted small" id="outStatus" role="status"></p></div><button class="button" id="cancelOutgoing" type="button" data-icon="close">取消</button></div>
+      <progress id="outProgress" max="100" value="0" aria-label="发送进度" hidden></progress>
+    </section>
+    <input id="picker" type="file" multiple hidden>
+  </div>
+</main>
+<dialog class="transfer-history" id="historyDialog" aria-labelledby="historyTitle">
+  <header class="history-heading row"><h2 id="historyTitle" data-icon="history">历史记录</h2><button class="close" id="closeHistory" type="button" aria-label="关闭历史记录" data-icon="close"></button></header>
+  <div class="history-list" id="historyList">
+    <div class="history-row history-labels"><span data-icon="direction">方向</span><span data-icon="computer">设备编号</span><span data-icon="file">文件名</span><span class="history-time" data-icon="clock">完成时间</span></div>
+    <div id="historyRows"></div>
+  </div>
+  <div id="historyTooltip" class="history-tooltip" role="tooltip" hidden>
+    <span id="historyPathLabel" class="muted small"></span><span id="historyPath" class="path"></span>
+    <span id="historyFileStatus" class="file-status"></span>
+  </div>
+</dialog>
+<dialog class="location" id="location" aria-labelledby="locationTitle">
+  <div class="location-fields">
+    <div class="row"><h2 id="locationTitle" data-icon="folder">默认保存位置</h2><button type="button" class="close" id="closeLocation" aria-label="取消修改" data-icon="close"></button></div>
+    <p class="muted small">更改后从下一次接受文件起生效。</p>
+    <label for="savePath"><span data-icon="folder-open">接收目录</span><input id="savePath" type="text" spellcheck="false" required aria-describedby="locationHint locationError"></label>
+    <p class="muted small" id="locationHint">默认保存在 dsh-xlink 数据目录下。原型可填写盘符路径，正式版使用系统目录选择器。</p>
+    <p class="location-error small" id="locationError" role="alert" hidden></p>
+    <div class="actions"><button type="button" class="button" id="resetLocation" data-icon="reset">恢复默认</button><button type="button" class="button primary" id="confirmLocation" data-icon="save">保存</button></div>
+  </div>
+</dialog>
+<script>
+  const select = (id) => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const devices = [
+    { id: 'XL-07A2', ip: '192.168.32.107' },
+    { id: 'XL-14B6', ip: '192.168.32.114', color: 'mint' },
+    { id: 'XL-02F8', ip: '192.168.32.102', color: 'mint' },
+    { id: 'XL-12C4', ip: '192.168.32.112', color: 'peach' },
+    { id: 'XL-08D3', ip: '192.168.32.108', color: 'rose' },
+    { id: 'XL-21E5', ip: '192.168.32.121', color: 'slate' }
+  ];
+  const mib = 1024 ** 2;
+  const sample = [{ name: '灯光参考.zip', size: 248.6 * mib }, { name: '场景标注.pdf', size: 7.4 * mib }];
+  const transferHistory = [
+    { device: 'XL-07A2', direction: 'sent', time: new Date('2026-12-10T14:38:00+08:00'), files: [
+      { name: '关卡演示.mp4', path: 'E:\\项目素材\\演示\\关卡演示.mp4', status: 'missing' }
+    ] },
+    { device: 'XL-02F8', direction: 'sent', time: new Date('2026-12-10T11:22:00+08:00'), files: [
+      { name: '动画参考.zip', path: 'D:\\工作文件\\动画参考.zip', status: 'present' }
+    ] },
+    { device: 'XL-07A2', direction: 'received', time: new Date('2026-12-09T16:05:00+08:00'), files: [
+      { name: '灯光参考.zip', path: 'D:\\工作文件\\XLinkSender\\灯光参考.zip', status: 'present' },
+      { name: '场景标注.pdf', path: 'D:\\工作文件\\XLinkSender\\场景标注.pdf', status: 'present' }
+    ] }
+  ];
+  const historyTime = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const incoming = { device: 'XL-08D3', state: 'offered', percent: 0 };
+  const defaultFolder = '~/.dsh-xlink/received';
+  let saveFolder = defaultFolder;
+  let outgoing;
+  let pickFor;
+  let dragging = false;
+  let layoutPending = false;
+  let pointerPosition = null;
+  let motionFrame = 0;
+  let motionTime = 0;
+  let movingDeviceTargets = [];
+  let shownDevices = [];
+  let historyAnchor = null;
+  const springRate = 16;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+  function item(tag, className, text) {
+    const element = document.createElement(tag);
+    element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  }
+
+  function uiIcon(name) {
+    const namespace = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(namespace, 'svg');
+    svg.setAttribute('class', 'ui-icon');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const use = document.createElementNS(namespace, 'use');
+    use.setAttribute('href', '#icon-' + name);
+    svg.append(use);
+    return svg;
+  }
+
+  function iconLabel(element, name, label) {
+    element.classList.add('with-icon');
+    element.replaceChildren(uiIcon(name), document.createTextNode(label));
+    return element;
+  }
+
+  function fileLabel(element, filename) {
+    const extension = filename.split('.').pop().toLowerCase();
+    const type = /^(zip|7z|rar|tar|gz)$/.test(extension) ? 'archive' :
+      /^(mp4|mov|mkv|avi|webm)$/.test(extension) ? 'video' : extension === 'pdf' ? 'pdf' : 'file';
+    element.classList.add('with-icon');
+    element.append(uiIcon(type), item('span', 'truncate', filename));
+    return element;
+  }
+
+  function size(bytes) {
+    if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(1) + ' GB';
+    if (bytes >= mib) return (bytes / mib).toFixed(1) + ' MB';
+    if (bytes >= 1024) return Math.round(bytes / 1024) + ' KB';
+    return Math.round(bytes) + ' B';
+  }
+
+  function recordTransfer(device, direction, files) {
+    transferHistory.unshift({ device, direction, files, time: new Date() });
+    layoutPending = true;
+    refreshLayout();
+  }
+
+  function hideHistoryTooltip() {
+    historyAnchor?.removeAttribute('aria-describedby');
+    historyAnchor = null;
+    select('historyTooltip').hidden = true;
+  }
+
+  function showHistoryTooltip(button, file, direction) {
+    hideHistoryTooltip();
+    const tooltip = select('historyTooltip');
+    const statuses = { present: ['confirmed', '原文件仍在'], missing: ['warning', '原路径未找到，文件可能已清理或移走'], unknown: ['unknown', '暂时无法核实文件状态'] };
+    iconLabel(select('historyPathLabel'), 'folder-open', direction === 'sent' ? '发送时的本机路径' : '接收时的本机路径');
+    select('historyPath').textContent = file.path || '浏览器原型无法读取本机路径';
+    iconLabel(select('historyFileStatus'), ...statuses[file.status]);
+    tooltip.dataset.status = file.status;
+    tooltip.hidden = false;
+    const target = button.getBoundingClientRect();
+    tooltip.style.left = Math.max(8, Math.min(target.left, innerWidth - tooltip.offsetWidth - 8)) + 'px';
+    tooltip.style.top = (target.bottom + tooltip.offsetHeight + 8 < innerHeight
+      ? target.bottom + 6 : Math.max(8, target.top - tooltip.offsetHeight - 6)) + 'px';
+    historyAnchor = button;
+    button.setAttribute('aria-describedby', tooltip.id);
+  }
+
+  function renderHistory() {
+    select('historyRows').replaceChildren(...transferHistory.map((record) => {
+      const row = item('article', 'history-row');
+      const direction = iconLabel(item('span', 'history-direction ' + record.direction), record.direction, record.direction === 'sent' ? '我发出' : '我收到');
+      const peer = item('strong', 'truncate', record.device);
+      const files = item('div', 'history-files');
+      files.append(...record.files.map((file) => {
+        const button = fileLabel(item('button', 'history-file'), file.name);
+        button.type = 'button';
+        const show = () => showHistoryTooltip(button, file, record.direction);
+        const hide = () => { if (historyAnchor === button) hideHistoryTooltip(); };
+        button.addEventListener('pointerenter', show);
+        button.addEventListener('focus', show);
+        button.addEventListener('click', show);
+        button.addEventListener('pointerleave', hide);
+        button.addEventListener('blur', hide);
+        return button;
+      }));
+      const time = iconLabel(item('time', 'history-time'), 'clock', historyTime.format(record.time));
+      time.dateTime = record.time.toISOString();
+      row.append(direction, peer, files, time);
+      return row;
+    }));
+  }
+
+  function refreshLayout() {
+    if (!layoutPending || dragging || document.activeElement?.matches('.device-target')) return;
+    layoutPending = false;
+    renderDevices();
+  }
+
+  function renderDevices() {
+    const history = new Map();
+    for (const record of transferHistory) {
+      if (!history.has(record.device)) history.set(record.device, record.time.getTime());
+    }
+    const query = select('deviceFilter').value.normalize('NFKC').trim().toUpperCase();
+    const order = devices.filter(({ id, ip }) => id.includes(query) || ip.includes(query)).sort((a, b) =>
+      (history.get(b.id) || 0) - (history.get(a.id) || 0) || a.id.localeCompare(b.id)
+    );
+    select('deviceList').hidden = !order.length;
+    select('filterEmpty').hidden = order.length > 0;
+    if (query && order.length) iconLabel(select('filterCount'), 'computer', order.length + ' 台设备');
+    else select('filterCount').replaceChildren();
+    if (shownDevices.length === order.length && order.every((device, index) => shownDevices[index] === device)) return;
+    shownDevices = order;
+    movingDeviceTargets = [];
+    select('deviceList').replaceChildren(...order.map(({ id: device, ip, color }) => {
+      const recipient = item('div', 'recipient');
+      const checksum = Array.from(device).reduce((value, character) => value + character.charCodeAt(0), 0);
+      recipient.style.setProperty('--nudge', (checksum % 19 - 9) + 'px');
+      const deviceTarget = item('button', 'device-target ' + (color || ''));
+      deviceTarget.type = 'button';
+      deviceTarget.title = '设备 ' + device + ' · ' + ip;
+      deviceTarget.style.setProperty('--float-delay', -(checksum % 56) / 10 + 's');
+      deviceTarget.setAttribute('aria-label', '向设备 ' + device + ' 发送文件');
+      deviceTarget.setAttribute('aria-description', '局域网 IP：' + ip + '。拖放文件到此处，或按回车选择文件。');
+      const labels = item('span', 'device-target-labels');
+      labels.append(uiIcon('computer'), item('strong', 'device-number truncate', device), item('span', 'device-ip truncate', ip));
+      deviceTarget.append(labels, iconLabel(item('span', 'drop-label'), 'upload', '松开即发送'));
+      deviceTarget.addEventListener('click', (event) => {
+        if (event.detail !== 0) return;
+        pickFor = device;
+        select('picker').click();
+      });
+      deviceTarget.addEventListener('dragover', (event) => {
+        if (!event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'copy';
+        deviceTarget.classList.add('drag-over');
+      });
+      deviceTarget.addEventListener('dragleave', (event) => {
+        if (!deviceTarget.contains(event.relatedTarget)) deviceTarget.classList.remove('drag-over');
+      });
+      deviceTarget.addEventListener('drop', (event) => {
+        const files = [...event.dataTransfer.files];
+        if (files.length) sendFiles(device, files);
+      });
+      movingDeviceTargets.push({ deviceTarget, x: { position: 0, velocity: 0 }, y: { position: 0, velocity: 0 } });
+      recipient.append(deviceTarget);
+      return recipient;
+    }));
+    measureDeviceTargets();
+  }
+
+  function sendFiles(device, files) {
+    if (outgoing && ['offered', 'running'].includes(outgoing.state)) {
+      iconLabel(select('notice'), 'warning', '当前有一笔发送，请稍后重新拖放。');
+      return;
+    }
+    select('notice').textContent = '';
+    const current = { device, files, state: 'offered', percent: 0 };
+    outgoing = current;
+    renderOutgoing();
+    // The prototype simulates the other computer accepting the outgoing invitation.
+    setTimeout(() => {
+      if (current.state !== 'offered') return;
+      current.state = 'running';
+      renderOutgoing();
+      advance(current, 175, () => recordTransfer(device, 'sent', files.map((file) => ({ name: file.name, status: 'unknown' }))), renderOutgoing);
+    }, 900);
+  }
+
+  function renderOutgoing() {
+    select('outbox').hidden = !outgoing;
+    if (!outgoing) return;
+    const { device, files, state, percent } = outgoing;
+    const states = { offered: ['clock', '等待接受'], running: ['upload', '正在发送'], canceled: ['close', '已取消'], done: ['confirmed', '已送达'] };
+    const [symbol, label] = states[state];
+    iconLabel(select('outTitle'), 'sent', '设备 ' + device);
+    iconLabel(select('outStatus'), symbol, files.length + ' 个文件 · ' + label);
+    select('cancelOutgoing').hidden = !['offered', 'running'].includes(state);
+    select('outProgress').hidden = state !== 'running';
+    select('outProgress').value = percent;
+  }
+
+  function advance(current, interval, onDone, draw) {
+    const timer = setInterval(() => {
+      if (current.state !== 'running') {
+        clearInterval(timer);
+        return;
+      }
+      current.percent = Math.min(100, current.percent + 10);
+      if (current.percent === 100) {
+        clearInterval(timer);
+        current.state = 'done';
+        onDone();
+      }
+      draw();
+    }, interval);
+  }
+
+  function showDownloads(visible) {
+    select('downloads').hidden = !visible;
+    select('showDownloads').setAttribute('aria-expanded', String(visible));
+    (visible ? select('downloadTitle') : select('showDownloads')).focus();
+  }
+
+  function renderDownload() {
+    const { state, percent } = incoming;
+    const total = sample.reduce((sum, file) => sum + file.size, 0);
+    select('downloadPercent').textContent = percent + '%';
+    select('downloadProgress').value = percent;
+    const status = state === 'done' ? ['confirmed', '已保存 · 2 个文件'] :
+      state === 'canceled' ? ['close', '已取消'] : ['download', size(total * percent / 100) + ' / ' + size(total)];
+    iconLabel(select('downloadStatus'), ...status);
+    select('downloadPath').textContent = incoming.folder;
+    select('downloadAction').hidden = state === 'canceled';
+    iconLabel(select('downloadAction'), ...(state === 'done' ? ['folder-open', '打开所在文件夹'] : ['close', '取消下载']));
+    iconLabel(select('showDownloads'), 'download', state === 'running' ? '下载 ' + percent + '%' : '下载');
+  }
+
+  function acceptIncoming() {
+    if (incoming.state !== 'offered') return;
+    incoming.folder = saveFolder;
+    incoming.state = 'running';
+    select('invitation').hidden = true;
+    select('showDownloads').hidden = false;
+    showDownloads(true);
+    renderDownload();
+    advance(incoming, 560, () => {
+      const folder = incoming.folder.replace(/[\\/]+$/, '');
+      recordTransfer(incoming.device, 'received', sample.map((file) => ({ name: file.name, path: folder + (folder === defaultFolder ? '/' : '\\') + file.name, status: 'present' })));
+    }, renderDownload);
+  }
+
+  function measureDeviceTargets() {
+    const field = select('deviceList').getBoundingClientRect();
+    for (const ball of movingDeviceTargets) {
+      const parent = ball.deviceTarget.parentElement.getBoundingClientRect();
+      ball.radius = ball.deviceTarget.offsetWidth / 2;
+      ball.center = { x: parent.left + parent.width / 2, y: parent.top + ball.radius };
+      const margin = ball.radius + 6;
+      ball.bounds = {
+        left: Math.min(0, field.left + margin - ball.center.x),
+        right: Math.max(0, field.right - margin - ball.center.x),
+        top: Math.min(0, field.top + margin - ball.center.y),
+        bottom: Math.max(0, field.bottom - margin - ball.center.y)
+      };
+    }
+    for (const ball of movingDeviceTargets) {
+      let travel = 36;
+      for (const neighbor of movingDeviceTargets) {
+        if (ball === neighbor) continue;
+        const gap = Math.hypot(ball.center.x - neighbor.center.x, ball.center.y - neighbor.center.y) - ball.radius - neighbor.radius;
+        travel = Math.min(travel, (gap - 14) / 2);
+      }
+      ball.travel = Math.max(0, travel);
+    }
+    scheduleMotion();
+  }
+
+  function scheduleMotion() {
+    if (!motionFrame && !dragging && !reducedMotion.matches) motionFrame = requestAnimationFrame(animateDeviceTargets);
+  }
+
+  function stopMotion() {
+    cancelAnimationFrame(motionFrame);
+    motionFrame = 0;
+    motionTime = 0;
+  }
+
+  function advanceAxis(axis, target, elapsed, decay) {
+    // Critical damping carries velocity across pointer changes without ringing.
+    const remaining = axis.position - target;
+    const rate = axis.velocity + springRate * remaining;
+    axis.position = target + (remaining + rate * elapsed) * decay;
+    axis.velocity = (axis.velocity - springRate * rate * elapsed) * decay;
+    if (Math.abs(axis.position - target) >= 0.03 || Math.abs(axis.velocity) >= 0.3) return true;
+    axis.position = target;
+    axis.velocity = 0;
+    return false;
+  }
+
+  function animateDeviceTargets(now) {
+    motionFrame = 0;
+    const elapsed = motionTime ? Math.min(0.05, (now - motionTime) / 1000) : 1 / 60;
+    const decay = Math.exp(-springRate * elapsed);
+    motionTime = now;
+    let moving = false;
+    for (const ball of movingDeviceTargets) {
+      if (ball.deviceTarget.matches(':focus-visible')) {
+        ball.x.velocity = ball.y.velocity = 0;
+        continue;
+      }
+      const dx = pointerPosition ? pointerPosition.x - ball.center.x : 0;
+      const dy = pointerPosition ? pointerPosition.y - ball.center.y : 0;
+      const distance = Math.hypot(dx, dy);
+      const pull = distance ? Math.min(Math.max(0, 1 - distance / 360) * 0.4, ball.travel / distance) : 0;
+      const x = Math.min(ball.bounds.right, Math.max(ball.bounds.left, dx * pull));
+      const y = Math.min(ball.bounds.bottom, Math.max(ball.bounds.top, dy * pull));
+      const movingX = advanceAxis(ball.x, x, elapsed, decay);
+      const movingY = advanceAxis(ball.y, y, elapsed, decay);
+      ball.deviceTarget.style.setProperty('--pull-x', ball.x.position + 'px');
+      ball.deviceTarget.style.setProperty('--pull-y', ball.y.position + 'px');
+      moving ||= movingX || movingY;
+    }
+    if (moving) scheduleMotion();
+    else motionTime = 0;
+  }
+
+  function trackFileDrag(event) {
+    if (!event.dataTransfer.types.includes('Files')) return;
+    event.preventDefault();
+    if (dragging) return;
+    stopMotion();
+    pointerPosition = null;
+    for (const ball of movingDeviceTargets) ball.x.velocity = ball.y.velocity = 0;
+    dragging = true;
+    select('deviceList').classList.add('file-dragging');
+  }
+
+  function endDrag() {
+    if (!dragging) return;
+    document.querySelector('.drag-over')?.classList.remove('drag-over');
+    dragging = false;
+    select('deviceList').classList.remove('file-dragging');
+    refreshLayout();
+    scheduleMotion();
+  }
+
+  if (params.has('dark')) document.documentElement.dataset.theme = 'dark';
+  if (params.has('incoming')) select('invitation').hidden = false;
+  for (const element of document.querySelectorAll('[data-icon]')) {
+    element.classList.add('with-icon');
+    element.prepend(uiIcon(element.dataset.icon));
+  }
+  select('downloadDevice').textContent = incoming.device;
+  iconLabel(select('inviteTitle'), 'inbox', '设备 ' + incoming.device + ' 发来文件');
+  select('downloadFiles').replaceChildren(...sample.map((file) => {
+    const row = item('li', '');
+    row.append(fileLabel(item('span', 'truncate'), file.name), item('small', '', size(file.size)));
+    return row;
+  }));
+  select('acceptIncoming').addEventListener('click', acceptIncoming);
+  select('declineIncoming').addEventListener('click', () => { incoming.state = 'declined'; select('invitation').hidden = true; });
+  select('showDownloads').addEventListener('click', () => showDownloads(select('downloads').hidden));
+  select('hideDownloads').addEventListener('click', () => showDownloads(false));
+  select('showHistory').addEventListener('click', () => {
+    renderHistory();
+    select('historyDialog').showModal();
+  });
+  select('closeHistory').addEventListener('click', () => select('historyDialog').close());
+  select('historyDialog').addEventListener('close', hideHistoryTooltip);
+  select('historyList').addEventListener('scroll', hideHistoryTooltip, { passive: true });
+  select('showLocation').addEventListener('click', () => {
+    select('savePath').value = saveFolder;
+    select('locationError').hidden = true;
+    select('location').showModal();
+    select('savePath').focus();
+  });
+  select('closeLocation').addEventListener('click', () => select('location').close());
+  select('resetLocation').addEventListener('click', () => {
+    select('savePath').value = defaultFolder;
+    select('locationError').hidden = true;
+  });
+  function applySaveLocation() {
+    const folder = select('savePath').value.trim();
+    if (folder !== defaultFolder && !/^[a-z]:[\\/]/i.test(folder)) {
+      const error = select('locationError');
+      iconLabel(error, 'warning', '请输入本机磁盘路径，例如 D:\\收件。');
+      error.hidden = false;
+      select('savePath').focus();
+      return;
+    }
+    saveFolder = folder;
+    select('location').close();
+  }
+  select('confirmLocation').addEventListener('click', applySaveLocation);
+  select('savePath').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) applySaveLocation();
+  });
+  select('downloadAction').addEventListener('click', () => {
+    if (incoming.state === 'running') {
+      incoming.state = 'canceled';
+      renderDownload();
+    } else if (incoming.state === 'done') {
+      iconLabel(select('downloadStatus'), 'folder-open', '保存位置：' + incoming.folder);
+    }
+  });
+  select('cancelOutgoing').addEventListener('click', () => { outgoing.state = 'canceled'; renderOutgoing(); });
+  select('picker').addEventListener('change', (event) => {
+    const files = [...event.target.files];
+    event.target.value = '';
+    if (pickFor && files.length) sendFiles(pickFor, files);
+    pickFor = null;
+  });
+  select('deviceList').addEventListener('focusout', () => queueMicrotask(() => { refreshLayout(); scheduleMotion(); }));
+  select('deviceFilter').addEventListener('input', () => {
+    layoutPending = true;
+    refreshLayout();
+  });
+  select('deviceList').addEventListener('pointermove', (event) => {
+    if (dragging || reducedMotion.matches || event.pointerType === 'touch') return;
+    pointerPosition = { x: event.clientX, y: event.clientY };
+    scheduleMotion();
+  });
+  select('deviceList').addEventListener('pointerleave', () => {
+    pointerPosition = null;
+    scheduleMotion();
+  });
+  reducedMotion.addEventListener('change', () => {
+    if (!reducedMotion.matches) return;
+    stopMotion();
+    pointerPosition = null;
+    for (const ball of movingDeviceTargets) {
+      ball.x.position = ball.y.position = ball.x.velocity = ball.y.velocity = 0;
+      ball.deviceTarget.style.removeProperty('--pull-x');
+      ball.deviceTarget.style.removeProperty('--pull-y');
+    }
+  });
+  new ResizeObserver(measureDeviceTargets).observe(select('deviceList'));
+  window.addEventListener('scroll', measureDeviceTargets, { passive: true });
+  window.addEventListener('dragenter', trackFileDrag);
+  window.addEventListener('dragover', trackFileDrag);
+  window.addEventListener('drop', (event) => {
+    if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); endDrag(); }
+  });
+  window.addEventListener('dragend', endDrag);
+  document.addEventListener('dragleave', (event) => {
+    if (dragging && !event.relatedTarget &&
+       (event.target === document.documentElement || !document.elementFromPoint(event.clientX, event.clientY))) endDrag();
+  });
+  renderDevices();
+</script>
+</body>
+</html>
