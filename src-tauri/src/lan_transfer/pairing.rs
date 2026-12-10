@@ -149,6 +149,13 @@ pub(super) fn connect(
                 .map_err(|_| "配对会话已取消")?;
         }
         wire::write(&mut stream, &proof).map_err(|_| "配对连接已中断，请在对端核实")?;
+        // 对端收到 proof 后要把信任记录落盘（含 fsync），慢盘、杀毒扫描或
+        // OneDrive 目录都可能超过 900ms。读超时必须回到长码路径同款窗口，
+        // 否则本端按超时失败，而对端已把本端写入信任列表并作废配对码。
+        stream
+            .get_ref()
+            .set_read_timeout(Some(super::network::TIMEOUT))
+            .map_err(|_| "配对连接已中断，请在对端核实")?;
         match wire::read(&mut stream) {
             Ok(Reply::Ok) => {}
             Ok(Reply::Storage) => return Err("对端无法保存配对，请检查其数据目录".into()),

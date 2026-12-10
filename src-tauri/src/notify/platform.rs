@@ -362,7 +362,11 @@ mod native {
             } else {
                 "<audio silent=\"true\"/>"
             };
-            let title = if lan { "XLinkSender · 有新来件" } else { "任务已完成" };
+            let title = if lan {
+                "XLinkSender · 有新来件"
+            } else {
+                "任务已完成"
+            };
             xml.LoadXml(&HSTRING::from(format!("<toast launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{}</text></binding></visual>{audio}</toast>", escape(token), escape(body))))?;
             let toast = ToastNotification::CreateToastNotification(&xml)?;
             // tag 最长16字符；完整点击标识在 launch 和回调闭包中。

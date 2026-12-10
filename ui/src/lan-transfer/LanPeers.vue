@@ -149,8 +149,8 @@ onBeforeUnmount(() => {
 .lan-device {
   display: grid; place-content: center; justify-items: center; gap: 3px;
   width: min(100%, 136px); aspect-ratio: 1; padding: 6px; border: 0;
-  border-radius: 50%; clip-path: circle(50%); background: linear-gradient(var(--device-tint), var(--device-tint)), var(--surface);
-  color: var(--device-ink);
+  border-radius: 50%; clip-path: circle(50%); background: linear-gradient(var(--device-tint, var(--accent-fill)), var(--device-tint, var(--accent-fill))), var(--surface);
+  color: var(--device-ink, var(--accent-strong));
   font: inherit; line-height: 1.2; cursor: pointer;
 }
 .lan-device > * { max-width: 100%; }
