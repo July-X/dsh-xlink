@@ -54,6 +54,7 @@ mod harness;
 mod hooks;
 mod kernel;
 mod memory;
+mod model_setup;
 mod node;
 mod notify;
 mod official_chat;
@@ -564,6 +565,9 @@ pub fn run() {
             commands::stop_kernel,
             commands::open_harness,
             commands::resolve_harness_url,
+            model_setup::model_setup_status,
+            model_setup::model_setup_state,
+            model_setup::open_model_settings,
             harness::harness_cmd::harness_open_loading,
             harness::session_surface::set_session_surface_slot,
             harness::session_surface::set_session_surface_popped_out,
