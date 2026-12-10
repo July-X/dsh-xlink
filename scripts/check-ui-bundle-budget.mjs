@@ -78,7 +78,11 @@ const JS_BUDGET = 1_544_000;
 // 282000 → 288000（2026-12，更新通道与 Star 提醒）：设置页新增两行偏好卡、
 // 右下角每日提醒卡片的 scoped 样式，本轮 CSS 283,333 字节（+1.1 KB），无新增
 // 依赖。与之前几次同一条理由：真实功能的重量，预算拦的是整包拖入。
-const CSS_BUDGET = 288_000;
+// 288000 → 292000（2026-12-10，OpenAI API Key 管理接线）：插件页「启用并配置」
+// 与弹窗的 scoped 样式（组织页签竖排状态行、固定尺寸、长掩码截断、重命名表单），
+// 本轮 CSS 288,121 字节（+4.8 KB，gzip 后 45.7 KB），无新增依赖。同前几次：真实
+// 功能的重量，预算拦的是整包拖入，不是逐字节抠样式；余量按下一处真实样式需求留。
+const CSS_BUDGET = 292_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');
