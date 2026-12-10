@@ -38,6 +38,8 @@ pub(super) struct Local {
 pub(super) struct Transfer {
     pub(super) id: String,
     pub(super) device: String,
+    #[serde(skip)]
+    pub(super) peer: String,
     pub(super) direction: String,
     pub(super) state: &'static str,
     pub(super) bytes: u64,
@@ -81,6 +83,7 @@ pub(super) enum Decision {
 }
 pub(super) struct Pending {
     pub(super) view: Invitation,
+    pub(super) peer: String,
     pub(super) until: Instant,
     pub(super) decision: std::sync::mpsc::SyncSender<Decision>,
 }

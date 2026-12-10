@@ -141,34 +141,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             drop(state);
             session::pair_out(service, &binding, generation, ticket)?;
         }
-        Action::RemovePeer { peer } => {
-            let mut local = state.local.clone();
-            local.peers.remove(&peer);
-            service.save(&mut state, local)?;
-            state.online.remove(&peer);
-            state.receipts.retain(|receipt| receipt.peer != peer);
-            let mut jobs = Vec::new();
-            for conn in state
-                .connections
-                .values()
-                .filter(|c| c.peer.as_deref() == Some(&peer))
-            {
-                let _ = conn.socket.shutdown(Shutdown::Both);
-                if let Some(id) = conn.job.as_ref() {
-                    jobs.push(id.clone());
-                }
-            }
-            if state
-                .pending
-                .as_ref()
-                .is_some_and(|p| jobs.contains(&p.view.id))
-            {
-                state.pending = None;
-            }
-            for id in jobs {
-                cancel(&mut state, &id);
-            }
-        }
+        Action::RemovePeer { peer } => remove_peer(service, &mut state, &peer)?,
         Action::PickAndSend { peer } => {
             drop(state);
             if let Some(picked) = app.dialog().file().blocking_pick_files() {
@@ -226,6 +199,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             state.add_transfer(Transfer {
                 id,
                 device: view.device,
+                peer: pending.peer,
                 direction: "received".into(),
                 state: "running",
                 bytes: 0,
@@ -284,6 +258,33 @@ fn change_folder(service: &Service, path: Option<PathBuf>) -> Result<(), String>
     let display = service.folder(&state);
     if let Some(pending) = state.pending.as_mut() {
         pending.view.folder = display;
+    }
+    Ok(())
+}
+fn remove_peer(service: &Service, state: &mut State, peer: &str) -> Result<(), String> {
+    let mut local = state.local.clone();
+    local.peers.remove(peer);
+    service.save(state, local)?;
+    state.online.remove(peer);
+    state.receipts.retain(|receipt| receipt.peer != peer);
+    if state.pending.as_ref().is_some_and(|p| p.peer == peer) {
+        state.pending = None;
+    }
+    for task in state
+        .transfers
+        .iter_mut()
+        .filter(|t| t.peer == peer && t.active())
+    {
+        task.state = "canceled";
+        task.message = Some("配对已撤销，传输已取消".into());
+    }
+    for conn in state
+        .connections
+        .values_mut()
+        .filter(|c| c.peer.as_deref() == Some(peer))
+    {
+        conn.deadline = Instant::now();
+        let _ = conn.socket.shutdown(Shutdown::Both);
     }
     Ok(())
 }
@@ -352,6 +353,97 @@ pub(super) fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revocation_cancels_queued_work_and_closes_only_the_matching_connection() {
+        use std::{
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+        };
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestDir(std::env::temp_dir().join(format!("xlink-lan-revoke-{}", nonce())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let service = Service::open_in(dir.0.clone(), &dir.0).unwrap();
+        let revoked = "a".repeat(64);
+        let retained = "b".repeat(64);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        {
+            let mut state = service.state.lock().unwrap();
+            for (id, peer) in [
+                ("queued", &revoked),
+                ("running", &revoked),
+                ("other", &retained),
+            ] {
+                service.add_peer(&mut state, peer, None).unwrap();
+                state.add_transfer(Transfer {
+                    id: id.into(),
+                    device: "同一显示名".into(),
+                    peer: peer.clone(),
+                    direction: "sent".into(),
+                    state: "waiting",
+                    bytes: 0,
+                    total: 1,
+                    message: None,
+                });
+            }
+        }
+        let connect = |peer: &str, id: &str| {
+            let socket = TcpStream::connect(address).unwrap();
+            let (remote, _) = listener.accept().unwrap();
+            super::super::network::configure(&remote).unwrap();
+            let session = session::Session::register(
+                &service,
+                0,
+                &socket,
+                std::net::Ipv4Addr::LOCALHOST,
+                Some(peer),
+                Some(id),
+            )
+            .unwrap();
+            (socket, remote, session)
+        };
+        let (revoked_socket, mut revoked_remote, _revoked_session) = connect(&revoked, "running");
+        let (mut retained_socket, mut retained_remote, _retained_session) =
+            connect(&retained, "other");
+        {
+            let mut state = service.state.lock().unwrap();
+            remove_peer(&service, &mut state, &revoked).unwrap();
+            assert_eq!(state.transfer("queued").unwrap().state, "canceled");
+            assert_eq!(state.transfer("running").unwrap().state, "canceled");
+            assert!(state.transfer("other").unwrap().active());
+            assert!(!state.local.peers.contains_key(&revoked));
+            assert!(state.local.peers.contains_key(&retained));
+        }
+        assert!(session::Session::register(
+            &service,
+            0,
+            &revoked_socket,
+            std::net::Ipv4Addr::LOCALHOST,
+            Some(&revoked),
+            Some("queued")
+        )
+        .is_err());
+        let mut byte = [0];
+        match revoked_remote.read(&mut byte) {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("revoked socket is not closed: {other:?}"),
+        }
+        retained_socket.write_all(b"x").unwrap();
+        retained_remote.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"x");
+        let reopened = Service::open_in(dir.0.clone(), &dir.0).unwrap();
+        let state = reopened.state.lock().unwrap();
+        assert!(!state.local.peers.contains_key(&revoked));
+        assert!(state.local.peers.contains_key(&retained));
+    }
+
     #[test]
     fn only_exact_fresh_native_drop_is_authorized_once() {
         let paths = vec![PathBuf::from("test.txt")];

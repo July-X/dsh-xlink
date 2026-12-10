@@ -38,7 +38,14 @@ impl Session {
                 .filter(|conn| conn.address == ip)
                 .count()
                 >= 4
-            || job.is_some_and(|id| state.transfer(id).is_none_or(|task| !task.active()))
+            || job.is_some_and(|id| {
+                peer.is_none_or(|pin| {
+                    !state.local.peers.contains_key(pin)
+                        || state
+                            .transfer(id)
+                            .is_none_or(|t| !t.active() || t.peer != pin)
+                })
+            })
         {
             return Err(io::Error::other("会话已失效或连接数已达上限"));
         }
@@ -152,6 +159,7 @@ pub(super) fn incoming(
                     let (tx, rx) = std::sync::mpsc::sync_channel(1);
                     state.pending = Some(Pending {
                         view,
+                        peer: peer.clone(),
                         until: Instant::now() + INVITE_TIME,
                         decision: tx,
                     });
@@ -473,6 +481,7 @@ pub(super) fn start_send(
         state.add_transfer(Transfer {
             id: id.clone(),
             device: wire::device(&peer),
+            peer: peer.clone(),
             direction: "sent".into(),
             state: "waiting",
             bytes: 0,
@@ -656,7 +665,7 @@ fn query(
     id: &str,
 ) -> Option<Reply> {
     let socket = binding.connect(endpoint).ok()?;
-    let _session = Session::register(
+    let session = Session::register(
         service,
         generation,
         &socket,
@@ -666,6 +675,12 @@ fn query(
     )
     .ok()?;
     let mut stream = service.identity.connect(socket, peer).ok()?;
+    {
+        let state = service.state.lock().unwrap();
+        if !session.authorized(&state, peer) || !session.route_ok(&state) {
+            return None;
+        }
+    }
     wire::write(&mut stream, &Request::Receipt { id: id.into() }).ok()?;
     wire::read(&mut stream).ok()
 }
