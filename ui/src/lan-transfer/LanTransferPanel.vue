@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
 
     <p v-if="visibleError && !settings" class="lan-alert" role="alert">{{ visibleError }}</p>
     <p v-if="!snapshot && !loadError" role="status">正在读取本机传输状态…</p>
-    <p v-else-if="snapshot && !snapshot.supported" role="status">此构建未启用局域网传输。当前仅在 Windows 测试构建开放。</p>
+    <p v-else-if="snapshot && !snapshot.supported" role="status">此构建未启用局域网传输。当前仅在 Windows 与 macOS 的测试构建开放。</p>
     <template v-else-if="snapshot">
       <p v-if="snapshot.network_error || snapshot.network_warning" class="lan-warning" role="status">
         {{ snapshot.network_error ? `${snapshot.network_error} 请重新选择网卡。` : snapshot.network_warning }}

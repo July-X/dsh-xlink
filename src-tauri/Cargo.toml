@@ -159,6 +159,19 @@ rusqlite = { version = "0.41.0", default-features = false, features = ["bundled"
 # 输出上会退化成慢路径）。memchr 零依赖，且已是锁文件里的传递依赖。
 memchr = "2"
 
+# 局域网传输（XLinkSender）的协议栈依赖。**刻意放在通用段**：
+# 这几个 crate 本身完全跨平台，之前挂在 `[target.'cfg(windows)'.dependencies]`
+# 只是因为整个 `lan_transfer` 子模块树被 `#[cfg(windows)]` 编译期排除，
+# 顺带把它们也关进了 Windows 一侧。macOS 开放同一个功能后它们必须可用。
+# 搬动不改动版本与来源，Cargo.lock 不变，`--locked` 仍然成立。
+pakery-core = "0.6.2"
+pakery-crypto = { version = "0.6.2", default-features = false, features = ["p256", "spake2"] }
+pakery-spake2 = "0.6.2"
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+socket2 = "0.6"
+x509-parser = "0.18"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -186,13 +199,6 @@ objc2-user-notifications = "0.3"
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-pakery-core = "0.6.2"
-pakery-crypto = { version = "0.6.2", default-features = false, features = ["p256", "spake2"] }
-pakery-spake2 = "0.6.2"
-rcgen = { version = "0.13", default-features = false, features = ["ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-socket2 = "0.6"
-x509-parser = "0.18"
 # 官方对话取数的**页内求值回程**（`official_chat/script_eval.rs`）。
 #
 # 为什么必须自己引 `webview2-com`：Tauri 2.12 的 `eval_with_callback` 在

@@ -28,6 +28,12 @@ pub(crate) fn show_lan_invitation(app: &AppHandle, body: &str) -> Result<(), Str
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn show_lan_invitation(app: &AppHandle, body: &str) -> Result<(), String> {
+    let token = format!("lan-{:032x}", rand::random::<u128>());
+    native::show_lan(app, &token, body)
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn permission_denied() -> bool {
     native::permission_denied()
 }
@@ -166,6 +172,44 @@ mod native {
         }
         UNNotificationRequest::requestWithIdentifier_content_trigger(
             &NSString::from_str(&format!("{}{token}", prefix(state == Some(true)))),
+            &content,
+            None,
+        )
+    }
+    /// 局域网来件横幅：标题与「任务已完成」分开，别让用户误以为又是任务完成。
+    pub(super) fn show_lan(_app: &AppHandle, token: &str, body: &str) -> Result<(), String> {
+        let token = token.to_owned();
+        let body = body.to_owned();
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &RcBlock::new(move |allowed: Bool, error: *mut NSError| {
+                if !error.is_null() {
+                    // SAFETY: NSError 在授权回调内有效。
+                    failed(format!(
+                        "请求通知权限失败：{}",
+                        unsafe { &*error }.localizedDescription()
+                    ));
+                    return;
+                }
+                PERMISSION_DENIED.store(!allowed.as_bool(), Ordering::Release);
+                if !allowed.as_bool() {
+                    failed("系统未允许通知，请在 macOS 系统设置 → 通知中允许 dsh-xlink".into());
+                    return;
+                }
+                let request = lan_payload(&token, &body);
+                UNUserNotificationCenter::currentNotificationCenter()
+                    .addNotificationRequest_withCompletionHandler(&request, None);
+            }),
+        );
+        Ok(())
+    }
+    fn lan_payload(token: &str, body: &str) -> Retained<UNNotificationRequest> {
+        let content = UNMutableNotificationContent::new();
+        content.setTitle(&NSString::from_str("XLinkSender · 有新来件"));
+        content.setBody(&NSString::from_str(body));
+        UNNotificationRequest::requestWithIdentifier_content_trigger(
+            &NSString::from_str(&format!("{}{token}", prefix(false))),
             &content,
             None,
         )

@@ -154,6 +154,9 @@ impl Service {
         if local.peers.len() > MAX_PEERS || local.peers.keys().any(|id| !valid_pin(id)) {
             return Err("局域网设备信任记录无效".into());
         }
+        // 设备密钥的落点：Windows 侧是 DPAPI 加密文件（`identity.dpapi`，文件名
+        // 不能改——改了会让已安装的用户换一把设备身份、必须重新配对）；macOS 侧放在
+        // 登录钥匙串里、不落文件，这个路径参数在 macOS 上不使用。
         let identity = super::secret::open(&dir.join("identity.dpapi"))?;
         let id = identity.id()?;
         let server = identity.server().map_err(|_| "无法加载本机设备密钥")?;
