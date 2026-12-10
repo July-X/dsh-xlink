@@ -473,6 +473,10 @@ pub fn run() {
             }
             #[cfg(target_os = "windows")]
             crate::shell::resident::handle_main_window_event(window, event);
+            #[cfg(target_os = "windows")]
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                harness::background_memory::host_changed(window, false);
+            }
             #[cfg(not(target_os = "windows"))]
             let _ = (window, event);
         })

@@ -119,6 +119,8 @@ pub fn hide_to_shell(app: &AppHandle) {
         let _ = window.set_skip_taskbar(true);
     }
     let _ = window.hide();
+    #[cfg(target_os = "windows")]
+    crate::harness::background_memory::host_changed(&window, false);
     crate::harness::session_surface::host_focus_changed(app, MAIN_WINDOW, false);
     #[cfg(target_os = "macos")]
     {
@@ -157,8 +159,12 @@ pub(crate) fn restore_main_shell(app: &AppHandle) -> Result<(), String> {
         // 也拿不到正常的前台键盘焦点。
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     }
+    #[cfg(target_os = "windows")]
+    crate::harness::background_memory::host_changed(&window, true);
     let unminimized = window.unminimize();
     let shown = window.show();
+    #[cfg(target_os = "windows")]
+    crate::harness::background_memory::host_changed(&window, false);
     let _ = window.set_always_on_top(true);
     let _ = window.set_always_on_top(false);
     let focused = window.set_focus();

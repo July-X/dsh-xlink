@@ -571,7 +571,11 @@ pub(crate) fn open_page_locked(
         if !navigated_loading {
             if let Some(view) = existing {
                 // 保留宿主和已确认的区域。换文档不等于关闭会话入口。
-                session_surface::on_ui(app, move || view.close().map_err(|e| e.to_string()))?;
+                session_surface::on_ui(app, move || {
+                    #[cfg(target_os = "windows")]
+                    super::background_memory::normal(&view);
+                    view.close().map_err(|e| e.to_string())
+                })?;
             }
             *crate::lock(&HARNESS_TITLE) = None;
             // WebView2 创建需要事件循环继续派发消息，不能在 on_ui 内同步 add_child。

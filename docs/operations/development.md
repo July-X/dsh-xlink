@@ -52,6 +52,12 @@ Windows 的 `app_local_data_dir` 走 `SHGetKnownFolderPath`，改 `LOCALAPPDATA`
 
 `probe-profile-isolation` / `probe-data-directory` 只扫描测试与探针（`src-tauri/examples`、`src-tauri/tests`、`e2e/`、`plugins/*/test/`）。产品自身窗口使用产品默认档案是正常行为，不要扩大扫描到生产建窗代码；壳内复验的数据安全依赖上述隔离配置，不能只看静态判据是否通过。
 
+### Windows 工作台后台内存试验
+
+仅在隔离启动时给壳进程设置 `DSH_XLINK_BACKGROUND_MEMORY=1`；默认关闭，移除此变量后下次启动恢复默认行为。DSH 工作台子视图被切走，或其宿主确实隐藏、最小化时，支持该接口的 WebView2 会收到 `Low`；重新显示时回到 `Normal`。失焦或遮挡不算后台；不对管理面板、MiniMax 或官方页设档，也不暂停或卸载工作台。当前档位变化经 WebView2 回读确认后才记入壳的 `workbench-memory` 日志。
+
+微软的 [WebView2 内存档位接口](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_19?view=webview2-1.0.3537.50) 只承诺尽力减少后台物理内存驻留；回读确认的是档位，不代表内存已经减少。验证时同时记录私有工作集、私有提交量、可见性、原渲染进程和返场延迟；另检查后台流式及终端不中断、草稿与滚动保留。此试验不能作为前台 300 MB 或释放文档内存的验收。
+
 ### E2E 启动器（OPT-08）
 
 `npm run e2e` 走 `e2e/launcher.mjs`，不要直接 `wdio run e2e/wdio.conf.mjs`——后者会因为缺少隔离变量直接报错，这是刻意的：裸跑会把真实家目录和浏览器档案交给测试壳。Windows 启动器在隔离设置中预先声明测试无 Defender 排除授权，避免写入宿主安全设置。

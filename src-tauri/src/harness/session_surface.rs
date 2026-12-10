@@ -127,6 +127,8 @@ pub(crate) fn on_ui<T: Send + 'static>(
 pub(crate) fn present(app: &AppHandle, kind: Kind) -> Result<(), String> {
     let popped_out = detached(app, kind);
     let result = if let Some(host) = &popped_out {
+        #[cfg(target_os = "windows")]
+        super::background_memory::host_changed(host, true);
         host.show()
             .and_then(|()| host.unminimize())
             .and_then(|()| host.set_focus())
@@ -296,6 +298,8 @@ pub(crate) fn refresh(app: &AppHandle, kind: Kind) {
     } else if let Some(view) = app.get_webview(kind.label()) {
         if let Some(bounds) = display_bounds(app, kind) {
             let _ = view.set_bounds(bounds.rect());
+            #[cfg(target_os = "windows")]
+            super::background_memory::before_child_show(&view);
             let _ = view.show();
             // 从隐藏切回来时补一次原生外观：隐藏期间页面脚本可能被节流，
             // 只靠 DOM 事件会停在旧颜色。
@@ -306,6 +310,8 @@ pub(crate) fn refresh(app: &AppHandle, kind: Kind) {
             let _ = view.hide();
             mark_surface_hidden(kind.label());
         }
+        #[cfg(target_os = "windows")]
+        super::background_memory::sync_child(&view);
     }
 }
 
@@ -526,6 +532,8 @@ pub(crate) fn close(app: &AppHandle, kind: Kind) -> Result<(), String> {
     let host = detached(app, kind);
     for view in views(app, kind) {
         mark_surface_hidden(view.label());
+        #[cfg(target_os = "windows")]
+        super::background_memory::normal(&view);
         if let Err(error) = view.close() {
             result = Err(error.to_string());
         }
