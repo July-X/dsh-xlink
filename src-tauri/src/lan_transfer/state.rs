@@ -132,7 +132,10 @@ impl Service {
     pub(super) fn open() -> Result<Arc<Self>, String> {
         let root = paths::xlink_home();
         let dir = paths::shell_dir(crate::shell::settings::current_mode()).join("lan-transfer");
-        fs::create_dir_all(&dir).map_err(|_| "无法创建局域网传输设置目录")?;
+        Self::open_in(root, &dir)
+    }
+    pub(super) fn open_in(root: PathBuf, dir: &Path) -> Result<Arc<Self>, String> {
+        fs::create_dir_all(dir).map_err(|_| "无法创建局域网传输设置目录")?;
         let file = dir.join("local.json");
         let local: Local = match fs::read(&file) {
             Ok(data) => serde_json::from_slice(&data).map_err(|_| "局域网传输设置已损坏")?,

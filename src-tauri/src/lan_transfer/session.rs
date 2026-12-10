@@ -734,6 +734,107 @@ impl<T> Meter<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{TcpListener, UdpSocket};
+    use std::path::PathBuf;
+
+    #[test]
+    fn tls_pairing_persists_only_the_authenticated_pin_and_consumes_the_code() {
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestDir(std::env::temp_dir().join(format!("xlink-lan-pair-{}", nonce())));
+        std::fs::create_dir(&dir.0).unwrap();
+        let local = dir.0.join("settings");
+        let service = Service::open_in(dir.0.clone(), &local).unwrap();
+        let identity = wire::Identity::new().unwrap();
+        let authenticated = identity.id().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let std::net::SocketAddr::V4(endpoint) = listener.local_addr().unwrap() else {
+            unreachable!();
+        };
+        let secret = [0x95; 32];
+        let worker = std::thread::spawn({
+            let service = service.clone();
+            let authenticated = authenticated.clone();
+            move || {
+                let (socket, _) = listener.accept().unwrap();
+                network::configure(&socket).unwrap();
+                let (peer, mut stream) = wire::accept(service.server.clone(), socket).unwrap();
+                assert_eq!(peer, authenticated);
+                let mut state = service.state.lock().unwrap();
+                for step in 0..7 {
+                    match step {
+                        1 => {
+                            state.receiver = Some(Receiver {
+                                tcp: listener.try_clone().unwrap(),
+                                discover: None,
+                                reply: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+                            });
+                            state.code = Some(Code {
+                                ticket: Ticket {
+                                    endpoint,
+                                    peer: service.id.clone(),
+                                    secret,
+                                },
+                                until: Instant::now(),
+                                tries: 1,
+                            });
+                        }
+                        2 | 4 => {
+                            state.code = Some(Code {
+                                ticket: Ticket {
+                                    endpoint,
+                                    peer: service.id.clone(),
+                                    secret,
+                                },
+                                until: Instant::now() + CODE_TIME,
+                                tries: 1,
+                            });
+                        }
+                        6 => state.disable_receive(),
+                        _ => {}
+                    }
+                    let Request::Pair { secret } = wire::read(&mut stream).unwrap() else {
+                        panic!("expected a pairing request");
+                    };
+                    // Loopback covers the TLS frame and pairing policy, not the LAN route check.
+                    let reply = pair_in(&service, &mut state, &peer, secret);
+                    wire::write(&mut stream, &reply).unwrap();
+                }
+            }
+        });
+        let socket = TcpStream::connect(endpoint).unwrap();
+        network::configure(&socket).unwrap();
+        let mut stream = identity.connect(socket, &service.id).unwrap();
+        for (step, supplied) in [secret, secret, [0x55; 32], secret, secret, secret, secret]
+            .into_iter()
+            .enumerate()
+        {
+            wire::write(&mut stream, &Request::Pair { secret: supplied }).unwrap();
+            let reply: Reply = wire::read(&mut stream).unwrap();
+            assert!(
+                match step {
+                    0 | 2 | 6 => matches!(reply, Reply::Denied),
+                    1 | 3 | 5 => matches!(reply, Reply::Expired),
+                    4 => matches!(reply, Reply::Ok),
+                    _ => unreachable!(),
+                },
+                "pairing step {step}"
+            );
+        }
+        worker.join().unwrap();
+        let reopened = Service::open_in(dir.0.clone(), &local).unwrap();
+        assert_eq!(reopened.id, service.id);
+        let state = reopened.state.lock().unwrap();
+        assert_eq!(state.local.peers.len(), 1);
+        assert_eq!(state.local.peers.get(&authenticated), Some(&None));
+        assert!(state.receiver.is_none() && state.code.is_none());
+        assert_eq!(reopened.folder(&state), dir.0.join("received"));
+    }
+
     #[test]
     fn receipts_reject_unknown_or_repeated_indices() {
         let mut confirmed = vec![0];
