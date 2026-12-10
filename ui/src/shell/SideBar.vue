@@ -69,6 +69,7 @@ const MENU_GROUPS = [
       // 「Hook」是本机的局域网素材收件箱：外部系统推送的事件与附件先收进这里，
       // 再由具体业务界面挑选；接收层不调模型、不执行内容。
       { id: 'hooks', label: 'Hook', icon: PAGE_ICONS.hooks },
+      { id: 'lanTransfer', label: '局域网传输', icon: PAGE_ICONS.lanTransfer },
     ],
   },
   {

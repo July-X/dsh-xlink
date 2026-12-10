@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+import { createRenderer, h } from 'vue';
+import { compileScript, parse } from 'vue/compiler-sfc';
+
+// Mount the actual SFCs; replace only the DOM, Element Plus controls, and native IPC.
+function mount(Panel) {
+  const create = (tag, text) => ({
+    tag, text, children: [], props: {},
+    get dataset() { return { lanPeer: this.props['data-lan-peer'] }; },
+    closest(selector) { return this.dataset.lanPeer ? this : this.parent?.closest(selector); },
+    querySelectorAll() { return walk(this).filter((el) => el.dataset.lanPeer); },
+    getBoundingClientRect() { return this.bounds; },
+  });
+  const remove = (node) => {
+    if (!node.parent) return;
+    node.parent.children.splice(node.parent.children.indexOf(node), 1);
+    node.parent = null;
+  };
+  const renderer = createRenderer({
+    createElement: create, createText: (text) => create(null, text), createComment: () => create(null),
+    insert(node, parent, anchor) {
+      remove(node);
+      parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, node);
+      node.parent = parent;
+    },
+    remove, parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1],
+    setText: (node, text) => { node.text = text; },
+    setElementText: (node, text) => { node.text = text; node.children = []; },
+    patchProp: (node, name, _, value) => { node.props[name] = value; },
+  });
+  const root = create('root');
+  const app = renderer.createApp(Panel);
+  for (const tag of ['el-icon', 'el-button', 'el-input', 'el-select', 'el-option', 'el-switch']) {
+    const control = (attrs, { slots }) => h(tag, attrs, slots.default?.());
+    control.inheritAttrs = false;
+    app.component(tag, control);
+  }
+  app.mount(root);
+  return { root, unmount: () => app.unmount() };
+}
+
+const walk = (node) => [node, ...node.children.flatMap(walk)];
+const text = (node) => walk(node).map((item) => item.text ?? '').join('');
+const settle = () => new Promise((done) => setImmediate(done));
+
+test('restores local state and never redirects a native drop to a shifted or offline peer', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const binding = { name: 'test nic', address: '192.168.7.2', netmask: '255.255.255.0', cidr: '192.168.7.0/24' };
+  const a = { id: 'full-fingerprint-a', ip: '192.168.7.3', device: 'AA01' };
+  const b = { id: 'full-fingerprint-b', ip: '192.168.7.4', device: 'AA02' };
+  let snapshot = { supported: true, device: 'LOCAL', interfaces: [binding], selected: binding, network_error: null, network_warning: null,
+    receiving: true, pairing_code: 'synthetic-code', peers: [a, b], folder: 'C:/isolated/received',
+    invitation: { id: 'incoming', device: b.device, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
+    transfers: [{ id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null }],
+    history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
+  };
+  const calls = [];
+  let dropEvent;
+  let unlistened = false;
+  let hit;
+  let delaySnapshot;
+  globalThis.window = {
+    devicePixelRatio: 2,
+    navigator: { userAgent: 'node' },
+    __TAURI__: {
+      core: { async invoke(cmd, { request }) {
+        assert.equal(cmd, 'lan_transfer');
+        calls.push(request);
+        if (request.action === 'pick_and_send') throw new Error('请检查文件权限');
+        if (request.action === 'snapshot' && delaySnapshot) return delaySnapshot;
+        if (request.action === 'accept') snapshot = { ...snapshot, invitation: null };
+        return snapshot;
+      } },
+      webview: { getCurrentWebview: () => ({ async onDragDropEvent(fn) {
+        dropEvent = fn;
+        return () => { unlistened = true; };
+      } }) },
+    },
+  };
+  globalThis.document = { elementFromPoint(x, y) {
+    assert.deepEqual([x, y], [30, 20]);
+    return hit;
+  } };
+  const hook = registerHooks({ load(url, context, next) {
+    if (!url.endsWith('.vue')) return next(url, context);
+    const { descriptor } = parse(readFileSync(new URL(url), 'utf8'), { filename: url });
+    return { format: 'module', shortCircuit: true, source: compileScript(descriptor, { id: url, inlineTemplate: true }).content };
+  } });
+  t.after(() => hook.deregister());
+  const { default: Panel } = await import('../src/lan-transfer/LanTransferPanel.vue');
+  const { root, unmount } = mount(Panel);
+  t.after(() => { if (!unlistened) unmount(); });
+  const find = (predicate) => walk(root).find(predicate);
+  const click = (label) => find((node) => node.tag === 'el-button' && text(node) === label).props.onClick();
+  const cards = () => walk(root).filter((node) => node.dataset.lanPeer);
+  const emitDrop = (type) => dropEvent({ payload: { type, position: { x: 60, y: 40 }, paths: ['C:/isolated/sample.txt'] } });
+  await settle();
+  assert.deepEqual(calls, [{ action: 'snapshot' }]);
+  for (const value of ['LOCAL', 'fixture.txt', 'C:/isolated/received']) assert.ok(text(root).includes(value));
+  assert.match(text(root), /传输中.*部分完成.*old.txt/);
+  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], 'synthetic-code');
+  assert.equal(find((node) => node.tag === 'el-switch').props['model-value'], true);
+  let resolveStale;
+  delaySnapshot = new Promise((resolve) => { resolveStale = resolve; });
+  t.mock.timers.tick(1000);
+  const stale = snapshot;
+  click('接受');
+  await settle();
+  delaySnapshot = undefined;
+  resolveStale(stale);
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'accept', id: 'incoming' });
+  assert.doesNotMatch(text(root), /fixture.txt/);
+  click('打开所在文件夹');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'open_folder', id: 'history' });
+
+  const search = find((node) => node.props.id === 'lan-peer-search');
+  search.props['onUpdate:modelValue']('.7.4');
+  await settle();
+  assert.deepEqual(cards().map((card) => card.dataset.lanPeer), [b.id]);
+  click('选文件发送');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'pick_and_send', peer: b.id });
+  assert.match(text(find((node) => node.props.role === 'alert')), /请检查文件权限/);
+  search.props['onUpdate:modelValue']('');
+  await settle();
+  const [cardA, cardB] = cards();
+  cardA.bounds = { left: 0, right: 60, top: 0, bottom: 40 };
+  cardB.bounds = { left: 80, right: 140, top: 0, bottom: 40 };
+  hit = cardA;
+  emitDrop('enter');
+  snapshot = { ...snapshot, peers: [b, { ...a, ip: null }] };
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(cards().map((card) => card.dataset.lanPeer), [a.id, b.id]);
+  emitDrop('drop');
+  await settle();
+  assert.match(text(root), /目标设备已离线/);
+  assert.ok(!calls.some((call) => call.action === 'send_dropped'));
+
+  snapshot = { ...snapshot, peers: [a, b] };
+  t.mock.timers.tick(1000);
+  await settle();
+  emitDrop('enter');
+  hit = cardB;
+  emitDrop('drop');
+  await settle();
+  assert.match(text(root), /直接放到目标设备卡片/);
+  assert.ok(!calls.some((call) => call.action === 'send_dropped'));
+
+  hit = cardA;
+  emitDrop('enter');
+  emitDrop('drop');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'send_dropped', peer: a.id, paths: ['C:/isolated/sample.txt'] });
+  unmount();
+  assert.equal(unlistened, true);
+  const previousCalls = calls.length;
+  emitDrop('drop');
+  t.mock.timers.tick(1000);
+  assert.equal(calls.length, previousCalls);
+});

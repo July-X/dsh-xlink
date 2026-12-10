@@ -43,6 +43,12 @@ export function listen(event, handler) {
   return tauriEvent.listen(event, handler);
 }
 
+export async function listenFileDrop(handler) {
+  const webview = window.__TAURI__?.webview?.getCurrentWebview();
+  if (!webview) throw new Error('原生拖放不可用，请使用「选文件发送」');
+  return webview.onDragDropEvent(({ payload }) => handler(payload));
+}
+
 /// 向**所有窗口**广播一个事件（Tauri 的 `emit` 本身是全局的）。
 ///
 /// 主题联动用它：主壳切换后，已经开着的日志 / 用量 / 套餐 / 官网页签栏窗口

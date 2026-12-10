@@ -1,0 +1,368 @@
+use super::{files::FrozenDirectory, network::Binding, runner, session, state::*, wire};
+use crate::hooks::network::{self, LanInterface};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    net::{Shutdown, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+const CODE_PREFIX: &str = "XL1-";
+// Keep the command entrypoint separate from the shell’s top-level commands module.
+static SERVICE: Mutex<Option<Arc<Service>>> = Mutex::new(None);
+static NATIVE_DROP: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
+
+pub(super) fn record_drop(paths: &[PathBuf]) {
+    let allowed = !paths.is_empty() && paths.len() <= wire::MAX_FILES;
+    *NATIVE_DROP.lock().unwrap() = allowed.then(|| (Instant::now(), paths.to_vec()));
+}
+
+fn consume_drop(paths: &[PathBuf]) -> bool {
+    NATIVE_DROP
+        .lock()
+        .unwrap()
+        .take()
+        .is_some_and(|(when, submitted)| {
+            when.elapsed() < Duration::from_secs(5) && submitted == paths
+        })
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    Snapshot,
+    SelectInterface { interface: LanInterface },
+    SetReceive { enabled: bool },
+    CreateCode,
+    AddPeer { code: String },
+    RemovePeer { peer: String },
+    PickAndSend { peer: String },
+    SendDropped { peer: String, paths: Vec<PathBuf> },
+    Accept { id: String },
+    Reject { id: String },
+    Cancel { id: String },
+    PickFolder,
+    ResetFolder,
+    OpenFolder { id: String },
+    ClearHistory,
+}
+
+pub(super) fn invoke(app: &AppHandle, request: Value) -> Result<Value, String> {
+    let action = serde_json::from_value(request).map_err(|_| "局域网传输操作无效")?;
+    let service = {
+        let mut slot = SERVICE.lock().unwrap();
+        if crate::shell::shutdown::is_shutting_down() {
+            return Err("正在退出 dsh-xlink".into());
+        }
+        if let Some(s) = slot.as_ref() {
+            s.clone()
+        } else {
+            let service = Service::open()?;
+            runner::spawn(service.clone(), app.clone());
+            *slot = Some(service.clone());
+            service
+        }
+    };
+    act(app, &service, action)?;
+    Ok(snapshot(&service))
+}
+fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), String> {
+    let mut state = service.state.lock().unwrap();
+    if state.stopped {
+        return Err("正在退出 dsh-xlink".into());
+    }
+    match action {
+        Action::Snapshot => {
+            state.browsing = Some(Instant::now() + Duration::from_secs(12));
+        }
+        Action::SelectInterface { interface } => {
+            let binding = Binding::select(interface)?;
+            if state.binding.as_ref() != Some(&binding) {
+                state.invalidate(None);
+                state.binding = Some(binding);
+            }
+        }
+        Action::SetReceive { enabled: false } => state.disable_receive(),
+        Action::SetReceive { enabled: true } if state.receiver.is_none() => {
+            let binding = state.binding.clone().ok_or("请先确认网卡")?;
+            let reply = binding
+                .discover_socket()
+                .map_err(|_| "无法准备所选网卡的发现应答")?;
+            let tcp = state
+                .draining
+                .take()
+                .map(Ok)
+                .unwrap_or_else(|| binding.listen())
+                .map_err(|_| "无法在所选网卡上启用接收，请检查网络及防火墙")?;
+            let discovered = binding.discovery_listener();
+            state.warning = discovered
+                .as_ref()
+                .err()
+                .map(|_| "无法启用组播发现；可用配对码直连，请检查网卡及防火墙".into());
+            state.receiver = Some(Receiver {
+                tcp,
+                discover: discovered.ok(),
+                reply,
+            });
+        }
+        Action::SetReceive { .. } => {}
+        Action::CreateCode => {
+            let receiver = state.receiver.as_ref().ok_or("请先开启接收")?;
+            let SocketAddr::V4(endpoint) = receiver
+                .tcp
+                .local_addr()
+                .map_err(|_| "无法读取本机传输端口")?
+            else {
+                return Err("传输网卡不支持 IPv4".into());
+            };
+            state.code = Some(Code {
+                ticket: Ticket {
+                    endpoint,
+                    peer: service.id.clone(),
+                    secret: rand::random(),
+                },
+                until: Instant::now() + CODE_TIME,
+                tries: 6,
+            });
+        }
+        Action::AddPeer { code } => {
+            let ticket = decode(&code)?;
+            let binding = state.binding.clone().ok_or("请先确认网卡")?;
+            let generation = state.generation;
+            if !state.local.peers.contains_key(&ticket.peer) && state.local.peers.len() >= MAX_PEERS
+            {
+                return Err("已达到配对设备上限".into());
+            }
+            drop(state);
+            session::pair_out(service, &binding, generation, ticket)?;
+        }
+        Action::RemovePeer { peer } => {
+            let mut local = state.local.clone();
+            local.peers.remove(&peer);
+            service.save(&mut state, local)?;
+            state.online.remove(&peer);
+            state.receipts.retain(|receipt| receipt.peer != peer);
+            let mut jobs = Vec::new();
+            for conn in state
+                .connections
+                .values()
+                .filter(|c| c.peer.as_deref() == Some(&peer))
+            {
+                let _ = conn.socket.shutdown(Shutdown::Both);
+                if let Some(id) = conn.job.as_ref() {
+                    jobs.push(id.clone());
+                }
+            }
+            if state
+                .pending
+                .as_ref()
+                .is_some_and(|p| jobs.contains(&p.view.id))
+            {
+                state.pending = None;
+            }
+            for id in jobs {
+                cancel(&mut state, &id);
+            }
+        }
+        Action::PickAndSend { peer } => {
+            drop(state);
+            if let Some(picked) = app.dialog().file().blocking_pick_files() {
+                let paths = picked
+                    .into_iter()
+                    .map(|file| file.into_path().map_err(|_| "请选择本机普通文件"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                session::start_send(service.clone(), peer, paths)?;
+            }
+        }
+        Action::SendDropped { peer, paths } => {
+            if !consume_drop(&paths) {
+                return Err("拖放已失效，请从资源管理器重新拖入文件".into());
+            }
+            drop(state);
+            session::start_send(service.clone(), peer, paths)?;
+        }
+        Action::Accept { id } => {
+            let view = state
+                .pending
+                .as_ref()
+                .filter(|p| p.view.id == id && p.until > Instant::now())
+                .ok_or("邀请已过期或已处理")?
+                .view
+                .clone();
+            let custom = state.local.folder.clone();
+            let generation = state.generation;
+            drop(state);
+            let folder = prepare(&service.root, custom.as_deref(), view.total).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::StorageFull {
+                    "保存位置空间不足，请释放空间后重试"
+                } else {
+                    "保存位置不可用；请选择可写的本地 NTFS 目录"
+                }
+            })?;
+            let mut state = service.state.lock().unwrap();
+            if state.generation != generation
+                || state.local.folder != custom
+                || !state.binding.as_ref().is_some_and(Binding::unchanged)
+            {
+                return Err("保存位置或网卡已更改，请复核邀请后重试".into());
+            }
+            if state
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.view.id != id || p.until <= Instant::now())
+            {
+                return Err("邀请已过期或已处理".into());
+            }
+            let pending = state.pending.take().ok_or("邀请已过期或已处理")?;
+            pending
+                .decision
+                .send(Decision::Accept(folder))
+                .map_err(|_| "邀请已过期或已处理")?;
+            state.add_transfer(Transfer {
+                id,
+                device: view.device,
+                direction: "received".into(),
+                state: "running",
+                bytes: 0,
+                total: view.total,
+                message: None,
+            });
+        }
+        Action::Reject { id } => {
+            if state.pending.as_ref().is_some_and(|p| p.view.id == id) {
+                if let Some(pending) = state.pending.take() {
+                    let _ = pending.decision.send(Decision::Reject);
+                }
+            }
+        }
+        Action::Cancel { id } => cancel(&mut state, &id),
+        Action::PickFolder => {
+            drop(state);
+            if let Some(path) = app.dialog().file().blocking_pick_folder() {
+                let path = path.into_path().map_err(|_| "请选择本机目录")?;
+                FrozenDirectory::open(&path, 0).map_err(|_| "请选择可写的本地 NTFS 目录")?;
+                change_folder(service, Some(path))?;
+            }
+        }
+        Action::ResetFolder => {
+            drop(state);
+            change_folder(service, None)?;
+        }
+        Action::OpenFolder { id } => {
+            let path = state
+                .local
+                .history
+                .iter()
+                .find(|h| h.id == id)
+                .and_then(|h| h.folder.clone())
+                .ok_or("没有可打开的接收目录")?;
+            drop(state);
+            let folder = FrozenDirectory::open(&path, 0)
+                .map_err(|_| "保存目录已移动、不可用或不再是本地目录")?;
+            app.opener()
+                .open_path(folder.path().to_string_lossy().into_owned(), None::<&str>)
+                .map_err(|_| "无法打开保存目录")?;
+        }
+        Action::ClearHistory => {
+            let mut local = state.local.clone();
+            local.history.clear();
+            service.save(&mut state, local)?;
+        }
+    }
+    Ok(())
+}
+fn change_folder(service: &Service, path: Option<PathBuf>) -> Result<(), String> {
+    let mut state = service.state.lock().unwrap();
+    let mut local = state.local.clone();
+    local.folder = path;
+    service.save(&mut state, local)?;
+    let display = service.folder(&state);
+    if let Some(pending) = state.pending.as_mut() {
+        pending.view.folder = display;
+    }
+    Ok(())
+}
+fn cancel(state: &mut State, id: &str) {
+    if let Some(task) = state.transfer(id).filter(|t| t.active()) {
+        task.state = "canceled";
+        task.message = Some("已取消传输".into());
+        for conn in state
+            .connections
+            .values()
+            .filter(|c| c.job.as_deref() == Some(id))
+        {
+            let _ = conn.socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+fn encode(ticket: &Ticket) -> String {
+    CODE_PREFIX.to_owned()
+        + &URL_SAFE_NO_PAD.encode(serde_json::to_vec(ticket).expect("serializable ticket"))
+}
+fn decode(code: &str) -> Result<Ticket, String> {
+    let code = code.trim();
+    if code.len() > 1024 {
+        return Err("配对码格式无效".into());
+    }
+    code.strip_prefix(CODE_PREFIX)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .ok_or_else(|| "配对码格式无效".into())
+}
+fn snapshot(service: &Service) -> Value {
+    let (interfaces, interface_error) = match network::interfaces() {
+        Ok(items) => (items, None),
+        Err(err) => (vec![], Some(err)),
+    };
+    let state = service.state.lock().unwrap();
+    let mut peers = state.local.peers.keys().collect::<Vec<_>>();
+    peers.sort_by_cached_key(|pin| {
+        let device = wire::device(pin);
+        let recent = state
+            .local
+            .history
+            .iter()
+            .find(|h| &h.peer == *pin)
+            .map(|h| h.finished_at);
+        (std::cmp::Reverse(recent), device, (*pin).clone())
+    });
+    let peers = peers.into_iter().map(|id| json!({"id": id, "device": wire::device(id), "ip": state.online.get(id).filter(|(_, checked)| checked.elapsed() < ALIVE).map(|(addr, _)| addr.ip())})).collect::<Vec<_>>();
+    let history = state.local.history.iter().map(|item| json!({ "id": item.id, "device": item.device, "direction": item.direction, "finished_at": item.finished_at, "files": item.files, "partial": item.partial })).collect::<Vec<_>>();
+    json!({
+        "supported": true, "device": wire::device(&service.id), "interfaces": interfaces,
+        "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_ref().or(interface_error.as_ref()),
+        "receiving": state.receiver.is_some(), "network_warning": state.warning, "pairing_code": state.code.as_ref().filter(|c| c.until > Instant::now() && c.tries > 0).map(|c| encode(&c.ticket)),
+        "peers": peers, "invitation": state.pending.as_ref().filter(|p| p.until > Instant::now()).map(|p| &p.view),
+        "transfers": state.transfers, "folder": service.folder(&state), "history": history
+    })
+}
+pub(super) fn stop() {
+    if let Some(service) = SERVICE.lock().unwrap().as_ref() {
+        let mut state = service.state.lock().unwrap();
+        state.stopped = true;
+        state.invalidate(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_exact_fresh_native_drop_is_authorized_once() {
+        let paths = vec![PathBuf::from("test.txt")];
+        record_drop(&paths);
+        assert!(!consume_drop(&[PathBuf::from("different.txt")]));
+        assert!(!consume_drop(&paths));
+        record_drop(&paths);
+        assert!(consume_drop(&paths));
+        assert!(!consume_drop(&paths));
+        *NATIVE_DROP.lock().unwrap() =
+            Some((Instant::now() - Duration::from_secs(5), paths.clone()));
+        assert!(!consume_drop(&paths));
+    }
+}

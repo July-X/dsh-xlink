@@ -21,6 +21,12 @@ pub(crate) fn remove_sensitive(app: &AppHandle) -> Result<(), String> {
     native::remove_sensitive(app)
 }
 
+#[cfg(windows)]
+pub(crate) fn show_lan_invitation(app: &AppHandle, body: &str) -> Result<(), String> {
+    let token = format!("lan-{:032x}", rand::random::<u128>());
+    native::show_toast(app, &token, body, false, false, true)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn permission_denied() -> bool {
     native::permission_denied()
@@ -339,6 +345,16 @@ mod native {
         sound: bool,
         sensitive: bool,
     ) -> Result<(), String> {
+        show_toast(app, token, body, sound, sensitive, false)
+    }
+    pub(super) fn show_toast(
+        app: &AppHandle,
+        token: &str,
+        body: &str,
+        sound: bool,
+        sensitive: bool,
+        lan: bool,
+    ) -> Result<(), String> {
         let send = || -> windows::core::Result<()> {
             let xml = XmlDocument::new()?;
             let audio = if sound {
@@ -346,7 +362,8 @@ mod native {
             } else {
                 "<audio silent=\"true\"/>"
             };
-            xml.LoadXml(&HSTRING::from(format!("<toast launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>任务已完成</text><text>{}</text></binding></visual>{audio}</toast>", escape(token), escape(body))))?;
+            let title = if lan { "XLinkSender · 有新来件" } else { "任务已完成" };
+            xml.LoadXml(&HSTRING::from(format!("<toast launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{}</text></binding></visual>{audio}</toast>", escape(token), escape(body))))?;
             let toast = ToastNotification::CreateToastNotification(&xml)?;
             // tag 最长16字符；完整点击标识在 launch 和回调闭包中。
             let tag = token.chars().rev().take(16).collect::<String>();
@@ -360,7 +377,11 @@ mod native {
             let token = token.to_string();
             let app_for_click = app.clone();
             toast.Activated(&TypedEventHandler::new(move |_, _| {
-                super::super::navigation::clicked(&app_for_click, &token);
+                if lan {
+                    crate::show_main_shell(&app_for_click);
+                } else {
+                    super::super::navigation::clicked(&app_for_click, &token);
+                }
                 Ok(())
             }))?;
             let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(

@@ -1,4 +1,4 @@
-// 四组试点 IPC 契约的判据（2026-11 OPT-12）。
+// 共享 IPC 契约的判据（2026-11 OPT-12）。
 //
 // 契约本体只有 contracts/ipc-contract.json 一份；这里同时钉住：
 //   ① 正常请求/响应能通过、试点命令都在同一份契约里；
@@ -20,16 +20,17 @@ import { memoryListView, startReport, statusView, usageView } from './lib/ipc-fi
 
 const clone = () => JSON.parse(JSON.stringify(contract));
 
-test('契约覆盖四组试点且每条命令都有来源', () => {
+test('共享契约覆盖接入命令且每条命令都有来源', () => {
   assert.deepEqual(Object.keys(contract.commands).sort(), [
     'get_model_usage',
     'get_status',
+    'lan_transfer',
     'memory_list',
     'start_kernel',
     'stop_kernel',
   ]);
   const groups = new Set(Object.values(contract.commands).map((spec) => spec.group));
-  assert.deepEqual([...groups].sort(), ['kernel_lifecycle', 'memory_list', 'status', 'usage_query']);
+  assert.deepEqual([...groups].sort(), ['kernel_lifecycle', 'lan_transfer', 'memory_list', 'status', 'usage_query']);
   for (const [command, spec] of Object.entries(contract.commands)) {
     assert.ok(spec.source && spec.source.rust, `${command} 缺 Rust DTO 来源`);
     assert.ok(spec.source.consumer, `${command} 缺前端消费方`);

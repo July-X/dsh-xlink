@@ -186,6 +186,10 @@ objc2-user-notifications = "0.3"
 block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+socket2 = "0.6"
+x509-parser = "0.18"
 # 官方对话取数的**页内求值回程**（`official_chat/script_eval.rs`）。
 #
 # 为什么必须自己引 `webview2-com`：Tauri 2.12 的 `eval_with_callback` 在
@@ -222,6 +226,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Graphics_Dwm",
   "Win32_Security",
   "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_IO",
@@ -247,6 +252,8 @@ windows-sys = { version = "0.61", features = [
   "Wdk_Foundation",
   "Wdk_Storage_FileSystem",
   "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   "Win32_System_Kernel",
 ] }
 # `notify_gate.rs` 问 Windows "本应用的通知权限现在是什么状态"
@@ -263,6 +270,8 @@ windows = { version = "0.61", features = ["Foundation", "UI_Notifications", "Dat
 # （scripts/dev.mjs 与 e2e/wdio.conf.mjs 各写一次）。
 default = []
 wdio = ["dep:tauri-plugin-wdio-webdriver"]
+# Release builds require explicit opt-in until the two-device acceptance checks pass.
+lan-transfer-preview = []
 
 [profile.dev]
 debug = "line-tables-only"

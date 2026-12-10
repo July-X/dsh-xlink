@@ -35,6 +35,7 @@ import PluginsPanel from './plugins/PluginsPanel.vue';
 import SkillsPanel from './skills/SkillsPanel.vue';
 import MemoryPanel from './memory/MemoryPanel.vue';
 import HooksPanel from './hooks/HooksPanel.vue';
+import LanTransferPanel from './lan-transfer/LanTransferPanel.vue';
 import SettingsPanel from './shell/SettingsPanel.vue';
 import ProgressOverlay from './shell/ProgressOverlay.vue';
 import LogModal from './logs/LogModal.vue';
@@ -62,6 +63,7 @@ const PANELS = {
   skills: SkillsPanel,
   memory: MemoryPanel,
   hooks: HooksPanel,
+  lanTransfer: LanTransferPanel,
   settings: SettingsPanel,
 };
 

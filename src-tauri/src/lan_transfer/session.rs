@@ -1,0 +1,790 @@
+use super::{
+    files::{self, Source},
+    network::{self, Binding},
+    state::*,
+    wire::{self, Reply, Request},
+};
+use std::{
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddrV4, TcpStream},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const SESSION_LIMIT: usize = 12;
+const SESSION_TIME: Duration = Duration::from_secs(45 * 60);
+
+pub(super) struct Session {
+    pub(super) service: Arc<Service>,
+    key: u64,
+    pub(super) generation: u64,
+}
+impl Session {
+    pub(super) fn register(
+        service: &Arc<Service>,
+        generation: u64,
+        stream: &TcpStream,
+        ip: Ipv4Addr,
+        peer: Option<&str>,
+        job: Option<&str>,
+    ) -> io::Result<Self> {
+        let mut state = service.state.lock().unwrap();
+        if state.stopped
+            || state.generation != generation
+            || state.connections.len() >= SESSION_LIMIT
+            || state
+                .connections
+                .values()
+                .filter(|conn| conn.address == ip)
+                .count()
+                >= 4
+            || job.is_some_and(|id| state.transfer(id).is_none_or(|task| !task.active()))
+        {
+            return Err(io::Error::other("会话已失效或连接数已达上限"));
+        }
+        let key = rand::random::<u64>();
+        state.connections.insert(
+            key,
+            Connection {
+                socket: stream.try_clone()?,
+                address: ip,
+                peer: peer.map(str::to_owned),
+                job: job.map(str::to_owned),
+                deadline: Instant::now() + network::TIMEOUT,
+            },
+        );
+        Ok(Self {
+            service: service.clone(),
+            key,
+            generation,
+        })
+    }
+    fn authorized(&self, state: &State, peer: &str) -> bool {
+        state.generation == self.generation
+            && state.local.peers.contains_key(peer)
+            && state
+                .connections
+                .get(&self.key)
+                .is_some_and(|conn| Instant::now() < conn.deadline)
+    }
+    pub(super) fn associate(
+        &self,
+        state: &mut State,
+        peer: &str,
+        job: Option<&str>,
+        time: Duration,
+    ) -> io::Result<()> {
+        let conn = state.connections.get_mut(&self.key).ok_or_else(stale)?;
+        conn.peer = Some(peer.to_owned());
+        conn.job = job.map(str::to_owned);
+        conn.deadline = Instant::now() + time;
+        Ok(())
+    }
+    pub(super) fn route_ok(&self, state: &State) -> bool {
+        state.generation == self.generation
+            && state.connections.get(&self.key).is_some_and(|conn| {
+                Instant::now() < conn.deadline
+                    && state
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.direct(conn.address))
+            })
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.service
+            .state
+            .lock()
+            .unwrap()
+            .connections
+            .remove(&self.key);
+    }
+}
+fn stale() -> io::Error {
+    io::Error::other("传输会话已失效")
+}
+
+pub(super) fn incoming(
+    session: Session,
+    socket: TcpStream,
+    notify: impl FnOnce(),
+) -> io::Result<()> {
+    let service = &session.service;
+    network::configure(&socket)?;
+    let (peer, mut stream) = wire::accept(service.server.clone(), socket)?;
+    let request: Request = wire::read(&mut stream)?;
+    let local_id = nonce();
+    let decision = {
+        let mut state = service.state.lock().unwrap();
+        if !session.route_ok(&state) {
+            return Err(stale());
+        }
+        session.associate(&mut state, &peer, None, network::TIMEOUT)?;
+        let result = match request {
+            Request::Pair { secret } => Err(pair_in(service, &mut state, &peer, secret)),
+            _ if !session.authorized(&state, &peer) => Err(Reply::Denied),
+            Request::Probe => Err(if state.receiver.is_some() {
+                Reply::Ok
+            } else {
+                Reply::Denied
+            }),
+            Request::Receipt { ref id } => {
+                Err(receipt(&state, &peer, id).unwrap_or(Reply::Expired))
+            }
+            Request::Offer { ref id, ref files } => {
+                if state.receiver.is_none() {
+                    Err(Reply::Denied)
+                } else if let Some(answer) = receipt(&state, &peer, id) {
+                    Err(answer)
+                } else if state.seen.contains(&(peer.clone(), id.clone())) {
+                    Err(Reply::Expired)
+                } else if state.receive_job.is_some() || state.seen.len() >= 4096 {
+                    Err(Reply::Busy)
+                } else if let Some(total) = validate_offer(id, files) {
+                    let view = Invitation {
+                        id: local_id.clone(),
+                        device: wire::device(&peer),
+                        total,
+                        files: files.clone(),
+                        folder: service.folder(&state),
+                    };
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    state.pending = Some(Pending {
+                        view,
+                        until: Instant::now() + INVITE_TIME,
+                        decision: tx,
+                    });
+                    state.seen.insert((peer.clone(), id.clone()));
+                    state.receive_job = Some(local_id.clone());
+                    session.associate(
+                        &mut state,
+                        &peer,
+                        Some(&local_id),
+                        INVITE_TIME + network::TIMEOUT,
+                    )?;
+                    Ok(rx)
+                } else {
+                    Err(Reply::Denied)
+                }
+            }
+        };
+        result
+    };
+    let decision = match decision {
+        Ok(rx) => rx,
+        Err(answer) => return wire::write(&mut stream, &answer),
+    };
+    let Request::Offer { id, files } = request else {
+        unreachable!()
+    };
+    notify();
+    let selected = decision.recv_timeout(INVITE_TIME);
+    let mut confirmed = Vec::new();
+    let mut folder_path = None;
+    let result = match selected {
+        Ok(Decision::Accept(folder)) => {
+            folder_path = Some(folder.path().to_owned());
+            receive_files(
+                &session,
+                &peer,
+                &local_id,
+                &files,
+                &folder,
+                &mut stream,
+                &mut confirmed,
+            )
+        }
+        Ok(Decision::Reject) => wire::write(&mut stream, &Reply::Rejected),
+        Err(_) => {
+            let reply = if service.state.lock().unwrap().receiver.is_none() {
+                Reply::Denied
+            } else {
+                Reply::Expired
+            };
+            wire::write(&mut stream, &reply)
+        }
+    };
+    let complete = confirmed.len() == files.len();
+    let indices = confirmed
+        .iter()
+        .map(|(index, _)| *index)
+        .collect::<Vec<_>>();
+    {
+        let mut state = service.state.lock().unwrap();
+        state.finish_receive(&local_id);
+        if folder_path.is_some() {
+            if let Some(task) = state.transfer(&local_id) {
+                if task.state != "canceled" {
+                    task.state = if complete {
+                        "saved"
+                    } else if confirmed.is_empty() {
+                        "failed"
+                    } else {
+                        "partial"
+                    };
+                    task.message = (!complete).then(|| "未能保存本批全部文件".into());
+                } else if !confirmed.is_empty() {
+                    task.state = "partial";
+                }
+            }
+            if state.generation == session.generation && state.local.peers.contains_key(&peer) {
+                remember_receipt(
+                    &mut state,
+                    peer.clone(),
+                    id.clone(),
+                    indices.clone(),
+                    complete,
+                );
+            }
+        }
+    }
+    if !confirmed.is_empty() {
+        service.remember(History {
+            id: nonce(),
+            device: wire::device(&peer),
+            peer: peer.clone(),
+            direction: "received".into(),
+            finished_at: time_ms(),
+            files: confirmed.into_iter().map(|(_, name)| name).collect(),
+            partial: !complete,
+            folder: folder_path.clone(),
+        });
+    }
+    result?;
+    if folder_path.is_some() {
+        wire::write(
+            &mut stream,
+            &Reply::Receipt {
+                confirmed: indices,
+                complete,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn pair_in(service: &Service, state: &mut State, peer: &str, secret: [u8; 32]) -> Reply {
+    if state.receiver.is_none() || peer == service.id {
+        return Reply::Denied;
+    }
+    let Some(code) = state.code.as_mut() else {
+        return Reply::Expired;
+    };
+    if code.until <= Instant::now() || code.tries == 0 {
+        state.code = None;
+        return Reply::Expired;
+    }
+    code.tries -= 1;
+    // Use the standard constant-time MAC verifier for the fixed-length secret.
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &code.ticket.secret);
+    let supplied = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret);
+    let proof = ring::hmac::sign(&supplied, b"xlink-pair");
+    if ring::hmac::verify(&key, b"xlink-pair", proof.as_ref()).is_err() {
+        return Reply::Denied;
+    }
+    state.code = None;
+    if service.add_peer(state, peer, None).is_ok() {
+        Reply::Ok
+    } else {
+        Reply::Storage
+    }
+}
+pub(super) fn pair_out(
+    service: &Arc<Service>,
+    binding: &Binding,
+    generation: u64,
+    ticket: Ticket,
+) -> Result<(), String> {
+    if !valid_pin(&ticket.peer) || ticket.peer == service.id {
+        return Err("配对码无效，不能配对本机".into());
+    }
+    let socket = binding
+        .connect(ticket.endpoint)
+        .map_err(|_| "无法连接配对设备，请检查网卡和防火墙")?;
+    let _session = Session::register(
+        service,
+        generation,
+        &socket,
+        *ticket.endpoint.ip(),
+        Some(&ticket.peer),
+        None,
+    )
+    .map_err(|_| "配对已取消或网络已变更")?;
+    let mut stream = service
+        .identity
+        .connect(socket, &ticket.peer)
+        .map_err(|_| "配对设备身份验证失败")?;
+    wire::write(
+        &mut stream,
+        &Request::Pair {
+            secret: ticket.secret,
+        },
+    )
+    .map_err(|_| "配对连接已中断")?;
+    let reply: Reply =
+        wire::read(&mut stream).map_err(|_| "配对未确认，请在对端核实后生成新配对码")?;
+    if !matches!(reply, Reply::Ok) {
+        return Err(reason(&reply).into());
+    }
+    let mut state = service.state.lock().unwrap();
+    if !_session.route_ok(&state) {
+        return Err("网络已变更，请重新配对".into());
+    }
+    service.add_peer(&mut state, &ticket.peer, Some(ticket.endpoint))?;
+    state
+        .online
+        .insert(ticket.peer, (ticket.endpoint, Instant::now()));
+    Ok(())
+}
+
+fn validate_offer(id: &str, files: &[wire::File]) -> Option<u64> {
+    if !valid_hex(id, 32) || files.is_empty() || files.len() > wire::MAX_FILES {
+        return None;
+    }
+    files.iter().try_fold(0_u64, |sum, file| {
+        files::validate_name(&file.name).ok()?;
+        sum.checked_add(file.size)
+            .filter(|size| *size <= wire::MAX_BYTES)
+    })
+}
+fn receipt(state: &State, peer: &str, id: &str) -> Option<Reply> {
+    state
+        .receipts
+        .iter()
+        .find(|r| r.peer == peer && r.id == id && r.until > Instant::now())
+        .map(|r| Reply::Receipt {
+            confirmed: r.confirmed.clone(),
+            complete: r.complete,
+        })
+}
+fn remember_receipt(
+    state: &mut State,
+    peer: String,
+    id: String,
+    confirmed: Vec<usize>,
+    complete: bool,
+) {
+    state.receipts.push_front(Receipt {
+        peer,
+        id,
+        confirmed,
+        complete,
+        until: Instant::now() + Duration::from_secs(300),
+    });
+    state.receipts.truncate(128);
+}
+fn receive_files(
+    session: &Session,
+    peer: &str,
+    id: &str,
+    files: &[wire::File],
+    folder: &files::FrozenDirectory,
+    stream: &mut (impl Read + Write),
+    confirmed: &mut Vec<(usize, String)>,
+) -> io::Result<()> {
+    {
+        let mut state = session.service.state.lock().unwrap();
+        if !session.authorized(&state, peer)
+            || !session.route_ok(&state)
+            || state.transfer(id).is_none_or(|task| !task.active())
+        {
+            return Err(stale());
+        }
+        session.associate(&mut state, peer, Some(id), SESSION_TIME)?;
+    }
+    wire::write(stream, &Reply::Ok)?;
+    for (index, file) in files.iter().enumerate() {
+        let mut staged = match folder.stage(&file.name) {
+            Ok(staged) => staged,
+            Err(_) => {
+                wire::write(stream, &Reply::Storage)?;
+                continue;
+            }
+        };
+        wire::write(stream, &Reply::Ok)?;
+        staged.receive(
+            &mut Meter {
+                stream,
+                service: &session.service,
+                id,
+            },
+            file.size,
+        )?;
+        let mut sha = [0; 32];
+        stream.read_exact(&mut sha)?;
+        let prepared = match staged.prepare_commit(sha) {
+            Ok(prepared) => prepared,
+            Err(_) => {
+                wire::write(stream, &Reply::Storage)?;
+                continue;
+            }
+        };
+        let saved = {
+            let mut state = session.service.state.lock().unwrap();
+            if !session.authorized(&state, peer)
+                || !session.route_ok(&state)
+                || state.transfer(id).is_none_or(|task| !task.active())
+            {
+                return Err(stale());
+            }
+            prepared.publish()
+        };
+        let reply = match saved {
+            Ok(name) => {
+                confirmed.push((index, name));
+                Reply::Ok
+            }
+            Err(_) => Reply::Storage,
+        };
+        wire::write(stream, &reply)?;
+    }
+    Ok(())
+}
+
+pub(super) fn start_send(
+    service: Arc<Service>,
+    peer: String,
+    paths: Vec<std::path::PathBuf>,
+) -> Result<(), String> {
+    if paths.is_empty() || paths.len() > wire::MAX_FILES {
+        return Err("请选择 1–32 个普通文件".into());
+    }
+    let id = nonce();
+    let (binding, generation, endpoint) = {
+        let mut state = service.state.lock().unwrap();
+        let (endpoint, _) = state
+            .online
+            .get(&peer)
+            .filter(|(_, last)| last.elapsed() < ALIVE)
+            .copied()
+            .ok_or("设备不再在线，请刷新设备列表")?;
+        let binding = state.binding.clone().ok_or("请先确认网卡")?;
+        if state.stopped
+            || !binding.unchanged()
+            || !state.local.peers.contains_key(&peer)
+            || state
+                .transfers
+                .iter()
+                .any(|t| t.direction == "sent" && t.active())
+        {
+            return Err("设备未配对，或已有发送任务正在进行".into());
+        }
+        state.add_transfer(Transfer {
+            id: id.clone(),
+            device: wire::device(&peer),
+            direction: "sent".into(),
+            state: "waiting",
+            bytes: 0,
+            total: 0,
+            message: None,
+        });
+        (binding, state.generation, endpoint)
+    };
+    std::thread::spawn(move || send(&service, &binding, generation, endpoint, &peer, &id, paths));
+    Ok(())
+}
+fn send(
+    service: &Arc<Service>,
+    binding: &Binding,
+    generation: u64,
+    endpoint: SocketAddrV4,
+    peer: &str,
+    id: &str,
+    paths: Vec<std::path::PathBuf>,
+) {
+    let mut confirmed = Vec::new();
+    let mut offered = Vec::new();
+    let mut submitted = false;
+    let mut complete = false;
+    let result = (|| -> Result<(), String> {
+        let sources = paths
+            .iter()
+            .map(|path| Source::open(path))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|_| "所选文件不存在、正在被写入或不是普通文件")?;
+        offered = sources
+            .iter()
+            .map(|source| wire::File {
+                name: source.name().into(),
+                size: source.len(),
+            })
+            .collect();
+        let total = validate_offer(id, &offered).ok_or("文件名无效或超过 8 GiB 批次上限")?;
+        if let Some(task) = service.state.lock().unwrap().transfer(id) {
+            task.total = total;
+        }
+        let socket = binding
+            .connect(endpoint)
+            .map_err(|_| "对端已离线或网络不可达，请检查网卡和防火墙")?;
+        let session = Session::register(
+            service,
+            generation,
+            &socket,
+            *endpoint.ip(),
+            Some(peer),
+            Some(id),
+        )
+        .map_err(|_| "任务已取消")?;
+        let mut stream = service
+            .identity
+            .connect(socket, peer)
+            .map_err(|_| "对端身份校验失败")?;
+        {
+            let mut state = service.state.lock().unwrap();
+            if !session.authorized(&state, peer) || !session.route_ok(&state) {
+                return Err("设备已移除或网络已失效".into());
+            }
+            session
+                .associate(&mut state, peer, Some(id), INVITE_TIME + network::TIMEOUT)
+                .map_err(|_| "邀请已取消")?;
+        }
+        wire::write(
+            &mut stream,
+            &Request::Offer {
+                id: id.into(),
+                files: offered.clone(),
+            },
+        )
+        .map_err(|_| "无法发送邀请")?;
+        stream
+            .sock
+            .set_read_timeout(Some(INVITE_TIME + network::TIMEOUT))
+            .map_err(|_| "无法等待邀请结果")?;
+        let answer = wire::read(&mut stream).map_err(|_| "等待接受邀请时连接已中断或超时")?;
+        if !matches!(answer, Reply::Ok) {
+            return Err(reason(&answer).into());
+        }
+        {
+            let mut state = service.state.lock().unwrap();
+            session
+                .associate(&mut state, peer, Some(id), SESSION_TIME)
+                .map_err(|_| "任务已取消")?;
+            let task = state
+                .transfer(id)
+                .filter(|task| task.active())
+                .ok_or("任务已取消")?;
+            task.state = "running";
+        }
+        stream
+            .sock
+            .set_read_timeout(Some(network::TIMEOUT))
+            .map_err(|_| "连接已中断")?;
+        for (index, source) in sources.into_iter().enumerate() {
+            let answer = wire::read(&mut stream).map_err(|_| "连接已中断，未收到文件准备确认")?;
+            if matches!(answer, Reply::Storage) {
+                continue;
+            }
+            if !matches!(answer, Reply::Ok) {
+                return Err(reason(&answer).into());
+            }
+            let digest = source
+                .send(&mut Meter {
+                    stream: &mut stream,
+                    service,
+                    id,
+                })
+                .map_err(|_| "源文件发生变化或连接已中断")?;
+            submitted = true;
+            stream
+                .write_all(&digest)
+                .and_then(|_| stream.flush())
+                .map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
+            let answer =
+                wire::read(&mut stream).map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
+            if matches!(answer, Reply::Ok) {
+                confirmed.push(index);
+            } else if !matches!(answer, Reply::Storage) {
+                return Err(reason(&answer).into());
+            }
+        }
+        let answer = wire::read(&mut stream).map_err(|_| "未收到本批最终回执，请在接收端核实")?;
+        complete = apply_receipt(answer, offered.len(), &mut confirmed)
+            .ok_or("收到的落盘回执无效，请在接收端核实")?;
+        Ok(())
+    })();
+    let mut message = result.as_ref().err().cloned();
+    if result.is_err() && submitted {
+        if let Some(answer) = query(service, binding, generation, endpoint, peer, id) {
+            if let Some(final_result) = apply_receipt(answer, offered.len(), &mut confirmed) {
+                complete = final_result;
+                message = None;
+            }
+        }
+    }
+    let mut state = service.state.lock().unwrap();
+    if let Some(task) = state.transfer(id) {
+        if complete {
+            task.state = "delivered";
+        } else if !confirmed.is_empty() {
+            task.state = "partial";
+        } else if task.state != "canceled" {
+            task.state = if submitted && message.is_some() {
+                "unconfirmed"
+            } else {
+                "failed"
+            };
+        }
+        task.message = message.or_else(|| {
+            (task.state != "delivered" && task.state != "canceled")
+                .then(|| "接收端未保存本批全部文件".into())
+        });
+    }
+    drop(state);
+    if !confirmed.is_empty() {
+        service.remember(History {
+            id: nonce(),
+            device: wire::device(peer),
+            peer: peer.to_owned(),
+            direction: "sent".into(),
+            finished_at: time_ms(),
+            files: confirmed
+                .into_iter()
+                .map(|i| offered[i].name.clone())
+                .collect(),
+            partial: !complete,
+            folder: None,
+        });
+    }
+}
+fn query(
+    service: &Arc<Service>,
+    binding: &Binding,
+    generation: u64,
+    endpoint: SocketAddrV4,
+    peer: &str,
+    id: &str,
+) -> Option<Reply> {
+    let socket = binding.connect(endpoint).ok()?;
+    let _session = Session::register(
+        service,
+        generation,
+        &socket,
+        *endpoint.ip(),
+        Some(peer),
+        Some(id),
+    )
+    .ok()?;
+    let mut stream = service.identity.connect(socket, peer).ok()?;
+    wire::write(&mut stream, &Request::Receipt { id: id.into() }).ok()?;
+    wire::read(&mut stream).ok()
+}
+fn apply_receipt(answer: Reply, count: usize, confirmed: &mut Vec<usize>) -> Option<bool> {
+    let Reply::Receipt {
+        confirmed: mut values,
+        complete,
+    } = answer
+    else {
+        return None;
+    };
+    values.sort_unstable();
+    if values.iter().any(|index| *index >= count)
+        || values.windows(2).any(|pair| pair[0] == pair[1])
+        || complete != (values.len() == count)
+        || confirmed.iter().any(|index| !values.contains(index))
+    {
+        return None;
+    }
+    *confirmed = values;
+    Some(complete)
+}
+fn reason(reply: &Reply) -> &'static str {
+    match reply {
+        Reply::Busy => "接收端正在处理另一批文件",
+        Reply::Rejected => "接收端拒绝了邀请",
+        Reply::Expired => "配对码、邀请或回执已过期",
+        Reply::Storage => "接收端目录不可用、空间不足或写入失败",
+        _ => "请求未获授权，请检查对端配对记录和接收开关",
+    }
+}
+struct Meter<'a, T> {
+    stream: &'a mut T,
+    service: &'a Service,
+    id: &'a str,
+}
+impl<T: Read> Read for Meter<'_, T> {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let read = self.stream.read(output)?;
+        self.progress(read)?;
+        Ok(read)
+    }
+}
+impl<T: Write> Write for Meter<'_, T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.stream.write(bytes)?;
+        self.progress(written)?;
+        Ok(written)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+impl<T> Meter<'_, T> {
+    fn progress(&self, bytes: usize) -> io::Result<()> {
+        let mut state = self.service.state.lock().unwrap();
+        let task = state
+            .transfer(self.id)
+            .filter(|task| task.active())
+            .ok_or_else(stale)?;
+        task.bytes = task.bytes.saturating_add(bytes as u64).min(task.total);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn receipts_reject_unknown_or_repeated_indices() {
+        let mut confirmed = vec![0];
+        for values in [vec![1], vec![0, 0], vec![0, 2]] {
+            assert_eq!(
+                apply_receipt(
+                    Reply::Receipt {
+                        confirmed: values,
+                        complete: false
+                    },
+                    2,
+                    &mut confirmed
+                ),
+                None
+            );
+            assert_eq!(confirmed, [0]);
+        }
+        assert_eq!(
+            apply_receipt(
+                Reply::Receipt {
+                    confirmed: vec![0],
+                    complete: true
+                },
+                2,
+                &mut confirmed
+            ),
+            None
+        );
+        assert_eq!(
+            apply_receipt(
+                Reply::Receipt {
+                    confirmed: vec![1, 0],
+                    complete: true
+                },
+                2,
+                &mut confirmed
+            ),
+            Some(true)
+        );
+        assert_eq!(confirmed, [0, 1]);
+    }
+    #[test]
+    fn cached_receipt_is_authentication_scoped_and_expires() {
+        let mut state = State::default();
+        remember_receipt(&mut state, "peer".into(), "id".into(), vec![0], true);
+        assert!(matches!(
+            receipt(&state, "peer", "id"),
+            Some(Reply::Receipt { complete: true, .. })
+        ));
+        assert!(receipt(&state, "another-peer", "id").is_none());
+        state.receipts[0].until = Instant::now();
+        assert!(receipt(&state, "peer", "id").is_none());
+    }
+}

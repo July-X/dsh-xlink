@@ -53,6 +53,7 @@ mod diskusage;
 mod harness;
 mod hooks;
 mod kernel;
+mod lan_transfer;
 mod memory;
 mod model_setup;
 mod node;
@@ -480,7 +481,11 @@ pub fn run() {
             #[cfg(not(target_os = "windows"))]
             let _ = (window, event);
         })
+        .on_webview_event(lan_transfer::on_webview_event)
         .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                lan_transfer::clear_drop_on_navigation(webview);
+            }
             if payload.event() == tauri::webview::PageLoadEvent::Started
                 && webview.label() == webview.window().label()
             {
@@ -513,6 +518,7 @@ pub fn run() {
             commands::install_shell_update,
             commands::confirm_shell_ready,
             commands::fetch_releases,
+            lan_transfer::lan_transfer,
             // 局域网 Hook（默认关闭、仅回环；P1 纯文本入箱）。
             hooks::cmd::hooks_status,
             hooks::cmd::hooks_save_config,
@@ -848,6 +854,7 @@ pub fn run() {
             let _spawn_gate = shell::shutdown::spawn_gate();
             // Hook 接收器先停：退出后不应再接受任何外部事件。
             crate::hooks::service::stop();
+            lan_transfer::stop();
             // ACP 自有子进程（用户选的项目根下运行的 agy acp）随壳退出回收；
             // 只收本壳派生的连接，不动用户自己启动的 CLI。
             acp::broker::shutdown(handle);
