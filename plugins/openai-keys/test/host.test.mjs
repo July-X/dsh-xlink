@@ -202,7 +202,7 @@ test("RPC state response is masked and unknown methods fail cleanly", async () =
   assert.equal(badResponse.status, 400);
 });
 
-test("organization starts overlap without bypassing spacing, quotas or cooldown", async (t) => {
+test("organization starts overlap; rate limiting cools down only the limited organization", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date("2026-03-31T23:00:00Z") });
   const handlers = createHandlers(makeCtx());
   const accounts = [];
@@ -266,9 +266,12 @@ test("organization starts overlap without bypassing spacing, quotas or cooldown"
   const providerLimited = bill(fast);
   const queuedBefore429 = bill(fifth);
   assert.equal((await providerLimited).error.code, "rate_limited");
+  // 同一个组织在冷却期内直接拿到同一条限流错误，不再发请求。
+  assert.equal((await bill(fast)).error.code, "rate_limited");
   await tick(1500);
-  assert.equal((await queuedBefore429).error.code, "rate_limited");
-  assert.deepEqual(calls, ["slow", "fast", "third", "fourth", "fast"]);
+  await setImmediate();
+  assert.equal((await queuedBefore429).totalCost, 5);
+  assert.deepEqual(calls, ["slow", "fast", "third", "fourth", "fast", "fifth"]);
   const saved = (await snapshots())[fast];
   assert.equal(saved.totalCost, 5);
   assert.equal(saved.stale, true);

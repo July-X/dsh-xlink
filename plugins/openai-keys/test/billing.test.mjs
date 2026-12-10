@@ -111,6 +111,40 @@ test("fetchBilling keeps a genuine insufficient_quota distinct from rate limitin
   );
 });
 
+test("billing-limit 429 codes are never reported as per-minute rate limiting", async () => {
+  for (const code of [
+    "credit_balance_exhausted",
+    "organization_usage_limit_exceeded",
+    "organization_spend_limit_exceeded",
+  ]) {
+    const { fetchImpl } = fakeOpenAI({ status: 429, errorCode: code });
+    await assert.rejects(
+      fetchBilling({ adminKey: "admin-A", storedKeys: [], fetchImpl }),
+      (error) => {
+        assert.equal(error.code, "insufficient_quota");
+        assert.match(error.message, new RegExp(code));
+        assert.doesNotMatch(error.message, /每分钟 30 次/);
+        return true;
+      },
+    );
+  }
+});
+
+test("rate limiting keeps OpenAI's own explanation for diagnosis", async () => {
+  const fetchImpl = async () => Response.json(
+    { error: { code: "rate_limit_exceeded", message: "Rate limit reached for requests: Limit 30, Used 30" } },
+    { status: 429 },
+  );
+  await assert.rejects(
+    fetchBilling({ adminKey: "admin-A", storedKeys: [], fetchImpl }),
+    (error) => {
+      assert.equal(error.code, "rate_limited");
+      assert.match(error.message, /Limit 30, Used 30/);
+      return true;
+    },
+  );
+});
+
 test("two organizations never share the Admin key header", async () => {
   const first = fakeOpenAI();
   const second = fakeOpenAI();

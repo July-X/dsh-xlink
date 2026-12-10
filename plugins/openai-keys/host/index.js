@@ -35,7 +35,8 @@ const billingInflight = new Map();
 const BILLING_GAP_MS = 1_500;
 const BILLING_MAX_FETCHES_PER_MINUTE = 4;
 let billingChain = Promise.resolve();
-let billingGlobalCooldown = null;
+// 限频额度按组织算；一个组织被限流不该让其他组织也读不到用量。
+const billingCooldowns = new Map();
 const billingStarts = [];
 
 function delay(ms) {
@@ -295,13 +296,15 @@ async function billing(ctx, payload) {
   }
   const running = billingInflight.get(account.id);
   if (running !== undefined) return running;
-  if (billingGlobalCooldown?.until > +now) return billingGlobalCooldown.value;
+  const cooling = billingCooldowns.get(account.id);
+  if (cooling?.until > +now) return cooling.value;
 
   const invalidated = { available: false, reason: "billing_changed" };
   const pending = queueBilling(() => {
     if (billingInflight.get(account.id) !== pending) return invalidated;
     const start = Date.now();
-    if (billingGlobalCooldown?.until > start) return billingGlobalCooldown.value;
+    const cooling = billingCooldowns.get(account.id);
+    if (cooling?.until > start) return cooling.value;
     while (billingStarts.length > 0 && start - billingStarts[0] >= 60_000) billingStarts.shift();
     if (billingStarts.length >= BILLING_MAX_FETCHES_PER_MINUTE) {
       const wait = Math.ceil((billingStarts[0] + 60_000 - start) / 1000);
@@ -330,8 +333,8 @@ async function billing(ctx, payload) {
         ...(until > 0 ? { retryAfterSeconds, retryAt: new Date(until).toISOString() } : {}),
       },
     };
-    if (error?.code === "rate_limited" && until > (billingGlobalCooldown?.until ?? 0)) {
-      billingGlobalCooldown = { until, value };
+    if (error?.code === "rate_limited" && until > (billingCooldowns.get(account.id)?.until ?? 0)) {
+      billingCooldowns.set(account.id, { until, value });
     }
     return billingInflight.get(account.id) === pending ? value : invalidated;
   }).finally(() => {

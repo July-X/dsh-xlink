@@ -10,6 +10,13 @@ import { buildBilling, fail, monthRange, parseCosts, parseUsage } from "./core.j
 
 const API_BASE = "https://api.openai.com/v1";
 const REQUEST_TIMEOUT_MS = 20_000;
+// OpenAI 文档里的 429 额度类错误码：和限流一样是 429，但重试不会恢复。
+const QUOTA_CODES = new Set([
+  "insufficient_quota",
+  "credit_balance_exhausted",
+  "organization_usage_limit_exceeded",
+  "organization_spend_limit_exceeded",
+]);
 // OpenAI 组织管理员接口是 30 次/分钟；一次账单刷新会打 costs + usage，再补项目 Key
 // 元数据。项目 Key 只用于把 api_key_id 对回用户备注，不值得为它把额度打满：
 // 最多 1 个项目、10 把 Key（各 1 页），单次刷新最多 4 发。
@@ -45,21 +52,27 @@ async function requestJson(url, adminKey, fetchImpl) {
   }
   if (!response.ok) {
     if (response.status === 429) {
+      // 只认 insufficient_quota 会把额度/用量/余额上限全说成「等 60 秒再试」，
+      // 用户于是永远重试、永远失败。错误原文要带出来，否则没人知道是哪种 429。
       const providerCode = body?.error?.code;
       const providerMessage = body?.error?.message;
-      const quotaExceeded = providerCode === "insufficient_quota"
-        || (typeof providerMessage === "string" && /insufficient quota|exceeded your current quota|billing/i.test(providerMessage));
+      const quotaExceeded = QUOTA_CODES.has(providerCode)
+        || (typeof providerMessage === "string" && /insufficient quota|exceeded your current quota|credit balance|spend limit|usage limit exceeded/i.test(providerMessage));
+      const detail = typeof providerMessage === "string"
+        ? String(providerMessage).split(adminKey).join("[redacted]").slice(0, 200)
+        : null;
+      const providerDetail = [providerCode, detail].filter(Boolean).join(": ");
       if (quotaExceeded) {
         throw fail(
           "insufficient_quota",
-          "OpenAI 返回 429：这个组织的额度或余额不足，不是接口限流。请检查 Billing 余额/额度后再刷新。",
+          `OpenAI 返回 429：组织额度或余额不足${providerDetail === "" ? "" : `（${providerDetail}）`}；这不是接口限流，重试不会恢复。请检查 Billing 余额/额度后再刷新。`,
         );
       }
       const header = Number(response.headers.get("retry-after"));
       const wait = Number.isFinite(header) && header > 0 ? Math.min(Math.ceil(header), 300) : 60;
       const error = fail(
         "rate_limited",
-        `OpenAI 管理接口限流（每分钟 30 次请求）。这不是组织余额或费用不足；请等待约 ${wait} 秒后再刷新用量。`,
+        `OpenAI 管理接口限流（每分钟 30 次请求，额度由组织内所有管理接口客户端共用）。这不是组织余额或费用不足；请等待约 ${wait} 秒后再刷新用量。${detail === null ? "" : ` OpenAI 原文：${detail}`}`,
       );
       error.retryAfterSeconds = wait;
       throw error;
