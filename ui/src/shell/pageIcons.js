@@ -14,7 +14,7 @@ import {
   SetUp,
 } from '@element-plus/icons-vue';
 import { h } from 'vue';
-import { MessagesSquare as MessagesSquareIcon, Network as NetworkIcon } from '@lucide/vue';
+import { MessagesSquare as MessagesSquareIcon, Send as SendIcon } from '@lucide/vue';
 
 export const PAGE_ICONS = {
   overview: Odometer,
@@ -25,6 +25,6 @@ export const PAGE_ICONS = {
   skills: MagicStick,
   memory: Collection,
   hooks: Tickets,
-  lanTransfer: () => h(NetworkIcon, { size: '1em' }),
+  lanTransfer: () => h(SendIcon, { size: '1em' }),
   settings: SetUp,
 };

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
-import { FolderOpen, History, Monitor, Network, Send } from '@lucide/vue';
+import { FolderOpen, History, Monitor, Network } from '@lucide/vue';
+import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { formatBytes } from '../shell/labels.js';
 import { confirmDialog, formatActionError } from '../shell/notify.js';
@@ -102,10 +103,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="lan-transfer">
     <header class="page-head lan-header">
-      <div class="page-head__text lan-title">
-        <h1 class="lan-brand"><Send :size="26" aria-hidden="true" /> XLinkSender</h1>
-        <p>把文件拖到目标设备上，发起局域网传输。每批文件都需要接收方确认。</p>
-      </div>
+      <h1 class="page-head__text lan-intro">
+        <PageHeadIcon page="lanTransfer" aria-hidden="true" />
+        <span>把文件拖到目标设备上，发起局域网传输。每批文件都需要接收方确认。</span>
+      </h1>
       <div v-if="snapshot?.supported" class="lan-toolbar">
         <el-button :icon="History" aria-haspopup="dialog" @click="settings = 'history'">历史记录</el-button>
         <el-button :icon="FolderOpen" aria-haspopup="dialog" @click="settings = 'folder'">保存位置</el-button>
@@ -232,10 +233,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .lan-transfer { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
 .lan-header { align-items: center; border-bottom: 0; padding-bottom: 0; }
-.lan-title { flex-direction: column; align-items: flex-start; gap: 5px; }
-.lan-brand { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 32px; line-height: 1.2; letter-spacing: -.035em; }
-.lan-brand svg { color: var(--accent); flex: none; }
-.lan-title p, .lan-warning, .lan-invitation p { margin: 0; color: var(--text-secondary); }
+.lan-intro { font: inherit; }
+.lan-intro, .lan-warning, .lan-invitation p { margin: 0; color: var(--text-secondary); }
 .lan-toolbar, .lan-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .lan-toolbar .el-button + .el-button, .lan-controls .el-button + .el-button { margin-inline-start: 0; }
 .lan-network {
