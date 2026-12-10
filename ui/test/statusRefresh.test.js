@@ -125,6 +125,50 @@ const frontendIncident = {
   },
 };
 
+test('切换更新通道等待旧检查，再查新通道并忽略旧状态', async () => {
+  const { store, checkShellUpdate, setUpdateChannel, pollStatus, currentUpdateChannel } = await import('../src/store.js');
+  const originalInvoke = core.invoke;
+  const oldCheck = deferred();
+  const oldPoll = deferred();
+  const writes = deferred();
+  const checks = [];
+  let channel = 'test';
+  core.invoke = async (cmd, args) => {
+    if (cmd === 'get_status') return oldPoll.promise;
+    if (cmd === 'set_update_channel') {
+      channel = args.channel;
+      writes.resolve();
+      return channel;
+    }
+    if (cmd === 'check_shell_update') {
+      checks.push(channel);
+      if (channel === 'test') return oldCheck.promise;
+      return { channel, current: '0.8.3', available: '0.8.4' };
+    }
+    throw new Error(`unexpected command: ${cmd}`);
+  };
+  try {
+    store.view = statusView({ settings: { update_channel: 'test' } });
+    const poll = pollStatus();
+    const manual = checkShellUpdate();
+    await Promise.resolve();
+    const saved = setUpdateChannel('stable');
+    await writes.promise;
+    assert.deepEqual(checks, ['test']);
+    oldCheck.resolve({ channel: 'test', current: '0.8.3', available: '0.9.0-rc.1' });
+    await Promise.all([manual, saved]);
+    assert.deepEqual(checks, ['test', 'stable']);
+    assert.equal(store.shellUpdateVersion, '0.8.4');
+    oldPoll.resolve(statusView({ settings: { update_channel: 'test' } }));
+    await poll;
+    assert.equal(currentUpdateChannel(), 'stable');
+  } finally {
+    core.invoke = originalInvoke;
+    store.shellUpdateVersion = '';
+    store.shellUpdateText = '';
+  }
+});
+
 test('frontend bundle incidents are recorded without opening the modal', async () => {
   const { store, showIncident, isNonFatalFrontendIncident } = await import('../src/store.js');
 

@@ -196,12 +196,37 @@ test('工作台“打开管理面板”会切到插件页并直接打开 OpenAI 
   assert.match(panel, /openaiKeysOpen\.value = true/);
 });
 
-test('load() 非阻塞拉取用量并防止弹窗关闭或并发请求覆盖新状态', () => {
+test('刷新当前组织的 Key 状态不会丢掉另一个组织正在加载的用量', async () => {
   const dialog = src('OpenaiKeysManager.vue');
-  assert.match(dialog, /let loadSeq = 0/);
-  assert.match(dialog, /async function loadAllBilling\(accountList, seq\)/);
-  assert.match(dialog, /if \(seq !== loadSeq \|\| !visible\.value\) return/);
-  assert.match(dialog, /loading\.value = false;\s*void loadAllBilling\(/);
+  const selection = dialog.slice(dialog.indexOf('function selectAccount'), dialog.indexOf('function onOrgTabKeydown'));
+  const loading = dialog.slice(dialog.indexOf('async function loadBilling'), dialog.indexOf('async function run('));
+  const accounts = [{ id: 'A', adminKeyConfigured: true }, { id: 'B', adminKeyConfigured: true }];
+  const selectedAccountId = { value: 'A' };
+  const billing = {};
+  const pending = new Map();
+  const { selectAccount, load } = runInNewContext(
+    'let loadSeq = 0;\n' + selection + loading + '\n({selectAccount, load})',
+    {
+      accounts: { value: accounts }, selectedAccountId, billing,
+      hasAdmin: (account) => account.adminKeyConfigured,
+      selectedAccount: { get value() { return accounts.find((account) => account.id === selectedAccountId.value); } },
+      visible: { value: true }, loading: {}, refreshing: {}, error: {}, view: { value: {} },
+      syncSelectedAccount() {}, loadOpenaiKeys: async () => ({}),
+      loadOpenaiBilling: (id) => new Promise((resolve) => pending.set(id, resolve)),
+    },
+  );
+
+  selectAccount('B');
+  selectAccount('A');
+  await load();
+  pending.get('A')({ available: true, totalCost: 5 });
+  pending.get('B')({ available: true, totalCost: 7 });
+  await new Promise((resolve) => setImmediate(resolve));
+  pending.delete('B');
+  selectAccount('B');
+  assert.equal(billing.B.loading, false);
+  assert.equal(billing.B.totalCost, 7);
+  assert.equal(pending.has('B'), false);
 });
 
 test('管理面板支持直接切换生效 Key 与恢复原 Key，破坏性动作带二次确认', () => {
@@ -252,7 +277,7 @@ test('多个组织采用 Tab 页签切换并按选中组织按需读取账单', 
   assert.match(dialog, /role="tab"/);
   assert.match(dialog, /role="tabpanel"/);
   assert.match(dialog, /v-for="account in visibleAccounts"/);
-  assert.match(dialog, /void loadAllBilling\(selectedAccount\.value \? \[selectedAccount\.value\] : \[\], seq\)/);
+  assert.match(dialog, /const account = selectedAccount\.value;[\s\S]*?void loadBilling\(account\.id\)/);
   assert.match(dialog, /function selectAccount\(accountId\)/);
   assert.match(dialog, /selectedAccountId\.value = added\.accountId/);
 });

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { computed, effectScope, nextTick, ref, watch } from 'vue';
 
 import {
   dismissStarReminder,
   reminderDayKey,
   setStarReminderEnabled,
   showStarReminderIfDue,
+  STAR_REMINDER_SHOWN_KEY,
   STAR_REMINDER_URL,
   starReminderOn,
   starReminderVisible,
@@ -100,6 +102,40 @@ test('关闭 Star 提醒会立即收起卡片并停止后续提醒', () => {
   );
 });
 
+test('保留嵌入会话跨日恢复时不计次，弹出后补提醒', async () => {
+  resetReminder();
+  const storage = fakeStorage();
+  const yesterday = new Date(2026, 11, 8, 9);
+  const today = new Date(2026, 11, 9, 9);
+  starReminderOn.value = true;
+  showStarReminderIfDue({ storage, now: yesterday, hidden: false });
+  dismissStarReminder();
+  const start = app.indexOf('const hasEmbeddedSession');
+  const visibility = app.indexOf('function onVisibilityChange()');
+  const run = new Function(
+    'computed', 'watch', 'store', 'activeSession', 'activeSessionPoppedOut', 'starReminderOn',
+    'document', 'pollStatus', 'refreshActivePanelData', 'showStarReminderIfDue',
+    app.slice(start, app.indexOf('// 体验入口关着时', visibility)) + '\nreturn onVisibilityChange;'
+  );
+  const scope = effectScope();
+  const poppedOut = ref(false);
+  try {
+    const restore = scope.run(() => run(
+      computed, watch, { activePanel: 'sessions' }, ref({ kind: 'harness' }), poppedOut, starReminderOn,
+      { hidden: false }, () => {}, () => {}, () => showStarReminderIfDue({ storage, now: today, hidden: false })
+    ));
+    restore();
+    assert.equal(starReminderVisible.value, false);
+    assert.equal(storage.getItem(STAR_REMINDER_SHOWN_KEY), reminderDayKey(yesterday));
+    poppedOut.value = true;
+    await nextTick();
+    assert.equal(starReminderVisible.value, true);
+    assert.equal(storage.getItem(STAR_REMINDER_SHOWN_KEY), reminderDayKey(today));
+  } finally {
+    scope.stop();
+  }
+});
+
 test('设置页有更新通道与 Star 提醒两行，并即时保存', () => {
   const tpl = templateOf(panel);
   const script = scriptOf(panel);
@@ -109,25 +145,21 @@ test('设置页有更新通道与 Star 提醒两行，并即时保存', () => {
   assert.match(tpl, /:model-value="updateChannel"/);
   assert.match(tpl, /@change="onUpdateChannelChange"/);
   assert.match(tpl, /<el-switch[\s\S]*?:model-value="starReminderOn"[\s\S]*?@change="setStarReminderEnabled"/);
-  assert.match(script, /invoke\('set_update_channel', \{ channel: value \}\)/);
+  assert.match(script, /await setUpdateChannel\(value\)/);
   assert.match(script, /currentUpdateChannel/, '未保存时回显生效的更新通道');
   assert.match(storeJs, /store\.view\?\.settings\?\.update_channel \|\| 'test'/, '默认测试版：稳定清单在第一次正式版发布前不存在');
-  assert.match(script, /store\.view\.settings\.update_channel = saved/);
-  assert.match(script, /clearShellUpdateBanner\(\)/);
-  assert.match(script, /await checkShellUpdate\(true\)/, '切换通道后必须按新通道查一次');
-  assert.match(script, /checked\.channel !== saved/, '并入旧检查时要再查一次');
+  assert.match(storeJs, /invoke\('set_update_channel', \{ channel \}\)/);
   assert.match(templateOf(panel), /启动或回到窗口前台时提醒/, 'Star 提醒的触发点要和实现一致');
 });
 
 test('主壳启动与回到前台时触发提醒，右下角卡片由系统浏览器打开 GitHub', () => {
   const tpl = templateOf(app);
-  assert.match(tpl, /<StarReminder \/>/);
-  assert.match(scriptOf(app), /showStarReminderIfDue\(\)/);
+  assert.match(tpl, /<StarReminder v-if="!hasEmbeddedSession" \/>/);
   assert.match(scriptOf(app), /showShellUpdateBanner\(e\.payload\.available, e\.payload\.channel\)/);
-  assert.match(scriptOf(app), /onMounted\(\(\) => \{[\s\S]*?showStarReminderIfDue\(\)/);
+  assert.match(scriptOf(app), /onMounted\(\(\) => \{\s*maybeShowStarReminder\(\)/);
   assert.match(
     scriptOf(app),
-    /function onVisibilityChange\(\) \{\s*if \(!document\.hidden\) \{[\s\S]*?showStarReminderIfDue\(\)/
+    /function onVisibilityChange\(\) \{\s*if \(!document\.hidden\) \{[\s\S]*?maybeShowStarReminder\(\)/
   );
   assert.match(scriptOf(reminder), /openExternalLink\(STAR_REMINDER_URL, 'GitHub 仓库'\)/);
   assert.match(templateOf(reminder), /不再提醒/, '卡片要能永久关掉，而不是只有当天关闭');

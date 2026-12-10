@@ -203,7 +203,7 @@ watch(collapsed, (value) => {
           title="检查应用更新"
           aria-label="检查应用更新"
           :disabled="globalBusy"
-          @click="checkShellUpdate(true)"
+          @click="checkShellUpdate()"
         >
           <el-icon><Refresh /></el-icon>
         </button>

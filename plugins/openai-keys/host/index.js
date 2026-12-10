@@ -88,14 +88,26 @@ async function describeTarget(ctx) {
   }
 }
 
+async function currentTargetValue(ctx) {
+  try {
+    return (await ctx.credentials.resolve(TARGET_REF))?.value;
+  } catch {
+    throw fail("credential_read_failed", `无法确认 ${TARGET_REF} 的当前值，未修改凭据；请检查 DSH 凭据库后重试`);
+  }
+}
+
+function managesTarget(state, value) {
+  const selected = state.keys.find((key) => key.id === state.activeKeyId);
+  return selected !== undefined && selected.secret === value;
+}
+
 async function stateView(ctx, includeSnapshots = false) {
   const state = await readState(ctx);
   const target = await describeTarget(ctx);
   // 内核「模型」页也能写凭据；上次选过的 Key 不一定仍在生效。
-  const selected = state.keys.find((key) => key.id === state.activeKeyId);
-  if (selected !== undefined) {
-    const current = await ctx.credentials.resolve(TARGET_REF).catch(() => undefined);
-    if (current?.value !== selected.secret) state.activeKeyId = null;
+  if (state.activeKeyId === null || !managesTarget(state, await currentTargetValue(ctx).catch(() => undefined))) {
+    state.activeKeyId = null;
+    delete state.original;
   }
   const snapshots = [];
   if (includeSnapshots) {
@@ -165,6 +177,7 @@ async function removeAccount(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
+  billingCooldowns.delete(payload.accountId);
   return stateView(ctx);
 }
 
@@ -206,11 +219,13 @@ async function renameKey(ctx, payload) {
 }
 
 async function removeKey(ctx, payload) {
+  const current = await currentTargetValue(ctx);
   let accountId = "";
   await updateState(ctx, (state) => {
     const key = findKey(state, payload.keyId);
     if (state.activeKeyId === key.id) {
-      throw fail("active_key", "这是当前生效的 Key；先切换到另一把再删除");
+      if (managesTarget(state, current)) throw fail("active_key", "这是当前生效的 Key；先切换到另一把再删除");
+      state.activeKeyId = null;
     }
     accountId = key.accountId;
     state.keys = state.keys.filter((entry) => entry.id !== key.id);
@@ -227,19 +242,18 @@ async function activateKey(ctx, payload) {
   if (!target.writable) {
     throw fail("target_read_only", `凭据 ${TARGET_REF} 当前不可写；请检查工作台「设置 → 模型」中的 OpenAI 凭据后重试`);
   }
-  if (state.original === undefined) {
-    try {
-      const current = await ctx.credentials.resolve(TARGET_REF);
-      if (target.configured && !current?.value) throw fail("missing_credential", "凭据状态已变化");
-      if (current?.value && current.value !== key.secret) {
-        // 先持久化原值，备份失败时不覆盖凭据。
-        await updateState(ctx, (next) => {
-          next.original ??= { key: current.value, ref: TARGET_REF, savedAt: new Date().toISOString() };
-        });
-      }
-    } catch {
-      throw fail("credential_backup_failed", `无法备份 ${TARGET_REF} 的原值，未切换 Key；请检查 DSH 凭据库后重试`);
+  try {
+    const current = await currentTargetValue(ctx);
+    if (target.configured && !current) throw fail("missing_credential", "凭据状态已变化");
+    if (!managesTarget(state, current) && (state.original || (current && current !== key.secret))) {
+      // 接管外部新值时，要备份这一次的原值，不是上一次的。
+      await updateState(ctx, (next) => {
+        if (current && current !== key.secret) next.original = { key: current, ref: TARGET_REF, savedAt: new Date().toISOString() };
+        else delete next.original;
+      });
     }
+  } catch {
+    throw fail("credential_backup_failed", `无法备份 ${TARGET_REF} 的原值，未切换 Key；请检查 DSH 凭据库后重试`);
   }
   await writeCredential(ctx, key.secret);
   await updateState(ctx, (next) => {
@@ -251,6 +265,10 @@ async function activateKey(ctx, payload) {
 async function restoreOriginal(ctx) {
   const state = await readState(ctx);
   if (state.original === undefined) throw fail("no_original", "没有可恢复的原 Key");
+  // shortcut: 凭据服务没有条件写入，若提供该接口，再把核对和恢复合成原子操作。
+  if (!managesTarget(state, await currentTargetValue(ctx))) {
+    throw fail("credential_changed", `${TARGET_REF} 已在其他位置更改，未恢复旧 Key；请刷新 Key 状态`);
+  }
   await writeCredential(ctx, state.original.key);
   await updateState(ctx, (next) => {
     next.activeKeyId = null;
@@ -261,13 +279,18 @@ async function restoreOriginal(ctx) {
 
 async function setAdminKey(ctx, payload) {
   const adminKey = validateSecret(payload.key, "Admin key");
-  await updateState(ctx, (state) => {
+  const changed = await updateState(ctx, (state) => {
     const account = findAccount(state, payload.accountId);
+    const changed = account.adminKey !== adminKey;
     account.adminKey = adminKey;
     account.adminKeyAddedAt = new Date().toISOString();
+    return changed;
   });
-  billingCache.delete(payload.accountId);
-  billingInflight.delete(payload.accountId);
+  if (changed) {
+    billingCache.delete(payload.accountId);
+    billingInflight.delete(payload.accountId);
+    billingCooldowns.delete(payload.accountId);
+  }
   return stateView(ctx);
 }
 
@@ -279,6 +302,7 @@ async function clearAdminKey(ctx, payload) {
   });
   billingCache.delete(payload.accountId);
   billingInflight.delete(payload.accountId);
+  billingCooldowns.delete(payload.accountId);
   return stateView(ctx);
 }
 
@@ -320,6 +344,7 @@ async function billing(ctx, payload) {
       return result;
     });
   }).catch((error) => {
+    if (billingInflight.get(account.id) !== pending) return invalidated;
     const now = Date.now();
     const retryAfterSeconds = Number(error?.retryAfterSeconds);
     const until = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
@@ -336,7 +361,7 @@ async function billing(ctx, payload) {
     if (error?.code === "rate_limited" && until > (billingCooldowns.get(account.id)?.until ?? 0)) {
       billingCooldowns.set(account.id, { until, value });
     }
-    return billingInflight.get(account.id) === pending ? value : invalidated;
+    return value;
   }).finally(() => {
     if (billingInflight.get(account.id) === pending) billingInflight.delete(account.id);
   });

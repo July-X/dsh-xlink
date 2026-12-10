@@ -154,7 +154,11 @@ for (const [name, count] of countBy(allowedLocally)) {
 
 const registeredSet = new Set(registered);
 const allowedSet = new Set(allowedLocally);
-const workbenchOnly = new Map([['acp_workbench_confirmation', 'allow-acp-workbench-confirmation']]);
+const workbenchOnly = new Map([
+  ['acp_workbench_confirmation', 'allow-acp-workbench-confirmation'],
+  ['model_setup_state', 'allow-model-setup'],
+  ['model_settings_request', 'allow-model-setup'],
+]);
 for (const [command, grant] of workbenchOnly) {
   const capabilityFiles = walk(join(root, 'src-tauri/capabilities'), ['.json']);
   const permitsCommand = (permission) => findPermission(permission)?.commands?.allow?.includes(command);

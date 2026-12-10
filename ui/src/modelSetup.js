@@ -9,6 +9,7 @@ import { reactive } from 'vue';
 import { invoke, listen } from './shell/bridge.js';
 
 export const modelSetup = reactive({ configured: null });
+let revision = 0;
 
 // 引导只在「工作台确认过没有模型」时出现。null = 工作台从没报过（这台机器上还没跑
 // 起来过），那时也按「还没配」处理：模型是在工作台的设置里配的，跑都没跑过就
@@ -18,12 +19,14 @@ export function shouldShowModelSetup(configured) {
 }
 
 export async function refreshModelSetup() {
+  const request = ++revision;
   try {
     const status = await invoke('model_setup_status');
-    modelSetup.configured = typeof status?.configured === 'boolean' ? status.configured : null;
+    if (request === revision) {
+      modelSetup.configured = typeof status?.configured === 'boolean' ? status.configured : null;
+    }
   } catch {
-    // 读不到就按「不知道」处理，概览页不显示指引——宁可晚显示，也不要在已经配好
-    // 模型的用户面前说「还没配置模型」。
+    // 读取失败时保留上一次已知状态。
   }
 }
 
@@ -33,12 +36,15 @@ export function followModelSetup() {
   let unlisten;
   listen('model-setup-state', (event) => {
     const configured = event?.payload?.configured;
-    if (typeof configured === 'boolean') modelSetup.configured = configured;
+    if (!disposed && typeof configured === 'boolean') {
+      revision += 1;
+      modelSetup.configured = configured;
+    }
   })
     .then((off) => { if (disposed) off?.(); else unlisten = off; })
-    .catch(() => {});
-  void refreshModelSetup();
-  return () => { disposed = true; unlisten?.(); };
+    .catch(() => {})
+    .then(() => { if (!disposed) void refreshModelSetup(); });
+  return () => { disposed = true; revision += 1; unlisten?.(); };
 }
 
 // 「去设置」：打开工作台并把设置面板开到「模型」页。「模型」页只存在于内核

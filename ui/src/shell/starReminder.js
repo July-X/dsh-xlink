@@ -61,8 +61,7 @@ export function showStarReminderIfDue(options = {}) {
 export function setStarReminderEnabled(enabled, storage = defaultStorage()) {
   starReminderOn.value = !!enabled;
   write(storage, STAR_REMINDER_ENABLED_KEY, enabled ? '1' : '0');
-  if (enabled) showStarReminderIfDue({ storage });
-  else starReminderVisible.value = false;
+  if (!enabled) starReminderVisible.value = false;
 }
 
 export function dismissStarReminder() {

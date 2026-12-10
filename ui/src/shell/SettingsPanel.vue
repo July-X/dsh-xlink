@@ -23,7 +23,7 @@ import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor, Question
 import { theme, themeOptions, setTheme } from './theme.js';
 import { setWindowsTextRendering, windowsTextRendering } from './windowsTextRendering.js';
 import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon, Sparkles as SparklesIcon } from '@lucide/vue';
-import { store, saveSettings, checkShellUpdate, clearShellUpdateBanner, currentUpdateChannel } from '../store.js';
+import { store, saveSettings, currentUpdateChannel, setUpdateChannel } from '../store.js';
 import { setStarReminderEnabled, starReminderOn } from './starReminder.js';
 import EnvironmentDiagnosticsCard from './EnvironmentDiagnosticsCard.vue';
 import {
@@ -195,17 +195,11 @@ function onToggleGrayscaleAntialiasing(enabled) {
   });
 }
 
-// 更新通道即时保存；清掉旧横幅后立刻按新通道查一次。切换前在途的旧检查
-// 由结果的 channel 守卫丢弃；如果第一次并入了旧检查，会再查一次。
 const updateChannel = computed(currentUpdateChannel);
 function onUpdateChannelChange(value) {
   return withLoading('updateChannel', async () => {
     try {
-      const saved = await invoke('set_update_channel', { channel: value });
-      if (store.view?.settings) store.view.settings.update_channel = saved;
-      clearShellUpdateBanner();
-      const checked = await checkShellUpdate(true);
-      if (checked && checked.channel !== saved) await checkShellUpdate(true);
+      await setUpdateChannel(value);
     } catch (e) {
       toastError('更新通道未保存：' + e);
     }
@@ -761,7 +755,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
       <div class="settings-pref-row">
         <div class="settings-pref-text">
           <div class="settings-pref-name">Star 提醒</div>
-          <p>启动或回到窗口前台时提醒，每天最多一次；邀请在 GitHub 上为 dsh-xlink 点亮 Star。</p>
+          <p>启动或回到窗口前台时提醒，每天最多一次；有内嵌会话时，等切离或弹出会话后再提醒。</p>
         </div>
         <el-switch
           :model-value="starReminderOn"

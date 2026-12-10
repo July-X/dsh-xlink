@@ -17,6 +17,11 @@ window.__ModuleLoader__.load({
     inject: ['slots', 'remote', 'remote.models'],
     apply(ctx) {
       const invoke = window.__TAURI_INTERNALS__?.invoke;
+      const hasBridge = typeof invoke === 'function';
+      const settingsSlots = ['sidebar.settings', 'settings.section'];
+      let disposed = false;
+      let catalogRevision = 0;
+      let reporting = Promise.resolve();
 
       // 与内核「模型」页同一批失效事件：设置改了、凭据换了、模型适配器变了，
       // 结论都得重算。
@@ -43,40 +48,68 @@ window.__ModuleLoader__.load({
 
       // 把设置面板开到「模型」页。设置壳的 store 由内核的设置插件注册，
       // 这里只调它自己的动作，不自己拼界面。
-      function openModelSettings() {
+      function modelSettingsActions() {
+        if (!ctx.slots?.entriesOfSlot?.('settings.section')?.some((entry) => entry.options.id === 'models')) return;
         const entry = ctx.slots?.entriesOfSlot?.('sidebar.settings')?.[0];
         const store = entry?.options?.store;
         const instance = typeof store?.create === 'function' ? store.create() : store;
-        if (typeof instance?.actions?.openSection !== 'function') return false;
-        instance.actions.openSection('models');
-        return true;
+        if (typeof instance?.actions?.openSection === 'function') return instance.actions;
       }
 
-      // 把结论报给壳。壳回一个待办：它点了「去设置」而这页还没接住时，这里接着落。
-      async function report() {
-        // 没有壳就没有上报对象（内核直起的 web 端）：这一半整段不做事。
-        if (typeof invoke !== 'function') return;
-        let configured = null;
+      let draining = false;
+      let requested = false;
+      async function openPendingSettings() {
+        if (disposed || !hasBridge) return;
+        requested = true;
+        if (draining) return;
+        draining = true;
         try {
-          configured = await readConfigured();
+          while (!disposed && requested && modelSettingsActions()) {
+            requested = false;
+            let pending = await invoke('model_settings_request');
+            while (!disposed && pending != null) {
+              const actions = modelSettingsActions();
+              if (!actions) break;
+              actions.openSection('models');
+              // 确认时可能发现用户又点了一次，此时返回新的待办。
+              pending = await invoke('model_settings_request', { handled: pending });
+            }
+          }
+        } catch (error) {
+          console.warn('model setup: 打开模型设置失败', error);
+        } finally {
+          draining = false;
+        }
+      }
+
+      async function report() {
+        if (disposed || !hasBridge) return;
+        const revision = ++catalogRevision;
+        try {
+          const configured = await readConfigured();
+          if (disposed || revision !== catalogRevision || configured === null) return;
+          reporting = reporting.then(async () => {
+            // 等上次写盘并广播后再发送，旧上报不能后落盘。
+            if (!disposed && revision === catalogRevision) await invoke('model_setup_state', { configured });
+          }).catch((error) => console.warn('model setup: 上报模型状态失败', error));
         } catch (error) {
           console.warn('model setup: 读模型目录失败', error);
         }
-        if (configured === null) return;
-        const pending = await invoke('model_setup_state', { configured });
-        if (pending === true) openModelSettings();
       }
 
-      // 壳点了「去设置」：这一页直接开到模型页。待办那条路（report）管的是页面
-      // 还没接住的情形——那时事件丢了，得由页面自己来取。
       const onRequest = () => {
-        openModelSettings();
-        void report();
+        if (hasBridge) void openPendingSettings();
+        else modelSettingsActions()?.openSection('models');
       };
       window.addEventListener('dsh-xlink-open-model-settings', onRequest);
       const disposers = CATALOG_EVENTS.map((event) =>
         ctx.remote?.$on?.(event, () => { void report(); }));
+      if (hasBridge) {
+        for (const slot of settingsSlots) disposers.push(ctx.slots.subscribe(slot, onRequest));
+        onRequest();
+      }
       ctx.on('dispose', () => {
+        disposed = true;
         window.removeEventListener('dsh-xlink-open-model-settings', onRequest);
         for (const dispose of disposers) dispose?.();
       });

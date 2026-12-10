@@ -183,6 +183,13 @@ test('download entries follow the current release version', () => {
   assert.ok(home.includes('v' + version), '首页没有写当前版本号');
 });
 
+test('首页提交历史卡只显示一个总数', () => {
+  const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+  const card = home.match(/<a[^>]+href="https:\/\/github\.com\/July-X\/dsh-xlink\/commits\/main"[^>]*>([\s\S]*?)<\/a>/);
+  assert.ok(card, '找不到提交历史卡');
+  assert.equal([...card[1].matchAll(/data-count=/g)].length, 1);
+});
+
 // 发布事实：换版本时先在这里登记安装包体积，首页没同步就会红。
 const RELEASE_FACTS = {
   '0.8.4-rc.1': {

@@ -47,9 +47,9 @@ import SessionSurfacePanel from './shell/SessionSurfacePanel.vue';
 import StartupSplash from './shell/StartupSplash.vue';
 import StartupSloganTagline from './shell/StartupSloganTagline.vue';
 import StarReminder from './shell/StarReminder.vue';
-import { showStarReminderIfDue } from './shell/starReminder.js';
+import { showStarReminderIfDue, starReminderOn } from './shell/starReminder.js';
 import { applyWindowsTextRendering, windowsTextRendering } from './shell/windowsTextRendering.js';
-import { applySessionPlacement, closeSessionSurface, openSessionSurface, visibleSessions } from './shell/sessionSurfaces.js';
+import { activeSession, activeSessionPoppedOut, applySessionPlacement, closeSessionSurface, openSessionSurface, visibleSessions } from './shell/sessionSurfaces.js';
 
 // MiniMax 的可见性只有一份判据（kernel/experience.js）：构建包含这些能力，且
 // 用户选择了体验。入口隐藏不影响运行状态、退出停机与已有数据的处理。
@@ -243,11 +243,19 @@ watch(globalBusy, (busy, previous) => {
   if (previous && !busy) refreshActivePanelData();
 });
 
+const hasEmbeddedSession = computed(() =>
+  store.activePanel === 'sessions' && !!activeSession.value && !activeSessionPoppedOut.value,
+);
+function maybeShowStarReminder() {
+  if (!hasEmbeddedSession.value) showStarReminderIfDue();
+}
+watch([hasEmbeddedSession, starReminderOn], maybeShowStarReminder);
+
 function onVisibilityChange() {
   if (!document.hidden) {
     pollStatus();
     refreshActivePanelData();
-    showStarReminderIfDue();
+    maybeShowStarReminder();
   }
 }
 
@@ -267,8 +275,7 @@ watch(
 );
 
 onMounted(() => {
-  // 每天一次的 Star 邀请：启动或回到前台时按当天是否已提醒过决定。
-  showStarReminderIfDue();
+  maybeShowStarReminder();
   // 先完成首屏状态刷新，再让 Rust 确认新 Shell 已经能运行；Windows
   // 只有这一步之后才会清理更新前的安装目录和 updater 临时文件。
   refreshAll()
@@ -413,7 +420,7 @@ onUnmounted(() => {
       <HomeWhale ref="whale" />
     </div>
     <ProgressOverlay />
-    <StarReminder />
+    <StarReminder v-if="!hasEmbeddedSession" />
     <LogModal />
     <IncidentModal />
     <PrecheckDialog />

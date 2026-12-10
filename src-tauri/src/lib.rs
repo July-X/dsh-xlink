@@ -571,6 +571,7 @@ pub fn run() {
             commands::resolve_harness_url,
             model_setup::model_setup_status,
             model_setup::model_setup_state,
+            model_setup::model_settings_request,
             model_setup::open_model_settings,
             harness::harness_cmd::harness_open_loading,
             harness::session_surface::set_session_surface_slot,

@@ -149,6 +149,38 @@ test("legacy keys can switch only the fixed ref and keep the old backup private"
   assert.deepEqual(ctx.credentials.records.get(recordKey).payload.legacyOriginal, oldBackup);
 });
 
+test("restore refuses to overwrite a key saved in Models and the old key can be removed", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  const ref = "OPENAI_API_KEY";
+  await ctx.credentials.set(ref, "sk-original-1111");
+  const { accountId } = await handlers.addAccount({ label: "Team" });
+  const { keyId } = await handlers.addKey({ accountId, key: "sk-managed-2222" });
+  await handlers.activateKey({ keyId });
+
+  const current = "sk-models-3333";
+  await ctx.credentials.set(ref, current);
+  await assert.rejects(handlers.restoreOriginal({}), { code: "credential_changed" });
+  assert.equal(ctx.credentials.refs.get(ref), current);
+  assert.equal((await handlers.state()).original, null);
+  assert.deepEqual((await handlers.removeKey({ keyId })).keys, []);
+  assert.equal(ctx.credentials.refs.get(ref), current);
+});
+
+test("taking over again backs up the new Models-page key, not the prior original", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  const ref = "OPENAI_API_KEY";
+  await ctx.credentials.set(ref, "sk-original-1111");
+  const { accountId } = await handlers.addAccount({ label: "Team" });
+  const { keyId } = await handlers.addKey({ accountId, key: "sk-managed-2222" });
+  await handlers.activateKey({ keyId });
+  await ctx.credentials.set(ref, "sk-models-3333");
+  await handlers.activateKey({ keyId });
+  await handlers.restoreOriginal({});
+  assert.equal(ctx.credentials.refs.get(ref), "sk-models-3333");
+});
+
 test("activation leaves the original credential untouched when backup fails", async () => {
   const ctx = makeCtx();
   const handlers = createHandlers(ctx);
@@ -277,4 +309,46 @@ test("organization starts overlap; rate limiting cools down only the limited org
   assert.equal(saved.stale, true);
   await tick(60 * 60_000);
   assert.deepEqual(await snapshots(), {});
+});
+
+test("replacing an Admin key clears its cooldown and ignores a late 429", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date("2027-01-01T00:00:00Z") });
+  const handlers = createHandlers(makeCtx());
+  const { accountId } = await handlers.addAccount({ label: "Team" });
+  const bind = (name) => handlers.setAdminKey({ accountId, key: `sk-admin-test-${name}` });
+  const bill = () => handlers.billing({ accountId, refresh: true });
+  const limited = () => Response.json({ error: { message: "rate limited" } }, {
+    status: 429, headers: { "retry-after": "120" },
+  });
+  let release;
+  const wait = new Promise((resolve) => { release = resolve; });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const name = options.headers.authorization.slice("Bearer sk-admin-test-".length);
+    if (url.includes("/costs?")) calls.push(name);
+    if (name === "old") await wait;
+    return name === "working" ? Response.json({ data: [] }) : limited();
+  });
+
+  await bind("old");
+  const old = bill();
+  await setImmediate();
+  assert.deepEqual(calls, ["old"]);
+  await bind("limited");
+  release();
+  assert.equal((await old).reason, "billing_changed");
+  const replacement = bill();
+  await setImmediate();
+  t.mock.timers.tick(1500);
+  assert.equal((await replacement).error.code, "rate_limited");
+  assert.deepEqual(calls, ["old", "limited"]);
+  await bind("limited");
+  assert.equal((await bill()).error.code, "rate_limited");
+
+  await bind("working");
+  const working = bill();
+  await setImmediate();
+  t.mock.timers.tick(1500);
+  assert.equal((await working).error, undefined);
+  assert.deepEqual(calls, ["old", "limited", "working"]);
 });

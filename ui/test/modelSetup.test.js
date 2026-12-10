@@ -45,6 +45,19 @@ test('工作台改了模型配置后实时上报，概览页跟着收起引导',
   stop();
 });
 
+test('实时上报不会被晚到的首屏读数覆盖', async () => {
+  const old = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  invoke = () => { started.resolve(); return old.promise; };
+  const stop = followModelSetup();
+  await started.promise;
+  handlers.get('model-setup-state')({ payload: { configured: true } });
+  old.resolve({ configured: false });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(modelSetup.configured, true);
+  stop();
+});
+
 test('「去设置」把意图交给原生侧，由它打开工作台的模型页', async () => {
   const calls = [];
   invoke = async (command) => {

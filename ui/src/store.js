@@ -583,30 +583,35 @@ export function currentUpdateChannel() {
   return store.view?.settings?.update_channel || 'test';
 }
 
-// 检查本身去重：自动检查与手动点击合并成一次请求。
-const runShellUpdateCheck = singleFlight(async (manual) => {
+// 去重包住加载态，切换通道的调用方才能等到在途检查。
+export const checkShellUpdate = singleFlight(() => withLoading('checkShellUpdate', async () => {
   try {
     const info = await invoke('check_shell_update');
     // 切换通道可能并入切换前在途的检查；通道不符就交给调用方重查。
     if (info.channel !== currentUpdateChannel()) return info;
     if (info.available) {
       showShellUpdateBanner(info.available, info.channel);
-    } else if (manual) {
+    } else {
       toastSuccess('桌面端已是最新（v' + info.current + '）');
     }
     return info;
   } catch (e) {
-    if (manual) {
-      toastActionError('检查桌面端更新失败', e, '请检查网络或代理设置后重试');
-    }
+    toastActionError('检查桌面端更新失败', e, '请检查网络或代理设置后重试');
     return null;
   }
-});
+}));
 
-export function checkShellUpdate(manual) {
-  return manual
-    ? withLoading('checkShellUpdate', () => runShellUpdateCheck(true))
-    : runShellUpdateCheck(false);
+export async function setUpdateChannel(channel) {
+  const saved = await invoke('set_update_channel', { channel });
+  // 切换前的快照不能把旧通道写回界面。
+  beginStatusRequest();
+  statusInFlight = null;
+  if (store.view?.settings) store.view.settings.update_channel = saved;
+  else await requestStatus().catch(() => {});
+  store.shellUpdateVersion = '';
+  store.shellUpdateText = '';
+  const checked = checkShellUpdate.busy() ? await checkShellUpdate() : null;
+  if (checked?.channel !== saved) await checkShellUpdate();
 }
 
 export function showShellUpdateBanner(version, channel = '') {
@@ -615,12 +620,6 @@ export function showShellUpdateBanner(version, channel = '') {
   store.shellUpdateVersion = version;
   store.shellUpdateText =
     '发现桌面端新版本 v' + version + '（当前 v' + (store.view ? store.view.shell_version : '?') + '）';
-}
-
-// 切换更新通道后旧通道的横幅不再成立：先清掉，等下一次检查再按新通道亮。
-export function clearShellUpdateBanner() {
-  store.shellUpdateVersion = '';
-  store.shellUpdateText = '';
 }
 
 export function installShellUpdate() {

@@ -10,20 +10,41 @@
 //! - 工作台 → 壳：页面里的客户端模块调 [model_setup_state] 把结论报上来。壳把
 //!   结论落盘（<实例目录>/model-setup.json）并广播给概览页。落盘是为了跨进程
 //!   重启：配好模型后关掉应用，下次打开不该又被当成「还没配」。
-//! - 壳 → 工作台：壳点「去设置」时记下一个待办并把事件派进工作台页面；页面还没
-//!   加载时由它自己来取（[model_setup_state] 的返回值就是那个待办）。
+//! - 壳 → 工作台：壳点「去设置」时保存待办并唤醒页面；页面等模型设置入口就绪后
+//!   通过 [model_settings_request] 领取，打开后再确认。
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
 /// 页面报来的结论：有没有可用模型。None = 工作台还没报过。
 static CONFIGURED: Mutex<Option<bool>> = Mutex::new(None);
 
-/// 壳点了「去设置」而工作台页面还没接住：页面起来时自己取。
-static PENDING_OPEN: AtomicBool = AtomicBool::new(false);
+#[derive(Default)]
+struct OpenRequest {
+    sequence: u64,
+    pending: bool,
+}
+
+impl OpenRequest {
+    fn enqueue(&mut self) {
+        self.sequence += 1;
+        self.pending = true;
+    }
+
+    fn pending(&mut self, handled: Option<u64>) -> Option<u64> {
+        if handled == Some(self.sequence) {
+            self.pending = false;
+        }
+        self.pending.then_some(self.sequence)
+    }
+}
+
+static OPEN_REQUEST: Mutex<OpenRequest> = Mutex::new(OpenRequest {
+    sequence: 0,
+    pending: false,
+});
 
 /// 落盘文档：<实例目录>/model-setup.json。
 #[derive(Serialize, Deserialize, Default)]
@@ -65,8 +86,8 @@ fn write_doc(doc: &StateDoc) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| format!("创建实例目录失败：{error}"))?;
     }
-    let text =
-        serde_json::to_string_pretty(doc).map_err(|error| format!("模型状态序列化失败：{error}"))?;
+    let text = serde_json::to_string_pretty(doc)
+        .map_err(|error| format!("模型状态序列化失败：{error}"))?;
     crate::shell::atomic_write::atomic_write(&path, text.as_bytes())
         .map_err(|error| format!("写入模型状态失败：{error}"))
 }
@@ -83,11 +104,8 @@ pub fn model_setup_status() -> Result<ModelSetupStatus, String> {
 }
 
 /// 工作台页面报来「当前实例有没有可用模型」。
-///
-/// 返回值是壳那边「去设置」的待办：页面起来时若壳已经点过「去设置」，这里把那个
-/// 待办带回去，页面接着把设置面板开到「模型」页。
 #[tauri::command]
-pub fn model_setup_state(app: AppHandle, window: Webview, configured: bool) -> Result<bool, String> {
+pub fn model_setup_state(app: AppHandle, window: Webview, configured: bool) -> Result<(), String> {
     if window.label() != "harness" {
         return Err("只有工作台可以上报模型状态".into());
     }
@@ -105,7 +123,18 @@ pub fn model_setup_state(app: AppHandle, window: Webview, configured: bool) -> R
             configured: Some(configured),
         },
     );
-    Ok(PENDING_OPEN.swap(false, Ordering::SeqCst))
+    Ok(())
+}
+
+#[tauri::command]
+pub fn model_settings_request(
+    window: Webview,
+    handled: Option<u64>,
+) -> Result<Option<u64>, String> {
+    if window.label() != "harness" {
+        return Err("只有工作台可以领取模型设置请求".into());
+    }
+    Ok(crate::lock(&OPEN_REQUEST).pending(handled))
 }
 
 /// 壳点「去设置」：打开工作台并把设置面板开到「模型」页。
@@ -114,7 +143,7 @@ pub fn model_setup_state(app: AppHandle, window: Webview, configured: bool) -> R
 /// 所以「先启动工作台、再点一次去设置」不是必须的两步。
 #[tauri::command]
 pub async fn open_model_settings(app: AppHandle) -> Result<(), String> {
-    PENDING_OPEN.store(true, Ordering::SeqCst);
+    crate::lock(&OPEN_REQUEST).enqueue();
     crate::commands::open_harness(app.clone()).await?;
     dispatch(&app);
     Ok(())
@@ -122,19 +151,31 @@ pub async fn open_model_settings(app: AppHandle) -> Result<(), String> {
 
 /// 把「打开模型页」的意图派进工作台页面。
 ///
-/// 页面还没加载时这次 eval 什么也没做，但待办已经记在 PENDING_OPEN 里——两种
-/// 时序都不靠猜。
+/// 页面尚未加载时，待办会一直保留到客户端就绪。
 fn dispatch(app: &AppHandle) {
     if let Some(window) = app.get_webview("harness") {
-        let _ = window.eval(
-            "window.dispatchEvent(new CustomEvent('dsh-xlink-open-model-settings'));",
-        );
+        let _ =
+            window.eval("window.dispatchEvent(new CustomEvent('dsh-xlink-open-model-settings'));");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_acknowledgment_clears_the_pending_open() {
+        let mut request = OpenRequest::default();
+        request.enqueue();
+        let first = request.pending(None);
+        assert!(first.is_some());
+        assert_eq!(request.pending(None), first);
+        request.enqueue();
+        let second = request.pending(first);
+        assert_ne!(first, second);
+        assert!(second.is_some());
+        assert_eq!(request.pending(second), None);
+    }
 
     /// 结论要跨进程重启记住：配好模型后关掉应用，下次打开不该又被说成「还没配」。
     #[test]
@@ -154,7 +195,10 @@ mod tests {
     /// 读不出来就是「没报过」：文件缺失或损坏都不能当成「已经配好」。
     #[test]
     fn a_missing_or_broken_file_means_nothing_was_reported() {
-        let root = std::env::temp_dir().join(format!("model-setup-missing-{:016x}", rand::random::<u64>()));
+        let root = std::env::temp_dir().join(format!(
+            "model-setup-missing-{:016x}",
+            rand::random::<u64>()
+        ));
         let _guard = crate::tests::scoped_xlink_home(&root);
         assert_eq!(read_doc().configured, None);
         let path = state_file();

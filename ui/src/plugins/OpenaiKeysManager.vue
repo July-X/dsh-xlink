@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowReactive, watch } from 'vue';
 import {
   Activity,
   Building2,
@@ -70,7 +70,7 @@ const keyFormOpen = reactive({});
 const adminValue = reactive({});
 const adminOpen = reactive({});
 const adminReplaceOpen = reactive({});
-const billing = reactive({});
+const billing = shallowReactive({});
 const recentFilter = ref('all');
 let loadSeq = 0;
 
@@ -191,31 +191,24 @@ function rowLimit(row) {
   return row.spendLimit ? formatOpenaiMoney(row.spendLimit.amount, row.spendLimit.currency) : '—';
 }
 
-async function loadBilling(accountId, refresh = false, seq = loadSeq) {
+async function loadBilling(accountId, refresh = false) {
+  if (!visible.value) return;
   const previous = billing[accountId];
   // 局部刷新：保留上一份可用快照，按钮转 loading，数字与表格等新结果回来再替换。
   // 只有首次读取（没有 available / error）才显示整块「读取用量中…」。
-  billing[accountId] = refresh && previous ? { ...previous, loading: true } : { loading: true };
+  const pending = refresh && previous ? { ...previous, loading: true } : { loading: true };
+  billing[accountId] = pending;
   try {
     const result = await loadOpenaiBilling(accountId, refresh);
-    if (seq !== loadSeq) return;
+    if (billing[accountId] !== pending) return;
     billing[accountId] = { ...result, loading: false };
   } catch (failure) {
-    if (seq !== loadSeq) return;
+    if (billing[accountId] !== pending) return;
     billing[accountId] = {
       available: true,
       loading: false,
       error: { code: 'rpc_failed', message: String(failure?.message ?? failure) },
     };
-  }
-}
-
-async function loadAllBilling(accountList, seq) {
-  for (const account of accountList) {
-    if (seq !== loadSeq || !visible.value) return;
-    if (account.adminKeyConfigured) {
-      await loadBilling(account.id, false, seq);
-    }
   }
 }
 
@@ -236,7 +229,10 @@ async function load() {
     view.value = next;
     syncSelectedAccount(next);
     loading.value = false;
-    void loadAllBilling(selectedAccount.value ? [selectedAccount.value] : [], seq);
+    const account = selectedAccount.value;
+    if (visible.value && account && hasAdmin(account) && !billing[account.id]?.loading) {
+      void loadBilling(account.id);
+    }
   } catch (failure) {
     if (seq !== loadSeq) return;
     const message = String(failure?.message ?? failure);
@@ -402,6 +398,7 @@ watch(
       void load();
     } else {
       loadSeq += 1;
+      for (const id of Object.keys(billing)) delete billing[id];
       addOrgOpen.value = false;
       renameDraft.value = null;
     }
