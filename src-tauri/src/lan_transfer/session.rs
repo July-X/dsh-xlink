@@ -148,9 +148,9 @@ pub(super) fn incoming(
                     Err(Reply::Denied)
                 } else if let Some(answer) = receipt(&state, &peer, id) {
                     Err(answer)
-                } else if state.seen.contains(&(peer.clone(), id.clone())) {
+                } else if state.seen_before(&peer, id) {
                     Err(Reply::Expired)
-                } else if state.receive_job.is_some() || state.seen.len() >= 4096 {
+                } else if state.receive_busy() {
                     Err(Reply::Busy)
                 } else if let Some(total) = validate_offer(id, files) {
                     let view = Invitation {
@@ -167,7 +167,7 @@ pub(super) fn incoming(
                         until: Instant::now() + INVITE_TIME,
                         decision: tx,
                     });
-                    state.seen.insert((peer.clone(), id.clone()));
+                    state.remember_seen(&peer, id);
                     state.receive_job = Some(local_id.clone());
                     session.associate(
                         &mut state,

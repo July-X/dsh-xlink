@@ -1,7 +1,7 @@
 use super::{network::Binding, wire};
 use crate::shell::{atomic_write::atomic_write_private, paths};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const MAX_PEERS: usize = 16;
+
+/// 已处理过的邀请 ID 最多留多少条（防重放的窗口）。
+pub(super) const SEEN_LIMIT: usize = 4096;
 pub(super) const INVITE_TIME: Duration = Duration::from_secs(90);
 pub(super) const CODE_TIME: Duration = Duration::from_secs(120);
 pub(super) const ALIVE: Duration = Duration::from_secs(15);
@@ -122,7 +125,12 @@ pub(super) struct State {
     pub(super) receive_job: Option<String>,
     pub(super) transfers: VecDeque<Transfer>,
     pub(super) receipts: VecDeque<Receipt>,
-    pub(super) seen: HashSet<(String, String)>,
+    /// 处理过的邀请 ID（对端 + 邀请 id），防重复接受与重放。
+    ///
+    /// **有上限**：只留最近 SEEN_LIMIT 条，早的挤掉。原来是只增不减的集合，
+    /// 而判据「超过 4096 条就回 Busy」与它同涨——累计 4096 次邀请后，接收端
+    /// 会对所有新邀请永久回 Busy，直到进程重启。
+    pub(super) seen: VecDeque<(String, String)>,
     pub(super) warning: Option<String>,
     pub(super) online: HashMap<String, (SocketAddrV4, Instant)>,
     pub(super) connections: HashMap<u64, Connection>,
@@ -209,6 +217,25 @@ impl Service {
     }
 }
 impl State {
+    /// 接收端现在忙不忙：**同一时间只处理一笔收件任务**。
+    ///
+    /// 防重放窗口记满**不算忙**：那一列是历史记录，不是占用。
+    pub(super) fn receive_busy(&self) -> bool {
+        self.receive_job.is_some()
+    }
+    /// 这个邀请 id 处理过没有（防重复接受与重放）。
+    pub(super) fn seen_before(&self, peer: &str, id: &str) -> bool {
+        self.seen
+            .iter()
+            .any(|(seen_peer, seen_id)| seen_peer == peer && seen_id == id)
+    }
+    /// 记下一个处理过的邀请 id；只留最近 SEEN_LIMIT 条，早的挤掉。
+    pub(super) fn remember_seen(&mut self, peer: &str, id: &str) {
+        self.seen.push_back((peer.to_owned(), id.to_owned()));
+        while self.seen.len() > SEEN_LIMIT {
+            self.seen.pop_front();
+        }
+    }
     /// 名额满了没有（新设备才能占位；已在册的不占）。
     pub(super) fn peer_limit_reached(&self, peer: &str) -> bool {
         !self.local.peers.contains_key(peer) && self.local.peers.len() >= MAX_PEERS
@@ -292,13 +319,43 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 防重放窗口是有界的：记满 SEEN_LIMIT 条后挤掉最早的。
+    /// 只增不减的集合会让「超过 4096 条就回 Busy」永久生效，接收端从此收不了任何邀请。
+    #[test]
+    fn seen_window_is_bounded_and_keeps_the_newest_ids() {
+        let mut state = State::default();
+        for index in 0..(SEEN_LIMIT + 10) {
+            state.remember_seen("peer", &format!("id-{index}"));
+        }
+        assert_eq!(state.seen.len(), SEEN_LIMIT, "只留最近 SEEN_LIMIT 条");
+        assert!(
+            state.seen_before("peer", &format!("id-{}", SEEN_LIMIT + 9)),
+            "最新的那条要留着"
+        );
+        assert!(!state.seen_before("peer", "id-0"), "最早的被挤掉了");
+        assert!(!state.seen_before("other", "id-1"), "别的对端不算");
+    }
+
+    /// 防重放窗口记满不等于接收端忙：窗口满了也要能收新的邀请。
+    #[test]
+    fn a_full_seen_window_does_not_make_the_receiver_busy() {
+        let mut state = State::default();
+        for index in 0..SEEN_LIMIT {
+            state.remember_seen("peer", &format!("id-{index}"));
+        }
+        assert_eq!(state.seen.len(), SEEN_LIMIT);
+        assert!(!state.receive_busy(), "记满防重放窗口不等于接收端忙");
+    }
+
     #[test]
     fn stale_receive_worker_cannot_clear_new_slot_after_rebind() {
         let mut state = State {
             receive_job: Some("old".into()),
             ..State::default()
         };
-        state.seen.insert(("sender".into(), "old wire id".into()));
+        state
+            .seen
+            .push_back(("sender".into(), "old wire id".into()));
         state.disable_receive();
         assert_eq!(state.receive_job.as_deref(), Some("old"));
         assert_eq!(state.seen.len(), 1);
