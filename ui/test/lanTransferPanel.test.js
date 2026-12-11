@@ -107,6 +107,9 @@ test('restores local state and never redirects a native drop to a shifted or off
   await settle();
   assert.deepEqual(calls, [{ action: 'snapshot' }]);
   for (const value of ['LOCAL', 'fixture.txt', 'C:/isolated/received']) assert.ok(text(root).includes(value));
+  // supported 为真时不得再显示「此构建未启用局域网传输」——macOS 放开后这一行
+  // 是用户看到的第一个信号，它还在就等于功能没开。
+  assert.doesNotMatch(text(root), /未启用局域网传输/);
   assert.match(text(root), /传输中.*12%/);
   assert.doesNotMatch(text(root), /old.txt/);
   find((node) => node.tag === 'button' && text(node).includes('局域网 IP')).props.onClick();
@@ -216,3 +219,4 @@ test('restores local state and never redirects a native drop to a shifted or off
   t.mock.timers.tick(1000);
   assert.equal(calls.length, previousCalls);
 });
+

@@ -1,4 +1,4 @@
-use crate::hooks::network::{self, LanInterface};
+use crate::hooks::network::LanInterface;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
@@ -29,26 +29,7 @@ pub(super) struct Binding {
 impl Binding {
     pub(super) fn select(interface: LanInterface) -> Result<Self, String> {
         let epoch = watch()?;
-        if !network::interfaces()?.contains(&interface) {
-            return Err("网卡已失效，请重新选择".into());
-        }
-        let ip: Ipv4Addr = interface.address.parse().map_err(|_| "IPv4 地址无效")?;
-        let mask = interface
-            .netmask
-            .parse::<Ipv4Addr>()
-            .map_err(|_| "子网掩码无效")?;
-        let mut matches = if_addrs::get_if_addrs()
-            .map_err(|_| "无法读取本机网卡")?
-            .into_iter()
-            .filter(|entry| entry.is_oper_up() && entry.ip() == ip);
-        let entry = matches
-            .next()
-            .filter(|entry| entry.name == interface.name)
-            .ok_or("网卡已失效，请重新选择")?;
-        if matches.next().is_some() {
-            return Err("此 IPv4 同时分配给多个网卡，无法确认归属".into());
-        }
-        let index = entry.index.ok_or("无法验证网卡标识")?;
+        let (ip, mask, index) = super::network_common::select_common(&interface)?;
         let row = ip_interface(index).ok_or("无法验证网卡状态")?;
         if !row.Connected || row.WeakHostReceive || row.WeakHostSend || row.ForwardingEnabled {
             return Err("所选网卡不满足直连隔离要求（例如弱主机模式或 IP 转发）".into());
@@ -60,7 +41,7 @@ impl Binding {
         Ok(Self {
             interface,
             ip,
-            mask: u32::from(mask),
+            mask,
             index,
             luid,
             epoch,
@@ -79,12 +60,7 @@ impl Binding {
         if !self.unchanged() {
             return false;
         }
-        let host = u32::from(ip) & !self.mask;
-        if !ip.is_private()
-            || ip == self.ip
-            || (u32::from(ip) & self.mask != u32::from(self.ip) & self.mask)
-            || (!self.mask >= 3 && (host == 0 || host == !self.mask))
-        {
+        if !super::network_common::same_direct_subnet(ip, self.ip, self.mask) {
             return false;
         }
         let destination = address(ip);

@@ -14,6 +14,12 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 const CODE_PREFIX: &str = "XL1-";
+/// 接收目录不可用时的提示措辞。Windows 只收固定本地 NTFS 卷，macOS 收白名单里的
+/// 本地卷（APFS/HFS+/exFAT 等）——文案不能说本平台根本没有的东西。
+#[cfg(windows)]
+const VOLUME_HINT: &str = "本地 NTFS 目录";
+#[cfg(target_os = "macos")]
+const VOLUME_HINT: &str = "本地磁盘目录（APFS/HFS+/exFAT）";
 // Keep the command entrypoint separate from the shell’s top-level commands module.
 static SERVICE: Mutex<Option<Arc<Service>>> = Mutex::new(None);
 static NATIVE_DROP: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
@@ -205,9 +211,9 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             drop(state);
             let folder = prepare(&service.root, custom.as_deref(), view.total).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::StorageFull {
-                    "保存位置空间不足，请释放空间后重试"
+                    "保存位置空间不足，请释放空间后重试".to_owned()
                 } else {
-                    "保存位置不可用；请选择可写的本地 NTFS 目录"
+                    format!("保存位置不可用；请选择可写的{VOLUME_HINT}")
                 }
             })?;
             let mut state = service.state.lock().unwrap();
@@ -252,7 +258,8 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             drop(state);
             if let Some(path) = app.dialog().file().blocking_pick_folder() {
                 let path = path.into_path().map_err(|_| "请选择本机目录")?;
-                FrozenDirectory::open(&path, 0).map_err(|_| "请选择可写的本地 NTFS 目录")?;
+                FrozenDirectory::open(&path, 0)
+                    .map_err(|_| format!("请选择可写的{VOLUME_HINT}"))?;
                 change_folder(service, Some(path))?;
             }
         }
@@ -387,6 +394,19 @@ pub(super) fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 面板靠 `snapshot.supported` 决定要不要显示「此构建未启用局域网传输」。
+    /// 这条判据一旦为假，macOS 上用户看到的就是那句提示——所以直接钉住。
+    #[test]
+    fn snapshot_reports_the_feature_as_supported() {
+        let dir = std::env::temp_dir().join(format!("xlink-lan-snapshot-{}", nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let value = snapshot(&service);
+        assert_eq!(value["supported"], json!(true));
+        assert!(value["device"].as_str().unwrap().starts_with("XL-"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn revocation_cancels_queued_work_and_closes_only_the_matching_connection() {

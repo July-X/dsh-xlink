@@ -1,3 +1,5 @@
+use super::files_common::{read_exact_digest, MAX_NAME};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
@@ -22,43 +24,14 @@ use windows_sys::Win32::{
 
 const DIR_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 const DIR_SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
-const MAX_NAME: usize = 255;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 pub(super) fn validate_name(name: &str) -> io::Result<()> {
-    let stem = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    let numbered_device = upper
-        .strip_prefix("COM")
-        .or_else(|| upper.strip_prefix("LPT"))
-        .is_some_and(|tail| {
-            matches!(
-                tail,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        });
-    if name.is_empty()
-        || name.encode_utf16().count() > MAX_NAME
-        || name.ends_with([' ', '.'])
-        || name
-            .chars()
-            .any(|ch| ch <= '\u{001f}' || "<>:\"/\\|?*".contains(ch))
-        || matches!(
-            upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-        )
-        || numbered_device
-    {
-        return Err(invalid("invalid Windows file name"));
-    }
-    Ok(())
+    // 规则本身在 files_common：两端必须用同一套名字规则，收件端可能再转给 Windows。
+    super::files_common::validate_name(name).map_err(|_| invalid("invalid Windows file name"))
 }
 
 fn checked_status(status: i32) -> io::Result<()> {
@@ -236,24 +209,6 @@ fn open_directory(parent: &File, name: &OsStr, disposition: u32, access: u32) ->
     )?;
     verify_kind(&child, true)?;
     Ok(child)
-}
-
-fn read_exact_digest(
-    reader: &mut impl Read,
-    writer: &mut impl Write,
-    mut len: u64,
-) -> io::Result<[u8; 32]> {
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    while len > 0 {
-        let n = len.min(buffer.len() as u64) as usize;
-        let chunk = &mut buffer[..n];
-        reader.read_exact(chunk)?;
-        writer.write_all(chunk)?;
-        digest.update(chunk);
-        len -= n as u64;
-    }
-    Ok(digest.finalize().into())
 }
 
 pub(super) struct Source {

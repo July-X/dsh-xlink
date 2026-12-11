@@ -131,7 +131,7 @@ pub(super) fn incoming(
             return Err(stale());
         }
         session.associate(&mut state, &peer, None, network::TIMEOUT)?;
-        let result = match request {
+        match request {
             Request::PairPin { .. } => unreachable!(),
             Request::Pair { secret } => Err(pair_in(service, &mut state, &peer, secret)),
             _ if !session.authorized(&state, &peer) => Err(Reply::Denied),
@@ -180,8 +180,7 @@ pub(super) fn incoming(
                     Err(Reply::Denied)
                 }
             }
-        };
-        result
+        }
     };
     let decision = match decision {
         Ok(rx) => rx,
