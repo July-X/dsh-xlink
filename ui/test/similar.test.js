@@ -135,6 +135,32 @@ test('邻接表只建一次：行提示与整理分组吃同一份，结果与�
   assert.match(panelSrc, /tidyClusters\(list\.value, similarity\.value\)/);
 });
 
+test('整理计划按后端上限分批：超出的组本轮不处理，不整批发过去', () => {
+  const clusters = tidyClusters([darkA, darkB, darkC, fontA, fontB]);
+  assert.equal(clusters.length, 2);
+  const byGroups = tidyApplyPlan(clusters, [], { groups: 1, duplicates: 200 });
+  assert.equal(byGroups.groups.length, 1, '超出组数上限的部分本轮不处理');
+  assert.deepEqual(byGroups.deferred, [1]);
+  // 第一组要停用 2 条（超出 1 条上限），第二组正好 1 条：只发第二组。
+  const byRows = tidyApplyPlan(clusters, [], { groups: 50, duplicates: 1 });
+  assert.equal(byRows.groups.length, 1);
+  assert.deepEqual(byRows.deferred, [0]);
+  const noneFits = tidyApplyPlan(clusters, [], { groups: 50, duplicates: 0.5 });
+  assert.equal(noneFits.groups.length, 0, '一条都停用不了时整批不发');
+  assert.equal(tidyApplyPlan(clusters, []).groups.length, 2, '没有上限时行为不变');
+});
+
+test('接线：弹窗写明上限并标出本轮不处理的组，上限来自后端状态', () => {
+  const dialogSrc = read('../src/memory/MemoryTidyDialog.vue');
+  assert.ok(dialogSrc.includes('一次最多整理'), '弹窗要写明一次的上限');
+  assert.ok(dialogSrc.includes('本轮不处理'), '弹窗要标出本轮不处理的组');
+  assert.match(dialogSrc, /tidyApplyPlan\(props\.groups, choices\.value, limits\.value\)/);
+  const panelSrc = read('../src/memory/MemoryPanel.vue');
+  assert.match(panelSrc, /:max-groups="Number\(status\?\.max_tidy_groups\) \|\| 0"/);
+  assert.match(panelSrc, /:max-duplicates="Number\(status\?\.max_tidy_duplicates\) \|\| 0"/);
+  assert.ok(panelSrc.includes('tidyLimitHint'), '入口处先说清上限');
+});
+
 test('整理计划：跳过的组不提交，改选的保留项生效，非法 id 回退到建议项', () => {
   const clusters = tidyClusters([darkA, darkB, darkC, fontA, fontB]);
   const plan = tidyApplyPlan(clusters, [

@@ -317,6 +317,8 @@
               "disabled",
               "pending_candidates",
               "max_hits",
+              "max_tidy_groups",
+              "max_tidy_duplicates",
               "total_bytes",
               "warning",
               "effect_pending"
@@ -354,6 +356,12 @@
                 "type": "integer"
               },
               "max_hits": {
+                "type": "integer"
+              },
+              "max_tidy_groups": {
+                "type": "integer"
+              },
+              "max_tidy_duplicates": {
                 "type": "integer"
               },
               "total_bytes": {

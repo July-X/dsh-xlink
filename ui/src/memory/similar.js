@@ -250,13 +250,21 @@ export function tidyClusters(records, graph = null) {
  * `choices[i]` 是第 i 组的 `{ enabled, keepId }`；缺省视为处理该组、保留建议项。
  * 只做形状归一，不做语义判断——真正的不变式由 Rust 的 `memory::tidy` 再校验一遍。
  *
+ * `limits` 是后端给的**真值**（`memory_status` 的 `max_tidy_groups` /
+ * `max_tidy_duplicates`）：一次整理有上限，超出的组本轮不处理并记进 `deferred`，
+ * 而不是发过去让后端整批拒收。前端不自己抄这两个数。
+ *
  * @param {{ suggestedId: string, members: object[] }[]} clusters
  * @param {{ enabled?: boolean, keepId?: string }[]} [choices]
- * @returns {{ groups: { keep_id: string, duplicate_ids: string[] }[], disabled: number }}
+ * @param {{ groups?: number, duplicates?: number }} [limits]
+ * @returns {{ groups: { keep_id: string, duplicate_ids: string[] }[], disabled: number, deferred: number[] }}
  */
-export function tidyApplyPlan(clusters, choices = []) {
+export function tidyApplyPlan(clusters, choices = [], limits = null) {
   const groups = [];
+  const deferred = [];
   let disabled = 0;
+  const maxGroups = Number(limits?.groups) > 0 ? Number(limits.groups) : Infinity;
+  const maxDuplicates = Number(limits?.duplicates) > 0 ? Number(limits.duplicates) : Infinity;
   (Array.isArray(clusters) ? clusters : []).forEach((cluster, index) => {
     const choice = choices[index] || {};
     if (choice.enabled === false) return;
@@ -267,8 +275,12 @@ export function tidyApplyPlan(clusters, choices = []) {
       : cluster.suggestedId;
     const duplicateIds = members.filter((row) => row.id !== keepId).map((row) => row.id);
     if (!keepId || duplicateIds.length === 0) return;
+    if (groups.length >= maxGroups || disabled + duplicateIds.length > maxDuplicates) {
+      deferred.push(index);
+      return;
+    }
     groups.push({ keep_id: keepId, duplicate_ids: duplicateIds });
     disabled += duplicateIds.length;
   });
-  return { groups, disabled };
+  return { groups, disabled, deferred };
 }

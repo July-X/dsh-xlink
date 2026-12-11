@@ -150,6 +150,8 @@ mod tests {
                 disabled: 0,
                 pending_candidates: 0,
                 max_hits: 6,
+                max_tidy_groups: 50,
+                max_tidy_duplicates: 200,
                 total_bytes: 0,
                 warning: None,
                 effect_pending: false,

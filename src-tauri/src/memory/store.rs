@@ -400,6 +400,13 @@ pub struct MemoryStatus {
     pub pending_candidates: usize,
     /// 一次注入最多几条（`query::MAX_HITS` 的真值，面板直接显示，不自己抄一个数）。
     pub max_hits: usize,
+    /// 一次整理最多几组（`tidy::MAX_TIDY_GROUPS` 的真值）。
+    ///
+    /// 面板要在弹窗里标出「本轮不处理」的那部分，抄一个数就会在它变了时静默说谎——
+    /// 抄来的数说「都在上限内」，后端却整批拒收。
+    pub max_tidy_groups: usize,
+    /// 一次整理最多停用几条（`tidy::MAX_TIDY_DUPLICATES` 的真值）。
+    pub max_tidy_duplicates: usize,
     pub total_bytes: u64,
     /// 文档读不出来时的说明。**不打折**：展示的是空列表，磁盘上的文件没被动过。
     pub warning: Option<String>,
@@ -604,6 +611,8 @@ fn status_from(ns: &Namespace, doc: &MemoryDoc, warning: Option<String>) -> Memo
         // 数就会在下次调它时静默说谎（同一个形状刚在插件的注入预算上发生过一次——3 改成 8，
         // 而面板里没有任何判据会因此变红）。这里给真值，面板只负责显示。
         max_hits: crate::memory::query::MAX_HITS,
+        max_tidy_groups: crate::memory::tidy::MAX_TIDY_GROUPS,
+        max_tidy_duplicates: crate::memory::tidy::MAX_TIDY_DUPLICATES,
         total_bytes,
         warning,
         effect_pending: crate::memory::recent::effect_pending(),

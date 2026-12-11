@@ -142,6 +142,12 @@ const similarity = computed(() => similarityGraph(allMemories.value));
 const similarHits = computed(() => similarCounts(allMemories.value, similarity.value));
 /// 离线整理的分组：只算当前筛选下看得见的那份 DSH 清单，用户不会被别的项目弹窗。
 const tidyGroups = computed(() => tidyClusters(list.value, similarity.value));
+/// 一次整理的上限（后端 `memory_status` 的真值）。组数超了就在入口先说清楚，
+/// 别让用户点进去才发现整批会被拒。
+const tidyLimitHint = computed(() => {
+  const max = Number(status.value?.max_tidy_groups) || 0;
+  return max > 0 && tidyGroups.value.length > max ? `一次最多整理 ${max} 组，超出的组本轮不处理。` : '';
+});
 const tidyVisible = ref(false);
 async function applyTidy(groups) {
   if (await tidyMemories(groups)) tidyVisible.value = false;
@@ -462,7 +468,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
             v-if="activeTab === 'library' && !artifactKind && sourceFilter !== 'mcode' && tidyGroups.length"
             class="memory-hint memory-tidy-hint"
           >
-            发现 {{ tidyGroups.length }} 组内容高度相似的记忆，可能是同一条的不同说法。
+            发现 {{ tidyGroups.length }} 组内容高度相似的记忆，可能是同一条的不同说法。<template v-if="tidyLimitHint"> {{ tidyLimitHint }}</template>
             <el-button text type="primary" :disabled="globalBusy" @click="tidyVisible = true">整理</el-button>
           </p>
           <p v-if="memoryStore.lastExport" class="memory-hint">
@@ -657,6 +663,8 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
       v-model="tidyVisible"
       :groups="tidyGroups"
       :busy="isLoading('memoryTidy')"
+      :max-groups="Number(status?.max_tidy_groups) || 0"
+      :max-duplicates="Number(status?.max_tidy_duplicates) || 0"
       @apply="applyTidy"
     />
 

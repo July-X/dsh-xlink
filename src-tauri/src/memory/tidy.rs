@@ -324,6 +324,16 @@ mod tests {
         assert!(error.to_string().contains("不在同一个范围"), "{error}");
     }
 
+    /// 上限要下发到面板：面板在弹窗里标「本轮不处理」，抄一个数就会静默过期。
+    #[test]
+    fn limits_are_published_in_status() {
+        let _home = TempHome::new("tidy-limits-status");
+        let ns = namespace();
+        let status = store::status(&ns);
+        assert_eq!(status.max_tidy_groups, MAX_TIDY_GROUPS);
+        assert_eq!(status.max_tidy_duplicates, MAX_TIDY_DUPLICATES);
+    }
+
     /// 上限是硬闸：超过组数/重复数直接拒绝，不去读文档。
     #[test]
     fn batch_limits_are_enforced() {

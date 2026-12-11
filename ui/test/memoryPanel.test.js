@@ -40,7 +40,8 @@ test('DSH 读取失败时保留旧记录并明确提示，成功后清除错误'
   const stale = { memories: [{ id: 'old' }] };
   const view = { status: { namespace: 'dsh/example/default', dir: '', file: '', schema_version: 1,
     generation: 1, use_approved: true, auto_extract: true, accepted: 0, disabled: 0,
-    pending_candidates: 0, max_hits: 6, total_bytes: 0, warning: null, effect_pending: false },
+    pending_candidates: 0, max_hits: 6, max_tidy_groups: 50, max_tidy_duplicates: 200,
+    total_bytes: 0, warning: null, effect_pending: false },
     memories: [], candidates: [], handoffs: [], experiences: [] };
   try {
     memoryStore.view = stale;

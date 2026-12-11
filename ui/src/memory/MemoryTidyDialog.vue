@@ -18,6 +18,9 @@ const props = defineProps({
   /// `similar.js::tidyClusters` 的产物：`{ suggestedId, members }[]`。
   groups: { type: Array, default: () => [] },
   busy: { type: Boolean, default: false },
+  /// 一次整理的上限（后端 `memory_status` 给的真值，前端不抄）。
+  maxGroups: { type: Number, default: 0 },
+  maxDuplicates: { type: Number, default: 0 },
 });
 
 const emit = defineEmits(['update:modelValue', 'apply']);
@@ -33,8 +36,19 @@ watch(
   { immediate: true },
 );
 
-const plan = computed(() => tidyApplyPlan(props.groups, choices.value));
+/// 一次整理有上限（后端给的真值）。超出的组**本轮不处理**，标出来，
+/// 而不是发过去让后端整批拒收——用户看到的是「哪几组这轮没动」。
+const limits = computed(() => ({
+  groups: props.maxGroups > 0 ? props.maxGroups : 0,
+  duplicates: props.maxDuplicates > 0 ? props.maxDuplicates : 0,
+}));
+const plan = computed(() => tidyApplyPlan(props.groups, choices.value, limits.value));
 const enabledGroups = computed(() => plan.value.groups.length);
+/// 超出上限、本轮不处理的组（按组序号）。
+const deferred = computed(() => new Set(plan.value.deferred));
+function isDeferred(index) {
+  return deferred.value.has(index);
+}
 
 function setEnabled(index, enabled) {
   choices.value[index] = { ...(choices.value[index] || {}), enabled };
@@ -73,18 +87,23 @@ function choiceOf(index) {
       只停用、不删除；停用后可在「已停用」里重新启用。系统不会自动合并正文——
       需要合并时，先编辑要保留的那条，再回来整理。
     </p>
+    <p v-if="limits.groups || limits.duplicates" class="memory-hint">
+      一次最多整理 {{ limits.groups }} 组、停用 {{ limits.duplicates }} 条；超出的组本轮不处理，
+      处理完这一轮再开一次即可。
+    </p>
 
     <p v-if="!groups.length" class="memory-hint">没有发现内容高度相似的记忆。</p>
 
     <div v-for="(group, index) in groups" :key="group.suggestedId" class="memory-tidy__group">
       <div class="memory-tidy__head">
         <el-checkbox
-          :model-value="choiceOf(index).enabled"
-          :disabled="busy"
+          :model-value="choiceOf(index).enabled && !isDeferred(index)"
+          :disabled="busy || isDeferred(index)"
           @update:model-value="(value) => setEnabled(index, value)"
         >
           处理这组（{{ group.members.length }} 条）
         </el-checkbox>
+        <span v-if="isDeferred(index)" class="memory-badge">本轮不处理（超出一次上限）</span>
         <span class="memory-tidy__hint">选一条保留，其余停用</span>
       </div>
 
