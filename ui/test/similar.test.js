@@ -11,6 +11,7 @@ import {
   looksSimilar,
   similarCounts,
   similarPeers,
+  similarityGraph,
   tidyApplyPlan,
   tidyClusters,
 } from '../src/memory/similar.js';
@@ -86,7 +87,7 @@ test('接线：行挂提示、详情并排对照、面板把相似数传下去',
   assert.ok(detailSrc.includes('kind="similar"'), '详情用相似关系的说明文字');
   assert.ok(detailSrc.includes("emit('removePeer'"), '详情要把删除动作交给面板');
   const panelSrc = read('../src/memory/MemoryPanel.vue');
-  assert.match(panelSrc, /import \{ similarCounts, similarPeers, tidyClusters \} from '\.\/similar\.js'/);
+  assert.match(panelSrc, /import \{ similarCounts, similarPeers, similarityGraph, tidyClusters \} from '\.\/similar\.js'/);
   assert.ok(panelSrc.includes(':similar-count="similarHits.get(row.id)'), '列表行接上相似数');
   assert.ok(panelSrc.includes(':similar-peers="detailSimilar"'), '详情接上相似条目');
   assert.match(panelSrc, /@remove-peer="removeMemory"/);
@@ -118,6 +119,22 @@ test('整理分组：固定项优先于被读次数，用户明确标记的比�
   assert.equal(clusters[0].suggestedId, 'a', '固定项要建议保留');
 });
 
+test('邻接表只建一次：行提示与整理分组吃同一份，结果与各算各的一致', () => {
+  const records = [darkA, darkB, darkC, fontA, fontB, entry];
+  const graph = similarityGraph(records);
+  const shared = similarCounts(records, graph);
+  const alone = similarCounts(records);
+  assert.deepEqual([...shared.entries()].sort(), [...alone.entries()].sort(), '共用邻接表后计数不变');
+  assert.equal(shared.has('f'), false, '没有相似者的行不进计数表');
+  // 邻接表覆盖更大范围时，分组只认本次这些行之间的邻居。
+  const subset = [darkA, darkB, darkC];
+  assert.deepEqual(tidyClusters(subset, graph), tidyClusters(subset), '分组结果不变');
+  const panelSrc = read('../src/memory/MemoryPanel.vue');
+  assert.match(panelSrc, /const similarity = computed\(\(\) => similarityGraph\(allMemories\.value\)\)/);
+  assert.match(panelSrc, /similarCounts\(allMemories\.value, similarity\.value\)/);
+  assert.match(panelSrc, /tidyClusters\(list\.value, similarity\.value\)/);
+});
+
 test('整理计划：跳过的组不提交，改选的保留项生效，非法 id 回退到建议项', () => {
   const clusters = tidyClusters([darkA, darkB, darkC, fontA, fontB]);
   const plan = tidyApplyPlan(clusters, [
@@ -139,7 +156,7 @@ test('整理计划：跳过的组不提交，改选的保留项生效，非法 i
 
 test('接线：面板有整理入口，弹窗只提交计划，命令在 memory.js 里', () => {
   const panelSrc = read('../src/memory/MemoryPanel.vue');
-  assert.match(panelSrc, /import \{ similarCounts, similarPeers, tidyClusters \} from '\.\/similar\.js'/);
+  assert.match(panelSrc, /import \{ similarCounts, similarPeers, similarityGraph, tidyClusters \} from '\.\/similar\.js'/);
   assert.match(panelSrc, /import MemoryTidyDialog from '\.\/MemoryTidyDialog\.vue'/);
   assert.ok(panelSrc.includes('tidyGroups'), '面板要算整理分组');
   assert.match(panelSrc, /@apply="applyTidy"/, '弹窗的 apply 要接到面板');

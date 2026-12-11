@@ -45,16 +45,40 @@ function grams(text, n) {
   return set;
 }
 
-/** Dice 系数：交集的两倍 / 两边大小之和。空串或过短的文本给 0。 */
-export function dice(a, b, n = 3) {
-  const left = grams(a, n);
-  const right = grams(b, n);
+/** 两个 n-gram 集合的 Dice：交集的两倍 / 两边大小之和。空集合给 0。 */
+function diceSets(left, right) {
   if (!left.size || !right.size) return 0;
   let shared = 0;
   for (const gram of left) {
     if (right.has(gram)) shared += 1;
   }
   return (2 * shared) / (left.size + right.size);
+}
+
+/** Dice 系数：交集的两倍 / 两边大小之和。空串或过短的文本给 0。 */
+export function dice(a, b, n = 3) {
+  return diceSets(grams(a, n), grams(b, n));
+}
+
+/**
+ * 每条记忆的比较素材：标题 3-gram 与关键词 2-gram，各算一次。
+ *
+ * 两两比较时**不再重算** n-gram：1000 条是 50 万对，每对重算一次集合就是
+ * 上千万次字符串切片，面板会卡住十几秒。
+ */
+function profile(row) {
+  return {
+    title: grams(row.title, 3),
+    keywords: grams((row.keywords || []).join(','), 2),
+  };
+}
+
+/** 按已算好的素材判一对是不是同一条的不同说法。 */
+function similarByProfile(left, right) {
+  const title = diceSets(left.title, right.title);
+  if (title >= SIMILAR_TITLE) return true;
+  if (title < SIMILAR_TITLE_FLOOR) return false;
+  return diceSets(left.keywords, right.keywords) >= SIMILAR_KEYWORDS;
 }
 
 /** 与 `query.rs::scope_matches_fields` 同一套可见性：通用只对通用，项目按 id 或路径。 */
@@ -88,10 +112,7 @@ function comparable(row) {
 export function looksSimilar(left, right) {
   if (!comparable(left) || !comparable(right) || left.id === right.id) return false;
   if (!sameScope(left, right)) return false;
-  const title = dice(left.title, right.title);
-  if (title >= SIMILAR_TITLE) return true;
-  if (title < SIMILAR_TITLE_FLOOR) return false;
-  return dice((left.keywords || []).join(','), (right.keywords || []).join(','), 2) >= SIMILAR_KEYWORDS;
+  return similarByProfile(profile(left), profile(right));
 }
 
 /**
@@ -106,20 +127,44 @@ export function similarPeers(record, records) {
 }
 
 /**
- * 每条记忆的相似条数（id -> 数量）。面板用它给行挂提示；O(n²) 在几百条量级可接受。
+ * 一次建好相似邻接表（行 id -> 与它相似的行 id 列表）。
+ *
+ * 面板里「每行几条相似」与「整理分组」问的是同一个两两比较：以前各建一遍，
+ * 1000 条时白跑两次 50 万对，主线程冻结十几秒。现在只建一次，两处吃同一份；
+ * 比较用的 n-gram 也每条只算一次。
  *
  * @param {object[]} records - 整份库。
- * @returns {Map<string, number>}
+ * @returns {{ rows: object[], peers: Map<string, string[]> }}
  */
-export function similarCounts(records) {
+export function similarityGraph(records) {
   const rows = (Array.isArray(records) ? records : []).filter(comparable);
-  const counts = new Map();
+  const profiles = new Map(rows.map((row) => [row.id, profile(row)]));
+  const peers = new Map(rows.map((row) => [row.id, []]));
   for (let i = 0; i < rows.length; i += 1) {
     for (let j = i + 1; j < rows.length; j += 1) {
-      if (!looksSimilar(rows[i], rows[j])) continue;
-      counts.set(rows[i].id, (counts.get(rows[i].id) || 0) + 1);
-      counts.set(rows[j].id, (counts.get(rows[j].id) || 0) + 1);
+      if (rows[i].id === rows[j].id) continue;
+      if (!sameScope(rows[i], rows[j])) continue;
+      if (!similarByProfile(profiles.get(rows[i].id), profiles.get(rows[j].id))) continue;
+      peers.get(rows[i].id).push(rows[j].id);
+      peers.get(rows[j].id).push(rows[i].id);
     }
+  }
+  return { rows, peers };
+}
+
+/**
+ * 每条记忆的相似条数（id -> 数量）。面板用它给行挂提示。
+ *
+ * @param {object[]} records - 整份库。
+ * @param {{ rows: object[], peers: Map<string, string[]> }} [graph] - 已建好的邻接表；
+ *   传了就直接吃它，不再重算两两比较。
+ * @returns {Map<string, number>}
+ */
+export function similarCounts(records, graph = null) {
+  const source = graph?.peers ?? similarityGraph(records).peers;
+  const counts = new Map();
+  for (const [id, peers] of source) {
+    if (peers.length) counts.set(id, peers.length);
   }
   return counts;
 }
@@ -149,20 +194,20 @@ function keeperRank(left, right) {
  * 另算。已经进过组的成员不再参与，保证一个 id 只出现一次。
  *
  * @param {object[]} records - 整份库（可含停用、交接；由 `comparable` 过滤）。
+ * @param {{ rows: object[], peers: Map<string, string[]> }} [graph] - 已建好的邻接表；
+ *   传了就直接吃它，不再重算两两比较。
  * @returns {{ suggestedId: string, members: object[] }[]}
  */
-export function tidyClusters(records) {
+export function tidyClusters(records, graph = null) {
   const rows = (Array.isArray(records) ? records : []).filter(comparable);
-  // 一次把邻接表建好：既给「谁最像中心」用，也给后面的分组用，避免 O(n²) 的
-  // `looksSimilar` 跑两遍。最多 1000 条时是 50 万对，与 `similarCounts` 同量级；
-  // 只在记忆库页签需要提示/整理时计算。
+  // 邻接表只建一次：自己建，或吃面板已经建好的那份（行提示与整理分组共用）。
+  // 传入的邻接表可能覆盖更大的范围，这里只保留本次这些行之间的邻居。
   const byId = new Map(rows.map((row) => [row.id, row]));
+  const source = graph?.peers ?? similarityGraph(rows).peers;
   const peers = new Map(rows.map((row) => [row.id, []]));
-  for (let i = 0; i < rows.length; i += 1) {
-    for (let j = i + 1; j < rows.length; j += 1) {
-      if (!looksSimilar(rows[i], rows[j])) continue;
-      peers.get(rows[i].id).push(rows[j].id);
-      peers.get(rows[j].id).push(rows[i].id);
+  for (const row of rows) {
+    for (const id of source.get(row.id) || []) {
+      if (byId.has(id)) peers.get(row.id).push(id);
     }
   }
   // **先找中心，再选保留项**：中心是最多邻居的那条，用它做种子才能把三条暗色主题

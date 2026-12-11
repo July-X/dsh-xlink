@@ -25,7 +25,7 @@ import {
 import MemoryRow from './MemoryRow.vue';
 import MemoryModulePanel from './MemoryModulePanel.vue';
 import { memoryModule, refreshMemoryModule } from './module.js';
-import { similarCounts, similarPeers, tidyClusters } from './similar.js';
+import { similarCounts, similarPeers, similarityGraph, tidyClusters } from './similar.js';
 import { memoryPool, refreshMemoryPool, poolReview, refreshPoolReview, resetPoolReview } from './pool.js';
 import PoolReviewList from './PoolReviewList.vue';
 import MemoryEditor from './MemoryEditor.vue';
@@ -134,11 +134,14 @@ async function removeMcodeMemory(row) {
 /// 与「当前视图看哪一档」无关。原先这三处读的是筛选后的 `list`，于是库里只有通用偏好时
 /// 点「本项目」，卡片会说「还没有记忆」而导出与清空同时变灰点不动（评审第 2 条）。
 const allMemories = computed(() => (memoryStore.view && memoryStore.view.memories) || []);
+/// 相似邻接表**只建一次**：行提示与整理分组问的是同一个两两比较，
+/// 以前各算一遍，1000 条时白跑两次 50 万对、主线程冻结十几秒。
+const similarity = computed(() => similarityGraph(allMemories.value));
 /// 近义重复提示：只比 DSH 库（MiniMax 记录在另一份库里，当前没有同源重复的证据）。
 /// 只提示，不合并、不删除；阈值与判据见 `similar.js`。
-const similarHits = computed(() => similarCounts(allMemories.value));
+const similarHits = computed(() => similarCounts(allMemories.value, similarity.value));
 /// 离线整理的分组：只算当前筛选下看得见的那份 DSH 清单，用户不会被别的项目弹窗。
-const tidyGroups = computed(() => tidyClusters(list.value));
+const tidyGroups = computed(() => tidyClusters(list.value, similarity.value));
 const tidyVisible = ref(false);
 async function applyTidy(groups) {
   if (await tidyMemories(groups)) tidyVisible.value = false;
