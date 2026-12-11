@@ -217,6 +217,7 @@
           "memory_list",
           "memory_save",
           "memory_set_state",
+          "memory_tidy_apply",
           "memory_delete",
           "memory_clear",
           "memory_set_enabled",

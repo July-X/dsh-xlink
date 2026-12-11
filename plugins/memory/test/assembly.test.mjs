@@ -235,6 +235,18 @@ test('五个工具真的跑得起来，用的是用时现取的工作区注册�
       assert.match(readText, /通用偏好 · 已验证/, `读取输出要用中文标签：${readText}`);
       assert.ok(!/（general/.test(searchText + readText), '不许再把英文枚举拼给模型');
 
+      // **分层路由**：记忆工具只查已批准记忆，原始会话历史要指向会话检索工具。
+      // 零命中时尤其容易把「记忆里没有」误读成「以前没发生」，所以两句都要有。
+      const searchDescription = byName.get('memory_search').description;
+      assert.match(searchDescription, /raw session history/, `描述要划清边界：${searchDescription}`);
+      assert.match(searchDescription, /session_search/, `描述要指路：${searchDescription}`);
+      const emptyText = byName.get('memory_search').output.render(
+        { query: 'x' },
+        { enabled: true, count: 0, hits: [] },
+      )[0].text;
+      assert.match(emptyText, /原始会话历史/, `零命中不能暗示「以前没发生」：${emptyText}`);
+      assert.match(emptyText, /session_search/, `零命中要指路：${emptyText}`);
+
       // **病根那条**：注册表必须是调用时从 `ctx` 现取的（`ctx.get`）。写成任何作用域里的
       // 变量时，三个工具各自抛 `ReferenceError: workspaceRegistry is not defined`——
       // 而「没抛这个错」本身证不了它用上了注册表，所以这里连 `resolveByPath` 的实参一起钉。

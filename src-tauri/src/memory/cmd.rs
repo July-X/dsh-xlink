@@ -13,6 +13,7 @@ use crate::memory::export;
 use crate::memory::jobs;
 use crate::memory::query;
 use crate::memory::store::{self, ListFilter, Namespace, SaveInput};
+use crate::memory::tidy;
 use crate::memory::workspaces;
 use crate::shell::paths;
 
@@ -86,6 +87,15 @@ pub async fn memory_save(input: SaveInput) -> Result<store::MemoryRecord, String
 #[tauri::command]
 pub async fn memory_set_state(id: String, state: String) -> Result<store::MemoryRecord, String> {
     blocking(move || store::set_state(&Namespace::current(), &id, &state)).await
+}
+
+/// 离线整理：每组保留一条，其余同范围的疑似重复设为停用（可恢复）。
+///
+/// 近义判据在面板（`ui/src/memory/similar.js`）里；这里只做结构校验与原子写入，
+/// 不判断「像不像」，也不合并正文。
+#[tauri::command]
+pub async fn memory_tidy_apply(groups: Vec<tidy::TidyGroup>) -> Result<tidy::TidyOutcome, String> {
+    blocking(move || tidy::apply(&Namespace::current(), &groups)).await
 }
 
 /// 删除一条记忆（正文指纹会留下来，防 P2 的自动提取把它长回来）。

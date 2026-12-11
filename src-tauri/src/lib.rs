@@ -619,6 +619,7 @@ pub fn run() {
             memory::cmd::memory_list,
             memory::cmd::memory_save,
             memory::cmd::memory_set_state,
+            memory::cmd::memory_tidy_apply,
             memory::cmd::memory_delete,
             memory::cmd::memory_clear,
             memory::cmd::memory_set_enabled,

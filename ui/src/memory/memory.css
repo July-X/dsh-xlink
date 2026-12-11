@@ -67,6 +67,22 @@
 .memory-flag__meta { margin: 2px 0 0; font-size: var(--fs-5); color: var(--el-text-color-secondary, #909399); overflow-wrap: anywhere; }
 .memory-flag__actions { margin-top: 4px; }
 
+/* 离线整理弹窗（`MemoryTidyDialog.vue`）：跨组件共用，所以放这里而不是组件 scoped。
+ * 每一条是一个带 radio 的卡片；正文只留两行，比较靠标题与元信息，改保留项后再看全文。 */
+.memory-tidy__lead { margin: 0 0 12px; font-size: var(--fs-5); color: var(--text-secondary); }
+.memory-tidy__group { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 8px; }
+.memory-tidy__head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.memory-tidy__hint { font-size: var(--fs-4); color: var(--text-muted); }
+.memory-tidy__choices { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.memory-tidy__item.el-radio { align-items: flex-start; height: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 6px; white-space: normal; }
+.memory-tidy__item .el-radio__label { display: flex; flex-direction: column; gap: 2px; min-width: 0; white-space: normal; }
+.memory-tidy__title { font-size: var(--fs-6); font-weight: 600; }
+.memory-tidy__badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-4); color: var(--text-muted); }
+.memory-tidy__badges .memory-badge { padding: 0 6px; border: 1px solid var(--accent-line); border-radius: 999px; background: var(--accent-fill); color: var(--accent); font-size: var(--fs-4); }
+.memory-tidy__meta { overflow-wrap: anywhere; }
+.memory-tidy__body { display: -webkit-box; overflow: hidden; color: var(--text-muted); font-size: var(--fs-5); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.memory-tidy__summary { margin-right: auto; font-size: var(--fs-5); color: var(--text-muted); }
+
 /* 卡内一整段灰字（面板的最近注入 / 提取任务 / 记录文件，编辑器的字节计数器）。
  * **面板与编辑器两个组件都在用**——编辑器自 2026-10-16 起是独立组件（弹窗），
  * scoped 样式的选择器带 `data-v-*`，跨不过去；复制一份又迟早一边改了另一边没改。

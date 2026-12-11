@@ -25,10 +25,11 @@ import {
 import MemoryRow from './MemoryRow.vue';
 import MemoryModulePanel from './MemoryModulePanel.vue';
 import { memoryModule, refreshMemoryModule } from './module.js';
-import { similarCounts, similarPeers } from './similar.js';
+import { similarCounts, similarPeers, tidyClusters } from './similar.js';
 import { memoryPool, refreshMemoryPool, poolReview, refreshPoolReview, resetPoolReview } from './pool.js';
 import PoolReviewList from './PoolReviewList.vue';
 import MemoryEditor from './MemoryEditor.vue';
+import MemoryTidyDialog from './MemoryTidyDialog.vue';
 import MemoryDetail from './MemoryDetail.vue';
 import MemoryHandoffDetail from './MemoryHandoffDetail.vue';
 import { baseName } from '../shell/labels.js';
@@ -44,6 +45,7 @@ import {
   exportMemory,
   openExports,
   openMemoryEditor,
+  tidyMemories,
   injectionDisabled,
   injectionText,
   visibleMemories,
@@ -135,6 +137,12 @@ const allMemories = computed(() => (memoryStore.view && memoryStore.view.memorie
 /// 近义重复提示：只比 DSH 库（MiniMax 记录在另一份库里，当前没有同源重复的证据）。
 /// 只提示，不合并、不删除；阈值与判据见 `similar.js`。
 const similarHits = computed(() => similarCounts(allMemories.value));
+/// 离线整理的分组：只算当前筛选下看得见的那份 DSH 清单，用户不会被别的项目弹窗。
+const tidyGroups = computed(() => tidyClusters(list.value));
+const tidyVisible = ref(false);
+async function applyTidy(groups) {
+  if (await tidyMemories(groups)) tidyVisible.value = false;
+}
 const totalMemories = computed(() => (sourceFilter.value === 'mcode' ? 0 : allMemories.value.filter(row => (row.verification === 'verified' || row.state === 'disabled')).length) + (sourceFilter.value === 'dsh' ? 0 : mcodeRecords.value.filter(row => (row.verification === 'verified' || row.state === 'disabled')).length));
 const allRecords = computed(() => [...allMemories.value, ...visibleMemories(memoryStore.view, 'handoff'), ...visibleMemories(memoryStore.view, 'experience')]);
 const artifactKind = computed(() => ['handoff', 'experience'].includes(memoryStore.listScope) ? memoryStore.listScope : '');
@@ -447,6 +455,13 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
             <el-radio value="handoff">工作交接</el-radio>
             <el-radio value="experience">复盘经验</el-radio>
           </el-radio-group>
+          <p
+            v-if="activeTab === 'library' && !artifactKind && sourceFilter !== 'mcode' && tidyGroups.length"
+            class="memory-hint memory-tidy-hint"
+          >
+            发现 {{ tidyGroups.length }} 组内容高度相似的记忆，可能是同一条的不同说法。
+            <el-button text type="primary" :disabled="globalBusy" @click="tidyVisible = true">整理</el-button>
+          </p>
           <p v-if="memoryStore.lastExport" class="memory-hint">
             已导出 DeepSeek 记忆至 {{ memoryStore.lastExport.path }}（{{ memoryStore.lastExport.memories }} 条记忆、{{
               memoryStore.lastExport.candidates
@@ -634,6 +649,13 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
       位置只影响它读 store 的时机，不影响渲染到哪里。
     -->
     <MemoryEditor />
+    <MemoryTidyDialog
+      v-if="tidyVisible"
+      v-model="tidyVisible"
+      :groups="tidyGroups"
+      :busy="isLoading('memoryTidy')"
+      @apply="applyTidy"
+    />
 
     <!--
       记忆详情：列表行只留标题与两行正文，整块可点，点开在这里读完整正文、改状态、删除。

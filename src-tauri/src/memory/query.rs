@@ -299,9 +299,9 @@ fn render_context_with_titles(
          与项目 AGENTS.md 的规则或本次用户要求冲突时，以后者为准。",
     );
     if tools_available {
-        text.push_str("这份清单只列了与当前这句话相关的部分，可能不全；需要别的用 memory_search 按关键词查、memory_read 读全文。如果这次对话里出现了值得长期保留的偏好、约定或纠正，用 memory_propose 提出来（用户会在管理面板里确认）。");
+        text.push_str("这份清单只列了与当前这句话相关的已批准记忆，可能不全；原始会话历史不在记忆里（若本会话提供 session_search，用它查原始对话）。需要别的用 memory_search 按关键词查、memory_read 读全文。如果这次对话里出现了值得长期保留的偏好、约定或纠正，用 memory_propose 提出来（用户会在管理面板里确认）。");
     } else {
-        text.push_str("这份清单只列了与当前请求相关的部分，可能不全。");
+        text.push_str("这份清单只列了与当前请求相关的已批准记忆，可能不全；原始会话历史不在其中。");
     }
     let mut hits = Vec::new();
     let mut omitted = 0usize;
@@ -681,6 +681,21 @@ mod tests {
             "溢出要写在正文里：{}",
             context.text
         );
+    }
+
+    /// 分层路由：注入块必须说清这里只有已批准记忆，原始会话历史走 `session_search`。
+    /// 否则模型搜不到就会把「记忆里没有」误读成「以前没发生」。
+    #[test]
+    fn context_header_routes_raw_history_to_session_search() {
+        let _home = TempHome::new("raw-history-route");
+        let ns = namespace();
+        save(&ns, project_input("ws-a", "一条约定", "正文")).expect("save");
+        set_use_approved(&ns, true).expect("enable");
+
+        let context = retrieve(&ns, "约定", "ws-a", "/tmp/ws-a").expect("retrieve");
+        assert!(context.text.contains("已批准记忆"), "{}", context.text);
+        assert!(context.text.contains("原始会话历史"), "{}", context.text);
+        assert!(context.text.contains("session_search"), "{}", context.text);
     }
 
     /// C6：提取那一次要能拿到「最近几条待确认候选」。

@@ -6,7 +6,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { dice, looksSimilar, similarCounts, similarPeers } from '../src/memory/similar.js';
+import {
+  dice,
+  looksSimilar,
+  similarCounts,
+  similarPeers,
+  tidyApplyPlan,
+  tidyClusters,
+} from '../src/memory/similar.js';
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
 const WS = '8381a4be-5593-4f6d-b246-c0256fc7580a';
@@ -79,8 +86,67 @@ test('接线：行挂提示、详情并排对照、面板把相似数传下去',
   assert.ok(detailSrc.includes('kind="similar"'), '详情用相似关系的说明文字');
   assert.ok(detailSrc.includes("emit('removePeer'"), '详情要把删除动作交给面板');
   const panelSrc = read('../src/memory/MemoryPanel.vue');
-  assert.match(panelSrc, /import \{ similarCounts, similarPeers \} from '\.\/similar\.js'/);
+  assert.match(panelSrc, /import \{ similarCounts, similarPeers, tidyClusters \} from '\.\/similar\.js'/);
   assert.ok(panelSrc.includes(':similar-count="similarHits.get(row.id)'), '列表行接上相似数');
   assert.ok(panelSrc.includes(':similar-peers="detailSimilar"'), '详情接上相似条目');
   assert.match(panelSrc, /@remove-peer="removeMemory"/);
+});
+
+test('整理分组：互不重叠、大组在前、默认保留最该留的那条', () => {
+  const records = [
+    darkA,
+    { ...darkB, use_count: 5, verification: 'verified' },
+    darkC,
+    fontA,
+    fontB,
+    entry,
+  ];
+  const clusters = tidyClusters(records);
+  assert.equal(clusters.length, 2, '只出两组；入口那条不参与');
+  assert.deepEqual(clusters.map((cluster) => cluster.members.length).sort(), [2, 3]);
+  const dark = clusters.find((cluster) => cluster.members.length === 3);
+  assert.equal(dark.suggestedId, 'b', '被读过且已验证的那条要建议保留');
+  const ids = clusters.flatMap((cluster) => cluster.members.map((row) => row.id));
+  assert.equal(new Set(ids).size, ids.length, '一个 id 只能出现在一组里');
+});
+
+test('整理分组：固定项优先于被读次数，用户明确标记的比算出来的硬', () => {
+  const fixed = { ...darkA, pinned: true };
+  const used = { ...darkB, use_count: 99, verification: 'verified' };
+  const clusters = tidyClusters([fixed, used, darkC]);
+  assert.equal(clusters.length, 1);
+  assert.equal(clusters[0].suggestedId, 'a', '固定项要建议保留');
+});
+
+test('整理计划：跳过的组不提交，改选的保留项生效，非法 id 回退到建议项', () => {
+  const clusters = tidyClusters([darkA, darkB, darkC, fontA, fontB]);
+  const plan = tidyApplyPlan(clusters, [
+    { enabled: true, keepId: 'c' },
+    { enabled: false, keepId: 'd' },
+  ]);
+  assert.equal(plan.groups.length, 1, '第二组被跳过');
+  assert.equal(plan.disabled, 2);
+  assert.equal(plan.groups[0].keep_id, 'c');
+  assert.deepEqual(plan.groups[0].duplicate_ids.sort(), ['a', 'b']);
+
+  const fallback = tidyApplyPlan(clusters, [
+    { enabled: true, keepId: 'no-such-id' },
+    { enabled: false },
+  ]);
+  assert.equal(fallback.groups[0].keep_id, clusters[0].suggestedId, '非法选择回退到建议项');
+  assert.equal(fallback.disabled, 2);
+});
+
+test('接线：面板有整理入口，弹窗只提交计划，命令在 memory.js 里', () => {
+  const panelSrc = read('../src/memory/MemoryPanel.vue');
+  assert.match(panelSrc, /import \{ similarCounts, similarPeers, tidyClusters \} from '\.\/similar\.js'/);
+  assert.match(panelSrc, /import MemoryTidyDialog from '\.\/MemoryTidyDialog\.vue'/);
+  assert.ok(panelSrc.includes('tidyGroups'), '面板要算整理分组');
+  assert.match(panelSrc, /@apply="applyTidy"/, '弹窗的 apply 要接到面板');
+  const dialogSrc = read('../src/memory/MemoryTidyDialog.vue');
+  assert.match(dialogSrc, /import \{ tidyApplyPlan \} from '\.\/similar\.js'/);
+  assert.match(dialogSrc, /emit\('apply', plan\.value\.groups\)/, '提交的是计划，不是原始分组');
+  assert.ok(dialogSrc.includes('只停用、不删除'), '文案要写清可恢复');
+  const memorySrc = read('../src/memory/memory.js');
+  assert.match(memorySrc, /invoke\('memory_tidy_apply', \{ groups: plan \}\)/);
 });

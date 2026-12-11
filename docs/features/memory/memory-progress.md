@@ -2,6 +2,12 @@
 
 > 2026-11-09 行为更新：按用户最新要求，自动提取只生成待审核候选，审核通过后才进入公共记忆池。下文关于 2026-10-19 自动接受、直接保存未验证记忆的描述属于历史实现，不再代表当前行为。当前使用与迁移边界以 [通用记忆模块](shared-module.md) 为准。
 
+## 2026-12-11：分层路由与离线整理（本地开发，未发布）
+
+- **分层路由**：注入块与 `memory_search` 描述/零命中输出写明「这里只含已批准记忆；原始会话历史不在其中（若本会话提供 `session_search`，用它查）」。不新造会话检索层：DSH 的 `dsh-tool-session-query` 已是 opt-in 的按 cwd 授权实现。判据 `plugins/memory/test/assembly.test.mjs`（描述与零命中文案）与 `src-tauri/src/memory/query.rs::context_header_routes_raw_history_to_session_search`。
+- **离线整理**：新增 `src-tauri/src/memory/tidy.rs` 与 `memory_tidy_apply`（Tauri + ACL）：面板按 `similar.js` 的中心种子聚类分组，每组保留一条、其余设为 `disabled`；校验同范围、均生效、一个 id 只出现一次，整批原子，不删除、不合并正文。`MemoryTidyDialog.vue` 可逐组改保留项或跳过，确认后一次提交。判据 `memory::tidy::tests::*`（7 条：正常 / 跨范围 / 双角色 / 停用项 / 空请求 / 通用隔离 / 上限）、`ui/test/similar.test.js`（聚类与计划纯函数 + 接线）。
+- **没做/待验**：整理是手动复核，不是后台定时任务，也不调用模型合并正文——近义判据是启发式，自动合并会改写用户内容；真机点击弹窗与「停用后恢复」尚未做 E2E，UI 构建与 1041 条 UI 用例通过只证明静态接线。CSS 预算因 HEAD 基线 296,824 已高于旧预算，随本次功能抬到 304,000（本次产物 298,237）。
+
 ## 2026-11-20：效果页面向非技术读者精简（本地开发，未发布）
 
 按用户截图反馈重排「记忆 → 效果」：默认视图只留结论，排查细节收进可折叠区。
@@ -1233,7 +1239,7 @@ H10 内容闸门 + `/5`、D16 候选详情），所以 141 → 144；三条都�
 | `ui/src/memory/pool.js` | 每核单开关、来源确认与统一审核动作；pool.test.js 覆盖异步和来源绑定，原生待验 | 2026-11-09 |
 | `ui/src/memory/PoolReviewList.vue` | 来源徽标、普通候选与旧未审核记录审核列表；静态 UI 判据，原生待验 | 2026-11-09 |
 | `ui/src/memory/MemoryHandoffDetail.vue` | 活动与归档交接详情；编辑 / 归档 / 删除复用既有 store 动作 | 扩展 P1 |
-| `src-tauri/src/memory/query.rs` | 有界检索与注入文本渲染（纯函数） | B11–B25 |
+| `src-tauri/src/memory/query.rs` | 有界检索与注入文本渲染（纯函数；含分层路由边界：只含已批准记忆，原始会话历史指回 `session_search`） | B11–B25、2026-12-11 分层路由 |
 | `src-tauri/src/memory/input.rs` | 面板保存与候选提交共用的输入规范化；整库体积上限 | A9、A15、I1 |
 | `src-tauri/src/memory/workspaces.rs` | 只读内核工作区注册表（面板下拉、路径归一 realpath） | B5 |
 | `src-tauri/src/memory/export.rs` | Markdown 一次性快照导出 | D9、D10、I8 |
@@ -1247,11 +1253,12 @@ H10 内容闸门 + `/5`、D16 候选详情），所以 141 → 144；三条都�
 | `src-tauri/src/memory/effect/session.rs` | P1 会话下钻：按内核会话 id 把单个会话解析成只读结构时间线（注入 / 请求 / 压缩节点，含暴露标记、turn/step、ids 数、字节、token、工具调用与错误数），复用 scan 的快照判定与 usage::local::decode_tail，不复制 zstd 解码；节点上限 300、超限在 note 说明；不返回正文 / 标题 / 路径 | P1 效果页 |
 | `src-tauri/src/memory/effect/experiment.rs` | P2 会话级随机对照实验：experiment.json（schema 1、0600 私密原子写、坏 JSON / 未知 schema 按未配置）、start / stop / 到期判定与参数边界（1–14 天、比例 5%–30% 万分比）、分组纯函数 fnv1a(session + ":" + seed) % 10000、桥分组响应的只读形状；默认关闭、可随时停止；**参与判据（2026-11-03）**：只有「实验开始后创建」的会话领分组（桥按 `created_at_ms >= started_at_ms` 判，拿不到创建时刻就不参与）——实验开始前就存在的会话被恢复时不再中途混进某一组 | P2 效果页 |
 | `src-tauri/src/memory/duplicates.rs` | 「同一件事别长成两条」：按正文指纹判重复、用户写下后收掉重复候选 | C4、C6 |
+| `src-tauri/src/memory/tidy.rs` | 离线整理：同范围疑似重复的批量停用（保留一条、整批原子校验、不删除、不合并正文）；`disabled` 作为可逆软归档 | 2026-12-11 离线整理 |
 | `src-tauri/src/memory/sources.rs` | 一条记忆的**来源列表**的形状与规矩：旧 `source` 单对象与新 `sources` 数组在读侧归一（无手工迁移）、并入来源的三种拒绝、导出与面板共用的说法 | C4、H7 |
 | `src-tauri/src/memory/jobs.rs` | 自动提取（P2）的任务表与租约状态机（+ `jobs.json` 落盘）；**失败三件套** `error` / `stage` / `error_kind` 分开记（2026-11-03：插件分开上报，壳照抄分列；成功时清空，免得 done 的任务还挂着上一次的错） | H2、H3 |
 | `src-tauri/src/memory/lock.rs` | 跨**进程**写锁（两个壳指向同一实例时，进程内 Mutex 拦不住对方的读-改-写） | A16 |
 | `src-tauri/src/memory/routes.rs` | 记忆与任务的路由族（检索 / 按 id 读 / 候选 / 回报 / 租约 / 提交闸）；`note` 回报同时把 `recall_count` 落盘；P1 起 note 先写注入账本（inject / skip 与 reason、turn、bytes、generation、插件版本等可选参数，旧插件缺省兼容），跳过事件不进「最近注入」环形也不计数；P2 增只读分组路由 `/v1/memory/experiment` 与 note 的 experiment 字段（kind 允许 experiment） | E4、E7、H4、H7、B24、P1 / P2 效果页 |
-| `src-tauri/src/memory/cmd.rs` | 面板命令层（19 条 Tauri 命令，`blocking`；2026-10-31 新增 `memory_effect_report`、`memory_effect_session` 与 `memory_effect_experiment_start` / `memory_effect_experiment_stop`） | D1–D14、D6a、C13、P0 / P1 / P2 效果页 |
+| `src-tauri/src/memory/cmd.rs` | 面板命令层（20 条 Tauri 命令，`blocking`；2026-10-31 新增 `memory_effect_report`、`memory_effect_session` 与 `memory_effect_experiment_start` / `memory_effect_experiment_stop`；2026-12-11 新增 `memory_tidy_apply`） | D1–D14、D6a、C13、P0 / P1 / P2 效果页、2026-12-11 离线整理 |
 | `plugins/memory/host/index.js` | 装配层：`agent/created` 注册上下文、`pre-step`、三个工具；P1 起注入回报补 kind / reason / turn / bytes / 版本等参数，并上报 skip 原因桶（同回合去抖与预算用尽分开报）；P2 起 agent/created 领实验分组（不阻塞，带会话创建时刻），对照组不检索 / 清空注入块 / 不排提取，停止后最多每 3 回合或 30 秒重领一次以恢复；**提取调用读内核的 `assembler.finish`**（2026-11-03：provider 失败在内核里是终结 finish chunk，不读它就只剩一句「模型没有返回内容」） | B1–B10、B25–B27、I5、P1 / P2 效果页 |
 | `plugins/memory/host/policy.js` | 纯策略：注入预算、代次探测、「结果怎么用」、压缩后重置、提取调度与有限输入；P1 起把「本回合为什么没注入」归成原因桶（disabled / no_hit / no_change / bridge_failed / **already_queried_this_turn / budget_exhausted**——2026-11-03 起 `budget` 拆成「同回合已查过」与「预算真到顶」两个桶，混在一起时报告里的「预算触顶」十次有十次是假的），每会话每桶只报一次；P2 起把对照组（experiment_control）也归入原因桶，并支持停止后恢复 | B6–B10、H1、H3、H5、P1 / P2 效果页 |
 | `plugins/memory/host/mask.js` | 凭据形状的掩码（与 Rust 侧 `diagnostics/mask.rs` 同一套形状，逐项钉住） | H5 |
@@ -1260,8 +1267,8 @@ H10 内容闸门 + `/5`、D16 候选详情），所以 141 → 144；三条都�
 | `plugins/memory/host/run.js` | 一次提取的五步编排（读范围 → 拼切片 → 调模型 → 校验 → 提交），每步都从外面注入；**失败判定表** `ERROR_KINDS` / `classifyModelFinish`（纯函数，2026-11-03）：内核用终结 finish chunk 表达 provider 失败、不抛异常，不读它就会把失败压成「空正文」并被误判成 parse 失败 | H5 |
 | `plugins/memory/host/bridge.js` | 桥客户端：凭据读取、路径拼装、超时与通道上限 | B28、E4 |
 | `plugins/memory/test/smoke.test.mjs` | 策略层与桥客户端用例（含接线判据与 P1 注入账本 / 跳过原因上报断言） | 各条的判据 |
-| `ui/src/memory/memory.js` | 面板状态与动作（含 `injectionDisabled`、`injectionText`） | D1–D14、D6a、I7 |
-| `ui/src/memory/MemoryPanel.vue` | 面板视图（列表、候选、最近注入、预览、导出；「新建记忆」按钮打开弹窗） | D1–D14、D6a |
+| `ui/src/memory/memory.js` | 面板状态与动作（含 `injectionDisabled`、`injectionText`、`tidyMemories` 批量整理） | D1–D14、D6a、I7、2026-12-11 离线整理 |
+| `ui/src/memory/MemoryPanel.vue` | 面板视图（列表、候选、最近注入、预览、导出、疑似重复整理入口；「新建记忆」按钮打开弹窗） | D1–D14、D6a、2026-12-11 离线整理 |
 | `ui/src/memory/MemoryEditor.vue` | 新建 / 编辑**同一条记忆**的弹窗（字段、字节计数、保存/取消；可见性与草稿在 `memory.js`）。2026-10-16 由面板右栏的常驻卡改成点按钮弹出的对话框 | D1–D14、D6a |
 | `ui/src/memory/MemoryConflict.vue` | 一条候选的冲突并排展示（记录还在就给两个动作，不在就如实说） | C5 |
 | `ui/src/memory/MemorySuperseded.vue` | 一条候选的取代标记（列出被推翻的那几条 + 一个「丢弃这条」；**文案不许说「已经替你作废」**） | C6 |
@@ -1274,7 +1281,8 @@ H10 内容闸门 + `/5`、D16 候选详情），所以 141 → 144；三条都�
 | `ui/src/memory/MemoryCandidateDetail.vue` | 点开一条**候选**后的详情弹窗：完整正文、范围、来源（完整会话 id）、时间、验证状态、H7 提示与两块关系标记，页脚三枚裁决动作。2026-10-19 新增 | D16、C5、C6、H7 |
 | `ui/src/memory/MemoryCandidateActions.vue` | 候选的三枚裁决动作（保存 / 存为通用偏好 / 忽略），**行与详情共用一份**；只补位置类（`memory-row__actions` / `dialog-actions`）。2026-10-19 新增 | D16、C15 |
 | `ui/src/memory/MemoryDetail.vue` | 点开一条记忆后的详情弹窗：正文全文 + 底部三枚徽章动作（编辑 / 停用·启用 / 删除）。2026-10-17 从 `MemoryRow.vue` 接走三个动作；2026-10-31 起次行同时写「被注入」与「模型读过」；2026-11-15 起并排展示相似记忆，复用冲突块的动作（停用 / 删除） | D5、D6a、B24 |
-| `ui/src/memory/similar.js` | 近义重复提示的纯前端启发式：标题 3-gram Dice ≥ 0.45，或标题中等相似（≥ 0.25）且关键词 2-gram Dice ≥ 0.6；只比同范围、生效中的普通记忆。**只提示不合并**：行挂「疑似重复 N」，详情并排对照并复用冲突块动作。阈值按 2026-11-15 本机 36 条标定（暗色主题 3 条、MiniMax 手写体 2 条命中；「判定不了的问题」那对只共享套话前缀，故意不追） | D5、2026-11-15 评审 |
+| `ui/src/memory/similar.js` | 近义重复提示的纯前端启发式：标题 3-gram Dice ≥ 0.45，或标题中等相似（≥ 0.25）且关键词 2-gram Dice ≥ 0.6；只比同范围、生效中的普通记忆。**只提示不合并**：行挂「疑似重复 N」，详情并排对照并复用冲突块动作。2026-12-11 增 `tidyClusters`（中心种子 + 星形收组，避免链式误并）与 `tidyApplyPlan`（组内改保留项/跳过 → 停用计划，非法选择回退建议项）。阈值按 2026-11-15 本机 36 条标定（暗色主题 3 条、MiniMax 手写体 2 条命中；「判定不了的问题」那对只共享套话前缀，故意不追） | D5、2026-11-15 评审、2026-12-11 离线整理 |
+| `ui/src/memory/MemoryTidyDialog.vue` | 整理疑似重复的复核弹窗：每组选保留项、可整组跳过，只提交停用计划；文案写明只停用可恢复、不合并正文 | 2026-12-11 离线整理 |
 | `ui/src/memory/MemoryEffectPanel.vue` | 「效果」页签的内容组件。2026-11-20 起默认视图只留：五格读数条（口语标签）、样本量说明、记忆使用流程（手写漏斗）、每天的使用趋势（手写 SVG）、哪些记忆在起作用（通栏榜单：注入次数 / 请求数 / 对话数 / 被提及）、随机对照实验（默认关闭、二次确认启停、两组对话数与指标表）；排查用的未注入原因（两列计数，不画条形）、L2 对比、开销、数据健康、数据来源与版本（版本表 + 最近事件三栏健、可下钻）、提取质量收进默认收起的 `<details>` 技术细节。空 / 加载 / 错误 / 样本不足四态，未接入项如实写而不编数据；不引图表库 | P0 / P1 / P2 效果页 |
 | `ui/src/memory/effect.js` | 效果页共享状态与动作（`effectStore` / `loadEffectReport` / `setEffectRange`；P1 加 `sessionStore` / `loadSessionTimeline` / `resetSessionTimeline`；P2 加 `startExperiment` / `stopExperiment`）与纯格式化函数（百分比 / 字节 / token / 短日期 / 时长 / 健康分档 / 覆盖率派生 / CI 区间 / 原因中文名 / 会话短 id / 实验状态文案）；原因中文名 2026-11-03 起认 `already_queried_this_turn` / `budget_exhausted` 两个新桶，旧的 `budget` 保留成「旧桶」；时间窗只认 7/30/90，缺字段显示「—」不显示 0 | P0 / P1 / P2 效果页 |
 | `ui/src/memory/MemoryEffectSessionModal.vue` | P1 会话下钻弹窗：会话短 id + 只读结构时间线（注入 / 请求 / 压缩节点、暴露标记、token 与工具数），加载 / 错误 / 空态与重试；不显示任何正文 / 标题 / 路径，Esc 关闭 | P1 效果页 |

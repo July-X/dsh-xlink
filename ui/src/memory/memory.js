@@ -606,6 +606,27 @@ export function setMemoryState(record, state) {
   );
 }
 
+/// 离线整理：一次提交多组「保留一条、其余停用」。
+///
+/// **只停用、不删除、不合并正文**；近义判据与默认保留项在 `similar.js`，这里只负责
+/// 调命令、报结果、回读视图。空计划不发请求，避免无谓的整份文档重写。
+export function tidyMemories(groups) {
+  const plan = Array.isArray(groups) ? groups : [];
+  if (!plan.length) return Promise.resolve(false);
+  return withLoading('memoryTidy', () =>
+    invoke('memory_tidy_apply', { groups: plan })
+      .then((outcome) => {
+        const disabled = Number(outcome?.disabled) || 0;
+        toast(`已停用 ${disabled} 条疑似重复记忆（可在「已停用」里恢复）`, 4000, 'success');
+        return refreshMemory({ silent: true }).then(() => true);
+      })
+      .catch((error) => {
+        toastError('整理失败：' + error, 6000);
+        return false;
+      })
+  );
+}
+
 export function removeMemory(record) {
   const scope = record.scope === 'general' ? '通用偏好' : '项目记忆';
   const detail =

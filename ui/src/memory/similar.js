@@ -123,3 +123,107 @@ export function similarCounts(records) {
   }
   return counts;
 }
+
+/// 整理时默认保留哪条：固定项 > 已验证 > 被读过 > 被注入过 > 更新时间。
+/// 只用于**建议**，用户可以在弹窗里改；不是自动裁决。
+function keeperRank(left, right) {
+  if (Boolean(left.pinned) !== Boolean(right.pinned)) return left.pinned ? -1 : 1;
+  const leftVerified = left.verification === 'verified';
+  const rightVerified = right.verification === 'verified';
+  if (leftVerified !== rightVerified) return leftVerified ? -1 : 1;
+  const use = (Number(right.use_count) || 0) - (Number(left.use_count) || 0);
+  if (use) return use;
+  const recall = (Number(right.recall_count) || 0) - (Number(left.recall_count) || 0);
+  if (recall) return recall;
+  const updated = String(right.updated_at || '').localeCompare(String(left.updated_at || ''));
+  if (updated) return updated;
+  return String(left.id || '').localeCompare(String(right.id || ''));
+}
+
+/**
+ * 把整份库分成互不重叠的「疑似重复组」。
+ *
+ * **贪心星形，不做传递闭包**：A 像 B、B 像 C 不代表 A 像 C；用连通分量会把一条
+ * 弱链拖成一整个大组，用户一次要停用十几条互不相像的记忆。这里以**邻居最多**的那条
+ * 为种子（先收全星形），只收与种子相似的成员；保留项再按固定/已验证/使用次数在成员里
+ * 另算。已经进过组的成员不再参与，保证一个 id 只出现一次。
+ *
+ * @param {object[]} records - 整份库（可含停用、交接；由 `comparable` 过滤）。
+ * @returns {{ suggestedId: string, members: object[] }[]}
+ */
+export function tidyClusters(records) {
+  const rows = (Array.isArray(records) ? records : []).filter(comparable);
+  // 一次把邻接表建好：既给「谁最像中心」用，也给后面的分组用，避免 O(n²) 的
+  // `looksSimilar` 跑两遍。最多 1000 条时是 50 万对，与 `similarCounts` 同量级；
+  // 只在记忆库页签需要提示/整理时计算。
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const peers = new Map(rows.map((row) => [row.id, []]));
+  for (let i = 0; i < rows.length; i += 1) {
+    for (let j = i + 1; j < rows.length; j += 1) {
+      if (!looksSimilar(rows[i], rows[j])) continue;
+      peers.get(rows[i].id).push(rows[j].id);
+      peers.get(rows[j].id).push(rows[i].id);
+    }
+  }
+  // **先找中心，再选保留项**：中心是最多邻居的那条，用它做种子才能把三条暗色主题
+  // 这种「A 像 B、A 像 C、但 B 不像 C」的星形收全。若直接拿「最该保留」的 B 当种子，
+  // C 会被拆成孤点；而保留项在成员里按固定/验证/使用次数另算。
+  const ordered = rows
+    .slice()
+    .sort((left, right) =>
+      (peers.get(right.id)?.length || 0) - (peers.get(left.id)?.length || 0) ||
+      keeperRank(left, right)
+    );
+  const visited = new Set();
+  const clusters = [];
+  for (const seed of ordered) {
+    if (visited.has(seed.id)) continue;
+    visited.add(seed.id);
+    const members = [seed];
+    for (const id of peers.get(seed.id) || []) {
+      if (visited.has(id)) continue;
+      const row = byId.get(id);
+      if (!row) continue;
+      visited.add(id);
+      members.push(row);
+    }
+    if (members.length < 2) continue;
+    members.sort(keeperRank);
+    clusters.push({ suggestedId: members[0].id, members });
+  }
+  // 大组先列：用户先处理最明显的噪声；同样大小时按建议保留项的时间排，顺序稳定。
+  return clusters.sort((left, right) =>
+    right.members.length - left.members.length ||
+    String(right.members[0]?.updated_at || '').localeCompare(String(left.members[0]?.updated_at || '')) ||
+    String(left.suggestedId).localeCompare(String(right.suggestedId))
+  );
+}
+
+/**
+ * 把弹窗里的选择折成后端命令的入参。
+ *
+ * `choices[i]` 是第 i 组的 `{ enabled, keepId }`；缺省视为处理该组、保留建议项。
+ * 只做形状归一，不做语义判断——真正的不变式由 Rust 的 `memory::tidy` 再校验一遍。
+ *
+ * @param {{ suggestedId: string, members: object[] }[]} clusters
+ * @param {{ enabled?: boolean, keepId?: string }[]} [choices]
+ * @returns {{ groups: { keep_id: string, duplicate_ids: string[] }[], disabled: number }}
+ */
+export function tidyApplyPlan(clusters, choices = []) {
+  const groups = [];
+  let disabled = 0;
+  (Array.isArray(clusters) ? clusters : []).forEach((cluster, index) => {
+    const choice = choices[index] || {};
+    if (choice.enabled === false) return;
+    const members = Array.isArray(cluster?.members) ? cluster.members : [];
+    if (members.length < 2) return;
+    const keepId = members.some((row) => row.id === choice.keepId)
+      ? choice.keepId
+      : cluster.suggestedId;
+    const duplicateIds = members.filter((row) => row.id !== keepId).map((row) => row.id);
+    if (!keepId || duplicateIds.length === 0) return;
+    groups.push({ keep_id: keepId, duplicate_ids: duplicateIds });
+    disabled += duplicateIds.length;
+  });
+  return { groups, disabled };
+}

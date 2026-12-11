@@ -1181,6 +1181,7 @@ function registerTools(ctx, credentials, agentStates) {
       name: 'memory_search',
       description:
         'Search the memories the user has approved for this project and their general preferences. ' +
+        'This is not raw session history: earlier conversations are only reachable through the session-history tools when the host provides them (for example session_search). ' +
         'Use it when earlier decisions, conventions, or pitfalls from previous sessions may be relevant. ' +
         'Results are excerpts; they may be outdated — the project AGENTS.md rules and the user win on conflict.',
       parameters: {
@@ -1221,7 +1222,7 @@ function registerTools(ctx, credentials, agentStates) {
             type: 'text',
             text: value.enabled
               ? value.count === 0
-                ? '记忆里没有与这次查询相关的内容。'
+                ? '记忆里没有与这次查询相关的内容。这不代表以前没发生过：这里只查已批准的记忆，原始会话历史不在其中；如果本会话提供 session_search，可以用它查原始对话。'
                 : value.hits
                     .map(
                       (hit) =>
