@@ -338,6 +338,11 @@ test("replacing an Admin key clears its cooldown and ignores a late 429", async 
   await bind("limited");
   release();
   assert.equal((await old).reason, "billing_changed");
+  assert.equal(
+    (await old).error?.code,
+    "billing_changed",
+    "作废的原因要能被界面看到，否则只能显示成「还没有读取这个组织的用量」"
+  );
   const replacement = bill();
   await setImmediate();
   t.mock.timers.tick(1500);

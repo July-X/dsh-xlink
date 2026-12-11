@@ -324,7 +324,17 @@ async function billing(ctx, payload) {
   const cooling = billingCooldowns.get(account.id);
   if (cooling?.until > +now) return cooling.value;
 
-  const invalidated = { available: false, reason: "billing_changed" };
+  // 组织配置在查询期间变了（换 Admin key、增删 Key）：这次结果作废。
+  // **要带 error**：只给 `reason` 的话界面分不出「没查到」和「这次作废」，
+  // 只能显示成「还没有读取这个组织的用量」，把原因吞掉。
+  const invalidated = {
+    available: false,
+    reason: "billing_changed",
+    error: {
+      code: "billing_changed",
+      message: "组织配置在查询期间变了，这次结果已作废；请重新点「刷新用量」",
+    },
+  };
   const pending = queueBilling(() => {
     if (billingInflight.get(account.id) !== pending) return invalidated;
     const start = Date.now();

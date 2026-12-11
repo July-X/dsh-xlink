@@ -378,6 +378,36 @@ test('绑第一把按组织计数自动生效：别的组织已有 Key 时也算
   assert.match(dialog, /当前凭据引用只读，暂时不能设为生效/, '凭据只读时文案要改口');
 });
 
+test('查询作废时显示原因，不显示成「还没有读取这个组织的用量」', async () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  const body = dialog.slice(dialog.indexOf('async function loadBilling'), dialog.indexOf('async function run('));
+  const accounts = [{ id: 'A', adminKeyConfigured: true }];
+  const billing = {};
+  let resolveBilling;
+  const { loadBilling } = runInNewContext(
+    'let loadSeq = 0;\n' + body + '\n({loadBilling})',
+    {
+      accounts: { value: accounts },
+      selectedAccountId: { value: 'A' },
+      billing,
+      visible: { value: true },
+      loading: {}, refreshing: {}, error: {},
+      view: { value: null },
+      loadOpenaiBilling: () => new Promise((resolve) => { resolveBilling = resolve; }),
+      syncSelectedAccount() {},
+      hasAdmin: (account) => account.adminKeyConfigured,
+    },
+  );
+
+  const pending = loadBilling('A', true);
+  resolveBilling({ available: false, reason: 'billing_changed', error: { code: 'billing_changed', message: '组织配置变了' } });
+  await pending;
+  assert.equal(billing.A.error.code, 'billing_changed', '作废原因要显示成错误');
+  assert.notEqual(billing.A.available, true);
+  // 空态那段只在「没有错误」时出现：有错误时不能再说「还没有读取」。
+  assert.match(dialog, /v-else-if="!billing\[account\.id\]\?\.loading && !billing\[account\.id\]\?\.error"/);
+});
+
 test('首次刷新失败且没有上次数字时不显示成 0 美元', async () => {
   const dialog = src('OpenaiKeysManager.vue');
   const body = dialog.slice(dialog.indexOf('async function loadBilling'), dialog.indexOf('async function run('));
