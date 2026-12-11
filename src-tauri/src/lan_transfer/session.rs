@@ -424,8 +424,11 @@ fn receive_files(
         stream.read_exact(&mut sha)?;
         let prepared = match staged.prepare_commit(sha) {
             Ok(prepared) => prepared,
-            Err(_) => {
-                wire::write(stream, &Reply::Storage)?;
+            Err(error) => {
+                // 摘要不符是「文件在传输中坏了」，不是「对端磁盘写不下」：分开回。
+                // 回成 Storage 时发送端会被指向磁盘，真正要做的却是重发这个文件。
+                let reply = prepare_reply(&error);
+                wire::write(stream, &reply)?;
                 continue;
             }
         };
@@ -507,6 +510,8 @@ fn send(
     let mut offered = Vec::new();
     let mut submitted = false;
     let mut complete = false;
+    // 有一个文件在传输中损坏（摘要不符）：这一批照发，但要把真实原因告诉用户。
+    let mut corrupted = false;
     let result = (|| -> Result<(), String> {
         let sources = paths
             .iter()
@@ -604,6 +609,10 @@ fn send(
                 wire::read(&mut stream).map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
             if matches!(answer, Reply::Ok) {
                 confirmed.push(index);
+            } else if matches!(answer, Reply::Corrupt) {
+                // 摘要不符：这个文件不能算落盘，但**不是对端磁盘的问题**。
+                // 记下来继续发下一个，最后把原因说清楚。
+                corrupted = true;
             } else if !matches!(answer, Reply::Storage) {
                 return Err(reason(&answer).into());
             }
@@ -613,7 +622,9 @@ fn send(
             .ok_or("收到的落盘回执无效，请在接收端核实")?;
         Ok(())
     })();
-    let mut message = result.as_ref().err().cloned();
+    let mut message = result.as_ref().err().cloned().or_else(|| {
+        corrupted.then(|| "有文件在传输中损坏（摘要不符），请重新发送这一批".to_string())
+    });
     if result.is_err() && submitted {
         if let Some(answer) = query(service, binding, generation, endpoint, peer, id) {
             if let Some(final_result) = apply_receipt(answer, offered.len(), &mut confirmed) {
@@ -704,6 +715,15 @@ fn apply_receipt(answer: Reply, count: usize, confirmed: &mut Vec<usize>) -> Opt
     *confirmed = values;
     Some(complete)
 }
+/// 提交前的失败怎么回：**摘要不符**（文件在传输中坏了）与**写盘失败**要分开。
+fn prepare_reply(error: &io::Error) -> Reply {
+    if error.kind() == io::ErrorKind::InvalidData {
+        Reply::Corrupt
+    } else {
+        Reply::Storage
+    }
+}
+
 fn reason(reply: &Reply) -> &'static str {
     match reply {
         Reply::Busy => "接收端正在处理另一批文件",
@@ -711,6 +731,7 @@ fn reason(reply: &Reply) -> &'static str {
         Reply::Expired => "配对码、邀请或回执已过期",
         Reply::Storage => "接收端目录不可用、空间不足或写入失败",
         Reply::Limit => "对端已达到配对设备上限，请在对端移除一台设备后重试",
+        Reply::Corrupt => "有文件在传输中损坏（摘要不符），请重新发送这一批",
         _ => "请求未获授权，请检查对端配对记录和接收开关",
     }
 }
@@ -852,6 +873,20 @@ mod tests {
         assert_eq!(state.local.peers.get(&authenticated), Some(&None));
         assert!(state.receiver.is_none() && state.code.is_none());
         assert_eq!(reopened.folder(&state), dir.0.join("received"));
+    }
+
+    /// 摘要不符不能回成存储失败：回错时发送端会让用户去查对端磁盘，
+    /// 真正要做的却是重发这个文件。
+    #[test]
+    fn digest_mismatch_is_not_reported_as_a_storage_failure() {
+        let mismatch = io::Error::new(io::ErrorKind::InvalidData, "body digest mismatch");
+        assert!(matches!(prepare_reply(&mismatch), Reply::Corrupt));
+        let disk = io::Error::other("no space left on device");
+        assert!(matches!(prepare_reply(&disk), Reply::Storage));
+        assert_eq!(
+            reason(&Reply::Corrupt),
+            "有文件在传输中损坏（摘要不符），请重新发送这一批"
+        );
     }
 
     #[test]

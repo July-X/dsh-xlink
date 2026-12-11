@@ -280,6 +280,9 @@ pub(super) enum Reply {
     /// 已配对名额满（对端不能再登记新设备）。**要和 Storage 分开**：存储失败让用户
     /// 去查数据目录，名额满要让他去对端删掉一台设备。
     Limit,
+    /// 摘要不符：收到的文件与发送端算出的对不上（传输中损坏）。
+    /// **要和 Storage 分开**：这不是磁盘问题，要做的是重发这个文件。
+    Corrupt,
     Receipt {
         confirmed: Vec<usize>,
         complete: bool,
