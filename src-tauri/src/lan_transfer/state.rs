@@ -200,7 +200,7 @@ impl Service {
         peer: &str,
         endpoint: Option<SocketAddrV4>,
     ) -> Result<(), String> {
-        if !state.local.peers.contains_key(peer) && state.local.peers.len() >= MAX_PEERS {
+        if state.peer_limit_reached(peer) {
             return Err("已达到配对设备上限".into());
         }
         let mut local = state.local.clone();
@@ -209,6 +209,10 @@ impl Service {
     }
 }
 impl State {
+    /// 名额满了没有（新设备才能占位；已在册的不占）。
+    pub(super) fn peer_limit_reached(&self, peer: &str) -> bool {
+        !self.local.peers.contains_key(peer) && self.local.peers.len() >= MAX_PEERS
+    }
     pub(super) fn disable_receive(&mut self) {
         if let Some(receiver) = self.receiver.take() {
             if self

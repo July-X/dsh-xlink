@@ -173,8 +173,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                 return super::pairing::connect(service, &binding, generation, code);
             }
             let ticket = decode(code)?;
-            if !state.local.peers.contains_key(&ticket.peer) && state.local.peers.len() >= MAX_PEERS
-            {
+            if state.peer_limit_reached(&ticket.peer) {
                 return Err("已达到配对设备上限".into());
             }
             drop(state);

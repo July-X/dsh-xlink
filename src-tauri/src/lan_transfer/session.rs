@@ -297,11 +297,7 @@ fn pair_in(service: &Service, state: &mut State, peer: &str, secret: [u8; 32]) -
         return Reply::Denied;
     }
     state.code = None;
-    if service.add_peer(state, peer, None).is_ok() {
-        Reply::Ok
-    } else {
-        Reply::Storage
-    }
+    super::pairing::peer_reply(service, state, peer)
 }
 pub(super) fn pair_out(
     service: &Arc<Service>,
@@ -714,6 +710,7 @@ fn reason(reply: &Reply) -> &'static str {
         Reply::Rejected => "接收端拒绝了邀请",
         Reply::Expired => "配对码、邀请或回执已过期",
         Reply::Storage => "接收端目录不可用、空间不足或写入失败",
+        Reply::Limit => "对端已达到配对设备上限，请在对端移除一台设备后重试",
         _ => "请求未获授权，请检查对端配对记录和接收开关",
     }
 }

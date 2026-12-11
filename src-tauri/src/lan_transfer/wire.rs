@@ -277,6 +277,9 @@ pub(super) enum Reply {
     Expired,
     Rejected,
     Storage,
+    /// 已配对名额满（对端不能再登记新设备）。**要和 Storage 分开**：存储失败让用户
+    /// 去查数据目录，名额满要让他去对端删掉一台设备。
+    Limit,
     Receipt {
         confirmed: Vec<usize>,
         complete: bool,

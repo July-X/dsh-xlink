@@ -64,14 +64,25 @@ pub(super) fn accept(
         if !session.route_ok(&state) || state.receiver.is_none() || !consume(&mut state, ticket) {
             Reply::Expired
         } else {
-            if service.add_peer(&mut state, peer, None).is_ok() {
-                Reply::Ok
-            } else {
-                Reply::Storage
-            }
+            peer_reply(service, &mut state, peer)
         }
     };
     wire::write(stream, &reply)
+}
+
+/// 把对端登记进信任列表的结论。
+///
+/// **名额满与写盘失败要分开回**：回成 Storage 时发送端会让用户去查对端的数据目录，
+/// 而实际要去对端删掉一台设备。
+pub(super) fn peer_reply(service: &Service, state: &mut State, peer: &str) -> Reply {
+    if state.peer_limit_reached(peer) {
+        return Reply::Limit;
+    }
+    if service.add_peer(state, peer, None).is_ok() {
+        Reply::Ok
+    } else {
+        Reply::Storage
+    }
 }
 
 fn reserve(state: &mut State) -> Result<(String, [u8; 32]), Reply> {
@@ -159,6 +170,9 @@ pub(super) fn connect(
         match wire::read(&mut stream) {
             Ok(Reply::Ok) => {}
             Ok(Reply::Storage) => return Err("对端无法保存配对，请检查其数据目录".into()),
+            Ok(Reply::Limit) => {
+                return Err("对端已达到配对设备上限，请在对端移除一台设备后重试".into())
+            }
             Ok(Reply::Expired) => return Err("配对码已失效，请在对端重新生成".into()),
             _ => return Err("配对未确认，请在对端核实后重新生成配对码".into()),
         }
@@ -268,6 +282,30 @@ mod tests {
             }
         }
         worker.join().unwrap();
+    }
+
+    /// 名额满要回「上限」而不是「存储」：回错时发送端会让用户去查对端数据目录，
+    /// 而真正要做的是在对端删掉一台设备。
+    #[test]
+    fn peer_limit_is_not_reported_as_a_storage_failure() {
+        let dir =
+            std::env::temp_dir().join(format!("xlink-lan-limit-{}", super::super::state::nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let mut state = service.state.lock().unwrap();
+        for index in 0..MAX_PEERS {
+            state.local.peers.insert(format!("peer-{index}"), None);
+        }
+        assert!(matches!(
+            peer_reply(&service, &mut state, "new-peer"),
+            Reply::Limit
+        ));
+        // 已在册的对端不占名额，仍然能写回成功。
+        assert!(matches!(
+            peer_reply(&service, &mut state, "peer-0"),
+            Reply::Ok
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
