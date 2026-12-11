@@ -26,7 +26,9 @@ describe("XLinkSender（隔离 Windows 桌面）", () => {
   it("真实 WebView 验证响应契约、默认关闭接收，且无网卡时拒绝开启", async function () {
     if (process.platform !== "win32") return this.skip();
     await $("button.nav-item=局域网传输").click();
-    await $("h1=局域网传输").waitForDisplayed();
+    // 等面板挂上，不等标题文字：这一页的 h1 放的是说明句（不是「局域网传输」），
+    // 精确文本匹配既对不上、也会随说明改写而失效。
+    await $(".lan-transfer").waitForDisplayed();
     const receive = await $('[role="switch"][aria-label="允许接收"]');
     await expect(receive).toHaveAttribute("aria-checked", "false");
     await expect(receive).toBeDisabled();
