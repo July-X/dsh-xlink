@@ -5,10 +5,13 @@
 //
 // 结论为 null = 工作台从没报过（这台机器上还没跑起来过），此时也按「还没配」
 // 处理：模型是在工作台的设置里配的，跑都没跑过就不可能配过。
+//
+// `failed` 记的是「这次没读到」：读失败时 `configured` 保持原样（首次读就是
+// null，判据仍按「还没配」处理），但界面要能分清「没读到」和「确认没有模型」。
 import { reactive } from 'vue';
 import { invoke, listen } from './shell/bridge.js';
 
-export const modelSetup = reactive({ configured: null });
+export const modelSetup = reactive({ configured: null, failed: false });
 let revision = 0;
 
 // 引导只在「工作台确认过没有模型」时出现。null = 工作台从没报过（这台机器上还没跑
@@ -24,9 +27,13 @@ export async function refreshModelSetup() {
     const status = await invoke('model_setup_status');
     if (request === revision) {
       modelSetup.configured = typeof status?.configured === 'boolean' ? status.configured : null;
+      modelSetup.failed = false;
     }
   } catch {
-    // 读取失败时保留上一次已知状态。
+    // 读取失败时保留上一次已知状态，但**要标出这次没读到**：
+    // configured 仍是 null 时，判据按「还没配」处理（见 shouldShowModelSetup），
+    // 不标的话界面会把「没读到」说成「确认没有模型」。
+    if (request === revision) modelSetup.failed = true;
   }
 }
 
@@ -39,6 +46,7 @@ export function followModelSetup() {
     if (!disposed && typeof configured === 'boolean') {
       revision += 1;
       modelSetup.configured = configured;
+      modelSetup.failed = false;
     }
   })
     .then((off) => { if (disposed) off?.(); else unlisten = off; })

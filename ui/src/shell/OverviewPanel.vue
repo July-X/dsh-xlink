@@ -514,8 +514,8 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
             <el-icon><Warning /></el-icon>
           </div>
           <div class="callout-body">
-            <h3>还没配置模型</h3>
-            <p>工作台要有一个模型才能开始对话。</p>
+            <h3>{{ modelSetup.failed ? '读不到模型状态' : '还没配置模型' }}</h3>
+            <p>{{ modelSetup.failed ? '没能读到工作台的模型配置；下面这几步照做也能配上模型。' : '工作台要有一个模型才能开始对话。' }}</p>
             <ol class="callout-steps">
               <li>在工作台打开「设置」，进「模型」页</li>
               <li>在「第三方模型提供商」里选 openai，填入 API 密钥</li>

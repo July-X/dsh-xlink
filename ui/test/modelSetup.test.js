@@ -68,6 +68,25 @@ test('「去设置」把意图交给原生侧，由它打开工作台的模型�
   assert.deepEqual(calls, ['open_model_settings']);
 });
 
+test('读取失败与「真的没配」分开：状态标成读不到，判据仍按「还没配」', async () => {
+  invoke = async () => ({ configured: false, pending: false });
+  await refreshModelSetup();
+  assert.equal(modelSetup.configured, false);
+
+  invoke = async () => {
+    throw new Error('读不到模型状态');
+  };
+  await refreshModelSetup();
+  assert.equal(modelSetup.failed, true, '要标出这次没读到');
+  assert.equal(modelSetup.configured, false, '读失败时保留上一次已知状态');
+  assert.equal(shouldShowModelSetup(modelSetup.configured), true, '判据仍按「还没配」处理');
+
+  invoke = async () => ({ configured: true, pending: false });
+  await refreshModelSetup();
+  assert.equal(modelSetup.failed, false, '读到之后不再是读不到');
+  assert.equal(modelSetup.configured, true);
+});
+
 test('显示判据：没配过模型就显示，配过之后不再出现', () => {
   assert.equal(shouldShowModelSetup(null), true, '工作台从没报过时按「还没配」处理');
   assert.equal(shouldShowModelSetup(false), true, '确认一个模型都没有时显示');
@@ -92,4 +111,9 @@ test('概览页的引导写清当前设置页的真实路径', () => {
 
 test('引导只在没装内核时不出现：装内核那条引导优先', () => {
   assert.match(overview, /const showModelSetup = computed\([\s\S]*?!noKernel\.value/);
+});
+
+test('概览页要分得清「读不到状态」和「确认没配」', () => {
+  assert.match(overview, /modelSetup\.failed/, '概览页要按读取结果换说法');
+  assert.match(overview, /读不到模型状态/);
 });
