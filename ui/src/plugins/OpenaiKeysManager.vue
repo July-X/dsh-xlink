@@ -340,7 +340,10 @@ async function bindKey(account) {
     keyLabel[account.id] = '';
     keyValue[account.id] = '';
     keyFormOpen[account.id] = false;
-    if (added.state.keys.length === 1 && added.state.target.writable) {
+    // 「第一把」是**这个组织**的第一把：`state.keys` 是所有组织的 Key，
+    // 别的组织先绑过 Key 时这里就永远不是 1，首把不会自动生效。
+    const accountKeyCount = added.state.keys.filter((row) => row.accountId === account.id).length;
+    if (accountKeyCount === 1 && added.state.target.writable) {
       view.value = await activateOpenaiKey(added.keyId);
     }
     toastSuccess('已绑定对话 API Key');
@@ -617,7 +620,11 @@ watch(
               </div>
 
               <div v-if="accountKeys(account.id).length === 0" class="ok-muted">
-                这个组织还没有对话 Key。绑第一把会自动设为当前生效。
+                这个组织还没有对话 Key。{{
+                  view.target?.writable
+                    ? '绑第一把会自动设为当前生效。'
+                    : '绑第一把只存入列表；当前凭据引用只读，暂时不能设为生效。'
+                }}
               </div>
 
               <div v-if="accountKeys(account.id).length > 0" class="ok-col is-xs">

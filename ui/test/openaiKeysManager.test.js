@@ -342,6 +342,42 @@ test('弹窗打开时用主机快照填充用量且不发请求；刷新限流�
   assert.equal(billing.A.error.code, 'rpc_failed');
 });
 
+test('绑第一把按组织计数自动生效：别的组织已有 Key 时也算第一把', async () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  const body = dialog.slice(dialog.indexOf('async function bindKey'), dialog.indexOf('async function selectKey'));
+  const calls = [];
+  const { bindKey } = runInNewContext(
+    body + '\n({bindKey})',
+    {
+      keyValue: { A: 'sk-test-12345678' },
+      keyLabel: { A: '' },
+      keyFormOpen: { A: false },
+      view: { value: null },
+      addOpenaiKey: async (accountId) => {
+        calls.push(['add', accountId]);
+        return {
+          keyId: 'key-new',
+          state: {
+            target: { writable: true },
+            // 另一个组织已经有一把：总数是 2，但这个组织这把是第一把。
+            keys: [{ id: 'key-old', accountId: 'B' }, { id: 'key-new', accountId: 'A' }],
+          },
+        };
+      },
+      activateOpenaiKey: async (keyId) => {
+        calls.push(['activate', keyId]);
+        return { activeKeyId: keyId };
+      },
+      toastSuccess() {},
+      run: async (_key, action) => { await action(); },
+    },
+  );
+
+  await bindKey({ id: 'A' });
+  assert.deepEqual(calls, [['add', 'A'], ['activate', 'key-new']], '这个组织的第一把要自动生效');
+  assert.match(dialog, /当前凭据引用只读，暂时不能设为生效/, '凭据只读时文案要改口');
+});
+
 test('首次刷新失败且没有上次数字时不显示成 0 美元', async () => {
   const dialog = src('OpenaiKeysManager.vue');
   const body = dialog.slice(dialog.indexOf('async function loadBilling'), dialog.indexOf('async function run('));
