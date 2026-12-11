@@ -35,7 +35,8 @@ function rpc(method, payload) {
 }
 
 export function loadOpenaiKeys() {
-  return rpc('state');
+  // 带上账单快照：管理弹窗打开时先显示上次成功的数据，不自动发起查询。
+  return rpc('state', { billingSnapshots: true });
 }
 
 export function addOpenaiAccount(label) {

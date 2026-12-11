@@ -117,8 +117,9 @@ async function stateView(ctx, includeSnapshots = false) {
       const cached = billingCache.get(account.id);
       if (!account.adminKey || cached?.value.month !== month) continue;
       const { fetchedAt, totalCost, currency, inputTokens, outputTokens, requests, rows } = cached.value;
+      // rows 一并带上：管理弹窗打开时只靠快照显示上次明细，不再自动查询。
       snapshots.push([account.id, {
-        fetchedAt, totalCost, currency, inputTokens, outputTokens, requests,
+        fetchedAt, totalCost, currency, inputTokens, outputTokens, requests, rows,
         spendLimit: rows.find((row) => row.spendLimit)?.spendLimit,
         stale: now - cached.cachedAt >= BILLING_TTL_MS,
       }]);

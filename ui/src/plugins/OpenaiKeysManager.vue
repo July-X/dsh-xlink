@@ -201,10 +201,14 @@ async function loadBilling(accountId, refresh = false) {
   try {
     const result = await loadOpenaiBilling(accountId, refresh);
     if (billing[accountId] !== pending) return;
-    billing[accountId] = { ...result, loading: false };
+    // 限流/失败时保留上次数字，只把错误单独显示；整块替换会让刷新失败看起来像没数据。
+    billing[accountId] = result.error && previous?.available
+      ? { ...previous, loading: false, error: result.error }
+      : { ...result, loading: false };
   } catch (failure) {
     if (billing[accountId] !== pending) return;
     billing[accountId] = {
+      ...(previous?.available ? previous : {}),
       available: true,
       loading: false,
       error: { code: 'rpc_failed', message: String(failure?.message ?? failure) },
@@ -229,9 +233,10 @@ async function load() {
     view.value = next;
     syncSelectedAccount(next);
     loading.value = false;
-    const account = selectedAccount.value;
-    if (visible.value && account && hasAdmin(account) && !billing[account.id]?.loading) {
-      void loadBilling(account.id);
+    // 打开弹窗只显示上次成功的快照，不自动查询：一次刷新最多 4 个管理请求，
+    // 和别的管理客户端共用每分钟 30 次额度，否则只是打开弹窗就弹限流警告。
+    for (const [id, snapshot] of Object.entries(next.billingSnapshots || {})) {
+      if (billing[id] === undefined) billing[id] = { available: true, ...snapshot, loading: false };
     }
   } catch (failure) {
     if (seq !== loadSeq) return;
@@ -701,9 +706,8 @@ watch(
               </div>
 
               <div v-if="hasAdmin(account)" class="ok-col">
-                <div v-if="billing[account.id]?.loading && !hasBillingSnapshot(account.id)" class="ok-muted">读取用量中…</div>
                 <div
-                  v-else-if="billing[account.id]?.error"
+                  v-if="billing[account.id]?.error"
                   class="ok-notice"
                   :class="{ 'is-warn': ['rate_limited', 'local_rate_limited'].includes(billing[account.id].error.code) }"
                 >
@@ -722,7 +726,8 @@ watch(
                     </el-button>
                   </div>
                 </div>
-                <template v-else-if="billing[account.id]?.available">
+                <div v-if="billing[account.id]?.loading && !hasBillingSnapshot(account.id)" class="ok-muted">读取用量中…</div>
+                <template v-if="billing[account.id]?.available">
                   <div class="ok-metrics" :class="{ 'is-busy': billing[account.id]?.loading }">
                     <div class="ok-box ok-col is-xs">
                       <span class="ok-row ok-muted"><Wallet :size="12" aria-hidden="true" />本月费用</span>
@@ -787,7 +792,9 @@ watch(
                     </div>
                   </div>
                 </template>
-                <div v-else class="ok-muted">没配 Admin key，这里没有数据。</div>
+                <div v-else-if="!billing[account.id]?.loading && !billing[account.id]?.error" class="ok-muted">
+                  还没有读取这个组织的用量；点上方「刷新用量」读取。
+                </div>
               </div>
             </div>
           </div>

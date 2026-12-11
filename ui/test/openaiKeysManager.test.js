@@ -277,7 +277,67 @@ test('多个组织采用 Tab 页签切换并按选中组织按需读取账单', 
   assert.match(dialog, /role="tab"/);
   assert.match(dialog, /role="tabpanel"/);
   assert.match(dialog, /v-for="account in visibleAccounts"/);
-  assert.match(dialog, /const account = selectedAccount\.value;[\s\S]*?void loadBilling\(account\.id\)/);
   assert.match(dialog, /function selectAccount\(accountId\)/);
   assert.match(dialog, /selectedAccountId\.value = added\.accountId/);
+});
+
+test('打开管理弹窗不自动查询用量，只显示上次成功快照并保留失败前数据', () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  const load = dialog.slice(dialog.indexOf('async function load()'), dialog.indexOf('async function run('));
+  assert.match(load, /next\.billingSnapshots/);
+  assert.doesNotMatch(load, /loadBilling\(/);
+  assert.match(src('openaiKeys.js'), /rpc\('state', \{ billingSnapshots: true \}\)/);
+  // 刷新失败时保留上一次数字，只把错误单独显示。
+  assert.match(dialog, /result\.error && previous\?\.available/);
+  assert.match(dialog, /还没有读取这个组织的用量/);
+});
+
+test('弹窗打开时用主机快照填充用量且不发请求；刷新限流时旧数字还在', async () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  const body = dialog.slice(dialog.indexOf('async function loadBilling'), dialog.indexOf('async function run('));
+  const accounts = [{ id: 'A', adminKeyConfigured: true }];
+  const billing = {};
+  const calls = [];
+  let resolveBilling;
+  let rejectBilling;
+  const { load, loadBilling } = runInNewContext(
+    'let loadSeq = 0;\n' + body + '\n({load, loadBilling})',
+    {
+      accounts: { value: accounts },
+      selectedAccountId: { value: 'A' },
+      billing,
+      visible: { value: true },
+      loading: {}, refreshing: {}, error: {},
+      view: { value: null },
+      loadOpenaiKeys: async () => ({
+        accounts,
+        billingSnapshots: { A: { totalCost: 3, rows: [{ cost: 3 }], fetchedAt: '2026-12-11T00:00:00Z' } },
+      }),
+      loadOpenaiBilling: (id, refresh) => {
+        calls.push([id, refresh]);
+        return new Promise((resolve, reject) => { resolveBilling = resolve; rejectBilling = reject; });
+      },
+      syncSelectedAccount() {},
+      hasAdmin: (account) => account.adminKeyConfigured,
+    },
+  );
+
+  await load();
+  assert.deepEqual(calls, []);
+  assert.equal(billing.A.totalCost, 3);
+  assert.equal(billing.A.rows.length, 1);
+
+  const pending = loadBilling('A', true);
+  assert.deepEqual(calls, [['A', true]]);
+  resolveBilling({ available: true, error: { code: 'rate_limited', message: '限流' } });
+  await pending;
+  assert.equal(billing.A.totalCost, 3);
+  assert.equal(billing.A.loading, false);
+  assert.equal(billing.A.error.code, 'rate_limited');
+
+  const failed = loadBilling('A', true);
+  rejectBilling(new Error('工作台断线'));
+  await failed;
+  assert.equal(billing.A.totalCost, 3);
+  assert.equal(billing.A.error.code, 'rpc_failed');
 });

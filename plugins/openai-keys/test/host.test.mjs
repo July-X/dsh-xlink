@@ -306,6 +306,7 @@ test("organization starts overlap; rate limiting cools down only the limited org
   assert.deepEqual(calls, ["slow", "fast", "third", "fourth", "fast", "fifth"]);
   const saved = (await snapshots())[fast];
   assert.equal(saved.totalCost, 5);
+  assert.equal(saved.rows.length, 1, "快照要带明细，管理弹窗才能不查询就显示上次数据");
   assert.equal(saved.stale, true);
   await tick(60 * 60_000);
   assert.deepEqual(await snapshots(), {});
