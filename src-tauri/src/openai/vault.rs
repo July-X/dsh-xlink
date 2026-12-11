@@ -254,8 +254,8 @@ pub(crate) fn keyring_put(service: &str, account: &str, secret: &str) -> Result<
     use std::process::Stdio;
     // 秘密不放进 argv：同机其他用户用 `ps` 能看到子进程参数。`security -i` 从标准输入
     // 读同一条 add-generic-password 命令；这里的 service/account 是程序固定标识，
-    // secret 是 hex/base64，都不含空白。交互模式对单条命令的失败不保证回非零，
-    // 所以写完再读回校验，不能把没写进去当成成功。
+    // secret 是 hex/base64，都不含空白。交互模式的退出码不是可靠信号，
+    // 成败以读回校验为准。
     if [service, account, secret]
         .iter()
         .any(|value| value.contains(char::is_whitespace))
@@ -281,7 +281,16 @@ pub(crate) fn keyring_put(service: &str, account: &str, secret: &str) -> Result<
     let output = child
         .wait_with_output()
         .map_err(|e| format!("等待 security 失败：{e}"))?;
-    written.map_err(|e| format!("写入 security 失败：{e}"))?;
+    // 先读回：读回一致就是成功，不被交互模式不可靠的退出码挡住。
+    let verified = keyring_get(service, account);
+    if let Ok(Some(stored)) = &verified {
+        if stored == secret {
+            return Ok(());
+        }
+    }
+    if let Err(error) = written {
+        return Err(format!("写入 security 失败：{error}"));
+    }
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = if secret.is_empty() {
@@ -291,10 +300,13 @@ pub(crate) fn keyring_put(service: &str, account: &str, secret: &str) -> Result<
         };
         return Err(format!("Keychain 写入失败（{account}）：{}", detail.trim()));
     }
-    match keyring_get(service, account)? {
-        Some(stored) if stored == secret => Ok(()),
-        _ => Err(format!(
+    match verified {
+        Ok(Some(_)) => Err(format!(
             "Keychain 写入失败（{account}）：写入后读回校验不一致"
+        )),
+        Ok(None) => Err(format!("Keychain 写入失败（{account}）：写入后未找到条目")),
+        Err(error) => Err(format!(
+            "Keychain 写入失败（{account}）：写入后无法读回：{error}"
         )),
     }
 }

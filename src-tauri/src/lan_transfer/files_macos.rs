@@ -18,9 +18,9 @@
 //! - **不覆盖落地**：`renameatx_np(RENAME_EXCL)`，目标已存在就换名。
 //! - **标记来件**：`com.apple.quarantine` 扩展属性（macOS 对应 Zone.Identifier
 //!   的机制）。
-//! - **只写本地卷**：`fstatfs` 的文件系统名在 APFS/HFS+ 白名单里才收——黑名单会
-//!   漏掉新出现的网络文件系统；exFAT/FAT32 不支持不覆盖改名（`RENAME_EXCL`），
-//!   落不了盘，不收。
+//! - **只从本地卷读、只往可落盘的本地卷写**：读侧白名单是 APFS/HFS+/FAT32/
+//!   exFAT/UFS；写侧只收 APFS/HFS+——exFAT/FAT32 不支持不覆盖改名
+//!   （`RENAME_EXCL`），落不了盘。黑名单会漏掉新出现的网络文件系统。
 //!
 //! **与 Windows 侧的已知差异**：macOS 没有「句柄关闭即删除」，落盘中途进程
 //! 被杀会留下 `.xlink-lan-<pid>-*.part`；下一次打开接收目录时按 pid 清理已无主
@@ -291,30 +291,54 @@ fn free_space(dir: &File) -> io::Result<u64> {
     Ok(bytes.min(u64::MAX as u128) as u64)
 }
 
-/// 只收本地卷。
+/// 只收本地卷（读侧）。
 ///
 /// **白名单**，不是黑名单：Windows 侧判的是 `DRIVE_FIXED`（固定盘），等价语义在
 /// macOS 上就是「本地文件系统」。`autofs`（网络家目录的自动挂载）、`devfs`
 /// （`/dev`）、`nfs`/`smbfs`（网络盘）都不是本地卷——黑名单会漏掉新出现的
 /// 网络文件系统，白名单不会。
 ///
-/// exFAT/FAT32 也不收：`renameatx_np(RENAME_EXCL)` 在它们上面返回 ENOTSUP，
-/// `publish` 的不覆盖落地无法完成；宁可选目录时就拒绝，也不让每个文件收完再失败。
+/// 读侧允许 exFAT/FAT32/UFS：读取文件不需要原子改名；写侧另由
+/// `ensure_landing_volume` 收紧到 APFS/HFS+。
 fn ensure_local_volume(dir: &File) -> io::Result<()> {
+    let kind = volume_kind(dir)?;
+    if !readable_volume(&kind) {
+        return Err(invalid("expected a local volume"));
+    }
+    Ok(())
+}
+
+/// 只收能做不覆盖改名的本地卷（写侧）。
+///
+/// exFAT/FAT32 的 `renameatx_np(RENAME_EXCL)` 返回 ENOTSUP，`publish` 无法不覆盖
+/// 落地；宁可选目录时就拒绝，也不让每个文件收完再失败。
+fn ensure_landing_volume(dir: &File) -> io::Result<()> {
+    let kind = volume_kind(dir)?;
+    if !landing_volume(&kind) {
+        return Err(invalid("expected a writable local volume"));
+    }
+    Ok(())
+}
+
+fn volume_kind(dir: &File) -> io::Result<String> {
     let mut value: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(dir.as_raw_fd(), &mut value) } != 0 {
         return Err(last_error());
     }
-    let kind: String = value
+    Ok(value
         .f_fstypename
         .iter()
         .take_while(|byte| **byte != 0)
         .map(|byte| *byte as u8 as char)
-        .collect();
-    if !matches!(kind.as_str(), "apfs" | "hfs" | "hfs+") {
-        return Err(invalid("expected a local volume"));
-    }
-    Ok(())
+        .collect())
+}
+
+fn readable_volume(kind: &str) -> bool {
+    matches!(kind, "apfs" | "hfs" | "hfs+" | "msdos" | "exfat" | "ufs")
+}
+
+fn landing_volume(kind: &str) -> bool {
+    matches!(kind, "apfs" | "hfs" | "hfs+")
 }
 
 /// 标记来件：macOS 的「来自外部」标记是 `com.apple.quarantine` 扩展属性
@@ -579,7 +603,9 @@ impl FrozenDirectory {
     }
 
     fn check(path: PathBuf, directories: Vec<File>, total: u64) -> io::Result<Self> {
-        if total > free_space(directories.last().unwrap())? {
+        let directory = directories.last().unwrap();
+        ensure_landing_volume(directory)?;
+        if total > free_space(directory)? {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
         let frozen = Self { path, directories };
@@ -1051,5 +1077,21 @@ mod tests {
             source.send(&mut io::sink()).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn landing_whitelist_is_stricter_than_read_whitelist() {
+        for kind in ["apfs", "hfs", "hfs+", "msdos", "exfat", "ufs"] {
+            assert!(readable_volume(kind), "{kind}");
+        }
+        for kind in ["apfs", "hfs", "hfs+"] {
+            assert!(landing_volume(kind), "{kind}");
+        }
+        for kind in ["msdos", "exfat", "ufs", "nfs", "smbfs", "autofs", "devfs"] {
+            assert!(!landing_volume(kind), "{kind}");
+        }
+        for kind in ["nfs", "smbfs", "autofs", "devfs"] {
+            assert!(!readable_volume(kind), "{kind}");
+        }
     }
 }
