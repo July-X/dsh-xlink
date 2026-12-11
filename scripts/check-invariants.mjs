@@ -228,6 +228,8 @@ const callers = [
   // 注入到远程页面的初始化脚本同样会调用外壳命令。
   ...walk(join(root, 'src-tauri/src'), ['.js']),
   join(root, 'plugins/antigravity-native/client/client.js'),
+  // 「首次配置模型」引导也注入到工作台页面，漏掉它就等于不检查它的命令。
+  join(root, 'plugins/model-setup/client/client.js'),
 ];
 const invoked = new Map(); // 命令 → 首个调用点
 for (const file of callers) {
