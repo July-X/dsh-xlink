@@ -250,26 +250,53 @@ pub(crate) fn keyring_get(service: &str, account: &str) -> Result<Option<String>
 
 #[cfg(target_os = "macos")]
 pub(crate) fn keyring_put(service: &str, account: &str, secret: &str) -> Result<(), String> {
-    let output = std::process::Command::new("security")
-        .args([
-            "add-generic-password",
-            "-a",
-            account,
-            "-s",
-            service,
-            "-w",
-            secret,
-            "-U",
-        ])
-        .output()
-        .map_err(|e| format!("启动 security 失败：{e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Keychain 写入失败（{account}）：{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+    use std::io::Write;
+    use std::process::Stdio;
+    // 秘密不放进 argv：同机其他用户用 `ps` 能看到子进程参数。`security -i` 从标准输入
+    // 读同一条 add-generic-password 命令；这里的 service/account 是程序固定标识，
+    // secret 是 hex/base64，都不含空白。交互模式对单条命令的失败不保证回非零，
+    // 所以写完再读回校验，不能把没写进去当成成功。
+    if [service, account, secret]
+        .iter()
+        .any(|value| value.contains(char::is_whitespace))
+    {
+        return Err("Keychain 写入失败：条目包含空白字符".into());
     }
-    Ok(())
+    let mut child = std::process::Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动 security 失败：{e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "启动 security 失败：标准输入不可用".to_owned())?;
+    let written = writeln!(
+        stdin,
+        "add-generic-password -a {account} -s {service} -w {secret} -U"
+    );
+    drop(stdin);
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待 security 失败：{e}"))?;
+    written.map_err(|e| format!("写入 security 失败：{e}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = if secret.is_empty() {
+            detail.into_owned()
+        } else {
+            detail.replace(secret, "<redacted>")
+        };
+        return Err(format!("Keychain 写入失败（{account}）：{}", detail.trim()));
+    }
+    match keyring_get(service, account)? {
+        Some(stored) if stored == secret => Ok(()),
+        _ => Err(format!(
+            "Keychain 写入失败（{account}）：写入后读回校验不一致"
+        )),
+    }
 }
 
 // Windows：PowerShell 的 PasswordVault（WinRT 投影，不走 Win32 FFI）。

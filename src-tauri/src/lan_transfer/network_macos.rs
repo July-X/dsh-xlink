@@ -214,27 +214,38 @@ fn ip_forwarding() -> bool {
 
 // ── 变化监视 ────────────────────────────────────────────────────────────
 
-/// 网卡清单的指纹。网卡拔了、DHCP 换了地址、掩码改了，指纹就变。
-fn epoch_now() -> u64 {
+/// 网卡清单的指纹。只算 IPv4：IPv6 临时地址会轮换，awdl0/llw0 这类只有
+/// link-local IPv6 的接口随 AirDrop/AirPlay 开关；它们和选中的 IPv4 绑定无关，
+/// 算进去会让无关事件打断传输。排序后再哈希，避免 getifaddrs 顺序波动造成误判。
+fn fingerprint(entries: &[if_addrs::Interface]) -> u64 {
+    let mut rows = entries
+        .iter()
+        .filter_map(|entry| match &entry.addr {
+            if_addrs::IfAddr::V4(address) => Some((
+                entry.name.as_str(),
+                address.ip,
+                address.netmask,
+                entry.index,
+            )),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
     let mut digest = Sha256::new();
-    if let Ok(entries) = if_addrs::get_if_addrs() {
-        for entry in entries {
-            digest.update(entry.name.as_bytes());
-            digest.update(entry.ip().to_string().as_bytes());
-            digest.update(
-                match &entry.addr {
-                    if_addrs::IfAddr::V4(address) => address.netmask.to_string(),
-                    if_addrs::IfAddr::V6(address) => address.netmask.to_string(),
-                }
-                .as_bytes(),
-            );
-            if let Some(index) = entry.index {
-                digest.update(index.to_ne_bytes());
-            }
+    for (name, ip, netmask, index) in rows {
+        digest.update(name.as_bytes());
+        digest.update(ip.octets());
+        digest.update(netmask.octets());
+        if let Some(index) = index {
+            digest.update(index.to_ne_bytes());
         }
     }
     let full = digest.finalize();
     u64::from_le_bytes(full[..8].try_into().expect("sha256 前 8 字节"))
+}
+
+fn epoch_now() -> u64 {
+    fingerprint(&if_addrs::get_if_addrs().unwrap_or_default())
 }
 
 fn watch() -> Result<u64, String> {
@@ -252,6 +263,47 @@ mod tests {
             .ok()?
             .into_iter()
             .find_map(|interface| Binding::select(interface).ok())
+    }
+
+    fn interface(name: &str, addr: if_addrs::IfAddr, index: u32) -> if_addrs::Interface {
+        if_addrs::Interface {
+            name: name.into(),
+            addr,
+            index: Some(index),
+            oper_status: if_addrs::IfOperStatus::Up,
+        }
+    }
+
+    fn ipv4(ip: [u8; 4]) -> if_addrs::IfAddr {
+        if_addrs::IfAddr::V4(if_addrs::Ifv4Addr {
+            ip: ip.into(),
+            netmask: [255, 255, 255, 0].into(),
+            prefixlen: 24,
+            broadcast: None,
+        })
+    }
+
+    fn ipv6(ip: &str) -> if_addrs::IfAddr {
+        if_addrs::IfAddr::V6(if_addrs::Ifv6Addr {
+            ip: ip.parse().unwrap(),
+            netmask: "ffff:ffff:ffff:ffff::".parse().unwrap(),
+            prefixlen: 64,
+            broadcast: None,
+        })
+    }
+
+    #[test]
+    fn fingerprint_ignores_ipv6_and_interface_order() {
+        let en0 = interface("en0", ipv4([192, 168, 1, 2]), 4);
+        let en1 = interface("en1", ipv4([10, 0, 0, 2]), 5);
+        let expected = fingerprint(&[en0.clone(), en1.clone()]);
+        // getifaddrs 顺序不保证稳定；同一组 IPv4 换顺序必须指纹相同。
+        assert_eq!(expected, fingerprint(&[en1.clone(), en0.clone()]));
+        // IPv6（含 awdl0 的 link-local）和选中的 IPv4 绑定无关，不能改变指纹。
+        assert_eq!(
+            expected,
+            fingerprint(&[interface("awdl0", ipv6("fe80::1"), 7), en0, en1])
+        );
     }
 
     #[test]

@@ -18,8 +18,9 @@
 //! - **不覆盖落地**：`renameatx_np(RENAME_EXCL)`，目标已存在就换名。
 //! - **标记来件**：`com.apple.quarantine` 扩展属性（macOS 对应 Zone.Identifier
 //!   的机制）。
-//! - **只写本地卷**：`fstatfs` 的文件系统名在白名单里（APFS/HFS+/FAT32/
-//!   exFAT/UFS）才收——黑名单会漏掉新出现的网络文件系统。
+//! - **只写本地卷**：`fstatfs` 的文件系统名在 APFS/HFS+ 白名单里才收——黑名单会
+//!   漏掉新出现的网络文件系统；exFAT/FAT32 不支持不覆盖改名（`RENAME_EXCL`），
+//!   落不了盘，不收。
 //!
 //! **与 Windows 侧的已知差异**：macOS 没有「句柄关闭即删除」，落盘中途进程
 //! 被杀会留下 `.xlink-lan-<pid>-*.part`；下一次打开接收目录时按 pid 清理已无主
@@ -296,6 +297,9 @@ fn free_space(dir: &File) -> io::Result<u64> {
 /// macOS 上就是「本地文件系统」。`autofs`（网络家目录的自动挂载）、`devfs`
 /// （`/dev`）、`nfs`/`smbfs`（网络盘）都不是本地卷——黑名单会漏掉新出现的
 /// 网络文件系统，白名单不会。
+///
+/// exFAT/FAT32 也不收：`renameatx_np(RENAME_EXCL)` 在它们上面返回 ENOTSUP，
+/// `publish` 的不覆盖落地无法完成；宁可选目录时就拒绝，也不让每个文件收完再失败。
 fn ensure_local_volume(dir: &File) -> io::Result<()> {
     let mut value: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(dir.as_raw_fd(), &mut value) } != 0 {
@@ -307,10 +311,7 @@ fn ensure_local_volume(dir: &File) -> io::Result<()> {
         .take_while(|byte| **byte != 0)
         .map(|byte| *byte as u8 as char)
         .collect();
-    if !matches!(
-        kind.as_str(),
-        "apfs" | "hfs" | "hfs+" | "msdos" | "exfat" | "ufs"
-    ) {
+    if !matches!(kind.as_str(), "apfs" | "hfs" | "hfs+") {
         return Err(invalid("expected a local volume"));
     }
     Ok(())
