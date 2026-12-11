@@ -15,6 +15,12 @@ use super::wire::Identity;
 use crate::openai::vault::{keyring_get, keyring_put};
 use std::path::Path;
 
+/// 首次生成设备身份时的进程内锁（说明见 open_with）。
+fn creation_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    &LOCK
+}
+
 /// 钥匙串条目的 service 与 account。**固定值**：改了名字等于换一把设备身份，
 /// 已配对的设备要重新配对。
 const SERVICE: &str = "dsh-xlink.lan-transfer";
@@ -37,6 +43,11 @@ fn open_with(
     get: impl Fn(&str, &str) -> Result<Option<String>, String>,
     put: impl Fn(&str, &str, &str) -> Result<(), String>,
 ) -> Result<Identity, String> {
+    // 持锁罩住 get → create → put：不持锁时两个线程同时首次打开会各生成一把身份，
+    // 后写的覆盖先写的——同一台机器拿到两个设备编号，已配对的设备当场失效。
+    let _guard = creation_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     match get(SERVICE, ACCOUNT)? {
         Some(text) => decode(&text),
         None => {
@@ -117,6 +128,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(identity.id().unwrap(), again.id().unwrap());
+    }
+
+    /// 并行首次打开必须拿到同一把身份：不持锁时两个线程会各生成一把，
+    /// 后写的覆盖先写的，同一台机器出现两个设备编号。
+    #[test]
+    fn concurrent_first_open_shares_one_identity() {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    open(std::path::Path::new("identity.dpapi")).expect("open")
+                })
+            })
+            .collect();
+        let identities: Vec<Identity> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("线程"))
+            .collect();
+        assert_eq!(
+            identities[0].id().unwrap(),
+            identities[1].id().unwrap(),
+            "并行首次打开要拿到同一把身份"
+        );
     }
 
     #[test]
