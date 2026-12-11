@@ -154,7 +154,9 @@ pub(super) fn pairing_hints(binding: &Binding) -> std::io::Result<Vec<SocketAddr
         binding,
         &binding.discover_socket()?,
         PAIR_DISCOVERY,
-        4,
+        // 与扫描路径同一个上限（MAX_PEERS）：原来的 4 会让同一网段里排在第 5 位
+        // 之后的对端根本不在候选里，配对必然失败。
+        MAX_PEERS,
     ))
 }
 
