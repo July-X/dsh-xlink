@@ -516,7 +516,7 @@ fn send(
             .iter()
             .map(|path| Source::open(path))
             .collect::<io::Result<Vec<_>>>()
-            .map_err(|_| "所选文件不存在、正在被写入或不是普通文件")?;
+            .map_err(|_| "所选文件不存在、不是受支持本地磁盘上的普通文件，或正在被写入")?;
         offered = sources
             .iter()
             .map(|source| wire::File {

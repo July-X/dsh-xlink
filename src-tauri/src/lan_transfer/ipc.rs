@@ -14,12 +14,12 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 const CODE_PREFIX: &str = "XL1-";
-/// 接收目录不可用时的提示措辞。Windows 只收固定本地 NTFS 卷，macOS 收白名单里的
-/// 本地卷（APFS/HFS+/exFAT 等）——文案不能说本平台根本没有的东西。
+/// 接收目录不可用时的提示措辞。Windows 只收固定本地 NTFS 卷，macOS 只收
+/// APFS/HFS+——文案不能说本平台根本没有的东西。
 #[cfg(windows)]
 const VOLUME_HINT: &str = "本地 NTFS 目录";
 #[cfg(target_os = "macos")]
-const VOLUME_HINT: &str = "本地磁盘目录（APFS/HFS+/exFAT）";
+const VOLUME_HINT: &str = "本地磁盘目录（APFS/HFS+）";
 // Keep the command entrypoint separate from the shell’s top-level commands module.
 static SERVICE: Mutex<Option<Arc<Service>>> = Mutex::new(None);
 static NATIVE_DROP: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);

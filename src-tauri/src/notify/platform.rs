@@ -176,13 +176,11 @@ mod native {
             None,
         )
     }
-    /// 局域网来件横幅：标题与「任务已完成」分开，别让用户误以为又是任务完成。
-    pub(super) fn show_lan(_app: &AppHandle, token: &str, body: &str) -> Result<(), String> {
-        let token = token.to_owned();
-        let body = body.to_owned();
+    /// 授权成功后执行投递；两个通知入口共用同一套权限与错误文案。
+    fn authorize(options: UNAuthorizationOptions, deliver: impl Fn() + 'static) {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         center.requestAuthorizationWithOptions_completionHandler(
-            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            options,
             &RcBlock::new(move |allowed: Bool, error: *mut NSError| {
                 if !error.is_null() {
                     // SAFETY: NSError 在授权回调内有效。
@@ -197,10 +195,21 @@ mod native {
                     failed("系统未允许通知，请在 macOS 系统设置 → 通知中允许 dsh-xlink".into());
                     return;
                 }
+                deliver();
+            }),
+        );
+    }
+    /// 局域网来件横幅：标题与「任务已完成」分开，别让用户误以为又是任务完成。
+    pub(super) fn show_lan(_app: &AppHandle, token: &str, body: &str) -> Result<(), String> {
+        let token = token.to_owned();
+        let body = body.to_owned();
+        authorize(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            move || {
                 let request = lan_payload(&token, &body);
                 UNUserNotificationCenter::currentNotificationCenter()
                     .addNotificationRequest_withCompletionHandler(&request, None);
-            }),
+            },
         );
         Ok(())
     }
@@ -223,25 +232,11 @@ mod native {
     ) -> Result<(), String> {
         let token = token.to_owned();
         let body = body.to_owned();
-        let center = UNUserNotificationCenter::currentNotificationCenter();
-        center.requestAuthorizationWithOptions_completionHandler(
+        authorize(
             UNAuthorizationOptions::Alert
                 | UNAuthorizationOptions::Sound
                 | UNAuthorizationOptions::Badge,
-            &RcBlock::new(move |allowed: Bool, error: *mut NSError| {
-                if !error.is_null() {
-                    // SAFETY: NSError 在授权回调内有效。
-                    failed(format!(
-                        "请求通知权限失败：{}",
-                        unsafe { &*error }.localizedDescription()
-                    ));
-                    return;
-                }
-                PERMISSION_DENIED.store(!allowed.as_bool(), Ordering::Release);
-                if !allowed.as_bool() {
-                    failed("系统未允许通知，请在 macOS 系统设置 → 通知中允许 dsh-xlink".into());
-                    return;
-                }
+            move || {
                 // 授权可能等了很久，发送时重新裁剪；原本私密的通知不会升级为敏感正文。
                 let state = Some(sensitive && super::super::privacy::can_disclose());
                 let request = payload(&token, &body, sound, state);
@@ -258,7 +253,7 @@ mod native {
                             }
                         })),
                     );
-            }),
+            },
         );
         Ok(())
     }

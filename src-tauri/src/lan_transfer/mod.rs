@@ -183,4 +183,13 @@ mod tests {
             "命令的回退分支必须回 unsupported_snapshot()"
         );
     }
+
+    /// macOS 15+ 的本地网络授权要 Info.plist 里的用途说明；Tauri 只认
+    /// `src-tauri/Info.plist`。这个文件不参与 Rust 编译，删了不会有别的门禁变红，
+    /// 所以在这里钉住。
+    #[test]
+    fn macos_bundle_declares_local_network_usage() {
+        let plist = include_str!("../../Info.plist");
+        assert!(plist.contains("<key>NSLocalNetworkUsageDescription</key>"));
+    }
 }
