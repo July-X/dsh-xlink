@@ -207,9 +207,9 @@ async function loadBilling(accountId, refresh = false) {
       : { ...result, loading: false };
   } catch (failure) {
     if (billing[accountId] !== pending) return;
+    // 没有上次数字时不给 available：否则界面会把「读取失败」画成「本月费用 0.00 美元」。
     billing[accountId] = {
       ...(previous?.available ? previous : {}),
-      available: true,
       loading: false,
       error: { code: 'rpc_failed', message: String(failure?.message ?? failure) },
     };

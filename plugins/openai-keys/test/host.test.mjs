@@ -342,6 +342,11 @@ test("replacing an Admin key clears its cooldown and ignores a late 429", async 
   await setImmediate();
   t.mock.timers.tick(1500);
   assert.equal((await replacement).error.code, "rate_limited");
+  assert.equal(
+    (await replacement).available,
+    false,
+    "读取失败不是「读到 0 美元」：available 必须为 false，否则界面画成 0.00 美元"
+  );
   assert.deepEqual(calls, ["old", "limited"]);
   await bind("limited");
   assert.equal((await bill()).error.code, "rate_limited");

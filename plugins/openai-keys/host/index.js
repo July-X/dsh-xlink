@@ -351,7 +351,9 @@ async function billing(ctx, payload) {
     const until = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
       ? now + retryAfterSeconds * 1000 : 0;
     const value = {
-      available: true,
+      // 读取失败不是「读到 0 美元」：available 保持 false，界面才不会把没有数据
+      // 画成「本月费用 0.00 美元 / 更新于失败时刻」。
+      available: false,
       fetchedAt: new Date(now).toISOString(),
       error: {
         code: error?.code ?? "billing_failed",

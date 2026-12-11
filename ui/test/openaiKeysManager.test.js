@@ -341,3 +341,31 @@ test('弹窗打开时用主机快照填充用量且不发请求；刷新限流�
   assert.equal(billing.A.totalCost, 3);
   assert.equal(billing.A.error.code, 'rpc_failed');
 });
+
+test('首次刷新失败且没有上次数字时不显示成 0 美元', async () => {
+  const dialog = src('OpenaiKeysManager.vue');
+  const body = dialog.slice(dialog.indexOf('async function loadBilling'), dialog.indexOf('async function run('));
+  const accounts = [{ id: 'A', adminKeyConfigured: true }];
+  const billing = {};
+  let rejectBilling;
+  const { loadBilling } = runInNewContext(
+    'let loadSeq = 0;\n' + body + '\n({loadBilling})',
+    {
+      accounts: { value: accounts },
+      selectedAccountId: { value: 'A' },
+      billing,
+      visible: { value: true },
+      loading: {}, refreshing: {}, error: {},
+      view: { value: null },
+      loadOpenaiBilling: () => new Promise((resolve, reject) => { rejectBilling = reject; }),
+      syncSelectedAccount() {},
+      hasAdmin: (account) => account.adminKeyConfigured,
+    },
+  );
+
+  const failed = loadBilling('A', true);
+  rejectBilling(new Error('工作台断线'));
+  await failed;
+  assert.notEqual(billing.A.available, true, '没有上次数字时不能标成可用，否则界面画成 0.00 美元');
+  assert.equal(billing.A.error.code, 'rpc_failed');
+});
