@@ -201,6 +201,31 @@ test("billing stays blank without an Admin key", async () => {
   assert.deepEqual(result, { available: false, reason: "no_admin_key" });
 });
 
+test("switching a key keeps the real reason: a read failure is not a backup failure", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  ctx.credentials.refs.set("OPENAI_API_KEY", "sk-original-3333");
+  const account = await handlers.addAccount({ label: "A" });
+  const key = await handlers.addKey({ accountId: account.accountId, key: "sk-selected-4444" });
+  ctx.credentials.resolve = async () => {
+    throw new Error("钥匙串锁着");
+  };
+  await assert.rejects(handlers.activateKey({ keyId: key.keyId }), { code: "credential_read_failed" });
+  assert.equal(ctx.credentials.refs.get("OPENAI_API_KEY"), "sk-original-3333");
+});
+
+test("switching a key keeps the real reason: a changed credential is not a backup failure", async () => {
+  const ctx = makeCtx();
+  const handlers = createHandlers(ctx);
+  ctx.credentials.refs.set("OPENAI_API_KEY", "sk-original-3333");
+  const account = await handlers.addAccount({ label: "A" });
+  const key = await handlers.addKey({ accountId: account.accountId, key: "sk-selected-4444" });
+  // 引用还在（describe 说已配置），但当前值读出来是空的：状态变了。
+  ctx.credentials.resolve = async () => ({ value: "", source: "file" });
+  await assert.rejects(handlers.activateKey({ keyId: key.keyId }), { code: "missing_credential" });
+  assert.equal(ctx.credentials.refs.get("OPENAI_API_KEY"), "sk-original-3333");
+});
+
 test("RPC state response is masked and unknown methods fail cleanly", async () => {
   const ctx = makeCtx();
   const handlers = createHandlers(ctx);

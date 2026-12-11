@@ -243,18 +243,20 @@ async function activateKey(ctx, payload) {
   if (!target.writable) {
     throw fail("target_read_only", `凭据 ${TARGET_REF} 当前不可写；请检查工作台「设置 → 模型」中的 OpenAI 凭据后重试`);
   }
-  try {
-    const current = await currentTargetValue(ctx);
-    if (target.configured && !current) throw fail("missing_credential", "凭据状态已变化");
-    if (!managesTarget(state, current) && (state.original || (current && current !== key.secret))) {
-      // 接管外部新值时，要备份这一次的原值，不是上一次的。
+  // 读当前值与「凭据状态已变化」各有各的说明：**不能**被下面那个 catch 吞成
+  // 「无法备份原值」——那会把用户引到错的地方（读失败不是备份失败，状态变化也不是）。
+  const current = await currentTargetValue(ctx);
+  if (target.configured && !current) throw fail("missing_credential", "凭据状态已变化");
+  if (!managesTarget(state, current) && (state.original || (current && current !== key.secret))) {
+    // 接管外部新值时，要备份这一次的原值，不是上一次的。
+    try {
       await updateState(ctx, (next) => {
         if (current && current !== key.secret) next.original = { key: current, ref: TARGET_REF, savedAt: new Date().toISOString() };
         else delete next.original;
       });
+    } catch {
+      throw fail("credential_backup_failed", `无法备份 ${TARGET_REF} 的原值，未切换 Key；请检查 DSH 凭据库后重试`);
     }
-  } catch {
-    throw fail("credential_backup_failed", `无法备份 ${TARGET_REF} 的原值，未切换 Key；请检查 DSH 凭据库后重试`);
   }
   await writeCredential(ctx, key.secret);
   await updateState(ctx, (next) => {
