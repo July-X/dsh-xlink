@@ -192,9 +192,9 @@ test('首页提交历史卡只显示一个总数', () => {
 
 // 发布事实：换版本时先在这里登记安装包体积，首页没同步就会红。
 const RELEASE_FACTS = {
-  '0.8.4-rc.1': {
-    windowsBytes: 10882043,
-    dmgBytes: 14165985,
+  '0.8.4-rc.2': {
+    windowsBytes: 10976027,
+    dmgBytes: 14223740,
   },
 };
 
