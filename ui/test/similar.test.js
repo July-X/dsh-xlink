@@ -135,6 +135,15 @@ test('邻接表只建一次：行提示与整理分组吃同一份，结果与�
   assert.match(panelSrc, /tidyClusters\(list\.value, similarity\.value\)/);
 });
 
+test('文案指向真实的恢复入口：面板没有「已停用」页签', () => {
+  const dialogSrc = read('../src/memory/MemoryTidyDialog.vue');
+  assert.ok(dialogSrc.includes('用「启用」恢复'), '弹窗要指向真实的恢复入口');
+  assert.doesNotMatch(dialogSrc, /「已停用」/, '没有这个页签，就不能指向它');
+  const memorySrc = read('../src/memory/memory.js');
+  assert.ok(memorySrc.includes('用「启用」恢复'));
+  assert.doesNotMatch(memorySrc, /「已停用」里恢复/);
+});
+
 test('整理计划按后端上限分批：超出的组本轮不处理，不整批发过去', () => {
   const clusters = tidyClusters([darkA, darkB, darkC, fontA, fontB]);
   assert.equal(clusters.length, 2);

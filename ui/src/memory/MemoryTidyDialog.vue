@@ -84,7 +84,7 @@ function choiceOf(index) {
     @update:model-value="(value) => !busy && emit('update:modelValue', value)"
   >
     <p class="memory-tidy__lead">
-      只停用、不删除；停用后可在「已停用」里重新启用。系统不会自动合并正文——
+      只停用、不删除；停用后可在列表里点开该条，用「启用」恢复。系统不会自动合并正文——
       需要合并时，先编辑要保留的那条，再回来整理。
     </p>
     <p v-if="limits.groups || limits.duplicates" class="memory-hint">

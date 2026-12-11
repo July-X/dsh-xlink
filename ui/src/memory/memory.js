@@ -617,7 +617,7 @@ export function tidyMemories(groups) {
     invoke('memory_tidy_apply', { groups: plan })
       .then((outcome) => {
         const disabled = Number(outcome?.disabled) || 0;
-        toast(`已停用 ${disabled} 条疑似重复记忆（可在「已停用」里恢复）`, 4000, 'success');
+        toast(`已停用 ${disabled} 条疑似重复记忆（可在列表里点开该条，用「启用」恢复）`, 4000, 'success');
         return refreshMemory({ silent: true }).then(() => true);
       })
       .catch((error) => {
