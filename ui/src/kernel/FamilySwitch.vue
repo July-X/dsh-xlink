@@ -1,6 +1,7 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { globalBusy, isLoading } from '../shell/loading.js';
+import { vSlideSelection } from '../shell/slideSelection.js';
 import { memoryStore } from '../memory/memory.js';
 import { instanceStore, loadKernelFamily } from './instance.js';
 import { mcodeExperience } from './experience.js';
@@ -69,21 +70,22 @@ function pick(id) {
   emit('update:modelValue', id);
 }
 
-// 切换成功后把焦点跟到新选中项；切换失败时 modelValue 不变，焦点原地不动。
+// 选中值先回填，互斥任务稍后才解除禁用；在这之前 focus() 不生效。
 watch(
-  () => props.modelValue,
-  async () => {
-    if (!restoreFocus) return;
+  [() => props.modelValue, disabled],
+  () => {
+    if (!restoreFocus || disabled.value) return;
     restoreFocus = false;
-    await nextTick();
+    if (document.activeElement && document.activeElement !== document.body && !tabsEl.value?.contains(document.activeElement)) return;
     tabsEl.value?.querySelector('[aria-selected="true"]')?.focus();
-  }
+  },
+  { flush: 'post' },
 );
 </script>
 
 <template>
   <div v-if="options.length > 1" class="family-switch">
-    <div ref="tabsEl" role="tablist" aria-label="选择内核" class="family-switch__options" @keydown="move($event)">
+    <div ref="tabsEl" v-slide-selection="modelValue" role="tablist" aria-label="选择内核" class="family-switch__options" @keydown="move($event)">
       <button
         v-for="item in options"
         :key="item.id"
@@ -94,7 +96,9 @@ watch(
         :tabindex="modelValue === item.id ? 0 : -1"
         :disabled="disabled"
         @click="pick(item.id)"
-      ><span :class="item.experimental ? 'minimax-wordmark' : 'deepseek-wordmark'">{{ item.label }}</span><span
+      >
+        <span v-if="modelValue === item.id" class="selection-ink" aria-hidden="true"></span>
+        <span :class="item.experimental ? 'minimax-wordmark' : 'deepseek-wordmark'">{{ item.label }}</span><span
         v-if="statuses && statuses[item.id]"
         class="family-switch__status"
         :class="statuses[item.id].cls"
@@ -111,13 +115,15 @@ watch(
 /* 分段控件：圆角药丸，不画页签条那种下划线——下划线会让人读成
    「下面这一页换内容」。 */
 .family-switch { display: inline-flex; align-items: center; gap: 8px; }
-.family-switch__options { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
+.family-switch__options { isolation: isolate; display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
 .family-switch__option {
+  position: relative;
   border: 0; border-radius: 4px; padding: 3px 10px;
   background: transparent; color: var(--text-secondary);
   font-size: var(--fs-5); line-height: 1.5; cursor: pointer;
 }
-.family-switch__option[aria-selected="true"] { background: var(--accent-fill); color: var(--accent-strong); }
+.family-switch__option[aria-selected="true"] { color: var(--accent-strong); }
+.family-switch__option[aria-selected="false"]:enabled:hover { background: var(--overlay-faint); color: var(--text); }
 .family-switch__option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .family-switch__option:disabled { opacity: .55; cursor: not-allowed; }
 /* 概览页在按钮里同时显示两套工作台状态：未选中的一侧也要看得见运行 / 停止，
@@ -128,6 +134,7 @@ watch(
   font-size: var(--fs-3); vertical-align: middle;
 }
 .family-switch__status .dot {
+  position: relative;
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--text-muted);
 }

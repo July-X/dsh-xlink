@@ -13,6 +13,7 @@ import { computed, ref, watch } from 'vue';
 import {
   Odometer, Refresh, Fold, Expand } from '@element-plus/icons-vue';
 import { PAGE_ICONS } from './pageIcons.js';
+import { vSlideSelection } from './slideSelection.js';
 import { visibleSessions } from './sessionSurfaces.js';
 import { store, checkShellUpdate } from '../store.js';
 import { globalBusy } from './loading.js';
@@ -142,7 +143,7 @@ watch(collapsed, (value) => {
       </div>
     </div>
 
-    <nav class="sidebar__nav" aria-label="主菜单">
+    <nav v-slide-selection="store.activePanel" class="sidebar__nav" aria-label="主菜单">
       <div v-for="group in visibleGroups" :key="group.label" class="sidebar__section">
         <div class="sidebar__section-label">{{ group.label }}</div>
         <button
@@ -151,9 +152,12 @@ watch(collapsed, (value) => {
           type="button"
           class="nav-item"
           :class="{ 'is-active': store.activePanel === item.id }"
+          :aria-current="store.activePanel === item.id ? 'page' : undefined"
+          :aria-label="collapsed ? item.label : undefined"
           :title="collapsed ? item.label : undefined"
           @click="store.activePanel = item.id"
         >
+          <span v-if="store.activePanel === item.id" class="selection-ink" aria-hidden="true"></span>
           <el-icon><component :is="item.icon" /></el-icon>
           <span class="nav-item__label">{{ item.label }}</span>
           <!-- 只显示数量：具体含义收进悬停提示，行内保持轻。 -->

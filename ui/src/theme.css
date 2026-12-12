@@ -793,6 +793,7 @@ body.platform-windows .brand__name__sub { font-size: 13px; }
 
 /* 导航：工作台 / 资源 / 系统三组。分组标题是 11px 的弱化文本，不参与选中态。 */
 .sidebar__nav {
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -846,16 +847,54 @@ body.platform-windows .brand__name__sub { font-size: 13px; }
   font-size: var(--fs-10);
 }
 
-.nav-item:hover {
+.nav-item:not(.is-active):hover {
   background: var(--overlay-faint);
   color: var(--text);
 }
 
 .nav-item.is-active {
-  background: var(--accent-fill);
   color: var(--text);
-  box-shadow: inset 2px 0 var(--accent);
   font-weight: 600;
+}
+
+.selection-ink {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--accent-fill);
+  transform-origin: left center;
+}
+
+.nav-item > .selection-ink {
+  inset-inline: -1px;
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .nav-item > .el-icon,
+  .sidebar__icon-btn > .el-icon {
+    transition: transform 180ms cubic-bezier(.2, .8, .2, 1);
+  }
+
+  .nav-item:is(:hover, :focus-visible) > .el-icon {
+    transform: scale(1.12);
+  }
+
+  .nav-item:active > .el-icon,
+  .sidebar__icon-btn:enabled:active > .el-icon {
+    transform: scale(.9);
+    transition-duration: 70ms;
+  }
+
+  .sidebar__theme-btn > svg {
+    animation: theme-turn 260ms cubic-bezier(.2, .8, .2, 1);
+  }
+}
+
+@keyframes theme-turn {
+  from { opacity: 0; transform: rotate(-45deg) scale(.7); }
 }
 
 /* 收起时把更新角标悬在右上角，避免它挤开居中的导航图标。 */
@@ -973,7 +1012,7 @@ html.dark .nav-item__badge {
   display: none;
 }
 
-/* 状态胶囊：运行中时呼吸点带脉动光圈。 */
+/* 进入运行态时短暂提示，常驻状态不循环。 */
 .status-pill {
   display: inline-flex;
   align-items: center;
@@ -996,22 +1035,30 @@ html.dark .nav-item__badge {
 }
 
 .status-pill .dot.ok {
+  position: relative;
   background: var(--success);
-  animation: status-breathe 2.4s ease-in-out infinite;
 }
 
 .status-pill .dot.bad {
   background: var(--danger);
 }
 
-@keyframes status-breathe {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 var(--success);
+@media (prefers-reduced-motion: no-preference) {
+  .status-pill .dot.ok::after,
+  .family-switch__status.ok .dot::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: inherit;
+    animation: status-ripple 800ms ease-out 2;
+    pointer-events: none;
   }
-  50% {
-    box-shadow: 0 0 0 5px transparent;
-  }
+}
+
+@keyframes status-ripple {
+  from { opacity: .5; }
+  to { opacity: 0; transform: scale(2.6); }
 }
 
 /* `.panel-notice`（第三方来源安全提示的整宽提示条）已于 2026-10-07 删除：
@@ -1112,14 +1159,13 @@ main {
   width: calc(100% - var(--sidebar-width-collapsed));
 }
 
-/* 面板切换动效：轻淡入 + 上浮。out-in 模式下旧面板完全离场后新面板才挂载，
-   动画时长直接加进每次切换的空窗期——0.1s 量级，切换才不会出现空窗。 */
+/* out-in 串行切换：离场只淡出，给新页留出更长的减速段。 */
 .panel-enter-active {
-  transition: opacity 0.13s ease, transform 0.13s ease;
+  transition: opacity 140ms ease-out, transform 190ms cubic-bezier(.2, .8, .2, 1);
 }
 
 .panel-leave-active {
-  transition: opacity 0.08s ease, transform 0.08s ease;
+  transition: opacity 60ms ease-in;
 }
 
 .panel-enter-from {
@@ -1129,7 +1175,6 @@ main {
 
 .panel-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
 }
 
 /* 卡片（只服务独立副窗里的 `.card`）：1px 描边 + 轻微高度 + 不透明表面。主内容区
@@ -1215,6 +1260,24 @@ main {
   height: var(--action-h);
   padding: 0 15px;
   font-size: var(--fs-action);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .main-view .el-button.btn-action {
+    transition: transform 160ms ease-out, box-shadow 160ms ease-out,
+      background-color 140ms, border-color 140ms, color 140ms;
+  }
+
+  .main-view .el-button.btn-action:enabled:not(.is-loading, .is-disabled):hover {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 8px var(--overlay-soft);
+  }
+
+  .main-view .el-button.btn-action:enabled:not(.is-loading, .is-disabled):active {
+    transform: scale(.97);
+    box-shadow: none;
+    transition-duration: 70ms;
+  }
 }
 
 /* 图标槽必须显式写死：`.el-icon` 是 `font-size: inherit`，不写死等于图标跟着
@@ -1813,6 +1876,19 @@ main {
 .subrow-enter-active,
 .subrow-leave-active {
   transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar, .home-whale, .nav-item,
+  .panel-enter-active, .panel-leave-active,
+  .subrow-enter-active, .subrow-leave-active {
+    transition: none;
+  }
+
+  .panel-enter-from, .panel-leave-to, .subrow-enter-from, .subrow-leave-to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* `.btn-view`（原「查看日志」按钮的冰青 #67e8f9 一族）随 2026-10-07 的日志

@@ -58,6 +58,23 @@ test('空闲时可切换，忙碌、编辑、读取和错误状态阻止操作�
   } finally { state.scope.stop(); }
 });
 
+test('键盘切换先回填选中值，等按钮解除禁用后才跟随焦点', async () => {
+  const state = setupSwitch();
+  let focused = 0;
+  state.tabsEl.value = { contains: () => true, querySelector: () => ({ focus: () => focused++ }) };
+  try {
+    state.move({ key: 'ArrowRight', preventDefault() {} });
+    state.busy.value = true;
+    state.props.modelValue = 'mcode';
+    await Vue.nextTick();
+    await Vue.nextTick();
+    assert.equal(focused, 0);
+    state.busy.value = false;
+    await Vue.nextTick();
+    assert.equal(focused, 1);
+  } finally { state.scope.stop(); }
+});
+
 test('方向键循环切换，Home / End 定位首尾，启动回填不抢焦点', async () => {
   const state = setupSwitch();
   let focused = 0;
