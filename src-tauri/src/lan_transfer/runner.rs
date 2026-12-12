@@ -21,6 +21,13 @@ const PERIOD: Duration = Duration::from_secs(4);
 /// 新版本对端把它紧跟在探测回应后面写，旧版本对端压根不补这一条：给它 800ms
 /// 等于让每个端点白等 800ms——顺序扫 16 个端点，一轮就多等 12.8 秒。
 const HELLO_TIMEOUT: Duration = Duration::from_millis(200);
+/// 配对探测发三次、间隔 150ms、读窗口放宽到 1.2s：AP 丢包或对端线程正忙时，
+/// 单次探测丢一次就是硬失败。
+const PAIR_ATTEMPTS: usize = 3;
+const PAIR_INTERVAL: Duration = Duration::from_millis(150);
+const PAIR_WINDOW: Duration = Duration::from_millis(1200);
+/// 单播补扫之后的读窗口。
+const SWEEP_WINDOW: Duration = Duration::from_millis(400);
 const NOTICE: &str = "有一项局域网文件传输邀请，请到 XLinkSender 查看。";
 
 pub(super) fn spawn(service: Arc<Service>, app: AppHandle) {
@@ -169,7 +176,59 @@ pub(super) fn pairing_hints(binding: &Binding) -> std::io::Result<Vec<SocketAddr
 fn discover(binding: &Binding, udp: &UdpSocket, kind: &[u8; 4], limit: usize) -> Vec<SocketAddrV4> {
     let broadcast = super::network_common::subnet_broadcast(binding.ip, binding.mask)
         .map(|ip| SocketAddrV4::new(ip, GROUP.port()));
-    discover_udp(udp, kind, limit, broadcast, |ip| binding.direct(ip))
+    // 单播补扫只给配对路径：在线扫描每 4 秒一轮，把子网扫一遍太吵。
+    let sweep = (kind == PAIR_DISCOVERY)
+        .then(|| super::network_common::subnet_hosts(binding.ip, binding.mask))
+        .flatten()
+        .map(|hosts| {
+            hosts
+                .into_iter()
+                .map(|host| SocketAddrV4::new(host, GROUP.port()))
+                .collect::<Vec<_>>()
+        });
+    discover_udp(udp, kind, limit, broadcast, sweep.as_deref(), |ip| {
+        binding.direct(ip)
+    })
+}
+
+/// 发一次探测：组播加选定子网的定向广播。返回有没有任一条发出去。
+fn send_probe(udp: &UdpSocket, query: &[u8; 12], broadcast: Option<SocketAddrV4>) -> bool {
+    let multicast_sent = udp.send_to(query, GROUP).is_ok();
+    // 组播可能被 Wi-Fi 过滤；定向广播走同一网卡，不另开等待窗口。
+    let broadcast_sent = broadcast.is_some_and(|target| {
+        udp.set_broadcast(true).is_ok()
+            && udp.set_ttl(1).is_ok()
+            && udp.send_to(query, target).is_ok()
+    });
+    multicast_sent || broadcast_sent
+}
+
+/// 读到 `end` 为止，把对端回应的传输端口收进 `hints`。读超时即窗口结束。
+fn collect_replies(
+    udp: &UdpSocket,
+    query: &[u8; 12],
+    hints: &mut Vec<SocketAddrV4>,
+    limit: usize,
+    direct: &impl Fn(Ipv4Addr) -> bool,
+    end: Instant,
+) {
+    for _ in 0..48 {
+        if Instant::now() >= end || hints.len() >= limit {
+            break;
+        }
+        let mut bytes = [0; 64];
+        match udp.recv_from(&mut bytes) {
+            Ok((14, SocketAddr::V4(from))) if bytes[..12] == query[..] => {
+                let port = u16::from_be_bytes([bytes[12], bytes[13]]);
+                let endpoint = SocketAddrV4::new(*from.ip(), port);
+                if port != 0 && direct(*from.ip()) && !hints.contains(&endpoint) {
+                    hints.push(endpoint);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
 }
 
 fn discover_udp(
@@ -177,45 +236,53 @@ fn discover_udp(
     kind: &[u8; 4],
     limit: usize,
     broadcast: Option<SocketAddrV4>,
+    sweep: Option<&[SocketAddrV4]>,
     direct: impl Fn(Ipv4Addr) -> bool,
 ) -> Vec<SocketAddrV4> {
     let mut query = [0; 12];
     query[..4].copy_from_slice(kind);
     query[4..].copy_from_slice(&rand::random::<[u8; 8]>());
     let mut hints = Vec::new();
-    let timeout = if kind == PAIR_DISCOVERY { 400 } else { 100 };
-    if udp
-        .set_read_timeout(Some(Duration::from_millis(timeout)))
-        .is_err()
-        || udp.set_nonblocking(false).is_err()
-    {
+    let pairing = kind == PAIR_DISCOVERY;
+    // 配对路径的读超时跟着窗口走；其余 kind 沿用原来的 100ms 读超时与 400ms 窗口。
+    let timeout = if pairing { PAIR_WINDOW } else { Duration::from_millis(100) };
+    if udp.set_read_timeout(Some(timeout)).is_err() || udp.set_nonblocking(false).is_err() {
         return hints;
     }
-    let multicast_sent = udp.send_to(&query, GROUP).is_ok();
-    // 组播可能被 Wi-Fi 过滤；定向广播走同一网卡，不另开等待窗口。
-    let broadcast_sent = broadcast.is_some_and(|target| {
-        udp.set_broadcast(true).is_ok()
-            && udp.set_ttl(1).is_ok()
-            && udp.send_to(&query, target).is_ok()
-    });
-    if multicast_sent || broadcast_sent {
-        let end = Instant::now() + Duration::from_millis(400);
-        for _ in 0..48 {
-            if Instant::now() >= end || hints.len() >= limit {
-                break;
+    let mut sent = false;
+    for attempt in 0..if pairing { PAIR_ATTEMPTS } else { 1 } {
+        if attempt > 0 {
+            std::thread::sleep(PAIR_INTERVAL);
+        }
+        sent |= send_probe(udp, &query, broadcast);
+    }
+    if sent {
+        collect_replies(
+            udp,
+            &query,
+            &mut hints,
+            limit,
+            &direct,
+            Instant::now() + if pairing { PAIR_WINDOW } else { Duration::from_millis(400) },
+        );
+    }
+    // 组播和广播都被网络丢掉时（AP 客户端隔离、路由器过滤组播），对同直连子网
+    // 逐个主机单播补扫一轮。应答端绑的是 0.0.0.0:47638，单播到本机地址照常到达；
+    // 补扫复用同一个 query——对端按 nonce 校验，换了就收不到应答。
+    if pairing && hints.is_empty() {
+        if let Some(targets) = sweep {
+            for target in targets {
+                let _ = udp.send_to(&query, *target);
             }
-            let mut bytes = [0; 64];
-            match udp.recv_from(&mut bytes) {
-                Ok((14, SocketAddr::V4(from))) if bytes[..12] == query => {
-                    let port = u16::from_be_bytes([bytes[12], bytes[13]]);
-                    let endpoint = SocketAddrV4::new(*from.ip(), port);
-                    if port != 0 && direct(*from.ip()) && !hints.contains(&endpoint) {
-                        hints.push(endpoint);
-                    }
-                }
-                Ok(_) => {}
-                Err(_) => break,
-            }
+            let _ = udp.set_read_timeout(Some(SWEEP_WINDOW));
+            collect_replies(
+                udp,
+                &query,
+                &mut hints,
+                limit,
+                &direct,
+                Instant::now() + SWEEP_WINDOW,
+            );
         }
     }
     let _ = udp.set_nonblocking(true);
@@ -373,11 +440,97 @@ mod tests {
                     listener.send_to(&response, from).unwrap();
                 }
             });
-            discover_udp(&udp, PAIR_DISCOVERY, MAX_PEERS, Some(broadcast), |from| {
+            discover_udp(&udp, PAIR_DISCOVERY, MAX_PEERS, Some(broadcast), None, |from| {
                 from == ip
             })
         });
         assert_eq!(hints, [SocketAddrV4::new(ip, 12345)]);
+    }
+
+    /// 配对探测发三次、读窗口放宽到 1.2s：单次探测丢一次就是硬失败。
+    #[test]
+    fn the_pairing_probe_retries_three_times_with_a_wide_window() {
+        assert_eq!(PAIR_ATTEMPTS, 3);
+        assert_eq!(PAIR_INTERVAL, Duration::from_millis(150));
+        assert_eq!(PAIR_WINDOW, Duration::from_millis(1200));
+    }
+
+    /// 补扫只给配对路径：在线扫描每 4 秒一轮，把子网扫一遍太吵。
+    #[test]
+    fn only_the_pairing_probe_sweeps_the_subnet() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let udp = UdpSocket::bind((ip, 0)).unwrap();
+        let listener = UdpSocket::bind((ip, 0)).unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let target = match listener.local_addr().unwrap() {
+            SocketAddr::V4(address) => address,
+            SocketAddr::V6(_) => unreachable!(),
+        };
+        let hints = discover_udp(
+            &udp,
+            DISCOVERY,
+            MAX_PEERS,
+            None,
+            Some(&[target]),
+            |_| true,
+        );
+        assert!(hints.is_empty());
+        let mut bytes = [0; 64];
+        assert!(
+            listener.recv_from(&mut bytes).is_err(),
+            "非配对探测不该做单播补扫"
+        );
+    }
+
+    /// 三次重试与单播补扫必须复用同一个 query：应答端按 `bytes[..12] == query`
+    /// 校验，换了 nonce 的探测收不到应答。
+    #[cfg(windows)]
+    #[test]
+    fn pairing_retries_and_the_unicast_sweep_share_one_query() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let udp = UdpSocket::bind((ip, 0)).unwrap();
+        let listener = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let broadcast = SocketAddrV4::new([127, 255, 255, 255].into(), port);
+        let sweep = [SocketAddrV4::new(ip, port)];
+        let seen = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let mut seen = Vec::new();
+                let mut bytes = [0; 64];
+                while seen.len() < PAIR_ATTEMPTS + sweep.len() {
+                    match listener.recv_from(&mut bytes) {
+                        Ok((12, _)) => seen.push(bytes[..12].to_vec()),
+                        _ => break,
+                    }
+                }
+                seen
+            });
+            // 没人应答：窗口内零应答才会触发补扫。
+            let hints = discover_udp(
+                &udp,
+                PAIR_DISCOVERY,
+                MAX_PEERS,
+                Some(broadcast),
+                Some(&sweep),
+                |_| true,
+            );
+            assert!(hints.is_empty(), "没有应答端，不该有候选");
+            worker.join().unwrap()
+        });
+        assert_eq!(
+            seen.len(),
+            PAIR_ATTEMPTS + sweep.len(),
+            "三次重试加一轮单播补扫"
+        );
+        assert!(
+            seen.windows(2).all(|pair| pair[0] == pair[1]),
+            "补扫与重试必须用同一个 query"
+        );
     }
 
     /// 探知路径上的对端名必须过净化：`peer_name` 是线上的值进入本机的唯一

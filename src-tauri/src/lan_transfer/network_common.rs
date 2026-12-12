@@ -37,6 +37,23 @@ pub(super) fn subnet_broadcast(ip: Ipv4Addr, mask: u32) -> Option<Ipv4Addr> {
     (hosts >= 3).then(|| Ipv4Addr::from(u32::from(ip) | hosts))
 }
 
+/// 配对发现零应答时的单播补扫目标：同直连子网里的每个主机地址。
+///
+/// 超过 256 个主机的子网不扫——补扫只在用户点「配对」时发生，但把 /16 扫一遍
+/// 既慢又像端口扫描。地址再过一遍 `same_direct_subnet`：网络号、广播号、本机
+/// 地址都不在内。
+pub(super) fn subnet_hosts(ip: Ipv4Addr, mask: u32) -> Option<Vec<Ipv4Addr>> {
+    let hosts = !mask;
+    (hosts >= 3 && hosts - 2 <= 256).then(|| {
+        // 网络号加主机位：直接拿本机地址去或主机位，重叠的位会塌成重复地址。
+        let network = u32::from(ip) & mask;
+        (1..hosts)
+            .map(|host| Ipv4Addr::from(network | host))
+            .filter(|candidate| same_direct_subnet(*candidate, ip, mask))
+            .collect()
+    })
+}
+
 /// 目标必须是同子网的私有地址，且不能是网络号或广播号。
 ///
 /// 「这条路真的走本接口」由调用方按平台判定：Windows 问系统路由表的下一跳，
@@ -66,5 +83,29 @@ mod tests {
         );
         assert_eq!(subnet_broadcast(ip, 0xffff_fffe), None);
         assert_eq!(subnet_broadcast(ip, 0xffff_ffff), None);
+    }
+
+    /// 单播补扫的目标：跳过网络号、广播号和本机地址。
+    #[test]
+    fn unicast_sweep_targets_skip_network_broadcast_and_self() {
+        let ip = Ipv4Addr::new(192, 168, 10, 20);
+        let hosts = subnet_hosts(ip, 0xffff_ff00).expect("/24 要能扫");
+        assert_eq!(hosts.len(), 253);
+        assert!(!hosts.contains(&Ipv4Addr::new(192, 168, 10, 0)));
+        assert!(!hosts.contains(&Ipv4Addr::new(192, 168, 10, 255)));
+        assert!(!hosts.contains(&ip));
+        assert!(hosts
+            .iter()
+            .all(|host| same_direct_subnet(*host, ip, 0xffff_ff00)));
+    }
+
+    /// 主机数超过 256 的子网不扫：补扫只在用户点配对时发生，但扫 /16 既慢又像
+    /// 端口扫描。
+    #[test]
+    fn unicast_sweep_declines_subnets_larger_than_256_hosts() {
+        let ip = Ipv4Addr::new(192, 168, 10, 20);
+        assert!(subnet_hosts(ip, 0xffff_fe00).is_none(), "/23 有 510 台");
+        assert!(subnet_hosts(ip, 0xffff_ff00).is_some());
+        assert!(subnet_hosts(ip, 0xffff_fffe).is_none(), "点对点没有主机");
     }
 }
