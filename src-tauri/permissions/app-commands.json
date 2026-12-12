@@ -336,19 +336,7 @@
           "hooks_analysis_take",
           "hooks_analysis_checkpoint",
           "hooks_analysis_report",
-          "hooks_analysis_sessions_report",
-          "model_setup_status",
-          "open_model_settings"
-        ]
-      }
-    },
-    {
-      "identifier": "allow-model-setup",
-      "description": "Allow the DSH workbench to report whether the current instance has usable models (a boolean) and to retrieve or acknowledge the shell's pending Settings → Models navigation (a sequence number). No credential, session data, or model name crosses this boundary.",
-      "commands": {
-        "allow": [
-          "model_setup_state",
-          "model_settings_request"
+          "hooks_analysis_sessions_report"
         ]
       }
     },

@@ -174,25 +174,6 @@ pub(crate) const HOOK_ANALYSIS: BuiltinSpec = BuiltinSpec {
     upstream: None,
 };
 
-/// 首次配置模型的引导，自动接线，不加入用户插件列表。
-///
-/// client 半边在工作台里做两件事：把「当前实例有没有可用模型」报给壳（概览页
-/// 据此显示引导），以及听壳的「打开设置」事件，把设置面板开到「模型」页——
-/// 「模型」页只存在于内核工作台，壳自己的界面没有这一页。host 半边只是客户端
-/// 模块的加载锚点，不 import 任何内核包，因此 peers 为空。
-pub(crate) const MODEL_SETUP: BuiltinSpec = BuiltinSpec {
-    id: "model-setup",
-    row_id: "xlink-model-setup",
-    entries: &["host", "client", "package.json"],
-    peers: &[],
-    entry: "host/index.js",
-    display_name: "",
-    summary: "",
-    note: "",
-    has_account_card: false,
-    upstream: None,
-};
-
 /// 全部内置插件。**新增内置插件只改这一处**，其余模块都从这里读。
 pub(crate) const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {

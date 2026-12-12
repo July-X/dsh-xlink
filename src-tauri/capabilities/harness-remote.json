@@ -23,7 +23,6 @@
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "allow-notification-navigation",
-    "allow-hook-analysis",
-    "allow-model-setup"
+    "allow-hook-analysis"
   ]
 }

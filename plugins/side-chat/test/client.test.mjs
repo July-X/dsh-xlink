@@ -41,7 +41,7 @@ test('同一侧聊收到确认失败后，原地解除发送门控并继续发�
     },
   }, { rpc: {
     async remote(method) {
-      if (method === 'session/modelCatalog') return { groups: [
+      if (method === 'models/catalog') return { groups: [
         { id: model.provider, name: 'Gemini', models: [{ id: model.model, name: 'Gemini' }] },
       ] };
       if (method === 'session/state') return { running: false, cursor: 0 };
@@ -389,7 +389,7 @@ test('模型菜单可设置侧聊思考强度，首问携带选项，已建侧�
     } },
   }, { rpc: {
     async remote(method) {
-      if (method === 'session/modelCatalog') return catalogReply();
+      if (method === 'models/catalog') return catalogReply();
       if (method === 'session/state') return { cursor: 0, running: false };
       if (method === 'session/events') return { records: [] };
       assert.fail(method);
@@ -551,16 +551,33 @@ test('真实加载器的 RPC 配置不是测试传输，回退到同源 fetch', 
       return { ok: true, json: async () => ({ type: 'server-response', rpcId: wire.rpcId, result: { ok: true, value: 'ok' } }) };
     },
   });
-  assert.equal(await rpc.remote('session/modelCatalog', {}), 'ok');
+  assert.equal(await rpc.remote('models/catalog', {}), 'ok');
   assert.equal(await rpc.sideChat('getForParent', { parentSessionId: 'parent' }), 'ok');
-  assert.equal(calls[0].url, '/api/session/modelCatalog');
-  assert.equal(calls[0].wire.method, 'session/modelCatalog');
+  assert.equal(calls[0].url, '/api/models/catalog');
+  assert.equal(calls[0].wire.method, 'models/catalog');
   assert.equal(calls[1].url, '/api/xlink-side-chat');
   assert.equal(calls[1].wire.payload.parentSessionId, 'parent');
 
   const explicit = { remote() {}, sideChat() {} };
   assert.equal(resolveRpcClient({ rpc: explicit }), explicit);
   assert.equal(typeof resolveRpcClient({ rpc: { remote() {} }, fetch: { method: 'POST' } }).sideChat, 'function');
+});
+
+test('只有新版模型目录路由不存在时才回退到旧内核', async () => {
+  const { resolveRpcClient } = loadClientModule().mod._test;
+  const methods = [];
+  let status = 404;
+  const rpc = resolveRpcClient({ fetch: async (url, request) => {
+    const { method, rpcId } = JSON.parse(request.body);
+    assert.equal(url, `/api/${method}`);
+    methods.push(method);
+    if (method === 'models/catalog') return { ok: false, status };
+    return { ok: true, json: async () => ({ type: 'server-response', rpcId, result: { ok: true, value: 'legacy' } }) };
+  } });
+  assert.equal(await rpc.remote('models/catalog', {}), 'legacy');
+  status = 403;
+  await assert.rejects(rpc.remote('models/catalog', {}), /HTTP 403/);
+  assert.deepEqual(methods, ['models/catalog', 'session/modelCatalog', 'models/catalog']);
 });
 
 test('会话状态和事件读同一序号，排队不能提前停轮询，空闲页能读出真实回复载荷', async () => {

@@ -246,13 +246,6 @@ pub fn instance_subscription_cache_file(family: &str, instance_id: &str) -> Path
     instance_dir(family, instance_id).join("subscription-cache.json")
 }
 
-/// 模型配置状态：`<实例目录>/model-setup.json`。
-///
-/// 「当前实例有没有可用模型」是**某一个实例**的事实（模型配在实例的设置里），
-/// 跨实例共享会把 A 实例的结论当成 B 实例的。
-pub fn instance_model_setup_file(family: &str, instance_id: &str) -> PathBuf {
-    instance_dir(family, instance_id).join("model-setup.json")
-}
 /// Shell 日志目录：`<xlink_home>/shell/<mode>/logs/`。
 ///
 /// 该目录只放 Shell 自身的日志（`<kind>-<name>-<date>.log` 形式）；内核

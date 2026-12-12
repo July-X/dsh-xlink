@@ -156,8 +156,6 @@ const registeredSet = new Set(registered);
 const allowedSet = new Set(allowedLocally);
 const workbenchOnly = new Map([
   ['acp_workbench_confirmation', 'allow-acp-workbench-confirmation'],
-  ['model_setup_state', 'allow-model-setup'],
-  ['model_settings_request', 'allow-model-setup'],
 ]);
 for (const [command, grant] of workbenchOnly) {
   const capabilityFiles = walk(join(root, 'src-tauri/capabilities'), ['.json']);
@@ -228,8 +226,6 @@ const callers = [
   // 注入到远程页面的初始化脚本同样会调用外壳命令。
   ...walk(join(root, 'src-tauri/src'), ['.js']),
   join(root, 'plugins/antigravity-native/client/client.js'),
-  // 「首次配置模型」引导也注入到工作台页面，漏掉它就等于不检查它的命令。
-  join(root, 'plugins/model-setup/client/client.js'),
 ];
 const invoked = new Map(); // 命令 → 首个调用点
 for (const file of callers) {

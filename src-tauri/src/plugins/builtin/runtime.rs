@@ -19,7 +19,6 @@ pub(crate) fn configure(app: &tauri::AppHandle) {
         .chain(std::iter::once(&super::builtins::HOOK_ANALYSIS))
         .chain(std::iter::once(&super::builtins::SIDE_CHAT_PRESET))
         .chain(std::iter::once(&super::builtins::ANTIGRAVITY_NATIVE))
-        .chain(std::iter::once(&super::builtins::MODEL_SETUP))
         .filter_map(|spec| super::cmd::resolve_plugin_source(app, spec).map(|path| (spec.id, path)))
         .collect();
     let _ = SOURCES.set(map);
@@ -118,16 +117,8 @@ fn refresh_with_sources(
         profile,
         kernel,
     )?;
-    // 首次配置模型的引导：客户端模块只用内核自带的 slots / remote 两项服务，
-    // 没有额外依赖，因此不做包可用性检查——摘线只会让概览页少一条指引。
-    wire_internal(
-        &super::builtins::MODEL_SETUP,
-        &[],
-        sources,
-        home,
-        profile,
-        kernel,
-    )?;
+    // 旧版自动接入的概览引导已移除，升级时只摘掉壳写入的行。
+    super::unwire_row("xlink-model-setup", home, profile)?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
     // 即使预设默认关闭也要走 `ensure_wired`：`antigravity_preset::wire` 负责读取
@@ -317,10 +308,16 @@ mod tests {
             !builtins::BUILTINS.iter().any(|item| item.id == spec.id),
             "内部模块不能增加用户插件开关"
         );
+        let path = home.join("profiles/web/cordis.patch.yml");
+        let upgraded = super::super::wiring::ensure_row(&patch, "xlink-model-setup", "./old.js")
+            .unwrap()
+            .unwrap();
+        fs::write(&path, upgraded).unwrap();
         // 切回不含公开客户端模块的内核时，必须摘掉旧接线而非破坏工作台模块图。
         refresh_enabled(&home, "web", &kernel).unwrap();
-        let patch = fs::read_to_string(home.join("profiles/web/cordis.patch.yml")).unwrap();
+        let patch = fs::read_to_string(path).unwrap();
         assert!(!patch.contains(spec.row_id));
+        assert!(!patch.contains("xlink-model-setup"));
     }
 
     /// 正式入口依赖能力预检与预设启用位，也不出现在用户插件列表。

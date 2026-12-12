@@ -44,9 +44,6 @@ const BUILTINS = [
   // 锚点；client 在工作台里完成「找/建工作空间 → 建会话 → 追加材料引用块」。
   { id: 'hook-analysis', entries: ['host', 'client', 'package.json'] },
   { id: 'side-chat-preset', entries: ['host', 'package.json'] },
-  // 首次配置模型的引导（自动接线，无用户开关）：client 半边在工作台里把
-  // 「有没有可用模型」报给壳，并把设置面板开到模型页；host 半边是加载锚点。
-  { id: 'model-setup', entries: ['host', 'client', 'package.json'] },
   { id: 'antigravity-native', entries: ['host', 'client', 'package.json'] },
   {
     id: 'openai-oauth',

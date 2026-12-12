@@ -437,6 +437,9 @@ export async function connect(baseUrl, getKernelOutput) {
       const tail = getKernelOutput?.().slice(-1500) ?? '';
       throw new Error(`${method} (${urlPath}) 失败：${error?.message ?? error}\n${tail}`, { cause: error });
     }
+    if (response.status === 404 && method === 'models/catalog') {
+      return callEnvelope('/api/session/modelCatalog', 'session/modelCatalog', payload);
+    }
     const envelope = JSON.parse(response.text);
     if (envelope.type !== 'server-response' || envelope.rpcId !== rpcId) {
       throw new Error(`${method}: 信封不匹配（HTTP ${response.status}）`);
@@ -482,11 +485,11 @@ function turnRequest(requests, needle) {
 /** 等待确认 profile 默认没有被后台改写；返回在窗口内观测到的最新 default。 */
 async function confirmDefaultUnchanged(api, expectedProvider, waitMs = 1500) {
   const deadline = Date.now() + waitMs;
-  let lastCatalog = await api.call('session/modelCatalog', {});
+  let lastCatalog = await api.call('models/catalog', {});
   while (Date.now() < deadline) {
     if (lastCatalog.default.provider !== expectedProvider) return lastCatalog;
     await new Promise((resolveWait) => setTimeout(resolveWait, 250));
-    lastCatalog = await api.call('session/modelCatalog', {});
+    lastCatalog = await api.call('models/catalog', {});
   }
   return lastCatalog;
 }
@@ -573,7 +576,7 @@ async function main() {
     requireSetup(capsRes.value.presetId === SIDE_CHAT_PRESET_ID, `presetId 异常：${capsRes.value.presetId}`);
     requireSetup(capsRes.value.creationMode === 'origin-side', `creationMode 异常：${capsRes.value.creationMode}`);
 
-    const catalog = await api.call('session/modelCatalog', {});
+    const catalog = await api.call('models/catalog', {});
     const providers = catalog.groups.map((group) => group.id);
     requireSetup(providers.includes('fake-a') && providers.includes('fake-b'),
       `两个假提供方未挂载：${JSON.stringify(providers)}`);

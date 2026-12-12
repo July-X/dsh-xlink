@@ -683,6 +683,9 @@ window.__ModuleLoader__.load({
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ type: 'client-request', rpcId, method, payload }),
         });
+        if (res.status === 404 && method === 'models/catalog') {
+          return post('/api/session/modelCatalog', 'session/modelCatalog', payload);
+        }
         if (!res.ok) {
           throw new Error(`请求失败（HTTP ${res.status}）`);
         }
@@ -1117,7 +1120,7 @@ window.__ModuleLoader__.load({
         const refreshCatalog = React.useCallback(async () => {
           const seq = ++catalogSeq.current;
           try {
-            const nextCatalog = await rpc.remote('session/modelCatalog', {});
+            const nextCatalog = await rpc.remote('models/catalog', {});
             if (seq === catalogSeq.current) {
               catalogCache.value = nextCatalog;
               setCatalog(nextCatalog);

@@ -54,10 +54,11 @@ const bridge = createServer(async (req, res) => {
   }
   if (turn.action.action === "prompt" && turn.action.text && !turn.action.text.startsWith("/")) {
     const text = turn.action.text;
-    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(\[Gemini 上下文 · 角色\]\nPROBE_ROLE\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 技能\]\n\/gemini-probe\nPROBE_SKILL\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 工作台记忆\]\nPROBE_MEMORY\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
+    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(\[Gemini 上下文 · 角色\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 技能\]\n\/gemini-probe\nPROBE_SKILL\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 工作台记忆\]\nPROBE_MEMORY\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
     const match = prefix.exec(text);
     assert.ok(match, "桥未收到项目规则和时间分隔块");
     assert.equal(Boolean(match[1]), turn.sessionId === presetSession, "角色只注入 Gemini 预设会话");
+    assert.doesNotMatch(text, /PROBE_ROLE/u, "不再注入旧版手填角色");
     turn.action.text = text.slice(match[0].length);
     assert.equal(Boolean(match[2]), turn.action.text === "/gemini-probe first only", "仅把本轮引用的技能发送到桥");
     assert.equal(Boolean(match[3]), turn.action.text === "/gemini-probe first only", "仅把本轮新召回的工作台记忆发送到桥");
@@ -65,7 +66,7 @@ const bridge = createServer(async (req, res) => {
   requests.push(turn);
   if (turn.action.text === "/gemini-probe first only"
       && requests.filter(({ action }) => action.text === turn.action.text).length === 1) {
-    return res.writeHead(409, { "content-type": "application/json" }).end('{"error":"connection_timeout"}');
+    return res.writeHead(409, { "content-type": "application/json" }).end('{"error":"quota"}');
   }
   if (turn.action.action !== "prompt") {
     assert.equal(turn.action.action, "models");
@@ -187,7 +188,7 @@ try {
     return connect(kernel.url, kernel.output);
   }
   let api = await start();
-  const fingerprint = createHash("sha256").update("PROBE_ROLE").update(Buffer.from([1, 0, 0, 0])).digest("hex");
+  const fingerprint = createHash("sha256").update("dsh-role-follow-v1").update(Buffer.from([1, 0, 0, 0])).digest("hex");
   await until(() => applied.length === 1, "未收到真实 DSH 的预设加载确认");
   assert.deepEqual(applied[0], { profile: "web", digest: fingerprint });
   const declaration = await api.call("agentPresets/read", { agentPreset: preset });
@@ -213,7 +214,7 @@ try {
   assert.deepEqual((await pendingOptions).commands, commands);
   let catalog;
   await until(async () => {
-    catalog = await api.call("session/modelCatalog", {});
+    catalog = await api.call("models/catalog", {});
     return catalog.groups.find(group => group.id === preset)?.models.length === models.length;
   }, "自动拉取的模型没有进入原生目录");
   const gemini = catalog.groups.find(group => group.id === preset);
@@ -236,7 +237,7 @@ try {
       const event = entry.event ?? entry;
       return event.type === "turn/end" && event.data?.reason?.kind === "error";
     });
-  }, "首轮连接失败未正常结束，不能验证记忆重试");
+  }, "首轮额度不足未正常结束，不能验证记忆重试");
   await send("/gemini-probe first only");
   await completed(1);
   assert.equal((await options({ action: "set", mode: "default" })).mode, "default");
@@ -246,7 +247,7 @@ try {
   await until(() => applied.length === 2, "新内核未再次确认实际加载的预设");
   assert.deepEqual(applied[1], applied[0]);
   // 重启先从壳读取模型提示，再按恢复的会话核对 CLI 目录。
-  const resumedCatalog = await api.call("session/modelCatalog", {});
+  const resumedCatalog = await api.call("models/catalog", {});
   assert.ok(resumedCatalog.groups.some(group => group.id === preset), "重启后模型目录丢失");
   await send("second only");
   await completed(2);

@@ -202,12 +202,16 @@ pub(crate) fn ensure_unwired(
     dsh_home: &Path,
     profile: &str,
 ) -> Result<bool, String> {
+    unwire_row(spec.row_id, dsh_home, profile)
+}
+
+fn unwire_row(row_id: &str, dsh_home: &Path, profile: &str) -> Result<bool, String> {
     let _patch_guard = crate::lock(&crate::kernel::profile_manifest::PATCH_MUTATION);
     let existing = read_patch(dsh_home, profile)?;
-    let next = if spec.id == builtins::ANTIGRAVITY_NATIVE.id {
+    let next = if row_id == builtins::ANTIGRAVITY_NATIVE.row_id {
         antigravity_preset::unwire(&existing, dsh_home, profile)?
     } else {
-        wiring::remove_row(&existing, spec.row_id)?
+        wiring::remove_row(&existing, row_id)?
     };
     let Some(next) = next else {
         return Ok(false);

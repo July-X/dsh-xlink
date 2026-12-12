@@ -144,7 +144,7 @@ test('每个内置插件都有源码目录，且 package.json 的 name 与 id �
   }
 });
 
-test('内置插件恰好六个可选 + 五个内部模块（再新增时这条要一起改）', () => {
+test('内置插件恰好六个可选 + 四个内部模块（再新增时这条要一起改）', () => {
   // 与 Rust 侧 `builtins.rs` 的
   // `assert_eq!(BUILTINS.len(), 6, "改了登记表就在这里说一句为什么")` **对称**：
   // 两侧各钉一次。只改一侧会留下一份「打包了但没物化」或「物化了但没打包」的
@@ -168,13 +168,13 @@ test('内置插件恰好六个可选 + 五个内部模块（再新增时这条�
   const js = jsRegistry();
   assert.equal(
     rust.length,
-    11,
-    '应交付六个可选内置插件和五个内部模块',
+    10,
+    '应交付六个可选内置插件和四个内部模块',
   );
   assert.equal(
     js.length,
-    11,
-    'prep 必须包含六个可选内置插件和五个内部模块',
+    10,
+    'prep 必须包含六个可选内置插件和四个内部模块',
   );
   assert.ok(
     js.some((entry) => entry.id === 'side-chat') && rust.some((entry) => entry.id === 'side-chat'),
