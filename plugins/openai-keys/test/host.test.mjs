@@ -262,13 +262,14 @@ test("RPC state response is masked and unknown methods fail cleanly", async () =
 test("organization starts overlap; rate limiting cools down only the limited organization", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date("2026-03-31T23:00:00Z") });
   const handlers = createHandlers(makeCtx());
+  const labels = ["slow", "fast", ...Array.from({ length: 9 }, (_, i) => `org-${i + 3}`)];
   const accounts = [];
-  for (const label of ["slow", "fast", "third", "fourth", "fifth"]) {
+  for (const label of labels) {
     const { accountId } = await handlers.addAccount({ label });
     await handlers.setAdminKey({ accountId, key: `sk-admin-test-${label}` });
     accounts.push(accountId);
   }
-  const [slow, fast, third, fourth, fifth] = accounts;
+  const [slow, fast, ...queued] = accounts;
   const calls = [];
   let releaseSlow;
   const slowResponse = new Promise((resolve) => { releaseSlow = resolve; });
@@ -291,9 +292,7 @@ test("organization starts overlap; rate limiting cools down only the limited org
   const first = bill(slow);
   const duplicate = bill(slow);
   const second = bill(fast);
-  const pendingThird = bill(third);
-  const pendingFourth = bill(fourth);
-  const pendingFifth = bill(fifth);
+  const pending = queued.map(bill);
   await setImmediate();
   assert.deepEqual(calls, ["slow"]);
   await tick(1499);
@@ -303,12 +302,16 @@ test("organization starts overlap; rate limiting cools down only the limited org
   assert.deepEqual(calls, ["slow", "fast"]);
   assert.equal((await snapshots())[fast].stale, false);
   assert.equal((await snapshots())[slow], undefined);
+  for (const refresh of pending.slice(0, -1)) {
+    await tick(1500);
+    assert.equal((await refresh).totalCost, 5);
+  }
   await tick(1500);
-  await tick(1500);
-  await Promise.all([pendingThird, pendingFourth]);
-  await tick(1500);
-  assert.equal((await pendingFifth).error.code, "local_rate_limited");
-  assert.deepEqual(calls, ["slow", "fast", "third", "fourth"]);
+  const { error } = await pending.at(-1);
+  assert.equal(error.code, "local_rate_limited");
+  assert.match(error.message, /每分钟最多 10 次组织刷新/);
+  assert.equal(error.retryAfterSeconds, 45);
+  assert.deepEqual(calls, labels.slice(0, 10));
 
   // Clearing a credential while its old request is running cannot refill the cache.
   await handlers.clearAdminKey({ accountId: slow });
@@ -321,14 +324,14 @@ test("organization starts overlap; rate limiting cools down only the limited org
   assert.equal((await snapshots())[fast].stale, true);
   rateLimited = true;
   const providerLimited = bill(fast);
-  const queuedBefore429 = bill(fifth);
+  const queuedBefore429 = bill(queued.at(-1));
   assert.equal((await providerLimited).error.code, "rate_limited");
   // 同一个组织在冷却期内直接拿到同一条限流错误，不再发请求。
   assert.equal((await bill(fast)).error.code, "rate_limited");
   await tick(1500);
   await setImmediate();
   assert.equal((await queuedBefore429).totalCost, 5);
-  assert.deepEqual(calls, ["slow", "fast", "third", "fourth", "fast", "fifth"]);
+  assert.deepEqual(calls, [...labels.slice(0, 10), "fast", labels.at(-1)]);
   const saved = (await snapshots())[fast];
   assert.equal(saved.totalCost, 5);
   assert.equal(saved.rows.length, 1, "快照要带明细，管理弹窗才能不查询就显示上次数据");

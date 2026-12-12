@@ -33,7 +33,7 @@ const billingCache = new Map();
 const billingInflight = new Map();
 // 管理面板和工作台共用发起间隔与额度；慢组织不阻塞其他组织。
 const BILLING_GAP_MS = 1_500;
-const BILLING_MAX_FETCHES_PER_MINUTE = 4;
+const BILLING_MAX_FETCHES_PER_MINUTE = 10;
 let billingChain = Promise.resolve();
 // 限频额度按组织算；一个组织被限流不该让其他组织也读不到用量。
 const billingCooldowns = new Map();
