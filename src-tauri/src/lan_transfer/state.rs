@@ -12,6 +12,10 @@ pub(super) const MAX_PEERS: usize = 16;
 
 /// 已处理过的邀请 ID 最多留多少条（防重放的窗口）。
 pub(super) const SEEN_LIMIT: usize = 4096;
+/// 每个对端各占多少条：SEEN_LIMIT 按信任名额平分。**不能全局共用一个 FIFO**——
+/// 一个已配对对端灌满窗口，就会把别的对端先前被拒或超时的邀请 id 挤出去，
+/// 那些 id 可以重放，接收端会重新弹确认。
+pub(super) const SEEN_PER_PEER: usize = SEEN_LIMIT / MAX_PEERS;
 pub(super) const INVITE_TIME: Duration = Duration::from_secs(90);
 pub(super) const CODE_TIME: Duration = Duration::from_secs(120);
 pub(super) const ALIVE: Duration = Duration::from_secs(15);
@@ -133,9 +137,9 @@ pub(super) struct State {
     pub(super) receipts: VecDeque<Receipt>,
     /// 处理过的邀请 ID（对端 + 邀请 id），防重复接受与重放。
     ///
-    /// **有上限**：只留最近 SEEN_LIMIT 条，早的挤掉。原来是只增不减的集合，
-    /// 而判据「超过 4096 条就回 Busy」与它同涨——累计 4096 次邀请后，接收端
-    /// 会对所有新邀请永久回 Busy，直到进程重启。
+    /// **有上限**：每个对端只留最近 SEEN_PER_PEER 条（合计不超过 SEEN_LIMIT），
+    /// 早的挤掉。原来是只增不减的集合，而判据「超过 4096 条就回 Busy」与它同涨
+    /// ——累计 4096 次邀请后，接收端会对所有新邀请永久回 Busy，直到进程重启。
     pub(super) seen: VecDeque<(String, String)>,
     pub(super) warning: Option<String>,
     pub(super) online: HashMap<String, (SocketAddrV4, Instant)>,
@@ -248,11 +252,24 @@ impl State {
             .iter()
             .any(|(seen_peer, seen_id)| seen_peer == peer && seen_id == id)
     }
-    /// 记下一个处理过的邀请 id；只留最近 SEEN_LIMIT 条，早的挤掉。
+    /// 记下一个处理过的邀请 id；每个对端只留最近 SEEN_PER_PEER 条，早的挤掉。
     pub(super) fn remember_seen(&mut self, peer: &str, id: &str) {
         self.seen.push_back((peer.to_owned(), id.to_owned()));
-        while self.seen.len() > SEEN_LIMIT {
-            self.seen.pop_front();
+        // 按对端分桶淘汰（见 SEEN_PER_PEER）：只挤掉这个对端自己最早的记录。
+        let mut mine = self
+            .seen
+            .iter()
+            .filter(|(seen_peer, _)| seen_peer == peer)
+            .count();
+        while mine > SEEN_PER_PEER {
+            if let Some(at) = self
+                .seen
+                .iter()
+                .position(|(seen_peer, _)| seen_peer == peer)
+            {
+                self.seen.remove(at);
+            }
+            mine -= 1;
         }
     }
     /// 名额满了没有（新设备才能占位；已在册的不占）。
@@ -347,31 +364,55 @@ pub(super) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// 防重放窗口是有界的：记满 SEEN_LIMIT 条后挤掉最早的。
+    /// 防重放窗口是有界的：每个对端记满 SEEN_PER_PEER 条后挤掉自己最早的。
     /// 只增不减的集合会让「超过 4096 条就回 Busy」永久生效，接收端从此收不了任何邀请。
     #[test]
     fn seen_window_is_bounded_and_keeps_the_newest_ids() {
         let mut state = State::default();
-        for index in 0..(SEEN_LIMIT + 10) {
+        for index in 0..(SEEN_PER_PEER + 10) {
             state.remember_seen("peer", &format!("id-{index}"));
         }
-        assert_eq!(state.seen.len(), SEEN_LIMIT, "只留最近 SEEN_LIMIT 条");
+        assert_eq!(state.seen.len(), SEEN_PER_PEER, "只留最近 SEEN_PER_PEER 条");
         assert!(
-            state.seen_before("peer", &format!("id-{}", SEEN_LIMIT + 9)),
+            state.seen_before("peer", &format!("id-{}", SEEN_PER_PEER + 9)),
             "最新的那条要留着"
         );
         assert!(!state.seen_before("peer", "id-0"), "最早的被挤掉了");
         assert!(!state.seen_before("other", "id-1"), "别的对端不算");
     }
 
+    /// 防重放窗口按对端分桶：一个对端灌满窗口不能挤掉另一个对端的记录——被挤掉的
+    /// 邀请 id 可以重放，接收端会重新弹确认。
+    #[test]
+    fn one_peer_cannot_evict_another_peers_seen_ids() {
+        let mut state = State::default();
+        state.remember_seen("quiet", "invite-1");
+        for index in 0..(SEEN_LIMIT + 10) {
+            state.remember_seen("noisy", &format!("id-{index}"));
+        }
+        assert!(
+            state.seen_before("quiet", "invite-1"),
+            "安静对端的记录不能被别的对端挤掉"
+        );
+        assert!(state.seen.len() <= SEEN_LIMIT, "总窗口仍然有界");
+        assert!(
+            state.seen_before("noisy", &format!("id-{}", SEEN_LIMIT + 9)),
+            "灌窗口的对端自己留最新的"
+        );
+        assert!(
+            !state.seen_before("noisy", "id-0"),
+            "灌窗口的对端自己挤掉最早的"
+        );
+    }
+
     /// 防重放窗口记满不等于接收端忙：窗口满了也要能收新的邀请。
     #[test]
     fn a_full_seen_window_does_not_make_the_receiver_busy() {
         let mut state = State::default();
-        for index in 0..SEEN_LIMIT {
+        for index in 0..SEEN_PER_PEER {
             state.remember_seen("peer", &format!("id-{index}"));
         }
-        assert_eq!(state.seen.len(), SEEN_LIMIT);
+        assert_eq!(state.seen.len(), SEEN_PER_PEER);
         assert!(!state.receive_busy(), "记满防重放窗口不等于接收端忙");
     }
 

@@ -212,10 +212,10 @@ fn collect_replies(
     direct: &impl Fn(Ipv4Addr) -> bool,
     end: Instant,
 ) {
-    for _ in 0..48 {
-        if Instant::now() >= end || hints.len() >= limit {
-            break;
-        }
+    // 循环由窗口与读超时收尾（每个数据报最多消费一次，收不到就 Err 退出）。
+    // 原来按旧的候选上限写死 48 次：上限提到 MAX_PEERS(16) 后，同一窗口里先到
+    // 33 个以上不匹配数据报就收不满 16 个候选。
+    while Instant::now() < end && hints.len() < limit {
         let mut bytes = [0; 64];
         match udp.recv_from(&mut bytes) {
             Ok((14, SocketAddr::V4(from))) if bytes[..12] == query[..] => {
@@ -245,7 +245,11 @@ fn discover_udp(
     let mut hints = Vec::new();
     let pairing = kind == PAIR_DISCOVERY;
     // 配对路径的读超时跟着窗口走；其余 kind 沿用原来的 100ms 读超时与 400ms 窗口。
-    let timeout = if pairing { PAIR_WINDOW } else { Duration::from_millis(100) };
+    let timeout = if pairing {
+        PAIR_WINDOW
+    } else {
+        Duration::from_millis(100)
+    };
     if udp.set_read_timeout(Some(timeout)).is_err() || udp.set_nonblocking(false).is_err() {
         return hints;
     }
@@ -263,7 +267,12 @@ fn discover_udp(
             &mut hints,
             limit,
             &direct,
-            Instant::now() + if pairing { PAIR_WINDOW } else { Duration::from_millis(400) },
+            Instant::now()
+                + if pairing {
+                    PAIR_WINDOW
+                } else {
+                    Duration::from_millis(400)
+                },
         );
     }
     // 组播和广播都被网络丢掉时（AP 客户端隔离、路由器过滤组播），对同直连子网
@@ -384,7 +393,9 @@ fn probe(
     // 新版本对端会在探测回应之后补一条自我介绍；旧版本没有这一条，读不到就
     // 按指纹名显示。这一读**单独收窄到 HELLO_TIMEOUT**：沿用 socket 的 800ms
     // 的话，不补这一条的对端会把每个端点拖满 800ms。
-    stream.sock.set_read_timeout(Some(HELLO_TIMEOUT))?;
+    // 收窄失败（对端已重置时 macOS 回 EINVAL）不能让整个端点判成失败：
+    // 拿不到名字就退回指纹名。
+    let _ = stream.sock.set_read_timeout(Some(HELLO_TIMEOUT));
     let name = match wire::read(&mut stream) {
         Ok(reply) => peer_name(&reply),
         Err(_) => None,
@@ -440,9 +451,14 @@ mod tests {
                     listener.send_to(&response, from).unwrap();
                 }
             });
-            discover_udp(&udp, PAIR_DISCOVERY, MAX_PEERS, Some(broadcast), None, |from| {
-                from == ip
-            })
+            discover_udp(
+                &udp,
+                PAIR_DISCOVERY,
+                MAX_PEERS,
+                Some(broadcast),
+                None,
+                |from| from == ip,
+            )
         });
         assert_eq!(hints, [SocketAddrV4::new(ip, 12345)]);
     }
@@ -468,14 +484,7 @@ mod tests {
             SocketAddr::V4(address) => address,
             SocketAddr::V6(_) => unreachable!(),
         };
-        let hints = discover_udp(
-            &udp,
-            DISCOVERY,
-            MAX_PEERS,
-            None,
-            Some(&[target]),
-            |_| true,
-        );
+        let hints = discover_udp(&udp, DISCOVERY, MAX_PEERS, None, Some(&[target]), |_| true);
         assert!(hints.is_empty());
         let mut bytes = [0; 64];
         assert!(
@@ -530,6 +539,85 @@ mod tests {
         assert!(
             seen.windows(2).all(|pair| pair[0] == pair[1]),
             "补扫与重试必须用同一个 query"
+        );
+    }
+
+    /// 候选上限提到 MAX_PEERS 后，读循环不能再按旧的 48 次封顶：同一窗口里先到
+    /// 一批不匹配数据报时，仍然要收满 limit 个候选。
+    #[test]
+    fn unmatched_datagrams_do_not_starve_the_candidate_window() {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let target = match udp.local_addr().unwrap() {
+            SocketAddr::V4(address) => address,
+            SocketAddr::V6(_) => unreachable!(),
+        };
+        let query = [b'X', b'L', 1, 0, 9, 8, 7, 6, 5, 4, 3, 2];
+        let worker = std::thread::spawn(move || {
+            // 先灌噪声，再送应答：接收端必须把噪声读完才轮到应答。
+            for _ in 0..96 {
+                sender.send_to(b"noise", target).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(60));
+            for index in 0..MAX_PEERS as u16 {
+                let mut reply = [0; 14];
+                reply[..12].copy_from_slice(&query);
+                reply[12..].copy_from_slice(&(9000 + index).to_be_bytes());
+                sender.send_to(&reply, target).unwrap();
+            }
+        });
+        let mut hints = Vec::new();
+        collect_replies(
+            &udp,
+            &query,
+            &mut hints,
+            MAX_PEERS,
+            &|_| true,
+            Instant::now() + Duration::from_secs(1),
+        );
+        worker.join().unwrap();
+        assert_eq!(hints.len(), MAX_PEERS, "先到的噪声不能吃掉候选名额");
+    }
+
+    /// 对端已重置时 macOS 的 `set_read_timeout` 会失败，而设计意图是「拿不到名字
+    /// 就退回指纹名」——收窄自我介绍窗口这一步不能把整个端点判成失败。
+    #[test]
+    fn a_reset_connection_does_not_turn_the_probe_into_a_failure() {
+        let source = include_str!("runner.rs");
+        let probe = source
+            .split("fn probe(")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn ").next())
+            .expect("probe 函数体");
+        assert!(
+            !probe.contains("set_read_timeout(Some(HELLO_TIMEOUT))?"),
+            "收窄窗口失败时不能让 probe 返回 Err：scan 会跳过这个端点，15 秒后它从列表消失"
+        );
+    }
+
+    /// 上面那条形状判据不是假设：连接被对端重置后，收窄读窗口这一调在 macOS 上
+    /// 真的会失败（EINVAL）。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn narrowing_the_read_window_fails_on_a_reset_connection() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket2::SockRef::from(&socket)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+            drop(socket);
+        });
+        let socket = TcpStream::connect(endpoint).unwrap();
+        worker.join().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            socket.set_read_timeout(Some(HELLO_TIMEOUT)).is_err(),
+            "重置后的连接上收窄读窗口会失败"
         );
     }
 

@@ -326,8 +326,8 @@ fn pair_in(service: &Service, state: &mut State, peer: &str, secret: [u8; 32]) -
     if ring::hmac::verify(&key, b"xlink-pair", proof.as_ref()).is_err() {
         return Reply::Denied;
     }
-    state.code = None;
-    super::pairing::peer_reply(service, state, peer)
+    let ticket = code.ticket.secret;
+    super::pairing::settle(service, state, peer, ticket)
 }
 pub(super) fn pair_out(
     service: &Arc<Service>,
@@ -985,6 +985,47 @@ mod tests {
         );
         assert_eq!(confirmed, [0, 1]);
     }
+    /// 名额满不能作废配对码（长码路径）：用户照文案去对端删掉一台设备后，要能用
+    /// 同一个码重试，而不是被逼回接收端重新生成。
+    #[test]
+    fn a_full_trust_list_keeps_the_long_pairing_code_usable() {
+        let dir = std::env::temp_dir().join(format!("xlink-lan-long-{}", nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let mut state = service.state.lock().unwrap();
+        state.receiver = Some(Receiver {
+            tcp: TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            discover: None,
+            reply: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+        });
+        let secret = [0x42; 32];
+        state.code = Some(Code {
+            ticket: Ticket {
+                endpoint: "127.0.0.1:1".parse().unwrap(),
+                peer: service.id.clone(),
+                secret,
+            },
+            pin: None,
+            until: Instant::now() + CODE_TIME,
+            tries: 6,
+        });
+        for index in 0..MAX_PEERS {
+            state.local.peers.insert(format!("peer-{index}"), None);
+        }
+        assert!(matches!(
+            pair_in(&service, &mut state, "new-peer", secret),
+            Reply::Limit
+        ));
+        assert!(state.code.is_some(), "名额满时配对码必须留着");
+        state.local.peers.remove("peer-0");
+        assert!(matches!(
+            pair_in(&service, &mut state, "new-peer", secret),
+            Reply::Ok
+        ));
+        assert!(state.code.is_none(), "登记成功才作废配对码");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn cached_receipt_is_authentication_scoped_and_expires() {
         let mut state = State::default();

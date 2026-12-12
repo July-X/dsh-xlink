@@ -61,10 +61,10 @@ pub(super) fn accept(
     }
     let reply = {
         let mut state = service.state.lock().unwrap();
-        if !session.route_ok(&state) || state.receiver.is_none() || !consume(&mut state, ticket) {
+        if !session.route_ok(&state) || state.receiver.is_none() {
             Reply::Expired
         } else {
-            peer_reply(service, &mut state, peer)
+            settle(service, &mut state, peer, ticket)
         }
     };
     wire::write(stream, &reply)
@@ -96,17 +96,26 @@ fn reserve(state: &mut State) -> Result<(String, [u8; 32]), Reply> {
     Ok((pin, code.ticket.secret))
 }
 
-fn consume(state: &mut State, ticket: [u8; 32]) -> bool {
-    if state
+/// 这张票据对应的配对码还在不在（**只查，不作废**）。
+fn issued(state: &State, ticket: [u8; 32]) -> bool {
+    state
         .code
         .as_ref()
         .is_some_and(|code| code.until > Instant::now() && code.ticket.secret == ticket)
-    {
-        state.code = None;
-        true
-    } else {
-        false
+}
+
+/// 票据有效才让对端登记，**登记成功才作废配对码**。名额满回 Limit 时配对码必须
+/// 留着：用户照文案去对端删掉一台设备后，要能用同一个码重试，而不是被逼回接收端
+/// 重新生成。
+pub(super) fn settle(service: &Service, state: &mut State, peer: &str, ticket: [u8; 32]) -> Reply {
+    if !issued(state, ticket) {
+        return Reply::Expired;
     }
+    let reply = peer_reply(service, state, peer);
+    if matches!(reply, Reply::Ok) {
+        state.code = None;
+    }
+    reply
 }
 
 pub(super) fn connect(
@@ -308,8 +317,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 名额满不能作废配对码：用户照文案去对端删掉一台设备后，要能用同一个码重试，
+    /// 而不是被逼回接收端重新生成。
     #[test]
-    fn short_code_budget_and_consumption_are_bound_to_one_generation() {
+    fn a_full_trust_list_keeps_the_pairing_code_usable() {
+        let dir =
+            std::env::temp_dir().join(format!("xlink-lan-keep-{}", super::super::state::nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let mut state = service.state.lock().unwrap();
+        let secret = [7; 32];
+        state.code = Some(Code {
+            ticket: Ticket {
+                endpoint: "127.0.0.1:1".parse().unwrap(),
+                peer: service.id.clone(),
+                secret,
+            },
+            pin: Some("004307".into()),
+            until: Instant::now() + Duration::from_secs(60),
+            tries: 6,
+        });
+        for index in 0..MAX_PEERS {
+            state.local.peers.insert(format!("peer-{index}"), None);
+        }
+        assert!(matches!(
+            settle(&service, &mut state, "new-peer", secret),
+            Reply::Limit
+        ));
+        assert!(state.code.is_some(), "名额满时配对码必须留着");
+        state.local.peers.remove("peer-0");
+        assert!(matches!(
+            settle(&service, &mut state, "new-peer", secret),
+            Reply::Ok
+        ));
+        assert!(state.code.is_none(), "登记成功才作废配对码");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_code_budget_and_ticket_check_are_bound_to_one_generation() {
         let issue = |pin, secret, until| Code {
             ticket: Ticket {
                 endpoint: "127.0.0.1:1".parse().unwrap(),
@@ -333,12 +379,13 @@ mod tests {
         }
         assert!(matches!(reserve(&mut state), Err(Reply::Expired)));
         state.code = Some(issue(Some("004307".into()), [3; 32], until));
-        assert!(!consume(&mut state, [2; 32]));
-        assert!(consume(&mut state, [3; 32]));
-        assert!(!consume(&mut state, [3; 32]));
+        assert!(!issued(&state, [2; 32]), "别的票据不能用");
+        assert!(issued(&state, [3; 32]));
+        state.code = None;
+        assert!(!issued(&state, [3; 32]), "作废之后不能再用");
         state.code = Some(issue(Some("004307".into()), [4; 32], Instant::now()));
         assert!(matches!(reserve(&mut state), Err(Reply::Expired)));
-        assert!(!consume(&mut state, [4; 32]));
+        assert!(!issued(&state, [4; 32]), "过期的票据不能用");
         assert!(valid("000000"));
         assert!(!valid("12345") && !valid("1234567") && !valid("１２３４５６"));
     }
