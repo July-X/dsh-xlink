@@ -21,6 +21,7 @@ const latest = shallowRef(null);
 const dragSnapshot = shallowRef(null);
 const snapshot = computed(() => dragSnapshot.value?.snapshot ?? latest.value);
 const busy = shallowRef(false);
+const isMacOS = /Macintosh/.test(navigator.userAgent);
 const loadError = shallowRef('');
 const actionError = shallowRef('');
 const settings = shallowRef('');
@@ -200,6 +201,9 @@ onBeforeUnmount(() => {
           <p v-if="snapshot.network_error || snapshot.network_warning">{{ snapshot.network_error || snapshot.network_warning }}</p>
           <p v-else-if="snapshot.selected">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
           <p v-else>请先确认一张可用的局域网网卡。仅打开此页面不会开启接收。</p>
+          <p v-if="isMacOS && snapshot.receiving" class="lan-hint">
+            macOS 15+ 若系统询问过「本地网络」并被拒绝，需到「系统设置 → 隐私与安全性 → 本地网络」手动打开，系统不会再次询问。
+          </p>
           <el-switch
             :model-value="snapshot.receiving" active-text="允许接收" aria-label="允许接收"
             :disabled="busy || (!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error))"
@@ -311,6 +315,7 @@ onBeforeUnmount(() => {
 }
 .lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: 8px; }
 .lan-alert, .lan-warning { padding: 8px 12px; border-radius: 8px; }
+.lan-hint { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .lan-transfer > .lan-alert { position: sticky; top: 0; z-index: 1; margin: 0; }
 .lan-alert { color: var(--danger-strong); background: var(--surface-raised); border: 1px solid var(--danger-line); }
 .lan-warning { color: var(--warning); background: var(--warning-fill); }

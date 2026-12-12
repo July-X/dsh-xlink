@@ -139,6 +139,10 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                 discover: discovered.ok(),
                 reply,
             });
+            // 接收端只监听不发起访问时，macOS 15+ 可能一直不弹本地网络询问；
+            // 主动触发一次，用户才会在“接收已开启”的当下看到系统对话框。
+            #[cfg(target_os = "macos")]
+            binding.prompt_local_network();
         }
         Action::SetReceive { .. } => {}
         Action::CreateCode { direct } => {

@@ -122,12 +122,29 @@ impl Binding {
     pub(super) fn discovery_listener(&self) -> io::Result<UdpSocket> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         bind_interface(&socket, self.index)?;
-        // 绑到多播组地址：只收这一组的包，等价于 Windows 的 IP_IFLIST 入站过滤。
-        socket.bind(&SocketAddrV4::new(*GROUP.ip(), GROUP.port()).into())?;
+        // 绑 0.0.0.0 + IP_BOUND_IF：入站已经按接口过滤，再靠组加入只收这一组。
+        // 与 Windows 的 IP_IFLIST 同一语义，但不在 bind 阶段把目标地址钉死——
+        // 钉死组地址会让 unicast / 广播探测根本到不了这个套接字（2026-12-12
+        // 配对失败复盘：接收端只绑组地址时，发送端的探测没有应答）。
+        socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GROUP.port()).into())?;
         // 只加入本接口的组：别的网卡上的同名组不会送到这个套接字。
         socket.join_multicast_v4(GROUP.ip(), &self.ip)?;
         socket.set_nonblocking(true)?;
         Ok(socket.into())
+    }
+
+    /// macOS 15+ 的本地网络权限只在进程发起一次局域网访问时才会弹窗。接收端
+    /// 平时只绑定监听，永远不会发起访问——对端发来的探测又被系统丢掉，于是
+    /// 「接收已开启」却永远发现不了，用户也看不到系统询问。按 TN3179 的做法，
+    /// 连一个 UDP 套接字到本子网地址即可触发弹窗（不发送任何流量）。
+    pub(super) fn prompt_local_network(&self) {
+        // 连一个本子网内大概率不存在的地址：connect 不发任何流量，只让系统看到
+        // 一次局域网访问，从而弹出授权询问。
+        let target = Ipv4Addr::from((u32::from(self.ip) & self.mask) | 1);
+        let Ok(socket) = std::net::UdpSocket::bind((self.ip, 0)) else {
+            return;
+        };
+        let _ = socket.connect((target, 9));
     }
 }
 
@@ -307,19 +324,30 @@ mod tests {
     }
 
     #[test]
-    fn macos_discovery_listener_binds_the_multicast_group() {
-        // 这是 macOS 与 Windows 的关键差别：Windows 不许把套接字绑到多播组
-        // 地址，所以那边用 IP_IFLIST 过滤入站。macOS/BSD 允许——不绑组地址就
-        // 收不到组播，发现链路直接断。
+    fn macos_discovery_listener_binds_the_interface() {
+        // 只绑接口（IP_BOUND_IF）+ 加入组，不把目标地址钉成组地址：钉死之后
+        // 除了该组以外的探测都到不了套接字，收发两端就只剩一条发现路径。
         let Some(binding) = any_binding() else {
             return;
         };
-        let listener = binding.discovery_listener();
-        assert!(
-            listener.is_ok(),
-            "多播监听失败：{:?}",
-            listener.err().map(|error| error.to_string())
+        let listener = match binding.discovery_listener() {
+            Ok(listener) => listener,
+            Err(error) => panic!("多播监听失败：{error}"),
+        };
+        assert_eq!(
+            listener.local_addr().unwrap().ip(),
+            Ipv4Addr::UNSPECIFIED,
+            "发现端口必须绑到 0.0.0.0：绑死组地址会漏掉直发探测"
         );
+    }
+
+    #[test]
+    fn local_network_prompt_is_best_effort() {
+        let Some(binding) = any_binding() else {
+            return;
+        };
+        // 只要求不 panic；系统是否弹窗由 macOS 的隐私状态决定。
+        binding.prompt_local_network();
     }
 
     #[test]
