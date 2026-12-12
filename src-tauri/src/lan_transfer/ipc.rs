@@ -404,6 +404,9 @@ pub(super) fn stop() {
         let mut state = service.state.lock().unwrap();
         state.stopped = true;
         state.invalidate(None);
+        // 退出前把内存里的本机设置写回盘：扫描期间学到的对端设备名只在内存里
+        // （落盘要 fsync，不能占着全局状态锁）。
+        let _ = service.flush(&mut state);
     }
 }
 

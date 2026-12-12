@@ -251,7 +251,7 @@ fn scan(
             if state.generation == generation && state.local.peers.contains_key(&pin) {
                 state.online.insert(pin.clone(), (endpoint, Instant::now()));
                 if let Some(name) = name {
-                    remember_name(&service, &mut state, &pin, name);
+                    remember_name(&mut state, &pin, name);
                 }
             }
         }
@@ -304,21 +304,22 @@ fn probe(
     Ok(Some((pin, name)))
 }
 
-/// 记住对端的电脑名。**只在名字变了时才落盘**：探测每几秒一次，不能每次
-/// 都重写 local.json。
-fn remember_name(service: &Service, state: &mut State, pin: &str, name: String) {
-    // 落盘前再过一次：对端给的名字是不可信输入。
+/// 记住对端的电脑名。**只落在内存里**：探测每几秒一次，落盘要 fsync，而
+/// 扫描线程是持着全局状态锁调进来的——持锁 fsync 会把 UI 快照轮询与新连接处理
+/// 一起堵住。名字随本机设置一起落盘：配对、换目录、记历史这些用户动作都会写
+/// local.json，退出前再补一次（`Service::flush`），所以重启后仍能显示对端名。
+///
+/// 返回值：名字是否变了。没变就不必再动内存，也不必再落盘。
+fn remember_name(state: &mut State, pin: &str, name: String) -> bool {
+    // 记下来之前再过一次：对端给的名字是不可信输入。
     let Some(name) = peer_name_of(&name) else {
-        return;
+        return false;
     };
     if state.local.names.get(pin) == Some(&name) {
-        return;
+        return false;
     }
-    let mut local = state.local.clone();
-    local.names.insert(pin.to_owned(), name);
-    if service.save(state, local).is_err() {
-        state.warning = Some("对端设备名未能写入本机设置".into());
-    }
+    state.local.names.insert(pin.to_owned(), name);
+    true
 }
 fn notify(app: &AppHandle) {
     super::notify_invitation(app, NOTICE);
@@ -360,7 +361,7 @@ mod tests {
     }
 
     /// 对端给的设备名是不可信输入：它决定用户看到的是哪台机器，而设备名正是
-    /// 用户判断「要不要接受这台设备的文件」的依据。落盘前必须剥掉不可见 /
+    /// 用户判断「要不要接受这台设备的文件」的依据。记下来之前必须剥掉不可见 /
     /// 双向控制字符，剥完为空就当对方没说——不能把对方的伪装名存下来。
     #[test]
     fn a_hostile_peer_name_is_stripped_before_it_is_stored() {
@@ -370,14 +371,18 @@ mod tests {
         let pin = "e".repeat(64);
         {
             let mut state = service.state.lock().unwrap();
-            remember_name(&service, &mut state, &pin, "Mac\u{202E}Book\u{200B}".into());
+            assert!(remember_name(
+                &mut state,
+                &pin,
+                "Mac\u{202E}Book\u{200B}".into()
+            ));
             assert_eq!(
                 state.local.names.get(&pin).map(String::as_str),
                 Some("MacBook"),
-                "对端名里的不可见字符必须在落盘前剥掉"
+                "对端名里的不可见字符必须在记下来之前剥掉"
             );
-            // 全是不可见字符 = 对方没说名字：不写盘。
-            remember_name(&service, &mut state, &pin, "\u{202E}\u{200B}".into());
+            // 全是不可见字符 = 对方没说名字：不记。
+            assert!(!remember_name(&mut state, &pin, "\u{202E}\u{200B}".into()));
             assert_eq!(
                 state.local.names.get(&pin).map(String::as_str),
                 Some("MacBook"),
@@ -392,35 +397,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 对端电脑名要记进本机设置（重启后还在），而且**名字没变时不能重写文件**：
-    /// 探测每几秒一次，每次都落盘会一直磨磁盘。
+    /// 对端电脑名要记进本机设置（重启后还在），而且**记名字本身不落盘**：
+    /// 探测每几秒一次，落盘要 fsync，而扫描线程是持着全局状态锁进来的——
+    /// 持锁 fsync 会把 UI 快照轮询与新连接处理一起堵住。
     #[test]
-    fn a_peer_name_is_remembered_and_left_alone_when_it_does_not_change() {
+    fn a_peer_name_is_remembered_in_memory_and_written_with_the_settings() {
         let dir = std::env::temp_dir().join(format!("xlink-lan-name-{}", nonce()));
         std::fs::create_dir_all(&dir).unwrap();
         let service = Service::open_in(dir.clone(), &dir).unwrap();
         let pin = "d".repeat(64);
         {
             let mut state = service.state.lock().unwrap();
-            remember_name(&service, &mut state, &pin, "同事的 MacBook".into());
+            assert!(
+                remember_name(&mut state, &pin, "同事的 MacBook".into()),
+                "新名字要记住"
+            );
             assert_eq!(
                 state.local.names.get(&pin).map(String::as_str),
                 Some("同事的 MacBook")
             );
-            let file = dir.join("local.json");
-            let before = std::fs::metadata(&file).unwrap().modified().unwrap();
-            remember_name(&service, &mut state, &pin, "同事的 MacBook".into());
-            assert_eq!(
-                std::fs::metadata(&file).unwrap().modified().unwrap(),
-                before,
-                "名字没变就不该重写设置文件"
+            assert!(
+                !remember_name(&mut state, &pin, "同事的 MacBook".into()),
+                "名字没变就不必再动"
             );
-            remember_name(&service, &mut state, &pin, "同事的 iMac".into());
-            assert_eq!(
-                state.local.names.get(&pin).map(String::as_str),
-                Some("同事的 iMac")
+            assert!(
+                !dir.join("local.json").exists(),
+                "记名字不落盘：扫描线程里不许 fsync"
             );
+            // 用户动作（配对）落盘时，名字跟着本机设置一起写进去。
+            service.add_peer(&mut state, &pin, None).unwrap();
         }
+        // 重启后仍能显示对端名。
+        let reopened = Service::open_in(dir.clone(), &dir).unwrap();
+        let state = reopened.state.lock().unwrap();
+        assert_eq!(
+            state.local.names.get(&pin).map(String::as_str),
+            Some("同事的 MacBook")
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 退出前那一次落盘：扫描期间学到的对端名只在内存里，退出时补写一次，
+    /// 重启后仍能显示对端名。
+    #[test]
+    fn a_peer_name_is_persisted_when_the_settings_are_flushed() {
+        let dir = std::env::temp_dir().join(format!("xlink-lan-flush-{}", nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let pin = "f".repeat(64);
+        {
+            let mut state = service.state.lock().unwrap();
+            service.add_peer(&mut state, &pin, None).unwrap();
+            remember_name(&mut state, &pin, "同事的 iMac".into());
+            service.flush(&mut state).unwrap();
+        }
+        let reopened = Service::open_in(dir.clone(), &dir).unwrap();
+        let state = reopened.state.lock().unwrap();
+        assert_eq!(
+            state.local.names.get(&pin).map(String::as_str),
+            Some("同事的 iMac")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 扫描路径不许落盘：形状判据钉住「记名字这件事里没有写盘」。
+    ///
+    /// 落盘要 fsync，而 remember_name 是被扫描线程**持着全局状态锁**调进来的：
+    /// 一旦在这里写盘，UI 快照轮询与新连接处理就都被挡住。
+    #[test]
+    fn the_scan_path_never_writes_the_settings_file() {
+        let source = include_str!("runner.rs");
+        let remember = source
+            .split("fn remember_name(")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn ").next())
+            .expect("remember_name 函数体");
+        assert!(
+            !remember.contains("save("),
+            "记名字不许落盘：落盘要 fsync，而扫描线程持着全局状态锁"
+        );
     }
 }

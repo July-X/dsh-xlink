@@ -197,6 +197,15 @@ impl Service {
             .clone()
             .unwrap_or_else(|| self.root.join("received"))
     }
+    /// 把内存里的本机设置写回 local.json（退出前用一次）。
+    ///
+    /// 扫描线程记对端名时只改内存——落盘要 fsync，持着全局状态锁写会把 UI 快照
+    /// 轮询与新连接处理一起堵住。名字随本机设置一起落盘：配对、换目录、记历史
+    /// 这些用户动作都会写 local.json，退出前再补这一次，名字才不会随进程消失。
+    pub(super) fn flush(&self, state: &mut State) -> Result<(), String> {
+        let local = state.local.clone();
+        self.save(state, local)
+    }
     pub(super) fn save(&self, state: &mut State, local: Local) -> Result<(), String> {
         let bytes = serde_json::to_vec(&local).map_err(|_| "无法保存局域网传输设置")?;
         atomic_write_private(&self.file, &bytes).map_err(|_| "无法保存局域网传输设置")?;
