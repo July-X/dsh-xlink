@@ -20,7 +20,7 @@ test('shows the unsupported notice and no operable UI when the build has the fea
       core: { async invoke(cmd, { request }) {
         assert.equal(cmd, 'lan_transfer');
         calls.push(request);
-        return { supported: false, device: '', interfaces: [], selected: null, network_error: null,
+        return { supported: false, device: '', device_id: '', interfaces: [], selected: null, network_error: null,
           network_warning: null, receiving: false, pairing_code: null, peers: [], invitation: null,
           transfers: [], folder: '', history: [] };
       } },

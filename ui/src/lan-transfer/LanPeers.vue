@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
-import { Monitor, Search, Upload, UserPlus } from '@lucide/vue';
+import { Monitor, Search, Upload, UserMinus, UserPlus } from '@lucide/vue';
 import { listenFileDrop } from '../shell/bridge.js';
 import { formatActionError } from '../shell/notify.js';
 
@@ -90,8 +90,8 @@ onBeforeUnmount(() => {
   <section class="lan-peers" aria-label="已配对设备">
     <div class="lan-peer-toolbar">
       <el-input
-        id="lan-peer-search" v-model="search" :prefix-icon="Search" placeholder="按设备编号或 IP 筛选"
-        aria-label="按设备编号或 IP 筛选" aria-controls="lan-peer-list" :disabled="dragging" clearable
+        id="lan-peer-search" v-model="search" :prefix-icon="Search" placeholder="按设备名称或 IP 筛选"
+        aria-label="按设备名称或 IP 筛选" aria-controls="lan-peer-list" :disabled="dragging" clearable
       />
       <el-button :icon="UserPlus" aria-haspopup="dialog" @click="emit('pair')">配对设备</el-button>
     </div>
@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
       <div v-if="!matchingPeers.length" class="lan-empty" role="status">
         <Monitor :size="28" aria-hidden="true" />
         <strong>{{ peers.length ? '没有符合筛选条件的设备' : '还没有配对设备' }}</strong>
-        <span>{{ peers.length ? '试试其他设备编号或 IP。' : '配对后，就可以把文件拖到在线设备上。' }}</span>
+        <span>{{ peers.length ? '试试其他设备名称或 IP。' : '配对后，就可以把文件拖到在线设备上。' }}</span>
       </div>
       <ul id="lan-peer-list" ref="cards" v-show="matchingPeers.length" class="lan-peer-grid">
         <li v-for="peer in matchingPeers" :key="peer.id" class="lan-peer">
@@ -114,7 +114,10 @@ onBeforeUnmount(() => {
             <span>{{ networkReady && peer.ip ? peer.ip : '暂不可接收' }}</span>
             <span class="lan-send"><Upload v-if="hover === peer.id" :size="12" aria-hidden="true" />{{ hover === peer.id ? '松手即发送' : '选文件发送' }}</span>
           </button>
-          <el-button class="lan-remove" link :disabled="busy" :aria-label="`移除设备 ${peer.device}`" @click="emit('remove', peer.id)">移除</el-button>
+          <el-button
+            class="lan-remove" link :icon="UserMinus" :disabled="busy"
+            :aria-label="`移除设备 ${peer.device}`" @click="emit('remove', peer.id)"
+          >移除</el-button>
         </li>
       </ul>
     </div>

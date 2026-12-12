@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
-import { FolderOpen, History, Monitor, Network } from '@lucide/vue';
+import {
+  Check, Copy, FolderOpen, FolderPlus, History, KeyRound, Monitor, Network, RotateCcw, UserPlus, X,
+} from '@lucide/vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { formatBytes } from '../shell/labels.js';
@@ -161,13 +163,17 @@ onBeforeUnmount(() => {
             <p>总大小：{{ formatBytes(snapshot.invitation.total) }}</p>
             <p>保存到：{{ snapshot.invitation.folder }}</p>
             <div class="lan-controls">
-              <el-button type="primary" :disabled="busy" @click="act('accept', { id: snapshot.invitation.id })">接受</el-button>
-              <el-button :disabled="busy" @click="act('reject', { id: snapshot.invitation.id })">拒绝</el-button>
+              <el-button
+                type="primary" :icon="Check" :disabled="busy"
+                @click="act('accept', { id: snapshot.invitation.id })"
+              >接受</el-button>
+              <el-button :icon="X" :disabled="busy" @click="act('reject', { id: snapshot.invitation.id })">拒绝</el-button>
             </div>
           </section>
           <LanTransferActivity
             v-if="snapshot.transfers.length" :transfers="snapshot.transfers" :busy="busy"
             @cancel="act('cancel', { id: $event })"
+            @open-folder="act('open_folder', { id: $event })"
           />
         </aside>
       </div>
@@ -178,7 +184,8 @@ onBeforeUnmount(() => {
         append-to-body align-center destroy-on-close @update:model-value="settings = ''"
       >
         <div v-if="settings === 'network'" class="lan-settings">
-          <p>本机设备编号：<strong>{{ snapshot.device }}</strong></p>
+          <p>本机名称：<strong>{{ snapshot.device }}</strong></p>
+          <p>本机设备编号：<strong>{{ snapshot.device_id }}</strong></p>
           <label for="lan-interface">绑定网卡</label>
           <el-select
             id="lan-interface" class="lan-interface" popper-class="lan-interface-options" fit-input-width
@@ -210,11 +217,14 @@ onBeforeUnmount(() => {
           <form class="lan-settings" @submit.prevent="addPeer">
             <label for="lan-peer-code">对端配对码</label>
             <el-input id="lan-peer-code" v-model="peerCode" inputmode="numeric" autocomplete="off" :maxlength="1024" placeholder="输入六位配对码，或粘贴长配对码" />
-            <el-button type="primary" native-type="submit" :disabled="!canPair">添加设备</el-button>
+            <el-button type="primary" native-type="submit" :icon="UserPlus" :disabled="!canPair">添加设备</el-button>
           </form>
           <div class="lan-settings lan-share">
             <div class="lan-controls">
-              <el-button :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code')">生成六位配对码</el-button>
+              <el-button
+                :icon="KeyRound" :disabled="busy || !snapshot.receiving || !!snapshot.network_error"
+                @click="act('create_code')"
+              >生成六位配对码</el-button>
               <el-button link :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code', { direct: true })">使用长码直连</el-button>
             </div>
             <template v-if="snapshot.pairing_code">
@@ -228,7 +238,7 @@ onBeforeUnmount(() => {
                   <code class="lan-pin" aria-describedby="lan-pin-label">
                     <span v-for="(digit, index) in snapshot.pairing_code" :key="index">{{ digit }}</span>
                   </code>
-                  <el-button link type="primary" @click="copyPairingCode">复制配对码</el-button>
+                  <el-button link type="primary" :icon="Copy" @click="copyPairingCode">复制配对码</el-button>
                 </div>
               </template>
               <p>仅通过可信渠道分享，2 分钟内有效，成功后立即失效。</p>
@@ -240,8 +250,8 @@ onBeforeUnmount(() => {
           <p>更改目录只影响之后接受的文件。已保存的文件不会移动。</p>
           <strong class="lan-path">{{ snapshot.folder || '未设置' }}</strong>
           <div class="lan-controls">
-            <el-button :disabled="busy" @click="act('reset_folder')">恢复默认目录</el-button>
-            <el-button type="primary" :disabled="busy" @click="act('pick_folder')">选择目录</el-button>
+            <el-button :icon="RotateCcw" :disabled="busy" @click="act('reset_folder')">恢复默认目录</el-button>
+            <el-button type="primary" :icon="FolderPlus" :disabled="busy" @click="act('pick_folder')">选择目录</el-button>
           </div>
         </div>
         <LanTransferHistory

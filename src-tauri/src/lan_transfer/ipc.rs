@@ -215,6 +215,9 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                     format!("保存位置不可用；请选择可写的{VOLUME_HINT}")
                 }
             })?;
+            // 这批文件的**真实落盘目录**：应用自建的 received/ 或用户自选目录。
+            // 面板的「打开所在目录」必须指向它，不能只指默认位置。
+            let folder_path = folder.path().to_owned();
             let mut state = service.state.lock().unwrap();
             if state.generation != generation
                 || state.local.folder != custom
@@ -243,6 +246,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                 bytes: 0,
                 total: view.total,
                 message: None,
+                folder: Some(folder_path),
             });
         }
         Action::Reject { id } => {
@@ -267,13 +271,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             change_folder(service, None)?;
         }
         Action::OpenFolder { id } => {
-            let path = state
-                .local
-                .history
-                .iter()
-                .find(|h| h.id == id)
-                .and_then(|h| h.folder.clone())
-                .ok_or("没有可打开的接收目录")?;
+            let path = folder_for(&state, &id).ok_or("没有可打开的接收目录")?;
             drop(state);
             let folder = FrozenDirectory::open(&path, 0)
                 .map_err(|_| "保存目录已移动、不可用或不再是本地目录")?;
@@ -289,6 +287,23 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
     }
     Ok(())
 }
+/// 「打开所在目录」的目标：传输卡片按传输 id 找，历史条目按历史 id 找。
+/// 两处的目录都是那批文件真正写入的那个（应用自建的 received/ 或用户自选目录）。
+fn folder_for(state: &State, id: &str) -> Option<PathBuf> {
+    state
+        .transfers
+        .iter()
+        .find(|t| t.id == id)
+        .and_then(|t| t.folder.clone())
+        .or_else(|| {
+            state
+                .local
+                .history
+                .iter()
+                .find(|h| h.id == id)
+                .and_then(|h| h.folder.clone())
+        })
+}
 fn change_folder(service: &Service, path: Option<PathBuf>) -> Result<(), String> {
     let mut state = service.state.lock().unwrap();
     let mut local = state.local.clone();
@@ -303,6 +318,7 @@ fn change_folder(service: &Service, path: Option<PathBuf>) -> Result<(), String>
 fn remove_peer(service: &Service, state: &mut State, peer: &str) -> Result<(), String> {
     let mut local = state.local.clone();
     local.peers.remove(peer);
+    local.names.remove(peer);
     service.save(state, local)?;
     state.online.remove(peer);
     state.receipts.retain(|receipt| receipt.peer != peer);
@@ -371,10 +387,11 @@ fn snapshot(service: &Service) -> Value {
             .map(|h| h.finished_at);
         (std::cmp::Reverse(recent), device, (*pin).clone())
     });
-    let peers = peers.into_iter().map(|id| json!({"id": id, "device": wire::device(id), "ip": state.online.get(id).filter(|(_, checked)| checked.elapsed() < ALIVE).map(|(addr, _)| addr.ip())})).collect::<Vec<_>>();
-    let history = state.local.history.iter().map(|item| json!({ "id": item.id, "device": item.device, "direction": item.direction, "finished_at": item.finished_at, "files": item.files, "partial": item.partial })).collect::<Vec<_>>();
+    let peers = peers.into_iter().map(|id| json!({"id": id, "device": state.device_name(id), "ip": state.online.get(id).filter(|(_, checked)| checked.elapsed() < ALIVE).map(|(addr, _)| addr.ip())})).collect::<Vec<_>>();
+    // 旧历史可能没有 peer 字段（那时还没记），那时用它自己存下来的名字。
+    let history = state.local.history.iter().map(|item| json!({ "id": item.id, "device": if item.peer.is_empty() { item.device.clone() } else { state.device_name(&item.peer) }, "direction": item.direction, "finished_at": item.finished_at, "files": item.files, "partial": item.partial })).collect::<Vec<_>>();
     json!({
-        "supported": true, "device": wire::device(&service.id), "interfaces": interfaces,
+        "supported": true, "device": service.name.clone(), "device_id": wire::device(&service.id), "interfaces": interfaces,
         "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_ref().or(interface_error.as_ref()),
         "receiving": state.receiver.is_some(), "network_warning": state.warning,
         "pairing_code": state.code.as_ref().filter(|c| c.active()).map(|c| c.pin.clone().unwrap_or_else(|| encode(&c.ticket))),
@@ -403,8 +420,83 @@ mod tests {
         let service = Service::open_in(dir.clone(), &dir).unwrap();
         let value = snapshot(&service);
         assert_eq!(value["supported"], json!(true));
-        assert!(value["device"].as_str().unwrap().starts_with("XL-"));
+        // 设备名是电脑真名（读不到系统名时退回指纹名），设备编号仍是 XL- 派生的。
+        assert!(!value["device"].as_str().unwrap().is_empty());
+        assert!(value["device_id"].as_str().unwrap().starts_with("XL-"));
+        // 读得到系统电脑名时，本机名就是它——不能是 XL- 派生的指纹串。
+        if let Some(name) = crate::lan_transfer::machine::computer_name() {
+            assert_eq!(value["device"], json!(name));
+            assert_ne!(value["device"], value["device_id"]);
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 对端显示名：认得的电脑名优先，认不得退回指纹名。名字只是显示标签，
+    /// 身份永远是密钥指纹——所以两条判据要分开看。
+    #[test]
+    fn a_peer_shows_its_computer_name_once_known() {
+        let dir = std::env::temp_dir().join(format!("xlink-lan-names-{}", nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let peer = "c".repeat(64);
+        {
+            let mut state = service.state.lock().unwrap();
+            service.add_peer(&mut state, &peer, None).unwrap();
+        }
+        // 还没学到名字时退回指纹名。
+        assert_eq!(
+            snapshot(&service)["peers"][0]["device"],
+            json!(wire::device(&peer))
+        );
+        // 学到之后显示电脑名。
+        {
+            let mut state = service.state.lock().unwrap();
+            let mut local = state.local.clone();
+            local.names.insert(peer.clone(), "同事的 MacBook".into());
+            service.save(&mut state, local).unwrap();
+        }
+        assert_eq!(
+            snapshot(&service)["peers"][0]["device"],
+            json!("同事的 MacBook")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「打开所在目录」按记录查那批文件真正写入的目录：传输卡片先按传输 id
+    /// 找，历史条目再按历史 id 找；找不到就没有可打开的目录。
+    #[test]
+    fn an_opened_folder_is_the_one_the_batch_was_written_to() {
+        let mut state = State::default();
+        state.add_transfer(Transfer {
+            id: "transfer".into(),
+            device: "peer".into(),
+            peer: "pin".into(),
+            direction: "received".into(),
+            state: "saved",
+            bytes: 1,
+            total: 1,
+            message: None,
+            folder: Some(PathBuf::from("batch-dir")),
+        });
+        state.local.history.push_back(History {
+            id: "history".into(),
+            device: "peer".into(),
+            peer: "pin".into(),
+            direction: "received".into(),
+            finished_at: 0,
+            files: vec!["a.txt".into()],
+            partial: false,
+            folder: Some(PathBuf::from("older-dir")),
+        });
+        assert_eq!(
+            folder_for(&state, "transfer"),
+            Some(PathBuf::from("batch-dir"))
+        );
+        assert_eq!(
+            folder_for(&state, "history"),
+            Some(PathBuf::from("older-dir"))
+        );
+        assert_eq!(folder_for(&state, "missing"), None);
     }
 
     #[test]
@@ -443,6 +535,7 @@ mod tests {
                     bytes: 0,
                     total: 1,
                     message: None,
+                    folder: None,
                 });
             }
         }

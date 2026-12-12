@@ -10,6 +10,8 @@ mod files_common;
 #[cfg(any(windows, target_os = "macos"))]
 mod ipc;
 #[cfg(any(windows, target_os = "macos"))]
+mod machine;
+#[cfg(any(windows, target_os = "macos"))]
 mod network_common;
 #[cfg(any(windows, target_os = "macos"))]
 mod pairing;
@@ -65,7 +67,7 @@ pub(crate) async fn lan_transfer(
 /// 门禁关着时命令回这份空壳：面板靠 `supported === false` 显示
 /// 「此构建未启用局域网传输」。
 fn unsupported_snapshot() -> Value {
-    serde_json::json!({ "supported": false, "device": "", "interfaces": [], "selected": null, "network_error": null, "network_warning": null, "receiving": false, "pairing_code": null, "peers": [], "invitation": null, "transfers": [], "folder": "", "history": [] })
+    serde_json::json!({ "supported": false, "device": "", "device_id": "", "interfaces": [], "selected": null, "network_error": null, "network_warning": null, "receiving": false, "pairing_code": null, "peers": [], "invitation": null, "transfers": [], "folder": "", "history": [] })
 }
 fn is_local_panel(window: &Webview) -> bool {
     window.label() == "main"
@@ -150,6 +152,7 @@ mod tests {
         assert_eq!(value["supported"], serde_json::json!(false));
         for key in [
             "device",
+            "device_id",
             "interfaces",
             "selected",
             "network_error",

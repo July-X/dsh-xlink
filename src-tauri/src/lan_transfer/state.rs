@@ -1,4 +1,4 @@
-use super::{network::Binding, wire};
+use super::{machine, network::Binding, wire};
 use crate::shell::{atomic_write::atomic_write_private, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -35,6 +35,10 @@ pub(super) struct Local {
     pub(super) peers: HashMap<String, Option<SocketAddrV4>>,
     pub(super) folder: Option<PathBuf>,
     pub(super) history: VecDeque<History>,
+    /// 对端电脑名：pin → 名字。**只是显示标签，不是身份**——身份永远是密钥
+    /// 指纹。旧的 local.json 没有这一项，留空即可，不用迁移。
+    #[serde(default)]
+    pub(super) names: HashMap<String, String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -48,6 +52,8 @@ pub(super) struct Transfer {
     pub(super) bytes: u64,
     pub(super) total: u64,
     pub(super) message: Option<String>,
+    /// 接收方的真实落盘目录（发起的发送没有）。面板据此给出「打开所在目录」。
+    pub(super) folder: Option<PathBuf>,
 }
 impl Transfer {
     pub(super) fn active(&self) -> bool {
@@ -140,6 +146,8 @@ pub(super) struct State {
 pub(super) struct Service {
     pub(super) identity: wire::Identity,
     pub(super) id: String,
+    /// 本机显示用的设备名（电脑真名）。读不到系统名时退回指纹名。
+    pub(super) name: String,
     pub(super) server: Arc<rustls::ServerConfig>,
     pub(super) root: PathBuf,
     file: PathBuf,
@@ -167,10 +175,12 @@ impl Service {
         // 登录钥匙串里、不落文件，这个路径参数在 macOS 上不使用。
         let identity = super::secret::open(&dir.join("identity.dpapi"))?;
         let id = identity.id()?;
+        let name = machine::computer_name().unwrap_or_else(|| wire::device(&id));
         let server = identity.server().map_err(|_| "无法加载本机设备密钥")?;
         Ok(Arc::new(Self {
             identity,
             id,
+            name,
             server,
             root,
             file,
@@ -285,6 +295,15 @@ impl State {
     }
     pub(super) fn transfer(&mut self, id: &str) -> Option<&mut Transfer> {
         self.transfers.iter_mut().find(|item| item.id == id)
+    }
+    /// 设备显示名：认得的电脑名优先，认不得就用指纹名兜底。
+    pub(super) fn device_name(&self, pin: &str) -> String {
+        self.local
+            .names
+            .get(pin)
+            .map(|name| machine::sanitize(name))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| wire::device(pin))
     }
 }
 pub(super) fn time_ms() -> u64 {

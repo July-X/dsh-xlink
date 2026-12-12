@@ -242,6 +242,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_JobObjects",
   "Win32_System_Pipes",
   "Win32_System_Registry",
+  # GetComputerNameExW(ComputerNameDnsHostname)：取本机 DNS 主机名当设备名。
+  # 局域网传输的面板与对端要显示电脑真名，不能只显示密钥指纹派生的 XL-XXXX。
+  "Win32_System_SystemInformation",
   # GetTimeZoneInformationForYear / GetDynamicTimeZoneInformation：按**指定年份**
   # 取时区规则与当年的 UTC 偏移。Windows 的 SystemTimeToTzSpecificLocalTime
   # 按当前生效的规则换算，跨年会算错（见 shell/localtime.rs）。

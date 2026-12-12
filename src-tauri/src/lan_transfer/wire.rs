@@ -34,7 +34,8 @@ pub(super) fn fingerprint(cert: &[u8]) -> Result<String, Error> {
 }
 
 pub(super) fn device(id: &str) -> String {
-    format!("XL-{}", id[..8].to_ascii_uppercase())
+    // 短 id 不 panic：历史里旧记录可能没有 peer 字段（空串），显示层会拿它兜底。
+    format!("XL-{}", id.get(..8).unwrap_or(id).to_ascii_uppercase())
 }
 
 impl Identity {
@@ -268,6 +269,12 @@ pub(super) enum Request {
 #[serde(rename_all = "snake_case", tag = "result")]
 pub(super) enum Reply {
     Ok,
+    /// 设备名（电脑真名）。**只走已认证通道**：UDP 发现按约定不带姓名，
+    /// 所以名字只能从探测回应里拿。新版本对端在探测回应之后补发这一条；
+    /// 旧版本不会发，收到方按指纹名显示。
+    Hello {
+        name: String,
+    },
     PairPoint {
         point: Vec<u8>,
         proof: Vec<u8>,

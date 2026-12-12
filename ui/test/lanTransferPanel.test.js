@@ -7,10 +7,13 @@ test('restores local state and never redirects a native drop to a shifted or off
   const binding = { name: 'test nic', address: '192.168.7.2', netmask: '255.255.255.0', cidr: '192.168.7.0/24' };
   const a = { id: 'full-fingerprint-a', ip: '192.168.7.3', device: 'AA01' };
   const b = { id: 'full-fingerprint-b', ip: '192.168.7.4', device: 'AA02' };
-  let snapshot = { supported: true, device: 'LOCAL', interfaces: [binding], selected: binding, network_error: null, network_warning: null,
+  let snapshot = { supported: true, device: 'LOCAL', device_id: 'XL-LOCAL', interfaces: [binding], selected: binding, network_error: null, network_warning: null,
     receiving: true, pairing_code: null, peers: [a, b], folder: 'C:/isolated/received',
     invitation: { id: 'incoming', device: b.device, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
-    transfers: [{ id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null }],
+    transfers: [
+      { id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null, folder: null },
+      { id: 'received', direction: 'received', device: b.device, state: 'saved', bytes: 8, total: 8, message: null, folder: 'C:/isolated/received' },
+    ],
     history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
   };
   const calls = [];
@@ -57,6 +60,18 @@ test('restores local state and never redirects a native drop to a shifted or off
   // 是用户看到的第一个信号，它还在就等于功能没开。
   assert.doesNotMatch(text(root), /未启用局域网传输/);
   assert.match(text(root), /传输中.*12%/);
+  // 已保存的接收批次要能一键打开真实落盘目录（应用自建的 received/ 或用户自选目录）。
+  const openFolder = find((node) => node.tag === 'el-button' && text(node) === '打开所在目录');
+  assert.ok(openFolder.props.icon, '「打开所在目录」必须带图标');
+  click('打开所在目录');
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'open_folder', id: 'received' });
+  // 截图里「移除」是纯文字：这几处按钮必须带语义图标。
+  for (const label of ['移除', '历史记录', '保存位置', '配对设备']) {
+    const button = find((node) => node.tag === 'el-button' && text(node) === label);
+    assert.ok(button, `找不到按钮 ${label}`);
+    assert.ok(button.props.icon, `「${label}」必须带图标`);
+  }
   assert.doesNotMatch(text(root), /old.txt/);
   find((node) => node.tag === 'button' && text(node).includes('局域网 IP')).props.onClick();
   await settle();

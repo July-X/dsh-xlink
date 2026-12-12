@@ -1,12 +1,12 @@
 <script setup>
-import { Download } from '@lucide/vue';
+import { Download, FolderOpen, X } from '@lucide/vue';
 import { formatBytes } from '../shell/labels.js';
 
 defineProps({
   transfers: { type: Array, required: true },
   busy: Boolean,
 });
-const emit = defineEmits(['cancel']);
+const emit = defineEmits(['cancel', 'open-folder']);
 const stateLabels = {
   waiting: '等待确认', running: '传输中', delivered: '已送达', saved: '已保存', partial: '部分完成',
   unconfirmed: '未确认送达', failed: '传输失败', canceled: '已取消',
@@ -35,9 +35,14 @@ function running(transfer) {
         <p v-if="transfer.message">{{ transfer.message }}</p>
         <p v-if="transfer.state === 'unconfirmed'">请先在接收端核实，不要直接重发。</p>
         <el-button
-          v-if="running(transfer)" :disabled="busy" :aria-label="`取消与设备 ${transfer.device} 的传输`"
-          @click="emit('cancel', transfer.id)"
+          v-if="running(transfer)" :icon="X" :disabled="busy"
+          :aria-label="`取消与设备 ${transfer.device} 的传输`" @click="emit('cancel', transfer.id)"
         >取消传输</el-button>
+        <el-button
+          v-if="transfer.folder" link type="primary" :icon="FolderOpen" :disabled="busy"
+          :aria-label="`打开设备 ${transfer.device} 发来的文件所在目录`"
+          @click="emit('open-folder', transfer.id)"
+        >打开所在目录</el-button>
       </li>
     </ul>
   </details>

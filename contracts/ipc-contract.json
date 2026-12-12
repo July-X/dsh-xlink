@@ -595,6 +595,7 @@
         "required": [
           "supported",
           "device",
+          "device_id",
           "interfaces",
           "selected",
           "network_error",
@@ -613,6 +614,9 @@
             "type": "boolean"
           },
           "device": {
+            "type": "string"
+          },
+          "device_id": {
             "type": "string"
           },
           "interfaces": {
@@ -776,7 +780,8 @@
                 "state",
                 "bytes",
                 "total",
-                "message"
+                "message",
+                "folder"
               ],
               "additionalProperties": false,
               "properties": {
@@ -815,6 +820,12 @@
                   "minimum": 0
                 },
                 "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "folder": {
                   "type": [
                     "string",
                     "null"

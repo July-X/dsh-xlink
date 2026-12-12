@@ -155,7 +155,7 @@ pub(super) fn incoming(
                 } else if let Some(total) = validate_offer(id, files) {
                     let view = Invitation {
                         id: local_id.clone(),
-                        device: wire::device(&peer),
+                        device: state.device_name(&peer),
                         total,
                         files: files.clone(),
                         folder: service.folder(&state),
@@ -184,7 +184,14 @@ pub(super) fn incoming(
     };
     let decision = match decision {
         Ok(rx) => rx,
-        Err(answer) => return wire::write(&mut stream, &answer),
+        Err(answer) => {
+            if matches!(request, Request::Probe) {
+                write_probe_answer(&mut stream, answer, &service.name)?;
+            } else {
+                wire::write(&mut stream, &answer)?;
+            }
+            return Ok(());
+        }
     };
     let Request::Offer { id, files } = request else {
         unreachable!()
@@ -250,10 +257,14 @@ pub(super) fn incoming(
             }
         }
     }
+    let device = {
+        let state = service.state.lock().unwrap();
+        state.device_name(&peer)
+    };
     if !confirmed.is_empty() {
         service.remember(History {
             id: nonce(),
-            device: wire::device(&peer),
+            device,
             peer: peer.clone(),
             direction: "received".into(),
             finished_at: time_ms(),
@@ -271,6 +282,25 @@ pub(super) fn incoming(
                 complete,
             },
         )?;
+    }
+    Ok(())
+}
+
+/// 探测回应 + 自我介绍。
+///
+/// 设备名必须走**已认证通道**：UDP 发现按约定不带姓名，密钥指纹才是身份。
+/// 自我介绍只跟在 `Reply::Ok` 后面——旧版本对端读完 Ok 就走，收不到这一条也
+/// 不影响它（它把这一条当成对端的下一句请求，读不到就断开）。
+fn write_probe_answer(stream: &mut impl Write, answer: Reply, name: &str) -> io::Result<()> {
+    wire::write(stream, &answer)?;
+    if matches!(answer, Reply::Ok) {
+        // 写失败（旧版本对端已经走了）也无所谓：名字拿不到就退回指纹名。
+        let _ = wire::write(
+            stream,
+            &Reply::Hello {
+                name: name.to_owned(),
+            },
+        );
     }
     Ok(())
 }
@@ -482,15 +512,17 @@ pub(super) fn start_send(
         {
             return Err("设备未配对，或已有发送任务正在进行".into());
         }
+        let device = state.device_name(&peer);
         state.add_transfer(Transfer {
             id: id.clone(),
-            device: wire::device(&peer),
+            device,
             peer: peer.clone(),
             direction: "sent".into(),
             state: "waiting",
             bytes: 0,
             total: 0,
             message: None,
+            folder: None,
         });
         (binding, state.generation, endpoint)
     };
@@ -652,10 +684,14 @@ fn send(
         });
     }
     drop(state);
+    let device = {
+        let state = service.state.lock().unwrap();
+        state.device_name(peer)
+    };
     if !confirmed.is_empty() {
         service.remember(History {
             id: nonce(),
-            device: wire::device(peer),
+            device,
             peer: peer.to_owned(),
             direction: "sent".into(),
             finished_at: time_ms(),
@@ -771,6 +807,25 @@ impl<T> Meter<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    /// 探测回应之后补一条自我介绍：设备名走已认证通道（UDP 发现按约定不带
+    /// 姓名）。被拒时不补——对方读到 Denied 就走了。
+    #[test]
+    fn a_probe_answer_carries_the_device_name() {
+        let mut buffer = Vec::new();
+        write_probe_answer(&mut buffer, Reply::Ok, "MacBook Pro").unwrap();
+        let mut reader = &buffer[..];
+        assert!(matches!(wire::read(&mut reader).unwrap(), Reply::Ok));
+        let Reply::Hello { name } = wire::read(&mut reader).unwrap() else {
+            panic!("探测回应之后应当补一条自我介绍");
+        };
+        assert_eq!(name, "MacBook Pro");
+        let mut denied = Vec::new();
+        write_probe_answer(&mut denied, Reply::Denied, "MacBook Pro").unwrap();
+        let mut reader = &denied[..];
+        assert!(matches!(wire::read(&mut reader).unwrap(), Reply::Denied));
+        assert!(reader.is_empty(), "被拒时不应再写一条");
+    }
+
     use super::*;
     use std::net::{TcpListener, UdpSocket};
     use std::path::PathBuf;
