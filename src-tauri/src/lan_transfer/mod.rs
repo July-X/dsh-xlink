@@ -55,17 +55,21 @@ pub(crate) async fn lan_transfer(
         return Err("仅本机 dsh-xlink 管理面板可以访问文件传输".into());
     }
     #[cfg(any(windows, target_os = "macos"))]
-    if preview_enabled() {
-        return tauri::async_runtime::spawn_blocking(move || ipc::invoke(&app, request))
+    {
+        tauri::async_runtime::spawn_blocking(move || ipc::invoke(&app, request))
             .await
-            .map_err(|_| "文件传输操作未能完成".to_owned())?;
+            .map_err(|_| "文件传输操作未能完成".to_owned())?
     }
-    let _ = (app, request);
-    Ok(unsupported_snapshot())
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, request);
+        Ok(unsupported_snapshot())
+    }
 }
 
-/// 门禁关着时命令回这份空壳：面板靠 `supported === false` 显示
+/// 非 Windows/macOS 构建回这份空壳：面板靠 `supported === false` 显示
 /// 「此构建未启用局域网传输」。
+#[cfg(not(any(windows, target_os = "macos")))]
 fn unsupported_snapshot() -> Value {
     serde_json::json!({ "supported": false, "device": "", "device_id": "", "interfaces": [], "selected": null, "network_error": null, "network_warning": null, "receiving": false, "pairing_code": null, "peers": [], "invitation": null, "transfers": [], "folder": "", "history": [] })
 }
@@ -82,14 +86,9 @@ fn local(scheme: &str, host: Option<&str>, port: Option<u16>) -> bool {
         ("tauri", Some("localhost"), None) | ("http" | "https", Some("tauri.localhost"), None)
     ) || (cfg!(debug_assertions) && (scheme, host, port) == ("http", Some("localhost"), Some(5174)))
 }
-#[cfg(any(windows, target_os = "macos"))]
-fn preview_enabled() -> bool {
-    cfg!(debug_assertions) || cfg!(feature = "lan-transfer-preview")
-}
-
 pub(crate) fn on_webview_event(window: &Webview, event: &tauri::WebviewEvent) {
     #[cfg(any(windows, target_os = "macos"))]
-    if preview_enabled() && is_local_panel(window) {
+    if is_local_panel(window) {
         match event {
             tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
                 ipc::record_drop(paths)
@@ -144,10 +143,11 @@ mod tests {
         ));
     }
 
-    /// 门禁关着时面板拿到的是 `supported === false`——面板据此显示那句
-    /// 「此构建未启用局域网传输」。这条分支不能被改没了。
+    /// 非 Windows/macOS 构建的面板拿到的是 `supported === false`——面板据此显示
+    /// 那句「此构建未启用局域网传输」。这条分支不能被改没了。
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
-    fn the_closed_gate_returns_the_unsupported_snapshot() {
+    fn other_platforms_get_the_unsupported_snapshot() {
         let value = super::unsupported_snapshot();
         assert_eq!(value["supported"], serde_json::json!(false));
         for key in [
@@ -169,8 +169,8 @@ mod tests {
         }
     }
 
-    /// 接线形状：命令在门禁关着时必须回上面那份空壳。面板看到的就是命令的
-    /// 返回值——这条分支一旦被改掉，用户就会看到「未启用」。
+    /// 接线形状：非 Windows/macOS 构建的命令必须回上面那份空壳。面板看到的就是
+    /// 命令的返回值——这条分支一旦被改掉，用户就会看到「未启用」。
     #[test]
     fn the_command_falls_back_to_the_unsupported_snapshot() {
         let source = include_str!("mod.rs");

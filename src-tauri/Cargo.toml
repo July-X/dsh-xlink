@@ -282,8 +282,6 @@ windows = { version = "0.61", features = ["Foundation", "UI_Notifications", "Dat
 # （scripts/dev.mjs 与 e2e/wdio.conf.mjs 各写一次）。
 default = []
 wdio = ["dep:tauri-plugin-wdio-webdriver"]
-# Release builds require explicit opt-in until the two-device acceptance checks pass.
-lan-transfer-preview = []
 
 [profile.dev]
 debug = "line-tables-only"
