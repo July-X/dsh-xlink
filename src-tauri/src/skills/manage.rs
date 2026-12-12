@@ -13,7 +13,9 @@
 
 use crate::pkg;
 use crate::pkg::fetch::git_latest_tag;
+use crate::pkg::fetch::git_remote_head;
 use crate::pkg::fetch::is_newer_than;
+use crate::pkg::fetch::looks_like_semver;
 use crate::pkg::fetch::new_staging_dir;
 use crate::pkg::fetch::remove_link;
 use crate::pkg::fetch::split_npm_spec;
@@ -1814,6 +1816,17 @@ fn status_for_home(home: &Path) -> SkillStatus {
 
 // --- 更新检查 --------------------------------------------------------------
 
+/// git 来源的最新版本，选择规则与 [`fetch_git`] 的取源一致：装的是 semver tag
+/// 就比 tag；装的是 HEAD 短 hash（仓库无任何 semver tag 时的回退）就比远端
+/// HEAD。少了后一条，无 tag 的仓库（多数技能仓库）永远查不到更新，面板上的
+/// 「更新」按钮也就从不出现。
+fn git_remote_version(item: &SkillStoreItem) -> Result<Option<String>, String> {
+    if !item.pinned && !looks_like_semver(&item.installed_version) {
+        return git_remote_head(&item.source);
+    }
+    git_latest_tag(&item.source)
+}
+
 /// 对每个非 local 的中央库条目与对应来源的最新版本做比对，
 /// 并将结果持久化，供 UI 徽标展示。
 pub fn check_updates() -> Result<Vec<SkillUpdateInfo>, AppError> {
@@ -1844,7 +1857,7 @@ fn check_updates_for_home(home: &Path) -> Result<Vec<SkillUpdateInfo>, AppError>
                 Ok(latest) => (latest, None),
                 Err(e) => (None, Some(e)),
             },
-            "git" => match git_latest_tag(&item.source) {
+            "git" => match git_remote_version(&item) {
                 Ok(v) => (v, None),
                 Err(e) => (None, Some(e)),
             },

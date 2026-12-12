@@ -211,46 +211,58 @@ pub fn looks_like_semver(version: &str) -> bool {
 /// - 未锁定 git、已安装版本呈 tag 形态（`fetch_git` 解析到最高 semver tag
 ///   之后的常见情况）：同样按 semver 排序。
 /// - 未锁定 git、已安装版本呈 hash 形态（仓库无任何 semver tag 时的回退
-///   路径）：`cmp_versions` 会单纯因为数字段数量把远端的 tag 形 `latest`
-///   排在前面，因此改为字符串相等判断 —— 但仅在 `latest` 也是 hash 时生效。
-///   当 hash 形 `installed` 面对 tag 形 `latest` 时，说明远端没有可比较的
-///   commit 图信号，应当报告无更新，直到用户手动重新安装。
+///   路径）：与远端 `ls-remote HEAD` 比较，按「短 hash 是全长 hash 的前缀」
+///   判定同一 commit；`cmp_versions` 会把任何 tag 排在 hash 之前，因此
+///   `latest` 呈 tag 形态时报告无更新，直到用户手动重新安装。
 pub fn is_newer_than(latest: &str, installed: &str, origin: &str, pinned: bool) -> bool {
     if origin == "git" && !pinned && !looks_like_semver(installed) {
         if looks_like_semver(latest) {
             false
         } else {
-            latest != installed
+            !same_git_commit(latest, installed)
         }
     } else {
         cmp_versions(latest, installed) == std::cmp::Ordering::Greater
     }
 }
 
-/// `git ls-remote --tags` 拿到的最高 semver tag；仓库没有 tag 或命令失败时
-/// 返回 `None`（调用方回退到 clone 后的 HEAD hash）。
+/// 两个 git 版本标识是否指向同一个 commit：远端 `ls-remote` 给全长 40 位
+/// hash，本地 `rev-parse --short` 给缩写，缩写就是全长 hash 的前缀。7 位下限
+/// 挡住「a」这类版本串与任意 hash 撞前缀。
+fn same_git_commit(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    short.len() >= 7 && long.starts_with(short)
+}
+
 /// `git ls-remote` 的超时。它是一次网络查询，用不得 `run_capture` 那个
 /// 30 秒的本地工具默认值。
 const LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub fn git_latest_tag(source: &str) -> Result<Option<String>, String> {
-    // `ls-remote` 是网络调用，和 clone 同理：系统里配了代理就用它，没配就直连。
-    // 超时不用 `run_capture` 的 30 秒默认值——那是对 `git --version` 这类
-    // 本地命令设的，套在一个要走网络的查询上等于「网络稍慢就查不到版本」。
+/// 跑一次 `git ls-remote`，原样返回输出行。代理与超时只写这一份：下面两个
+/// 查询都是网络调用，各复制一遍必然漂移。命令失败按「没有输出」处理，与
+/// 调用方原有的降级行为一致。
+fn ls_remote(source: &str, args: &[&str]) -> Result<Vec<String>, String> {
     let mut cmd = crate::shell::process::command_with_path("git");
     crate::shell::env::apply_proxy_env(&mut cmd);
-    cmd.args(["ls-remote", "--tags", source]);
+    cmd.arg("ls-remote").args(args).arg(source);
     let (ok, out, _stderr) = crate::shell::process::run_command_capture_with_timeout(
         cmd,
         "git ls-remote",
         LS_REMOTE_TIMEOUT,
     )
     .map_err(|e| e.to_string())?;
-    if !ok {
-        return Ok(None);
-    }
-    let tags: Vec<String> = out
-        .lines()
+    Ok(if ok {
+        out.lines().map(str::to_string).collect()
+    } else {
+        Vec::new()
+    })
+}
+
+/// `git ls-remote --tags` 拿到的最高 semver tag；仓库没有 tag 或命令失败时
+/// 返回 `None`（调用方回退到 clone 后的 HEAD hash）。
+pub fn git_latest_tag(source: &str) -> Result<Option<String>, String> {
+    let tags: Vec<String> = ls_remote(source, &["--tags"])?
+        .iter()
         .filter_map(|line| {
             let (_, ref_part) = line.split_once('\t')?;
             let tag = ref_part.strip_prefix("refs/tags/")?.trim_end_matches("^{}");
@@ -258,6 +270,18 @@ pub fn git_latest_tag(source: &str) -> Result<Option<String>, String> {
         })
         .collect();
     Ok(latest_tag(tags.iter().map(|s| s.as_str())))
+}
+
+/// 远端默认分支 HEAD 的短 commit hash（7 位，与 `rev-parse --short` 同形）。
+/// 仓库为空或查询失败时返回 `None`。
+///
+/// 无 semver tag 的仓库（多数技能仓库）只能靠它判更新：`fetch_git` 对这类
+/// 仓库记录的正是本地 HEAD 短 hash，两种形态按前缀比较。
+pub fn git_remote_head(source: &str) -> Result<Option<String>, String> {
+    Ok(ls_remote(source, &["HEAD"])?
+        .iter()
+        .find_map(|line| line.split_once('\t').map(|(hash, _)| hash))
+        .map(|hash| hash.chars().take(7).collect()))
 }
 
 /// git 是否可用。缺失时给出的提示要能区分「没装」与「装了但跑不起来」——
@@ -741,5 +765,24 @@ mod recover_tests {
             "备份也还在，留给下一轮对账"
         );
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    /// 远端 `ls-remote HEAD` 给全长 40 位 hash，本地 `rev-parse --short` 给缩写；
+    /// 同一 commit 必须判为「无更新」，否则面板上的更新按钮会在更新完成后
+    /// 永远亮着。
+    #[test]
+    fn matches_abbreviated_and_full_commit_hashes() {
+        let full = "0605b1e8f0d4c3b2a1908776655443322110ffee";
+        assert!(!is_newer_than(full, &full[..7], "git", false));
+        assert!(!is_newer_than(&full[..7], full, "git", false));
+        assert!(!is_newer_than(&full[..7], &full[..7], "git", false));
+        assert!(is_newer_than("abcdef1", &full[..7], "git", false));
+        // 短到不能当 hash 的版本串不参与前缀比较。
+        assert!(is_newer_than("a", &full[..7], "git", false));
     }
 }
