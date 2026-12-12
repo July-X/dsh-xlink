@@ -10,6 +10,7 @@ import {
   claimStartupSplash,
   fallbackStartupSplashLayer,
   initialStartupSplashLayer,
+  releaseStartupSplash,
   startupSplashDeadline,
   STARTUP_SPLASH_SLOGAN,
   STARTUP_SPLASH_TIMING,
@@ -103,6 +104,7 @@ function clearTimers() {
 
 function remove() {
   visible.value = false;
+  releaseStartupSplash();
   clearTimers();
   window.removeEventListener('pointerdown', skip, true);
   window.removeEventListener('keydown', skip, true);

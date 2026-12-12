@@ -10,6 +10,8 @@ import {
   claimStartupSplash,
   fallbackStartupSplashLayer,
   initialStartupSplashLayer,
+  releaseStartupSplash,
+  startupSplashState,
   startupSplashDeadline,
   startupSplashTimeline,
   STARTUP_SPLASH_SLOGAN,
@@ -39,6 +41,17 @@ test('每次页面会话只领取一次播放权', () => {
   assert.equal(claimStartupSplash(storage), true, '首次启动应该播放');
   assert.equal(storage.getItem(STARTUP_SPLASH_STORAGE_KEY), '1', '领取后要落下会话标记');
   assert.equal(claimStartupSplash(storage), false, '同一会话的第二次挂载 / 整页刷新不再播放');
+});
+
+test('遮罩盖着时装饰层不首播，移除后放行', () => {
+  releaseStartupSplash();
+  const storage = fakeStorage();
+  assert.equal(claimStartupSplash(storage), true);
+  assert.equal(startupSplashState.visible, true, '遮罩还盖着整窗时鲸鱼首播等于白播');
+  releaseStartupSplash();
+  assert.equal(startupSplashState.visible, false, '遮罩从 DOM 移除后要放行');
+  assert.equal(claimStartupSplash(storage), false);
+  assert.equal(startupSplashState.visible, false, '本次会话不播遮罩，装饰层立即首播');
 });
 
 test('存储不可用时不阻断启动，也不重复播放', () => {

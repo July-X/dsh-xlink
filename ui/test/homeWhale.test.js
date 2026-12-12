@@ -74,6 +74,19 @@ test('空白点击排除控件、折叠标题、下拉框、非左键与拖选�
   assert.equal(isBlankClick({ button: 0, target: blank }, frame, { isCollapsed: false, anchorNode: 'outside' }), true, '选区在面板外时不清空触发');
 });
 
+test('鲸鱼画在面板内容之上，亮色单独加深，首播等启动遮罩放行', () => {
+  const css = readFileSync(new URL('../src/theme.css', import.meta.url), 'utf8');
+  const block = /\.home-whale \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? '';
+  assert.match(block, /z-index:\s*[1-9]\d*/, '负层级会被账页行 / 进度条这类不透明表面切段');
+  assert.match(
+    css,
+    /html:not\(\.dark\) \.home-whale \{[^}]*opacity:\s*0\.34/,
+    '亮色纸面要单独加深，18% 在 #f5f4ed 上几乎看不见'
+  );
+  const component = readFileSync(new URL('../src/shell/HomeWhale.vue', import.meta.url), 'utf8');
+  assert.match(component, /startupSplashState\.visible/, '首播必须等启动遮罩放行');
+});
+
 test('稀疏解码按不透明度字节分桶且过滤不可见像素', () => {
   const width = ATLAS.width * ATLAS.columns;
   const height = ATLAS.height * Math.ceil(ATLAS.frames / ATLAS.columns);

@@ -3,6 +3,7 @@
 // 只负责「这次页面会话要不要播」与各阶段毫秒数，组件只管渲染和计时：
 // 播放权必须在挂载前领取，否则首帧会先画一帧面板再盖上遮罩；时间线放在这里
 // 也让单测能直接钉住「视频 ended 才淡出」与静态层的 800ms + 200ms，不必起浏览器。
+import { reactive } from 'vue';
 
 export const STARTUP_SPLASH_STORAGE_KEY = 'dsh-xlink:startup-splash';
 
@@ -39,6 +40,10 @@ export const STARTUP_SPLASH_TIMING = Object.freeze({
   skipFadeMs: 200,
 });
 
+/** 启动遮罩是否还盖着面板。装饰层（背景鲸鱼）据此把首播推迟到放行之后——
+ * 遮罩盖着整窗的几秒里播，等于白播。 */
+export const startupSplashState = reactive({ visible: false });
+
 /**
  * 领取本次页面会话的播放权。
  *
@@ -50,15 +55,22 @@ export const STARTUP_SPLASH_TIMING = Object.freeze({
  * @returns {boolean} 本次是否应该播放
  */
 export function claimStartupSplash(storage) {
+  let play = true;
   try {
-    if (!storage) return true;
-    if (storage.getItem(STARTUP_SPLASH_STORAGE_KEY) !== null) return false;
-    storage.setItem(STARTUP_SPLASH_STORAGE_KEY, '1');
-    return true;
+    if (storage) {
+      if (storage.getItem(STARTUP_SPLASH_STORAGE_KEY) !== null) play = false;
+      else storage.setItem(STARTUP_SPLASH_STORAGE_KEY, '1');
+    }
   } catch {
     // 隐私模式 / 禁用存储：存储不可用时每扇 webview 只挂载一次，仍然只播一次。
-    return true;
   }
+  startupSplashState.visible = play;
+  return play;
+}
+
+/** 遮罩淡出并从 DOM 移除：放行挂在它后面的装饰动画。 */
+export function releaseStartupSplash() {
+  startupSplashState.visible = false;
 }
 
 /**

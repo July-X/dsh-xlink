@@ -1145,13 +1145,23 @@ main {
      不会撑满，必须把盒子尺寸写死。 */
   width: calc(100% - var(--sidebar-width));
   height: 100%;
-  z-index: -1;
+  /* 画在面板内容之上：账页行、进度条、输入框这些不透明表面原来会把鲸鱼
+     切成一段段（2026-12-12 用户反馈）。弹层 / 启动遮罩在 .layout 之外，
+     不受这里影响。 */
+  z-index: 4;
   pointer-events: none;
   opacity: 0.18;
   filter: grayscale(1);
   color: var(--text-secondary);
   /* 与侧栏展开/收起的 0.16s 同步，鲸鱼不会先跳过去再等侧栏。 */
   transition: left 0.16s ease, width 0.16s ease;
+}
+
+/* 亮色纸面吃墨：次级墨色 + 18% 在 #f5f4ed 上有效覆盖只剩约 9%，读起来像
+   噪点而不是鲸鱼。亮色改用正文墨色并加深；暗色保持原样。 */
+html:not(.dark) .home-whale {
+  color: var(--text);
+  opacity: 0.34;
 }
 
 .layout:has(.sidebar.is-collapsed) .home-whale {
