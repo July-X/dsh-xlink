@@ -18,7 +18,7 @@ python3 -m http.server 8080 --directory website
 
 2026-12-07 那一版首页（首屏回放、概览明暗对比滑块、功能八段、发布板块与 FAQ）已被上面这版替换；`features.html` 仍沿用当时的暗色终端风。
 
-2026-12-11：发布事实、下载链接与安装包体积更新到 v0.8.4-rc.2；界面图仍是 2026-12-07 重做时的版本。
+2026-12-12：发布事实、下载链接与安装包体积更新到 v0.8.4-rc.3；界面图仍是 2026-12-07 重做时的版本。
 
 ## 首页主标题
 
@@ -32,9 +32,9 @@ python3 -m http.server 8080 --directory website
 
 ## 下载链接与版本
 
-下载入口指向 `desktop-v0.8.4-rc.2` 的 Release 资产（Windows 安装包与 Intel macOS 磁盘映像），另有一个链接指向 `releases/latest`。桌面发布成功后，再更新 `index.html` 中的版本号与资产链接；`node --test website/site.test.mjs` 会将站点版本与 `package.json` 对照。
+下载入口指向 `desktop-v0.8.4-rc.3` 的 Release 资产（Windows 安装包与 Intel macOS 磁盘映像），另有一个链接指向 `releases/latest`。桌面发布成功后，再更新 `index.html` 中的版本号与资产链接；`node --test website/site.test.mjs` 会将站点版本与 `package.json` 对照。
 
-首页只写安装包体积，不写字节数与校验值。同步官网时，将 Release 资产摘要里的实际字节数（本次为 10976027 与 14223740）登记到 `site.test.mjs` 的 `RELEASE_FACTS`，再更新首页显示值。
+首页只写安装包体积，不写字节数与校验值。同步官网时，将 Release 资产摘要里的实际字节数（本次为 10984840 与 14261608）登记到 `site.test.mjs` 的 `RELEASE_FACTS`，再更新首页显示值。
 
 ## 检查
 
