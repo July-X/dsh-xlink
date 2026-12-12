@@ -128,9 +128,80 @@ pub(crate) fn append_row(text: &str, block: &str) -> String {
     next
 }
 
+/// Remove the 0.2.x saved default, not user-declared Agents or unrelated YAML.
+pub(crate) fn remove_empty_agent_loop_config(text: &str) -> Option<String> {
+    use serde_yaml::Value;
+
+    let mut expected: Vec<Value> = serde_yaml::from_str(text).ok()?;
+    let mut rows = expected.iter_mut().map(|row| {
+        if row["id"].as_str() != Some("agent-loop")
+            || row
+                .get("name")
+                .is_some_and(|name| name.as_str() != Some("@deepseek-ai/dsh-agent-loop"))
+        {
+            return None;
+        }
+        let config = row.get_mut("config")?.as_mapping_mut()?;
+        if !config.get("agents")?.as_sequence()?.is_empty() {
+            return None;
+        }
+        config.remove("agents");
+        Some(config.is_empty())
+    });
+    let mut next = String::with_capacity(text.len());
+    let mut remove = None;
+    // shortcut: only handles Cordis-generated block rows; extend if another shipped writer emits this default.
+    for line in text.split_inclusive('\n') {
+        let head = line.trim_end();
+        if after_indicator(head, "-").is_some() {
+            remove = rows.next().flatten();
+        }
+        match (remove, head) {
+            (Some(_), "    agents: []") => {}
+            (Some(true), "  config:") => next.push_str(&line.replacen("config:", "config: {}", 1)),
+            _ => next.push_str(line),
+        }
+    }
+    // Prove no other YAML values changed without serializing the document.
+    (next != text && serde_yaml::from_str::<Vec<Value>>(&next).ok()? == expected).then_some(next)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_agent_loop_migration_preserves_other_config_and_line_endings() {
+        let patch = [
+            "# keep",
+            "- id: agent-loop",
+            "  name: \"@deepseek-ai/dsh-agent-loop\"",
+            "  config:",
+            "    agents: []",
+            "    maxParallelToolCalls: 3 # keep",
+            "- id: another-plugin",
+            "  config:",
+            "    agents: []",
+            "",
+        ]
+        .join("\r\n");
+        let fixed = remove_empty_agent_loop_config(&patch).unwrap();
+        assert_eq!(fixed, patch.replacen("    agents: []\r\n", "", 1));
+        assert_eq!(remove_empty_agent_loop_config(&fixed), None);
+        assert_eq!(
+            remove_empty_agent_loop_config(&patch.replacen(
+                "agents: []",
+                "agents: [{id: keep-me}]",
+                1
+            )),
+            None
+        );
+        assert_eq!(
+            remove_empty_agent_loop_config("- id: agent-loop\n  config:\n    agents: []\n")
+                .as_deref(),
+            Some("- id: agent-loop\n  config: {}\n")
+        );
+    }
 
     /// 头注释与空行不算条目：只有它们时不该制造前导空行（否则文件以空行开头）。
     #[test]

@@ -23,6 +23,11 @@
 
 先查失败 job 再修复。新 commit 重发同版本前，查询 `gh api repos/July-X/dsh-xlink/releases/tags/<tag>`，确认尚无已发布的正式 Release；正式发布过的 tag 不得删除或移动。仅失败且未正式发布时，删除远端旧 tag（`git push origin :refs/tags/desktop-v<version>`），在新的已推送 `main` commit 上重建并推送，自动触发新 Run。手动 dispatch 不能绕过 tag 与 `$GITHUB_SHA` 一致性检查。
 
+## 上游 DSH 内核的兼容性门禁（建议）
+
+- 不要把运行时补出的默认值写入用户补丁。移除配置字段前，内核应在 schema 校验前识别并干净迁移已经持久化的无副作用默认值（如 Agent Loop 的 `agents: []`）。遇到非空值应保留原配置，报出字段、来源文件和迁移办法；不要静默吞掉用户声明。
+- 提升内核候选到公开渠道前，在 Windows 和 macOS 上用**待发布的确切 npm 制品**跑两份隔离 Web profile：空白配置和前一受支持版本实际写出的存量补丁。核对合成配置保留用户设置、必需插件启用，再等启动审计成功后的就绪信号；端口监听或 401/404 不算通过。用旧字段重新注入做一次负例，验证门禁能拦截已监听但必需插件失败的进程。
+
 ## 发布说明落在哪
 
 **GitHub Release 的正文是固定模板**——`scripts/generate-updater-manifest.mjs` 的 `releaseNotes()` 写死「支持平台 + 使用方式 + 从旧版本升级须知」，同时写进 Release 正文与 `latest.json` 的 `notes`（管理面板的更新横幅只显示版本号，不展示这段正文）。它**不是**逐版的变更清单：模板是脚本常量，流水线也不会去读 commit。

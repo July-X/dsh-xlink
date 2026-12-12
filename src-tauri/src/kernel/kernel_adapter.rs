@@ -392,6 +392,42 @@ impl KernelAdapter for DshAdapter {
         const PATCH_YML_HEADER: &str = "# dsh-xlink managed cordis patch\n";
         let patch_yml = home.join("cordis.patch.yml");
         let _patch_guard = crate::lock(&profile_manifest::PATCH_MUTATION);
+        if record
+            .kernel_version
+            .as_deref()
+            .and_then(|version| semver::Version::parse(version).ok())
+            .is_some_and(|version| (version.major, version.minor) >= (0, 3))
+        {
+            for path in [
+                home.join("profiles")
+                    .join(&record.profile)
+                    .join("cordis.patch.yml"),
+                patch_yml.clone(),
+            ] {
+                let migrate = || -> std::io::Result<()> {
+                    let text = match std::fs::read_to_string(&path) {
+                        Ok(text) => text,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                        Err(error) => return Err(error),
+                    };
+                    if let Some(next) =
+                        crate::kernel::patch_file::remove_empty_agent_loop_config(&text)
+                    {
+                        crate::shell::atomic_write::atomic_write_preserving_permissions(
+                            &path,
+                            next.as_bytes(),
+                        )?;
+                    }
+                    Ok(())
+                };
+                migrate().map_err(|error| {
+                    AdapterError::Io(format!(
+                        "无法迁移 Agent Loop 配置（{}）：{error}",
+                        path.display()
+                    ))
+                })?;
+            }
+        }
         let existing = match std::fs::read_to_string(&patch_yml) {
             Ok(text) if text == PATCH_YML_BROKEN || text == PATCH_YML_LEGACY => {
                 PATCH_YML_HEADER.to_string()
@@ -1371,6 +1407,30 @@ mod tests {
         // 新位置 `kernels/dsh/versions/0.1.5/...` 不存在；返回 None。
         assert!(adapter.resolve_install_dir("0.1.5").is_none());
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn prepare_instance_removes_the_saved_empty_agent_list_only_for_new_kernels() {
+        let home = temp_dir("migrate-agent-loop");
+        let _xlink = scoped_xlink_home(&home);
+        let mut record = sample_record();
+        let profile = DshAdapter::dsh_home_for(&record)
+            .join("profiles")
+            .join(&record.profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let path = profile.join("cordis.patch.yml");
+        let original = "- id: agent-loop\n  name: \"@deepseek-ai/dsh-agent-loop\"\n  config:\n    agents: []\n    maxParallelToolCalls: 3\n";
+        std::fs::write(&path, original).unwrap();
+        record.kernel_version = Some("0.2.3-alpha.4".into());
+        DshAdapter.prepare_instance(&record).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        record.kernel_version = Some("0.3.0-rc.1".into());
+        DshAdapter.prepare_instance(&record).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            original.replace("    agents: []\n", "")
+        );
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     /// `prepare_instance` 必须创建 profile 模板与 cordis.patch.yml 占位。
