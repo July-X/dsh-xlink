@@ -16,6 +16,11 @@ use tauri::AppHandle;
 const DISCOVERY: &[u8; 4] = b"XL\x01\x00";
 const PAIR_DISCOVERY: &[u8; 4] = b"XL\x01\x01";
 const PERIOD: Duration = Duration::from_secs(4);
+/// 探测回应之后那条自我介绍（Hello）的读窗口。
+///
+/// 新版本对端把它紧跟在探测回应后面写，旧版本对端压根不补这一条：给它 800ms
+/// 等于让每个端点白等 800ms——顺序扫 16 个端点，一轮就多等 12.8 秒。
+const HELLO_TIMEOUT: Duration = Duration::from_millis(200);
 const NOTICE: &str = "有一项局域网文件传输邀请，请到 XLinkSender 查看。";
 
 pub(super) fn spawn(service: Arc<Service>, app: AppHandle) {
@@ -296,7 +301,9 @@ fn probe(
         return Ok(None);
     }
     // 新版本对端会在探测回应之后补一条自我介绍；旧版本没有这一条，读不到就
-    // 按指纹名显示（socket 的 800ms 读超时兜着，不会挂住）。
+    // 按指纹名显示。这一读**单独收窄到 HELLO_TIMEOUT**：沿用 socket 的 800ms
+    // 的话，不补这一条的对端会把每个端点拖满 800ms。
+    stream.sock.set_read_timeout(Some(HELLO_TIMEOUT))?;
     let name = match wire::read(&mut stream) {
         Ok(reply) => peer_name(&reply),
         Err(_) => None,
@@ -475,6 +482,34 @@ mod tests {
         assert!(
             !remember.contains("save("),
             "记名字不许落盘：落盘要 fsync，而扫描线程持着全局状态锁"
+        );
+    }
+
+    /// 自我介绍这一读必须有自己的短窗口：旧版本对端不补这一条，沿用 800ms
+    /// 等于让每个端点白等 800ms——顺序扫 16 个端点，一轮就多等 12.8 秒。
+    #[test]
+    fn the_hello_read_has_its_own_short_window() {
+        let source = include_str!("runner.rs");
+        assert!(
+            source.contains("const HELLO_TIMEOUT: Duration = Duration::from_millis(200);"),
+            "自我介绍的读窗口要短于探测回应那一读（800ms）"
+        );
+        let probe = source
+            .split("fn probe(")
+            .nth(1)
+            .and_then(|rest| rest.split("\nfn ").next())
+            .expect("probe 函数体");
+        let narrow = probe
+            .find("set_read_timeout(Some(HELLO_TIMEOUT))")
+            .expect("probe 要收窄自我介绍那一读的窗口");
+        let reads = probe
+            .match_indices("wire::read")
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert!(reads.len() >= 2, "probe 要读两帧：探测回应与自我介绍");
+        assert!(
+            narrow > reads[0] && narrow < reads[1],
+            "短窗口必须设在读完探测回应之后、读自我介绍之前"
         );
     }
 }
