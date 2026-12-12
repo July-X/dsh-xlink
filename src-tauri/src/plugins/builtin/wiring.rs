@@ -61,6 +61,27 @@ pub(crate) fn ensure_row(
     Ok(Some(append_row(text, &row_block(row_id, entry_rel))))
 }
 
+pub(super) const MODEL_SETUP: &str = "xlink-model-setup";
+
+fn legacy_model_entry(row: &serde_yaml::Value) -> bool {
+    if row.as_mapping().is_none_or(|m| m.len() != 2) {
+        return false;
+    }
+    let Some((dsh, cordis)) = row["name"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("../../extensions/builtin/model-setup/0.1.0/dsh-"))
+        .and_then(|s| s.strip_suffix("/compat-a/host/index.js"))
+        .and_then(|s| s.split_once("-cordis-"))
+    else {
+        return false;
+    };
+    [dsh, cordis].iter().all(|v| {
+        v.starts_with(|c: char| c.is_ascii_digit())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    })
+}
+
 /// 摘除自有接线行（只认自己生成的形状）；不在时 `Ok(None)`。
 ///
 /// 匹配面：4 空格缩进的列表行 `- id: <row_id>` 打头、其后 6 空格及更深的
@@ -75,70 +96,84 @@ pub(crate) fn remove_row(text: &str, row_id: &str) -> Result<Option<String>, Str
             "cordis.patch.yml 顶层不是 patch 列表，不动 {row_id} 行以免破坏内核启动；请手工检查该文件"
         ));
     }
-    let lines: Vec<&str> = text.split('\n').collect();
-    let id_line = format!("    - id: {row_id}");
-    let mut drop: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].trim_end_matches('\r') == "- insert:" {
-            let block_start = i;
-            let mut rows: Vec<(usize, usize)> = Vec::new(); // (start, end_exclusive)
-            let mut j = i + 1;
-            while j < lines.len() && !lines[j].starts_with("- ") {
-                if lines[j].starts_with("    - ") {
-                    let start = j;
-                    j += 1;
-                    while j < lines.len()
-                        && !lines[j].starts_with("    - ")
-                        && !lines[j].starts_with("- ")
-                        && (lines[j].starts_with("      ") || lines[j].trim().is_empty())
-                    {
-                        j += 1;
-                    }
-                    rows.push((start, j));
-                } else {
-                    j += 1;
-                }
+    let parse = |s: &str| {
+        serde_yaml::from_str::<Option<Vec<serde_yaml::Value>>>(s)
+            .map(Option::unwrap_or_default)
+            .map_err(|_| format!("无法核对 cordis.patch.yml 中的 {row_id} 行"))
+    };
+    // 只在原文上摘行，解析结果用来验证没有改变其他配置。
+    let mut expected = parse(text)?;
+    let mut removed = 0;
+    let mut foreign = false;
+    expected.retain_mut(|patch| {
+        let Some(rows) = patch.get_mut("insert").and_then(|v| v.as_sequence_mut()) else {
+            return true;
+        };
+        let before = rows.len();
+        rows.retain(|row| {
+            if row["id"].as_str() != Some(row_id) {
+                return true;
             }
-            let ours: Vec<&(usize, usize)> = rows
-                .iter()
-                .filter(|(s, _)| lines[*s].trim_end_matches('\r') == id_line)
-                .collect();
-            if rows.len() == 1 && ours.len() == 1 {
-                // 整块都是我们的：连块头（及其前面的一个空行）一起摘。
-                let mut start = block_start;
-                if start > 0 && lines[start - 1].trim().is_empty() {
-                    start -= 1;
-                }
-                drop.extend(start..j);
-            } else if ours.len() == 1 {
-                let (s, e) = *ours[0];
-                drop.extend(s..e);
+            removed += 1;
+            if row_id == MODEL_SETUP && !legacy_model_entry(row) {
+                foreign = true;
             }
-            i = j;
-        } else {
-            i += 1;
+            false
+        });
+        before == 0 || !rows.is_empty() || patch.as_mapping().is_none_or(|m| m.len() != 1)
+    });
+    if row_id == MODEL_SETUP {
+        if removed == 0 {
+            return Ok(None);
+        }
+        if foreign || removed != 1 {
+            return Err(format!("无法确认 {row_id} 为旧版内置插件的唯一接线"));
         }
     }
-    if drop.is_empty() {
-        return Err(format!(
-            "cordis.patch.yml 里出现了 {row_id} 字样但没找到可安全摘除的接线行；请手工检查该文件"
-        ));
+
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let id_line = format!("    - id: {row_id}");
+    let mut keep = vec![true; lines.len()];
+    let mut i = 0;
+    while i < lines.len() {
+        let header = i;
+        i += 1;
+        if lines[header].trim_end() != "- insert:" {
+            continue;
+        }
+        let mut removed = false;
+        let mut other = false;
+        while i < lines.len() && !lines[i].starts_with('-') {
+            if lines[i].trim_end() != id_line {
+                other |= lines[i].starts_with("    -");
+                i += 1;
+                continue;
+            }
+            removed = true;
+            keep[i] = false;
+            i += 1;
+            while i < lines.len() && (lines[i].starts_with("      ") || lines[i].trim().is_empty())
+            {
+                keep[i] = lines[i].trim_start().starts_with('#') || lines[i].trim().is_empty();
+                i += 1;
+            }
+        }
+        if removed && !other {
+            keep[header] = false;
+            if header > 0 && lines[header - 1].trim().is_empty() {
+                keep[header - 1] = false;
+            }
+        }
     }
-    let drop_set: std::collections::HashSet<usize> = drop.into_iter().collect();
-    let mut kept: Vec<&str> = lines
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| !drop_set.contains(idx))
-        .map(|(_, line)| *line)
+    let next: String = lines
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(line, keep)| keep.then_some(line))
         .collect();
-    // 摘除后可能留下连续空行：只在末尾收敛一个换行，不动中间内容。
-    while kept.len() > 1 && kept[kept.len() - 1].trim().is_empty() {
-        kept.pop();
-    }
-    let mut next = kept.join("\n");
-    if !next.ends_with('\n') && !next.is_empty() {
-        next.push('\n');
+    if removed == 0 || parse(&next)? != expected {
+        return Err(format!(
+            "无法安全摘除 cordis.patch.yml 中的 {row_id} 行；请手工检查该文件"
+        ));
     }
     Ok(Some(next))
 }
@@ -210,6 +245,31 @@ mod tests {
         assert!(removed.contains("- id: user-row"));
         assert!(!removed.contains(ROW_ID));
         assert!(removed.contains("- insert:"));
+    }
+
+    #[test]
+    fn remove_keeps_following_patch_and_comments_byte_for_byte() {
+        let wired = row_block(ROW_ID, REL);
+        for separator in ["-", "- # model"] {
+            let user = format!("# keep\r\n{separator}\r\n  id: agent-default-model\r\n  config: {{provider: other}}\r\n");
+            let text = format!("{wired}{user}");
+            assert_eq!(remove_row(&text, ROW_ID).unwrap().unwrap(), user);
+        }
+    }
+
+    #[test]
+    fn legacy_setup_only_removes_a_single_unmodified_managed_entry() {
+        let entry = "../../extensions/builtin/model-setup/0.1.0/dsh-0.2.2-cordis-4.2.0-alpha.3/compat-a/host/index.js";
+        let wired = row_block(MODEL_SETUP, entry);
+        assert_eq!(remove_row(&wired, MODEL_SETUP).unwrap().unwrap(), "");
+        for text in [
+            row_block(MODEL_SETUP, "user-plugin"),
+            wired.replace("0.2.2", "0.2.2/../other"),
+            format!("{wired}      config: {{k: v}}\n"),
+            format!("{wired}{wired}"),
+        ] {
+            assert!(remove_row(&text, MODEL_SETUP).is_err(), "{text}");
+        }
     }
 
     #[test]

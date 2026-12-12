@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import {
   MODEL_ID,
@@ -6,10 +8,36 @@ import {
   buildProbeEnv,
   buildProfilePatch,
   compareVersions,
+  connect,
   evaluate,
   newestKernel,
   parseLaunchUrl,
 } from './side-chat-p0-probe.mjs';
+
+test('目录仅在 404 时回退，拒绝访问和旧路由故障保留请求与状态码', async (t) => {
+  const calls = [];
+  let status = 404;
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET') return res.writeHead(200, { 'set-cookie': 'probe=test' }).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { rpcId, method } = JSON.parse(body);
+    calls.push(method);
+    if (method === 'models/catalog') return res.writeHead(status).end();
+    if (calls.length > 2) return res.writeHead(502).end('<html>gateway</html>');
+    res.end(JSON.stringify({ type: 'server-response', rpcId, result: { ok: true, value: 'legacy' } }));
+  });
+  t.after(() => server[Symbol.asyncDispose]());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const api = await connect(`http://127.0.0.1:${server.address().port}`);
+  assert.equal(await api.call('models/catalog', {}), 'legacy');
+  status = 403;
+  await assert.rejects(api.call('models/catalog', {}), /models\/catalog .*\/api\/models\/catalog.*HTTP 403/u);
+  status = 404;
+  await assert.rejects(api.call('models/catalog', {}), /session\/modelCatalog .*\/api\/session\/modelCatalog.*HTTP 502/u);
+  assert.deepEqual(calls, ['models/catalog', 'session/modelCatalog', 'models/catalog', 'models/catalog', 'session/modelCatalog']);
+});
 
 test('只从内核 stdout 里取带 token 的入口地址', () => {
   assert.equal(parseLaunchUrl('dsh web: http://127.0.0.1:4599/?token=abc\n'), 'http://127.0.0.1:4599/?token=abc');

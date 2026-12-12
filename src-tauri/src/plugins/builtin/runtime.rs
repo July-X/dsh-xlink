@@ -118,7 +118,7 @@ fn refresh_with_sources(
         kernel,
     )?;
     // 旧版自动接入的概览引导已移除，升级时只摘掉壳写入的行。
-    super::unwire_row("xlink-model-setup", home, profile)?;
+    super::unwire_row(super::wiring::MODEL_SETUP, home, profile)?;
     refresh_side_chat_preset(sources, home, profile, kernel)?;
     let native = &super::builtins::ANTIGRAVITY_NATIVE;
     // 即使预设默认关闭也要走 `ensure_wired`：`antigravity_preset::wire` 负责读取
@@ -309,15 +309,26 @@ mod tests {
             "内部模块不能增加用户插件开关"
         );
         let path = home.join("profiles/web/cordis.patch.yml");
-        let upgraded = super::super::wiring::ensure_row(&patch, "xlink-model-setup", "./old.js")
+        let entry = "../../extensions/builtin/model-setup/0.1.0/dsh-0.2.2-cordis-4.2.0-alpha.3/compat-a/host/index.js";
+        let upgraded = super::super::wiring::ensure_row(&patch, "xlink-model-setup", entry)
             .unwrap()
             .unwrap();
         fs::write(&path, upgraded).unwrap();
         // 切回不含公开客户端模块的内核时，必须摘掉旧接线而非破坏工作台模块图。
         refresh_enabled(&home, "web", &kernel).unwrap();
-        let patch = fs::read_to_string(path).unwrap();
+        let patch = fs::read_to_string(&path).unwrap();
         assert!(!patch.contains(spec.row_id));
         assert!(!patch.contains("xlink-model-setup"));
+        for user in [
+            "# removed xlink-model-setup\n",
+            "- insert:\n    - id: xlink-model-setup-helper\n      name: other\n",
+            "- insert:\n    - id: xlink-model-setup # legacy\n      name: old.js\n",
+            "- insert:\n    - id: xlink-model-setup\n      name: user-plugin\n      config: {k: v}\n",
+        ] {
+            fs::write(&path, user).unwrap();
+            refresh_enabled(&home, "web", &kernel).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), user);
+        }
     }
 
     /// 正式入口依赖能力预检与预设启用位，也不出现在用户插件列表。

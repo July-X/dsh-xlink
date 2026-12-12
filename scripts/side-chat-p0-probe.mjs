@@ -440,6 +440,9 @@ export async function connect(baseUrl, getKernelOutput) {
     if (response.status === 404 && method === 'models/catalog') {
       return callEnvelope('/api/session/modelCatalog', 'session/modelCatalog', payload);
     }
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`${method} (${urlPath}) 失败：HTTP ${response.status}`);
+    }
     const envelope = JSON.parse(response.text);
     if (envelope.type !== 'server-response' || envelope.rpcId !== rpcId) {
       throw new Error(`${method}: 信封不匹配（HTTP ${response.status}）`);

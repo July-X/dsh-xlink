@@ -211,7 +211,16 @@ fn unwire_row(row_id: &str, dsh_home: &Path, profile: &str) -> Result<bool, Stri
     let next = if row_id == builtins::ANTIGRAVITY_NATIVE.row_id {
         antigravity_preset::unwire(&existing, dsh_home, profile)?
     } else {
-        wiring::remove_row(&existing, row_id)?
+        match wiring::remove_row(&existing, row_id) {
+            Err(reason) if row_id == wiring::MODEL_SETUP => {
+                crate::shell::shell_events::record(
+                    "builtin-model-setup-refresh",
+                    &format!("已保留原配置：{reason}"),
+                );
+                return Ok(false);
+            }
+            result => result?,
+        }
     };
     let Some(next) = next else {
         return Ok(false);

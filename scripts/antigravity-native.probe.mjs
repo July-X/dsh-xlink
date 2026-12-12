@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,7 +26,8 @@ const modes = [{ id: "default", name: "Default" }, { id: "accept-edits", name: "
 const commands = [{ name: "compact", description: "Compact context" }];
 const firstCatalog = Promise.withResolvers();
 let kernel, cancelled = false;
-let otherSession, needsLoginSession, presetSession;
+let otherSession, needsLoginSession;
+const roles = [];
 const overrides = new Map();
 const bridge = createServer(async (req, res) => {
   if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
@@ -54,11 +56,10 @@ const bridge = createServer(async (req, res) => {
   }
   if (turn.action.action === "prompt" && turn.action.text && !turn.action.text.startsWith("/")) {
     const text = turn.action.text;
-    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(\[Gemini 上下文 · 角色\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 技能\]\n\/gemini-probe\nPROBE_SKILL\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 工作台记忆\]\nPROBE_MEMORY\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
+    const prefix = /^\[Gemini 上下文 · 项目规则\]\nPROBE_RULE\n\[Gemini 上下文结束\]\n\n(?:\[Gemini 上下文 · 角色\]\n([\s\S]+?)\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 技能\]\n\/gemini-probe\nPROBE_SKILL\n\[Gemini 上下文结束\]\n\n)?(\[Gemini 上下文 · 工作台记忆\]\nPROBE_MEMORY\n\[Gemini 上下文结束\]\n\n)?\[Gemini 上下文 · 时间\]\n[^\n]+\n\[Gemini 上下文结束\]\n\n/u;
     const match = prefix.exec(text);
     assert.ok(match, "桥未收到项目规则和时间分隔块");
-    assert.equal(Boolean(match[1]), turn.sessionId === presetSession, "角色只注入 Gemini 预设会话");
-    assert.doesNotMatch(text, /PROBE_ROLE/u, "不再注入旧版手填角色");
+    roles.push({ sessionId: turn.sessionId, model: turn.action.model, role: match[1] });
     turn.action.text = text.slice(match[0].length);
     assert.equal(Boolean(match[2]), turn.action.text === "/gemini-probe first only", "仅把本轮引用的技能发送到桥");
     assert.equal(Boolean(match[3]), turn.action.text === "/gemini-probe first only", "仅把本轮新召回的工作台记忆发送到桥");
@@ -193,9 +194,16 @@ try {
   assert.deepEqual(applied[0], { profile: "web", digest: fingerprint });
   const declaration = await api.call("agentPresets/read", { agentPreset: preset });
   assert.match(declaration.content, /@deepseek-ai\/dsh-skill-filesystem/u, "预设查看器读取技能提供器行");
+  const { presets } = await api.call("agentPresets/list", {});
+  const agentPreset = presets.find(row => row.isDefault)?.id;
+  assert.ok(agentPreset, "未找到当前默认 Agent 预设");
+  const { content } = await api.call("agentPresets/read", { agentPreset });
+  const { parse } = createRequire(join(kernelDir, "node_modules/@deepseek-ai/dsh-config-editor/package.json"))("yaml");
+  const rows = parse(content, { customTags: [{ tag: "tag:yaml.org,2002:js", resolve: value => value }] });
+  const persona = rows.find(row => row.name === "@deepseek-ai/dsh-persona")?.config?.prefix?.trim();
+  assert.ok(persona?.includes("{{model}}"), "探针预设必须包含模型占位符，才能验证替换");
   const { workspace: { workspaceId } } = await api.call("workspace/create", { request: { path: workspace } });
   const { sessionId } = await api.call("session/create", { request: { workspaceId, agentPreset: preset } });
-  presetSession = sessionId;
   const skills = await api.call("skills/list", { request: { sessionId } });
   assert.ok(skills.skills.some(({ name }) => name === "gemini-probe"), "工作台的 / 技能菜单可发现预设技能");
   const options = async (payload) => {
@@ -371,6 +379,12 @@ try {
   assert.equal(overrides.get(sideSessionId), "accept-edits");
   assert.equal(overrides.get(plain), undefined);
   assert.equal(requests.filter(({ action }) => action.action === "prompt").length, beforeSide);
+  assert.ok(roles.some(row => row.sessionId === sessionId), "未收到 Gemini 预设会话的人设");
+  for (const row of roles) {
+    const expected = row.sessionId === sessionId ? persona.replaceAll("{{model}}", row.model) : undefined;
+    assert.equal(row.role, expected, "只有 Gemini 预设会话应带入当前人设，并替换模型名");
+    assert.doesNotMatch(row.role ?? "", /PROBE_ROLE/u, "不再注入旧版手填角色");
+  }
   console.log("通过：预设组合和技能菜单、显式技能和当轮记忆、失败重试与不重放旧前缀、原生选模和命令、重启续聊、取消、纯图片、无正文报错、跨会话选模、登录恢复、侧聊独立权限。");
 } finally {
   firstCatalog.resolve();
