@@ -7,7 +7,7 @@ use super::{
 };
 use std::{
     collections::HashSet,
-    net::{SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -166,11 +166,18 @@ pub(super) fn pairing_hints(binding: &Binding) -> std::io::Result<Vec<SocketAddr
     ))
 }
 
-fn discover(
-    binding: &Binding,
-    udp: &std::net::UdpSocket,
+fn discover(binding: &Binding, udp: &UdpSocket, kind: &[u8; 4], limit: usize) -> Vec<SocketAddrV4> {
+    let broadcast = super::network_common::subnet_broadcast(binding.ip, binding.mask)
+        .map(|ip| SocketAddrV4::new(ip, GROUP.port()));
+    discover_udp(udp, kind, limit, broadcast, |ip| binding.direct(ip))
+}
+
+fn discover_udp(
+    udp: &UdpSocket,
     kind: &[u8; 4],
     limit: usize,
+    broadcast: Option<SocketAddrV4>,
+    direct: impl Fn(Ipv4Addr) -> bool,
 ) -> Vec<SocketAddrV4> {
     let mut query = [0; 12];
     query[..4].copy_from_slice(kind);
@@ -184,7 +191,14 @@ fn discover(
     {
         return hints;
     }
-    if udp.send_to(&query, GROUP).is_ok() {
+    let multicast_sent = udp.send_to(&query, GROUP).is_ok();
+    // 组播可能被 Wi-Fi 过滤；定向广播走同一网卡，不另开等待窗口。
+    let broadcast_sent = broadcast.is_some_and(|target| {
+        udp.set_broadcast(true).is_ok()
+            && udp.set_ttl(1).is_ok()
+            && udp.send_to(&query, target).is_ok()
+    });
+    if multicast_sent || broadcast_sent {
         let end = Instant::now() + Duration::from_millis(400);
         for _ in 0..48 {
             if Instant::now() >= end || hints.len() >= limit {
@@ -195,7 +209,7 @@ fn discover(
                 Ok((14, SocketAddr::V4(from))) if bytes[..12] == query => {
                     let port = u16::from_be_bytes([bytes[12], bytes[13]]);
                     let endpoint = SocketAddrV4::new(*from.ip(), port);
-                    if port != 0 && binding.direct(*from.ip()) && !hints.contains(&endpoint) {
+                    if port != 0 && direct(*from.ip()) && !hints.contains(&endpoint) {
                         hints.push(endpoint);
                     }
                 }
@@ -335,6 +349,36 @@ fn notify(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn short_code_finds_a_broadcast_only_receiver() {
+        let ip = Ipv4Addr::LOCALHOST;
+        let udp = UdpSocket::bind((ip, 0)).unwrap();
+        let listener = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let broadcast = SocketAddrV4::new(
+            [127, 255, 255, 255].into(),
+            listener.local_addr().unwrap().port(),
+        );
+        let hints = std::thread::scope(|scope| {
+            // 不加入组播组：只有定向广播才能把探测送到这个端口。
+            scope.spawn(|| {
+                let mut response = [0; 14];
+                if let Ok((12, from)) = listener.recv_from(&mut response) {
+                    assert_eq!(&response[..4], PAIR_DISCOVERY);
+                    response[12..].copy_from_slice(&12345_u16.to_be_bytes());
+                    listener.send_to(&response, from).unwrap();
+                }
+            });
+            discover_udp(&udp, PAIR_DISCOVERY, MAX_PEERS, Some(broadcast), |from| {
+                from == ip
+            })
+        });
+        assert_eq!(hints, [SocketAddrV4::new(ip, 12345)]);
+    }
 
     /// 探知路径上的对端名必须过净化：`peer_name` 是线上的值进入本机的唯一
     /// 入口，绕过它就等于把对端可控字符串直接用起来。

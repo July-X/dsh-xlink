@@ -32,6 +32,11 @@ pub(super) fn select_common(interface: &LanInterface) -> Result<(Ipv4Addr, u32, 
     Ok((ip, u32::from(mask), entry.index.ok_or("无法验证网卡标识")?))
 }
 
+pub(super) fn subnet_broadcast(ip: Ipv4Addr, mask: u32) -> Option<Ipv4Addr> {
+    let hosts = !mask;
+    (hosts >= 3).then(|| Ipv4Addr::from(u32::from(ip) | hosts))
+}
+
 /// 目标必须是同子网的私有地址，且不能是网络号或广播号。
 ///
 /// 「这条路真的走本接口」由调用方按平台判定：Windows 问系统路由表的下一跳，
@@ -42,4 +47,24 @@ pub(super) fn same_direct_subnet(ip: Ipv4Addr, self_ip: Ipv4Addr, mask: u32) -> 
         && ip != self_ip
         && (u32::from(ip) & mask == u32::from(self_ip) & mask)
         && (!mask < 3 || (host != 0 && host != !mask))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_broadcast_uses_the_subnet_mask_and_skips_point_to_point() {
+        let ip = Ipv4Addr::new(192, 168, 10, 20);
+        assert_eq!(
+            subnet_broadcast(ip, 0xffff_ff00),
+            Some([192, 168, 10, 255].into())
+        );
+        assert_eq!(
+            subnet_broadcast(ip, 0xffff_fe00),
+            Some([192, 168, 11, 255].into())
+        );
+        assert_eq!(subnet_broadcast(ip, 0xffff_fffe), None);
+        assert_eq!(subnet_broadcast(ip, 0xffff_ffff), None);
+    }
 }

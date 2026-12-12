@@ -20,7 +20,7 @@ pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct Binding {
     pub(super) interface: LanInterface,
     pub(super) ip: Ipv4Addr,
-    mask: u32,
+    pub(super) mask: u32,
     index: u32,
     luid: u64,
     epoch: u64,

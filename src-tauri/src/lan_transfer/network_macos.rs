@@ -12,8 +12,7 @@
 //! - **直连判定**：不绑接口，用一个 UDP socket `connect()` 到目标地址后读
 //!   `getsockname()`——内核按路由表挑源地址，源地址等于本机地址就说明这条目的
 //!   确实走本接口。UDP 的 connect 只查路由，不发包。
-//! - **入站过滤**：macOS 没有 `IP_IFLIST`；改为只加入本接口的多播组，并把套接字
-//!   绑到多播组地址（Windows 不许绑多播地址才需要 IFLIST，BSD/macOS 允许）。
+//! - **入站过滤**：用 `IP_BOUND_IF` 限定接口，监听发现端口以接收组播与子网广播。
 //! - **变化监视**：没有 `NotifyIpInterfaceChange`；改为按网卡清单快照算指纹，
 //!   指纹变了就是「网络正在变化」。
 //!
@@ -38,7 +37,7 @@ pub(super) const TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct Binding {
     pub(super) interface: LanInterface,
     pub(super) ip: Ipv4Addr,
-    mask: u32,
+    pub(super) mask: u32,
     index: u32,
     epoch: u64,
 }
@@ -122,10 +121,7 @@ impl Binding {
     pub(super) fn discovery_listener(&self) -> io::Result<UdpSocket> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         bind_interface(&socket, self.index)?;
-        // 绑 0.0.0.0 + IP_BOUND_IF：入站已经按接口过滤，再靠组加入只收这一组。
-        // 与 Windows 的 IP_IFLIST 同一语义，但不在 bind 阶段把目标地址钉死——
-        // 钉死组地址会让 unicast / 广播探测根本到不了这个套接字（2026-12-12
-        // 配对失败复盘：接收端只绑组地址时，发送端的探测没有应答）。
+        // 绑死组地址会丢掉定向广播；IP_BOUND_IF 已经把入站限制到本接口。
         socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GROUP.port()).into())?;
         // 只加入本接口的组：别的网卡上的同名组不会送到这个套接字。
         socket.join_multicast_v4(GROUP.ip(), &self.ip)?;
