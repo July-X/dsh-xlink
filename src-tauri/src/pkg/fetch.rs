@@ -241,10 +241,14 @@ const LS_REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
 /// 跑一次 `git ls-remote`，原样返回输出行。代理与超时只写这一份：下面两个
 /// 查询都是网络调用，各复制一遍必然漂移。命令失败按「没有输出」处理，与
 /// 调用方原有的降级行为一致。
-fn ls_remote(source: &str, args: &[&str]) -> Result<Vec<String>, String> {
+fn ls_remote(source: &str, options: &[&str], patterns: &[&str]) -> Result<Vec<String>, String> {
     let mut cmd = crate::shell::process::command_with_path("git");
     crate::shell::env::apply_proxy_env(&mut cmd);
-    cmd.arg("ls-remote").args(args).arg(source);
+    cmd.arg("ls-remote")
+        .args(options)
+        .arg("--")
+        .arg(source)
+        .args(patterns);
     let (ok, out, _stderr) = crate::shell::process::run_command_capture_with_timeout(
         cmd,
         "git ls-remote",
@@ -261,7 +265,7 @@ fn ls_remote(source: &str, args: &[&str]) -> Result<Vec<String>, String> {
 /// `git ls-remote --tags` 拿到的最高 semver tag；仓库没有 tag 或命令失败时
 /// 返回 `None`（调用方回退到 clone 后的 HEAD hash）。
 pub fn git_latest_tag(source: &str) -> Result<Option<String>, String> {
-    let tags: Vec<String> = ls_remote(source, &["--tags"])?
+    let tags: Vec<String> = ls_remote(source, &["--tags"], &[])?
         .iter()
         .filter_map(|line| {
             let (_, ref_part) = line.split_once('\t')?;
@@ -278,10 +282,11 @@ pub fn git_latest_tag(source: &str) -> Result<Option<String>, String> {
 /// 无 semver tag 的仓库（多数技能仓库）只能靠它判更新：`fetch_git` 对这类
 /// 仓库记录的正是本地 HEAD 短 hash，两种形态按前缀比较。
 pub fn git_remote_head(source: &str) -> Result<Option<String>, String> {
-    Ok(ls_remote(source, &["HEAD"])?
+    Ok(ls_remote(source, &[], &["HEAD"])?
         .iter()
-        .find_map(|line| line.split_once('\t').map(|(hash, _)| hash))
-        .map(|hash| hash.chars().take(7).collect()))
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(_, name)| *name == "HEAD")
+        .map(|(hash, _)| hash.chars().take(7).collect()))
 }
 
 /// git 是否可用。缺失时给出的提示要能区分「没装」与「装了但跑不起来」——
@@ -771,6 +776,70 @@ mod recover_tests {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn tagless_git_update_check_reads_default_branch_head() {
+        struct TestRepo(PathBuf);
+
+        impl Drop for TestRepo {
+            fn drop(&mut self) {
+                if let Err(error) = fs::remove_dir_all(&self.0) {
+                    eprintln!("could not remove Git fixture {}: {error}", self.0.display());
+                }
+            }
+        }
+
+        let path =
+            std::env::temp_dir().join(format!("dsh-git-head {:016x}", rand::random::<u64>()));
+        fs::create_dir(&path).expect("create Git fixture");
+        let repo = TestRepo(path);
+        let git = |args: &[&str]| {
+            let output = crate::shell::process::command_with_path("git")
+                .current_dir(&repo.0)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", repo.0.join("empty-git-config"))
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .expect("run Git in fixture");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+
+        let commit = |subject: &str| {
+            git(&["commit", "--allow-empty", "--no-gpg-sign", "-qm", subject]);
+            git(&["rev-parse", "HEAD"])
+        };
+        git(&["init", "-q", "--template=", "-b", "main"]);
+        let installed = commit("initial");
+        let source = repo.0.to_str().expect("Git fixture path");
+        assert_eq!(git_latest_tag(source).unwrap(), None);
+        assert_eq!(
+            git_remote_head(source).unwrap().as_deref(),
+            Some(&installed[..7])
+        );
+
+        let latest = commit("advance");
+        let remote_head = git_remote_head(source).unwrap().expect("remote HEAD");
+        assert_eq!(remote_head.as_str(), &latest[..7]);
+        assert!(!is_newer_than(&remote_head, &latest[..7], "git", false));
+        assert!(is_newer_than(&remote_head, &installed[..7], "git", false));
+
+        git(&["tag", "v1.0.0", &installed]);
+        assert_eq!(git_latest_tag(source).unwrap().as_deref(), Some("v1.0.0"));
+    }
 
     /// 远端 `ls-remote HEAD` 给全长 40 位 hash，本地 `rev-parse --short` 给缩写；
     /// 同一 commit 必须判为「无更新」，否则面板上的更新按钮会在更新完成后
