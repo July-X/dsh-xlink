@@ -15,6 +15,7 @@ use std::path::Path;
 /// 内核自己说的「deployment 级 provider」——它注册进全局层，所有 session 的
 /// scope chain 都会读到。
 pub(crate) const SKILL_WIRING_ROW_ID: &str = "xlink-skill-filesystem";
+const WINDOWS_POLLING: &str = "        watchUsePolling: true\n";
 
 /// 活动视图路径在 patch 文件里的写法：YAML 双引号标量，而双引号标量的转义
 /// 规则与 JSON 字符串**完全一致**，所以直接用 `serde_json` 编码。Windows 的
@@ -36,8 +37,10 @@ pub(crate) fn skill_wiring_path_token(active: &Path) -> String {
 /// 的根带 `trustedHost: true`——把社区技能标成「随应用打包的可信技能」是安全
 /// 语义的错配。
 fn skill_wiring_block(active: &Path) -> String {
+    // 原生监听沿活动视图的联接持有子目录，Windows 因而不能改名备份整包。
+    let watch = if cfg!(windows) { WINDOWS_POLLING } else { "" };
     format!(
-        "- insert:\n    - id: {SKILL_WIRING_ROW_ID}\n      name: '@deepseek-ai/dsh-skill-filesystem'\n      config:\n        providerName: xlink\n        includeDefaultRoots: false\n        customSkillDirs:\n          - {}\n",
+        "- insert:\n    - id: {SKILL_WIRING_ROW_ID}\n      name: '@deepseek-ai/dsh-skill-filesystem'\n      config:\n        providerName: xlink\n        includeDefaultRoots: false\n{watch}        customSkillDirs:\n          - {}\n",
         skill_wiring_path_token(active)
     )
 }
@@ -46,8 +49,8 @@ fn skill_wiring_block(active: &Path) -> String {
 ///
 /// 三条纪律：
 ///
-/// 1. **只追加，不改写**。patch 按 id 定位、**后写覆盖先写**，所以路径变了就
-///    再追加一行新的，旧的自然失效；用户自己写的条目一律原样保留。
+/// 1. 一般只追加，不改写用户条目。Windows 迁移只在原位替换与旧生成文本完全一致
+///    的受管行：再插入同 id 不会替换现有 provider。
 /// 2. **不碰看不懂的文件**。顶层不是列表时返回 `Err` 而不是硬写——patch 文件
 ///    是内核 fail-loud 的输入（历史上一次坏模板就让内核启动即崩），由壳把它
 ///    改成语法错误是最坏的结果。
@@ -55,16 +58,31 @@ fn skill_wiring_block(active: &Path) -> String {
 ///    是语法错误，所以只有空内容时才把头注释 + 接线行写成整份文件。
 pub(crate) fn ensure_skill_wiring(existing: &str, active: &Path) -> Result<String, String> {
     let token = skill_wiring_path_token(active);
+    let block = skill_wiring_block(active);
     if existing.contains(SKILL_WIRING_ROW_ID) && existing.contains(&token) {
-        return Ok(existing.to_string());
+        let mut next = existing.to_string();
+        if cfg!(windows) {
+            let legacy = block.replace(WINDOWS_POLLING, "");
+            for (at, _) in existing.rmatch_indices(&legacy) {
+                let end = at + legacy.len();
+                let has_user_fields = existing[end..]
+                    .lines()
+                    .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+                    .is_some_and(|line| line.starts_with([' ', '\t']));
+                if (at == 0 || existing.as_bytes()[at - 1] == b'\n') && !has_user_fields {
+                    next.replace_range(at..end, &block);
+                }
+            }
+            if next != existing && !crate::kernel::patch_file::looks_like_patch_list(&next) {
+                return Err("cordis.patch.yml 顶层不是 patch 列表，不更新技能接线".into());
+            }
+        }
+        return Ok(next);
     }
     if !crate::kernel::patch_file::looks_like_patch_list(existing) {
         return Err("cordis.patch.yml 顶层不是 patch 列表，不追加以免破坏内核启动".into());
     }
-    Ok(crate::kernel::patch_file::append_row(
-        existing,
-        &skill_wiring_block(active),
-    ))
+    Ok(crate::kernel::patch_file::append_row(existing, &block))
 }
 
 #[cfg(test)]
@@ -72,8 +90,9 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// 活动视图路径随 `DSH_XLINK_HOME` 变化时必须补写新行（旧行因后写覆盖
-    /// 先写而自动失效），而不是留着一条指向旧目录的死接线。
+    const LEGACY: &str = "- insert:\n    - id: xlink-skill-filesystem\n      name: '@deepseek-ai/dsh-skill-filesystem'\n      config:\n        providerName: xlink\n        includeDefaultRoots: false\n        customSkillDirs:\n          - \"/xlink/skills/active\"\n";
+
+    /// 路径改变时沿用追加行为，保留既有补丁文本。
     #[test]
     fn ensure_skill_wiring_appends_a_new_row_for_a_moved_view() {
         let old_view = PathBuf::from("/xlink-a/skills/active");
@@ -85,7 +104,7 @@ mod tests {
             second
                 .trim_end()
                 .ends_with(skill_wiring_block(&new_view).trim_end()),
-            "新行必须追加在最后——patch 是后写覆盖先写，实际：{second:?}"
+            "不同路径的接线仍追加在最后，实际：{second:?}"
         );
     }
 
@@ -120,10 +139,32 @@ mod tests {
     #[test]
     fn skill_wiring_block_text_is_pinned() {
         let block = skill_wiring_block(Path::new("/xlink/skills/active"));
-        assert_eq!(
-            block,
-            "- insert:\n    - id: xlink-skill-filesystem\n      name: '@deepseek-ai/dsh-skill-filesystem'\n      config:\n        providerName: xlink\n        includeDefaultRoots: false\n        customSkillDirs:\n          - \"/xlink/skills/active\"\n"
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                block,
+                LEGACY.replace(
+                    "        customSkillDirs:",
+                    "        watchUsePolling: true\n        customSkillDirs:"
+                )
+            );
+        } else {
+            assert_eq!(block, LEGACY);
+        }
+    }
+
+    #[test]
+    fn windows_migrates_the_legacy_skill_watcher_without_adding_a_duplicate() {
+        let view = Path::new("/xlink/skills/active");
+        let before = "# keep this comment\n";
+        let after = "\n- id: another-provider\n  config: { watchUsePolling: false }\n";
+        let existing = format!("{before}{LEGACY}{after}");
+        let next = ensure_skill_wiring(&existing, view).unwrap();
+        assert_eq!(next, format!("{before}{}{after}", skill_wiring_block(view)));
+        assert_eq!(ensure_skill_wiring(&next, view).unwrap(), next);
+        let custom = existing.replace("providerName: xlink", "providerName: my-provider");
+        assert_eq!(ensure_skill_wiring(&custom, view).unwrap(), custom);
+        let custom = format!("{before}{LEGACY}        watchUsePolling: false\n{after}");
+        assert_eq!(ensure_skill_wiring(&custom, view).unwrap(), custom);
     }
 
     /// Windows 家目录路径的 `\` 必须被转义，否则 YAML 双引号标量里它是转义

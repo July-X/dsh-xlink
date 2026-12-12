@@ -130,12 +130,11 @@ pub(crate) fn remove_dir_link(path: &Path) -> io::Result<()> {
 
 /// 只对 [`is_transient`] 的失败重试，其余原样上抛。
 ///
-/// 抽成独立函数是为了能**单测**：真正触发它的安全软件没法在测试里复现，
-/// 「瞬时重试、确定性立即失败」这条判据本身就是必须被钉住的行为。
-fn retry_transient(create: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+/// 建链、删链与技能目录改名共用同一重试策略。
+pub(crate) fn retry_transient(operation: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
     let mut retried = 0;
     loop {
-        match create() {
+        match operation() {
             Ok(()) => return Ok(()),
             Err(error) if retried < RETRIES && is_transient(&error) => {
                 std::thread::sleep(RETRY_DELAY * (retried + 1));

@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::pkg::fetch::{stamp_id_marker, write_source_marker, ID_MARKER};
 use crate::pkg::releases::http_get_npm_latest;
-use crate::shell::error::AppError;
+use crate::shell::error::{io_error_guidance, AppError};
+use crate::shell::link::retry_transient;
 use crate::shell::paths;
 use crate::shell::process::run_capture;
 use crate::skills::store_lock::StealPolicy;
@@ -806,24 +807,35 @@ fn fetch_into_store(
         on_progress(w);
     }
 
+    // 让 .new-* 只包含可完整发布的版本；写标记失败时还没动旧目录。
+    if let Err(error) = write_source_marker(&tmp, &spec.id, &spec.origin, &spec.source, &version) {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(error);
+    }
     let new = new_staging_dir(&store, NEW_PREFIX).map_err(|e| AppError::Io(e.to_string()))?;
-    if let Err(e) = fs::rename(&tmp, &new) {
+    if let Err(e) = retry_transient(&mut || fs::rename(&tmp, &new)) {
         // tmp 中仍保留已扫描的内容，留给 reconcile 兜底。
         return Err(AppError::Io(format!("将暂存目录提升到 .new-* 失败：{e}")));
     }
 
     let final_dir = store_pkg_dir(home, &spec.id);
-    let had_previous = final_dir.exists();
-    let backup = new_staging_dir(&store, BACKUP_PREFIX).map_err(|e| AppError::Io(e.to_string()))?;
-    if had_previous {
-        if let Err(e) = fs::rename(&final_dir, &backup) {
-            // 前向回滚：直接将已校验的目录推到正式位置，而不是让它孤立。
-            if fs::rename(&new, &final_dir).is_err() {
-                let _ = fs::remove_dir_all(&new);
-                return Err(AppError::Io(format!("备份旧版本失败且无法发布新版本：{e}")));
+    let backup = if final_dir.exists() {
+        let backup =
+            new_staging_dir(&store, BACKUP_PREFIX).map_err(|e| AppError::Io(e.to_string()))?;
+        let mut attempted = false;
+        if let Err(e) = retry_transient(&mut || {
+            if attempted {
+                on_progress("正在重试备份旧版本");
             }
+            attempted = true;
+            fs::rename(&final_dir, &backup)
+        }) {
+            let _ = fs::remove_dir(&backup);
+            let _ = fs::remove_dir_all(&new);
             return Err(AppError::Io(format!(
-                "技能包已发布，但备份旧版本失败（{e}）；下次更新若失败将无法回滚"
+                "无法备份旧版本（{}）：{e}。旧版本未替换，请关闭可能占用目录的程序后重试。{}",
+                final_dir.display(),
+                io_error_guidance(&e),
             )));
         }
         if let Err(e) = stamp_id_marker(&backup, &spec.id) {
@@ -832,27 +844,23 @@ fn fetch_into_store(
                 spec.id
             );
         }
-    }
+        Some(backup)
+    } else {
+        None
+    };
 
-    // 来源标记在**发布之前**写进新目录：发布之后不再有可失败的步骤，调用方
-    // 拿到的 FetchedPackage 要么完整成功，要么旧版本原样还在。此前标记写在
-    // 发布之后，标记失败时中央库已换新内容、调用方却只拿到 Err，回滚无从下手。
-    if let Err(error) = write_source_marker(&new, &spec.id, &spec.origin, &spec.source, &version) {
-        if had_previous {
-            let _ = fs::rename(&backup, &final_dir);
+    if let Err(e) = retry_transient(&mut || fs::rename(&new, &final_dir)) {
+        if let Some(backup) = &backup {
+            if let Err(restore) = retry_transient(&mut || fs::rename(backup, &final_dir)) {
+                return Err(AppError::Io(format!(
+                    "发布新版本失败：{e}；回滚失败：{restore}。旧版本仍在 {}，可重启应用恢复",
+                    backup.display(),
+                )));
+            }
+            return Err(AppError::Io(format!("发布新版本失败，已回滚到旧版本：{e}")));
         }
-        return Err(error);
-    }
-
-    if let Err(e) = fs::rename(&new, &final_dir) {
-        if fs::rename(&backup, &final_dir).is_err() {
-            return Err(AppError::Io(format!("发布新版本失败且回滚旧版本失败：{e}")));
-        }
-        return Err(AppError::Io(format!("发布新版本失败，已回滚到旧版本：{e}")));
-    }
-    if !had_previous {
-        // 没顶替任何旧版本：空备份目录是 new_staging_dir 的副产物，直接清掉。
-        let _ = fs::remove_dir_all(&backup);
+        let _ = fs::remove_dir_all(&new);
+        return Err(AppError::Io(format!("发布新版本失败：{e}")));
     }
 
     on_progress(&format!(
@@ -868,7 +876,7 @@ fn fetch_into_store(
         dir: final_dir,
         version,
         skills: scanned,
-        backup: had_previous.then_some(backup),
+        backup,
     })
 }
 
@@ -1263,7 +1271,7 @@ fn unmaterialize_entry(home: &Path, pkg_dir: &Path, entry: &SkillEntry) {
 /// 在 `.backup-*` 里——调用方会把这句话拼进给用户的错误里，不会假装干净。
 fn rollback_published(fetched: &FetchedPackage) -> Result<(), String> {
     if fetched.dir.exists() {
-        fs::remove_dir_all(&fetched.dir).map_err(|e| {
+        retry_transient(&mut || fs::remove_dir_all(&fetched.dir)).map_err(|e| {
             format!(
                 "清理新版本目录失败（{}）：{e}；可重启应用让对账回收",
                 fetched.dir.display()
@@ -1272,7 +1280,7 @@ fn rollback_published(fetched: &FetchedPackage) -> Result<(), String> {
     }
     if let Some(backup) = &fetched.backup {
         if backup.exists() {
-            fs::rename(backup, &fetched.dir).map_err(|e| {
+            retry_transient(&mut || fs::rename(backup, &fetched.dir)).map_err(|e| {
                 format!(
                     "换回旧版本失败（{}）：{e}；旧版本仍在备份目录里，可重启应用让对账接手",
                     backup.display()
@@ -2809,6 +2817,50 @@ mod tests {
                 contents
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn update_retries_a_locked_old_package_without_replacing_it_if_still_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let home = TestHome::new();
+        let src = home.root().join("pack");
+        write_bundle(&src, "one", "one", "old");
+        let item = install_into(&home.root(), &src.to_string_lossy(), "copy", &mut |_| {}).unwrap();
+        let old_path = store_pkg_dir(&home.root(), &item.id).join("one/SKILL.md");
+        let active_path = skills_root(&home.root()).join("one/SKILL.md");
+        let old_body = fs::read(&old_path).unwrap();
+        let locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&old_path)
+            .unwrap();
+        write_bundle(&src, "one", "one", "new");
+
+        let error = update_into(&home.root(), &item.id, &mut |_| {}).unwrap_err();
+        assert!(error.to_string().contains("os error 5"), "{error}");
+        assert_eq!(fs::read(&old_path).unwrap(), old_body);
+        assert_eq!(fs::read(&active_path).unwrap(), old_body);
+        assert_eq!(
+            store_item(&home.root(), &item.id).unwrap().skills[0].description,
+            "old"
+        );
+
+        let mut locked = Some(locked);
+        let updated = update_into(&home.root(), &item.id, &mut |message| {
+            if message == "正在重试备份旧版本" {
+                drop(locked.take());
+            }
+        })
+        .expect("占用解除后应自动完成本次更新");
+        assert!(locked.is_none(), "必须实际触发备份重试");
+        assert_eq!(updated.skills[0].description, "new");
+        assert_eq!(
+            fs::read(&active_path).unwrap(),
+            fs::read(src.join("one/SKILL.md")).unwrap()
+        );
     }
 
     /// 复现"更新后还显示旧版本号 + 提示用户继续更新"问题：

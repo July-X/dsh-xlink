@@ -141,6 +141,8 @@ P5 之前的旧布局 `<xlink_home>/skills/` 既当中央库又当活动根，�
 
 「检查更新」遍历 store.json 写回结果；网络请求在商店写锁之外执行，提交时会重新读取清单并确认安装版本没有变化，避免旧检查结果覆盖并发完成的更新。UI 徽标与逐行「更新」按钮沿用插件面板。更新 = 原位重拉中央库（`.tmp-*` → `.new-*` → `.backup-*` 三段式替换）→ **重新扫描技能集合并校正物化视图**（新增补链、消失拆链并在进度里列出增删明细，幸存技能保留各自的启用状态）→ 即时生效。已有复制副本（包括 link 失败的回退副本）在来源内容变化时也重新物化；用户改过的副本先移走保留，记录指纹读不出不能作为相同内容的证据。本地文件夹来源不做版本检查，但保留手动「重新同步」：改完源文件夹后一键重导并按同样的增删逻辑校正物化视图。
 
+Windows 上若旧技能目录暂时被占用，更新会短暂重试备份。备份仍失败时不会发布新版，原版本和启用状态保持不变。升级到修复后的构建后，请将仍在运行的 DSH 工作台重启一次，让受管技能监听切换为轮询；若仍失败，请关闭其他可能占用目录的程序后重试。
+
 ## 手动安装与社区浏览入口
 
 v1 只提供手动安装：与插件面板同款的「`<input>` 地址 + 回车安装」一行（`#skillSpec`，右侧 `↵` 为视觉提示），标题旁的信息图标 hover 展开支持的来源说明；placeholder 只引导 git 仓库地址（`https://github.com/owner/repo.git`、`owner/repo` 简写、追加 `#tag` 锁定版本）。`installSkill()` 与插件的 `installPlugin()` 同构；解析层（`skills.rs::parse_spec`）同时接受 npm 包名（`@scope/pkg@1.2.3`）与本地文件夹路径（绝对路径 / `~/…` / `local:` 前缀 / Windows 盘符路径），但 UI 不引导这两种来源。GitHub `dsh-skill` topic 在面板下方以链接常驻，供用户浏览社区资源后把地址粘贴到手动安装行。
@@ -194,6 +196,7 @@ no CUSTOM_SKILL match
       config:
         providerName: xlink
         includeDefaultRoots: false
+        watchUsePolling: true # 仅 Windows 写入
         customSkillDirs:
           - "C:\\Users\\<user>\\.dsh-xlink\\skills\\active"
 ```
@@ -213,8 +216,7 @@ no CUSTOM_SKILL match
 - **不用 `DSH_BUNDLED_SKILL_DIR`**。它是内核唯一读的技能目录 env，但对应的根带
   `trustedHost: true`——把社区技能标成「随应用打包的可信技能」是安全语义的错配。
 
-写入规则：**只追加，不改写**。patch 按 id 定位、后写覆盖先写，所以活动视图路径变了
-（`DSH_XLINK_HOME` 改了）就再追加一行，旧的自然失效；用户自己写的条目一律原样保留。
+Windows 上只给这一条受管 provider 开启轮询，避免原生监听沿目录联接持有技能包下的目录句柄，阻止更新时整体改名。已有接线在工作台下次启动时原位升级，仅替换与当前视图的旧生成文本完全一致的行，不插入重复 provider，也不改用户自己的条目。
 顶层不是列表时**不碰**——patch 文件是内核 fail-loud 的输入（历史上一次坏模板就让内核
 启动即崩），壳没有资格把它改成另一种语法。写失败不阻断启动（少一批技能 ≠ 内核不可用），
 但会走 `shell_events::record` 落到「查看日志」。
