@@ -329,9 +329,8 @@ pub fn shallow_clone(
     // 系统里配了代理，clone 照样绕开它直连。系统里没配就不注入，照直连。
     crate::shell::env::apply_proxy_env(&mut cmd);
     cmd.arg("clone").arg("--depth").arg("1");
-    // `--progress` 是流式捕获的前提：git 察觉输出不是 TTY 时会把进度条从 `\r`
-    // 覆盖改写成逐行，于是每一行都能被立即读出送进进度面板。少了它，12KB/s 的
-    // 直连就是一段十分钟不动的空白——用户分不清「在慢慢拉」和「已经卡死」。
+    // 强制 git 在 stderr 被接入管道时仍发进度；流式捕获将它用来刷新终端的
+    // 回车转成面板里的独立日志行。
     cmd.arg("--progress");
     if let Some(tag) = branch {
         cmd.arg("--branch").arg(tag);

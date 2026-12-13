@@ -33,7 +33,7 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 /// 持有它（`rx` 于是永远不会 Disconnected），此时若一直等到全局 deadline，
 /// 一次**已经成功**的 clone 会被报成「运行超过 5 分钟」的失败。
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
-/// 累积的输出字节上限。`read_capped_line` 只封顶**单行**（64 KiB），总量在这
+/// 累积的输出字节上限。封顶读取只限制**单行**（64 KiB），总量在这
 /// 里封。git clone --progress 的每行只有几十字节，5 分钟内远达不到这个数——
 /// 它防的不是今天会发生的 clone，而是一个把 stdout 当日志转储的子进程。
 /// 超出后仍然照常 drain 管道（不 drain 会让子进程卡在写上），只是不再累积。
@@ -116,7 +116,7 @@ pub fn capture(
             Ok(line) => {
                 on_progress(line.trim_end());
                 if collected < MAX_TOTAL_BYTES {
-                    collected += line.len();
+                    collected += line.len() + 1;
                     lines.push(line);
                 }
             }
@@ -164,14 +164,44 @@ pub fn capture(
     })
 }
 
-/// 把一个流按行读干净并送给主循环。`read_capped_line` 把超长行截断到
-/// `MAX_OUTPUT_LINE_BYTES`，所以一个不带换行的巨型输出不会把内存吃光。
+/// Git 即使输出到管道也用 CR 刷新进度。遇到 CR 立即发出记录，不等下一个字节；
+/// 若随后是 LF，它属于同一个 CRLF，不是新空行。封顶读取仍会截断超长记录。
 fn pump<R: Read>(reader: R, tx: mpsc::SyncSender<String>) {
     let mut reader = BufReader::new(reader);
     let mut buffer = Vec::new();
-    while let Ok(Some(line)) = process::read_capped_line(&mut reader, &mut buffer) {
-        if tx.send(line).is_err() {
+    let mut after_cr = false;
+    let is_separator = |byte| matches!(byte, b'\r' | b'\n');
+    while let Ok(Some((line, ending))) =
+        process::read_capped_record(&mut reader, &mut buffer, is_separator)
+    {
+        let crlf_tail = after_cr && line.is_empty() && ending == Some(b'\n');
+        after_cr = ending == Some(b'\r');
+        if !crlf_tail && tx.send(line).is_err() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_progress_keeps_cr_crlf_and_lf_records_separate() {
+        // chain 让 CRLF 的两个字节来自不同次读取。
+        let first = &b"Receiving objects: 1%\rReceiving objects: 100%\r"[..];
+        let rest = &b"\nResolving deltas: done\n\nfatal: connection closed"[..];
+        let (tx, rx) = mpsc::sync_channel(first.len() + rest.len());
+        pump(first.chain(rest), tx);
+        assert_eq!(
+            rx.into_iter().collect::<Vec<_>>(),
+            [
+                "Receiving objects: 1%",
+                "Receiving objects: 100%",
+                "Resolving deltas: done",
+                "",
+                "fatal: connection closed",
+            ]
+        );
     }
 }

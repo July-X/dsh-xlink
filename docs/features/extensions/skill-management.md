@@ -84,7 +84,7 @@ P5 之前的旧布局 `<xlink_home>/skills/` 既当中央库又当活动根，�
 
 **关于 `skills-catalog.json`（规划中，未实现）**：它是「社区技能目录」的本地缓存，当前技能只能靠「手动安装」行输入来源 spec 安装，没有社区目录可逛。原插件侧曾有同构的 `plugins-catalog.json` / `fetch_catalog` 机制，但**插件中心已于 2026-10-31 整体移除**，不能再把它当作现成范本；技能目录若要做，需要另立设计（缓存位置、TTL、取源与失败分类都要重新定）。
 
-技能 fetch 不经过 pnpm，git 的有限输出直接进入错误消息与进度面板；npm tarball 由 Rust 解包器校验并发布，不依赖系统 tar，因此不设 `logs/skill-*.log`。
+技能 fetch 不经过 pnpm，git 的有限输出直接进入错误消息与进度面板；Git 安装和更新的进度按行显示，终端用于覆盖上一行的回车也会另起一行。npm tarball 由 Rust 解包器校验并发布，不依赖系统 tar，因此不设 `logs/skill-*.log`。
 
 包 id 映射与插件一致：`/` 替换为 `__`（`@ace-zone/dsh-skills` → `@ace-zone__dsh-skills`），拒绝 `..` 与空段。本地文件夹导入以文件夹名为 id，加 `local:` 来源标记。
 

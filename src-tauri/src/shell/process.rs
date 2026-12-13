@@ -241,18 +241,34 @@ pub(crate) fn read_capped_line<R: BufRead>(
     reader: &mut R,
     buffer: &mut Vec<u8>,
 ) -> io::Result<Option<String>> {
+    let record = read_capped_record(reader, buffer, |byte| byte == b'\n')?;
+    Ok(record.map(|(mut line, ending)| {
+        if ending == Some(b'\n') && line.ends_with('\r') {
+            line.pop();
+        }
+        line
+    }))
+}
+
+/// 读取一条封顶的记录，分隔符从正文移除并单独返回；EOF 没有分隔符。
+pub(crate) fn read_capped_record<R: BufRead>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+    is_separator: impl Fn(u8) -> bool,
+) -> io::Result<Option<(String, Option<u8>)>> {
     buffer.clear();
     let mut truncated = false;
-    loop {
+    let ending = loop {
         let chunk = reader.fill_buf()?;
         if chunk.is_empty() {
             if buffer.is_empty() {
                 return Ok(None);
             }
-            break;
+            break None;
         }
-        let newline = chunk.iter().position(|byte| *byte == b'\n');
-        let consumed = newline.map_or(chunk.len(), |index| index + 1);
+        let separator = chunk.iter().position(|&byte| is_separator(byte));
+        let ending = separator.map(|index| chunk[index]);
+        let consumed = separator.map_or(chunk.len(), |index| index + 1);
         if buffer.len() < MAX_OUTPUT_LINE_BYTES {
             let available = MAX_OUTPUT_LINE_BYTES - buffer.len();
             let copied = consumed.min(available);
@@ -262,21 +278,18 @@ pub(crate) fn read_capped_line<R: BufRead>(
             truncated = true;
         }
         reader.consume(consumed);
-        if newline.is_some() {
-            break;
+        if ending.is_some() {
+            break ending;
         }
+    };
+    if !truncated && ending.is_some() {
+        buffer.pop();
     }
     let mut line = String::from_utf8_lossy(buffer).into_owned();
-    if line.ends_with('\n') {
-        line.pop();
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
     if truncated {
         line.push_str("… [输出行已截断]");
     }
-    Ok(Some(line))
+    Ok(Some((line, ending)))
 }
 
 const KERNEL_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
