@@ -2851,10 +2851,19 @@ html:not(.dark) .home-whale {
 /* 内置快照 chip：与落地模式 chip 同形，走 info 调，避免和「已锁定版本」
    那枚 warning 色标签抢注意力。 */
 .builtin-chip {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  font-size: var(--fs-5);
+  /* 必须 inline-block：Chromium/WebView2 只对 inline-block 的直接文本节点做
+     `text-overflow: ellipsis` 裁切；inline-flex 把文字包进匿名块，省略号不生效，
+     超长版本串会穿出版本列盖到「启用范围」列（2026-12-13 所有者暗色截图）。
+     完整文案在 `<el-tooltip>` 里，截断只影响视觉。字号降到 12px 徽标档，
+     与同格 14px 的 `.meta-version` 主次分明。 */
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  line-height: 1.4;
+  font-size: var(--fs-3);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--accent, var(--text-secondary));
@@ -2862,6 +2871,7 @@ html:not(.dark) .home-whale {
   border: 1px dashed var(--accent, var(--text-secondary));
   border-radius: 4px;
   white-space: nowrap;
+  vertical-align: middle;
 }
 
 /* 「链接」档与插件页 `.entity-mode.is-link` 同一套 success 口径：原先写死的
