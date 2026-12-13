@@ -206,7 +206,11 @@ test('内置插件恰好六个可选 + 四个内部模块（再新增时这条�
 // cargo fmt 不编译，cargo build/check/test/clippy 都编译。case-insensitive 是
 // 为了连 `Cargo` 与 `CARGO` 一起算——Windows runner 上拼错大小写同样会编译。
 
-const WORKFLOWS = ['../.github/workflows/desktop-ci.yml', '../.github/workflows/desktop-release.yml'];
+const WORKFLOWS = [
+  '../.github/workflows/desktop-ci.yml',
+  '../.github/workflows/desktop-release.yml',
+  '../.github/workflows/desktop-release-cache.yml',
+];
 
 /** 把 workflow 切成 job 块（只取 `jobs:` 之后、两空格缩进的 job id）。 */
 function jobBlocks(source) {

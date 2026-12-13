@@ -77,3 +77,28 @@ test('CI and release keep complete parallel quality gates and trusted cache name
   assert.match(releaseBuild, /shared-key: release-\$\{\{ runner.os \}\}-\$\{\{ runner.arch \}\}/);
   assert.match(workflows[1].get('publish'), /needs:.*quality/);
 });
+
+test('Intel release cache warmup is main-only and matches the signed build cache', () => {
+  const readWorkflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+  const warmup = readWorkflow('desktop-release-cache.yml');
+  const warmBuild = jobs(warmup).get('warm-macos');
+  const signedBuild = jobs(readWorkflow('desktop-release.yml')).get('build');
+
+  assert.match(warmup, /^on:\n  push:\n    branches: \[main\]/m);
+  assert.doesNotMatch(warmup, /^  pull_request(?:_target)?:/m);
+  assert.match(warmBuild, /if: github.ref == 'refs\/heads\/main'/);
+  const signedRunner = signedBuild.match(/- name: macos-intel\n +platform: (\S+)/)?.[1];
+  assert.ok(signedRunner);
+  assert.ok(warmBuild.includes(`runs-on: ${signedRunner}\n`));
+  assert.doesNotMatch(warmup, /secrets\.|uses: actions\/upload-artifact|contents: write/);
+
+  const cacheStep = (job) => job.match(/      - name: Cache Rust release dependencies\n([\s\S]*?)(?=\n      - |$)/)?.[1];
+  const signedCache = cacheStep(signedBuild);
+  assert.ok(signedCache);
+  assert.match(signedCache, /cache-workspace-crates: false/);
+  assert.equal(cacheStep(warmBuild)?.replace(/^        id: rust-cache\n/m, ''), signedCache);
+  const signedCommand = signedBuild.match(/\bif (pnpm exec tauri build .+); then/)?.[1];
+  assert.ok(signedCommand?.endsWith(' -- --locked'));
+  const warmCommand = warmBuild.match(/if: steps\.rust-cache\.outputs\.cache-hit != 'true'\n        run: (pnpm exec tauri build .+)/)?.[1];
+  assert.equal(warmCommand, signedCommand.replace('tauri build ', 'tauri build --no-bundle '));
+});

@@ -255,8 +255,8 @@ jobs:
         with:
           workspaces: src-tauri
           shared-key: release-${{ runner.os }}-${{ runner.arch }}
-          # Keep release caches in the main branch scope so later manual
-          # dispatches can restore them across version tags.
+          # Match the Intel warmup on main. Rebuild the app itself for every release.
+          cache-workspace-crates: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install JavaScript dependencies

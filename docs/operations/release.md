@@ -19,6 +19,8 @@
 
 创建或更新 tag 后不再手动 dispatch 同一版本。手动 dispatch 只用于已有正确 tag、没有同版本 Run 正在执行的情况；不要借它创建缺失 tag。
 
+ 若刚改了 Rust 依赖或工具链，可以先把准备工作合入 `main`，待 Intel macOS 缓存预热完成再切版本打 tag；这不是发布门禁，也不替代本地检查。
+
 ### 同版本失败重试
 
 先查失败 job 再修复。新 commit 重发同版本前，查询 `gh api repos/July-X/dsh-xlink/releases/tags/<tag>`，确认尚无已发布的正式 Release；正式发布过的 tag 不得删除或移动。仅失败且未正式发布时，删除远端旧 tag（`git push origin :refs/tags/desktop-v<version>`），在新的已推送 `main` commit 上重建并推送，自动触发新 Run。手动 dispatch 不能绕过 tag 与 `$GITHUB_SHA` 一致性检查。
@@ -58,6 +60,7 @@
 
 - `setup-node` 为 pnpm store 建立缓存，依赖使用 `pnpm install --frozen-lockfile --prefer-offline`。
 - `Swatinem/rust-cache@v2` 的未签名 macOS Rust 质量检查统一使用 `ci-${runner.os}-${runner.arch}`，让日常 CI 在可信 `main` 保存的缓存可供发布质量检查恢复。轻量协议夹具使用独立 `protocol-fixture-*` key，只缓存其独立依赖图；签名构建保持原有 `release-*` key，不与质量检查共享编译缓存。工具链、清单、锁文件和相关环境仍由 action 纳入缓存键。
+- [Intel macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 在 `main` 相关构建输入变更时触发。它用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
 - Rust 缓存仍只在 `main` 分支保存。PR 可以恢复允许的主分支缓存，但不保存；tag 可恢复默认分支上的匹配缓存，不保存只对本 tag 可见的新缓存。没有匹配键时正常冷构建，不把精确命中和前缀回退命中混为一谈。
 - `src-tauri/Cargo.toml` 使用 `lto = "thin"` 与 `codegen-units = 16`。这比完整 LTO 与单 codegen unit 更适合 CI 冷构建，同时保留 release 优化。
 - artifact 使用零压缩上传。DMG、tar.gz 和安装包本身已经压缩，减少 runner 上的重复压缩时间。
@@ -113,7 +116,7 @@ gh run view <run-id> --job <job-id> --log-failed
 ```
 
 - 质量 job 失败时，构建 job 可能已经完成，但 `publish` 会保持跳过，不会创建正式 Release。
-- 如果构建变慢，先确认发布是否从 `main` 手动 dispatch，再查看 `Cache Rust release dependencies` 与 `Install JavaScript dependencies` 的命中情况，区分缓存冷启动、依赖编译和 runner 排队耗时。
+- 如果构建变慢，查看 `Cache Rust release dependencies`、`Install JavaScript dependencies` 和 Cargo 的 `Finished release profile` 耗时，区分冷启动、编译和 runner 排队。当前缓存 action 会排除工作区包的版本号；Rust 依赖变化时，若环境前缀不变，仍可复用旧缓存里的兼容依赖。缓存被淘汰或 runner 自带工具链更新导致环境键变化时，可在打 tag 前运行 `gh workflow run desktop-release-cache.yml --ref main`。待预热步骤完成且日志显示缓存保存成功或已有精确命中后再发版。
 - 如果 `latest.json` 生成失败，先检查 artifact 中是否只有一份 `.dmg`、`.app.tar.gz`、`.app.tar.gz.sig`、`*-setup.exe` 与 `*-setup.exe.sig`，以及各文件名是否带当前版本。
 - 如果 updater 返回 404，确认最终 Release 是正式 release，且 `latest.json` 已与五个资产一起上传；不要把 `draft` 或 `prerelease` 留为 true。
 
