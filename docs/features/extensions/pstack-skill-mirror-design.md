@@ -25,7 +25,7 @@
 - 不做内置插件（方案 B）：不碰 `builtins.rs`、`upstream.rs`、`materialize.rs`；pstack 是技能，用商店的种子包，不用插件 provider/rank 600 兜底。
 - 不带 Cursor 专属内容：`automations/benny/`（Cursor Automations）、`assets/logo.png`、`docs/guide/images/`。
 - 不带 statechart 的 Lean 4 与 TLA+ 语料（`skills/statechart/scripts/lean/`、`skills/statechart/scripts/test/corpus/`）。
-- 不解决 MiniMax 内核侧的适配。首次内置 seed 显式把 61 条技能的 `mcode_enabled` 置为 `false`（所有者 2026-12-13 拍板；手动用商店安装的同源包仍按商店默认跟随启用），需要时在面板逐条打开；本文不设计 MiniMax 形态。
+- 不解决 MiniMax 内核侧的适配。首次内置 seed 显式把 61 条技能的 `mcode_enabled` 置为 `false`（所有者 2026-12-13 拍板；手动用商店安装的同源包仍按商店默认跟随启用），需要时在面板用 MiniMax 总开关整包打开；本文不设计 MiniMax 形态。
 - 不自动拉上游。用户点「检查更新」才更新，与 ponytail 的自动同步不同；应用升级自带的**内置快照**在用户没主动更新过时自动跟随（见 4.5）。
 
 ### 1.3 关键事实与约束
@@ -368,7 +368,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 
 应用升级时，如果用户没有主动更新过（`installed_version == 上次内置种子版本`）且没有钉版，壳会用新应用的内置快照重种；用户更新过就不覆盖。规则见 4.5。
 
-> MiniMax：首次内置 seed 把 61 条技能的 `mcode_enabled` 显式置为 `false`（升级重种与回退只保留用户已有开关，不改回默认值），面板里逐条打开才会同步给 MiniMax；本文不含 MiniMax 适配。
+> MiniMax：首次内置 seed 把 61 条技能的 `mcode_enabled` 显式置为 `false`（升级重种与回退只保留用户已有开关，不改回默认值），在面板用 MiniMax 总开关整包打开才会同步给 MiniMax；本文不含 MiniMax 适配。
 
 ### 4.3 60 条技能与 `/poteto-mode` 的呈现
 
@@ -417,7 +417,9 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 - 更新走现有 `skill_update`：取镜像仓、重扫、增删链、保留启用状态；成功后 item.version != seedVersion，应用升级不会再覆盖用户的选择。
 - 远程 HEAD 等于内置 `mirrorCommit` 短 hash 时不显示更新；内置快照过期才显示。
 
-**回退。** 包行显示 `builtin_version`（来自 bundle manifest）和「回退到内置版本」动作（`installed_version != builtin commit` 时显示）：- `skill_rollback_builtin(id)`：只接受内置包 id；读 bundle，按种子同样的本地发布流程覆盖中央库（`.new-*`/`.backup-*` 三段式，失败恢复旧版），保留逐技能 `enabled`/`mcode_enabled`，`pinned = false`，`latest_version` 清空；进度说明“已回退到内置 <version>”。
+**回退。** 包行显示 `builtin_version`（来自 bundle manifest）和「回退到内置版本」动作（`installed_version != builtin commit` 时显示）：
+
+- `skill_rollback_builtin(id)`：只接受内置包 id；读 bundle，按种子同样的本地发布流程覆盖中央库（`.new-*`/`.backup-*` 三段式，失败恢复旧版），保留当前启用状态（含 `mcode_enabled`），`pinned = false`，`latest_version` 清空；进度说明“已回退到内置 <version>”。
 - 回退不联网；旧更新版可由「更新」重新拉回；确认框写明会替换当前更新版、保留技能开关。
 - 回退后 `seedState.seedVersion = bundle.mirrorCommit 前 7 位`，未来应用升级的自动跟随重新成立。
 
@@ -497,19 +499,19 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 | 上游改技能名 | 旧名字的条目被拆，新名字补链 | 同步时逐条列出改名，人工确认是否要写别名说明 | 同上 |
 | 上游改目录结构（`../../` 目标挪位） | 技能正文里的相对引用落空 | 5.2 的「相对引用」检查会红 | 改 `mapping.md`，不改上游 |
 | 撞名（与其它商店包） | 活动视图只能有一个同名条目；安装或 seed 到冲突项时整包回滚/跳过，错误提示里的“移走冲突文件”按钮可能不存在（冲突列表只遍历已安装包） | 安装前核一遍 `skills/active/`；pstack 的 `how`、`why`、`bro`、`teach`、`tdd`、`recall`、`reflect`、`swarm`、`architect`、`arena`、`correct`、`sharpen`、`unslop`、`technical-writing` 都是通用名；先把旧包的同名技能在面板停掉再装；seed 遇冲突跳过并 warning | 停掉旧包同名技能后重装/重启 |
-| 撞名（项目/用户级技能） | 内核按 rank 决定：项目级 100/200 会盖住活动视图 300；用户 500 与 bundled 600 被 300 盖住 | 安装前核一遍；面板的 shadow 提示会列出被盖住的同名文件 | 在面板关掉 pstack 那条，或移走项目级技能 |
+| 撞名（项目/用户级技能） | 内核按 rank 决定：项目级 100/200 会盖住活动视图 300；用户 500 与 bundled 600 被 300 盖住 | 安装前核一遍；面板的 shadow 提示会列出被盖住的同名文件 | 在面板用 DeepSeek 总开关停用 pstack，或移走项目级技能 |
 | 内置种子覆盖用户更新 | 应用升级把用户更新过的 pstack 换回内置旧版 | seed 只在 `installed_version == 上次 seedVersion` 且未 pin 时跟随；用户更新/钉版不碰 | 从镜像仓再更新 |
 | seed 失败/存储损坏 | 首次启动没有 pstack，或半包 | seed 走商店三段式、失败回滚；读不到 store 不按空清单处理，写 warning；下次启动重试 | 清残留后重启，或手动 URL 安装 |
 | 用户卸载后被升级种回 | 用户不想再要 pstack | 同一 app 版本不重种；升级后按内置属性重种（本次不做“永不再种”偏好） | 再卸载 |
-| 回退覆盖更新版 | 用户点回退后当前更新版被替换 | 确认框写明；三段式备份，失败恢复；逐技能开关保留；更新可重拉 | 再点更新 |
+| 回退覆盖更新版 | 用户点回退后当前更新版被替换 | 确认框写明；三段式备份，失败恢复；当前启用状态（含 MiniMax 开关）保留；更新可重拉 | 再点更新 |
 | 内置快照过期/包体积 | 应用很旧，内置落后于镜像仓；安装包 +1.15MB | 面板更新提示；发布记录写内置版本；体积/许可检查 | 更新应用或点更新 |
 | 镜像仓回退/内置比远端新 | 无 tag 的 hash 判据没有时间序，面板可能提示“更新”到更旧的 HEAD | 镜像仓只前进；发布取最新 tag；回退镜像仓需同时发版/说明 | 不点更新或重新发版 |
 | 面板关停导致兄弟路径断链 | `poteto-mode` 的 `../<name>/SKILL.md` 指向活动视图，关掉某技能后读不到 | 适配层写明：活动视图里没有该条目时改读 `<包根>/skills/<name>/SKILL.md`（中央库保留全量） | 重新启用该技能 |
 | 相对引用（`../../docs/...`） | 链接与复制两种模式在 Windows 上都**不**成立：Win32 按链接所在路径词法折叠 `..`，见 7.4 实测 | 适配层一律给绝对包根路径，不依赖 `../../` | 无需回滚（正文不用改） |
 | 复制模式（链接失败降级） | `../../docs/...` 同样解析不到包根 | 同上：绝对路径 | 无需回滚 |
 | 许可 | MIT，要求保留版权与许可声明 | 镜像仓根、内置快照与安装包都带 `LICENSE`，README/发布说明写出处与上游 commit；`cursor-team-kit` 不打包 | 无 |
-| 体积/菜单 | T1 约 1.15 MB；`/` 菜单多 61 条用户命令（模型目录只多 2 条描述） | 体积预算 1.5 MB；菜单太长时默认只启用入口与原则 | 在面板逐条关停 |
-| MiniMax | 内置 seed 已把 `mcode_enabled` 置为 `false`；用户手动打开后 MiniMax 侧会读到原始 Cursor 内容（无映射） | 默认关闭；需要时在面板逐条打开 mcode；本文不设计 MiniMax 适配 | 关掉 mcode |
+| 体积/菜单 | T1 约 1.15 MB；`/` 菜单多 61 条用户命令（模型目录只多 2 条描述） | 体积预算 1.5 MB；菜单过长时可在面板用 DeepSeek 总开关整包停用 | 在面板用 DeepSeek 总开关整包关停 |
+| MiniMax | 内置 seed 已把 `mcode_enabled` 置为 `false`；用户手动打开后 MiniMax 侧会读到原始 Cursor 内容（无映射） | 默认关闭；需要时在面板用 MiniMax 总开关整包打开 mcode；本文不设计 MiniMax 适配 | 在面板用 MiniMax 总开关整包关掉 mcode |
 | 第三方指令/脚本 | 内置快照在首次启动/升级时自动种入 60 条技能正文；statechart/watch-pr 等脚本可能被 agent 执行；应用安装包即信任边界 | 只从固定镜像仓 tag 打包；发布时审查 bundle；README/发布说明写出处；不要把 cursor-team-kit 打进包 | 卸载技能包 |
 | 与 ponytail 同时启用 | 两套「少写代码」规则叠加，ponytail 会话开始注入规则集，pstack 被调用时注入原则 | 由用户决定是否同时开；设计上不互斥 | 关掉其中一个 |
 
