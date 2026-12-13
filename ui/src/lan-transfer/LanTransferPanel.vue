@@ -16,6 +16,7 @@ const messages = {
   connect_direct: '直连设备',
   accept: '接受邀请', reject: '拒绝邀请', cancel: '取消传输', pick_folder: '选择接收目录',
   reset_folder: '恢复默认目录', open_folder: '打开所在文件夹', clear_history: '清除历史',
+  restart_from_terminal: '在终端中重新启动',
 };
 const latest = shallowRef(null);
 const dragSnapshot = shallowRef(null);
@@ -28,6 +29,7 @@ const activeDialog = shallowRef('');
 const dialogTitles = { network: '本机与网络', direct: '局域网直连', folder: '默认保存位置', history: '本机传输历史' };
 const peerAddress = shallowRef('');
 const peerSearch = shallowRef('');
+const terminalNotice = shallowRef('');
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
 const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
 let active = false;
@@ -56,6 +58,7 @@ async function act(action, fields) {
   if (!active || busy.value) return false;
   busy.value = true;
   actionError.value = '';
+  terminalNotice.value = '';
   try {
     if (action === 'clear_history' && !await confirmDialog('清除传输历史', '仅清除本机记录，不删除保存过的文件。', '清除')) return false;
     if (!active) return false;
@@ -101,6 +104,12 @@ function freezeCards(dragging) {
   dragSnapshot.value = dragging ? { snapshot: latest.value, error: visibleError.value } : null;
 }
 
+async function restartFromTerminal() {
+  if (await act('restart_from_terminal')) {
+    terminalNotice.value = '已尝试在终端中启动新实例；请在新窗口使用局域网传输，确认正常后再关闭当前窗口。';
+  }
+}
+
 onMounted(() => {
   active = true;
   void refresh();
@@ -139,9 +148,14 @@ onBeforeUnmount(() => {
     <p v-if="!snapshot && !loadError" role="status">正在读取本机传输状态…</p>
     <p v-else-if="snapshot && !snapshot.supported" role="status">此构建未启用局域网传输。当前仅支持 Windows 与 macOS。</p>
     <template v-else-if="snapshot">
-      <p v-if="snapshot.network_error || snapshot.network_warning" class="lan-warning" role="status">
-        {{ snapshot.network_error ? `${snapshot.network_error} 请重新选择网卡。` : snapshot.network_warning }}
-      </p>
+      <div v-if="snapshot.network_error || snapshot.network_warning" class="lan-warning" role="status">
+        <span>{{ snapshot.network_error ? `${snapshot.network_error} 请重新选择网卡。` : snapshot.network_warning }}</span>
+        <el-button
+          v-if="!snapshot.network_error && snapshot.local_network_blocked && snapshot.terminal_restart"
+          link type="primary" :loading="busy" @click="restartFromTerminal"
+        >在终端中重新启动</el-button>
+      </div>
+      <p v-if="terminalNotice" class="lan-hint" role="status">{{ terminalNotice }}</p>
 
       <div class="lan-layout">
         <LanPeers
@@ -289,7 +303,7 @@ onBeforeUnmount(() => {
 .lan-hint { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
 .lan-transfer > .lan-alert { position: sticky; top: 0; z-index: 1; margin: 0; }
 .lan-alert { color: var(--danger-strong); background: var(--surface-raised); border: 1px solid var(--danger-line); }
-.lan-warning { color: var(--warning); background: var(--warning-fill); }
+.lan-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--warning); background: var(--warning-fill); }
 @container (min-width: 760px) {
   .lan-layout:has(.lan-side) { grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); }
   .lan-side { margin-top: 44px; }

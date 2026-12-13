@@ -83,7 +83,9 @@
 
 ## 系统代码签名与公证（当前不启用）
 
-2026-11-01 用户决定不采购正式代码签名证书，发布继续沿用现有 GitHub Actions workflow，只做 Tauri 的 **updater 制品签名**（`TAURI_SIGNING_PRIVATE_KEY`，见上），**不做操作系统代码签名、公证或 stapling**。README 与排障页里 SmartScreen / Gatekeeper 可能提示「来源未受信任」的说法仍然准确。下表保留为将来若采购证书时的可选接入清单，不是当前发布的阻塞项。
+2026-11-01 用户决定不采购正式代码签名证书，发布继续沿用现有 GitHub Actions workflow，只做 Tauri 的 **updater 制品签名**（`TAURI_SIGNING_PRIVATE_KEY`，见上），**不做操作系统代码签名、公证或 stapling**。README 与排障页里 SmartScreen / Gatekeeper 可能提示「来源未受信任」的说法仍然准确。
+
+**macOS 15+ 的局域网传输是这项决定的例外后果**：本地网络隐私只跟踪系统能识别签名的应用，未签名发行包不会弹授权框、TCP 直连会被系统直接拒绝（UDP 发现仍能收到回应）。因此要让局域网传输在 macOS 发行版可用，必须先接入 Developer ID 签名；在此之前面板会显示原因，并提供「在终端中重新启动」的临时入口。下表保留为将来若采购证书时的可选接入清单，不是当前发布的阻塞项。
 
 | 目标 | 需要的资源 | 当前状态 |
 | --- | --- | --- |

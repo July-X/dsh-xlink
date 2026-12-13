@@ -236,17 +236,28 @@ fn scan(service: Arc<Service>, binding: Binding, generation: u64, udp: Option<Ud
                 break;
             }
         }
-        if let Ok(Some((pin, name))) = probe_endpoint(
+        match probe_endpoint(
             &service,
             &binding,
             generation,
             endpoint,
             expected.as_deref(),
         ) {
-            let mut state = service.state.lock().unwrap();
-            if state.generation == generation && !state.stopped {
-                state.observe_neighbor(pin, endpoint, name, Instant::now());
+            Ok(Some((pin, name))) => {
+                let mut state = service.state.lock().unwrap();
+                if state.generation == generation && !state.stopped {
+                    state.blocked = false;
+                    state.observe_neighbor(pin, endpoint, name, Instant::now());
+                }
             }
+            Ok(None) => {}
+            Err(error) if local_network_blocked(&error) => {
+                let mut state = service.state.lock().unwrap();
+                if state.generation == generation && !state.stopped {
+                    state.blocked = true;
+                }
+            }
+            Err(_) => {}
         }
     }
 }
@@ -265,6 +276,31 @@ fn peer_name_of(name: &str) -> Option<String> {
     let name = machine::sanitize(name);
     (!name.is_empty()).then_some(name)
 }
+
+/// macOS 15+ 的「本地网络」隐私会直接拒绝未获授权进程的局域网 TCP：
+/// connect() 立即返回 EHOSTUNREACH/EPERM。UDP 发现仍能收到回应，面板上看起来
+/// 像「正在查找附近设备」却永远找不到——把这类错误单独识别出来，给用户可执行的原因。
+///
+/// 只在 macOS 上这样判：Windows 的 EHOSTUNREACH 通常就是对端/路由不可达，
+/// 套用「去改本地网络权限」会把排查带偏。
+#[cfg(target_os = "macos")]
+pub(super) fn local_network_blocked(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::HostUnreachable
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn local_network_blocked(_: &std::io::Error) -> bool {
+    false
+}
+
+/// 被本地网络隐私拦住时给用户看的原因和下一步。未签名构建不会弹授权框，
+/// 从终端启动可以继承终端的本地网络权限；正式发行包应由 Developer ID 签名。
+pub(super) const LOCAL_NETWORK_HINT: &str = "macOS 拒绝了局域网连接：未签名的构建不会弹出「本地网络」授权，已签名版本也可能在系统设置里被关闭。可点「在终端中重新启动」用终端的网络权限启动新实例；正式使用请安装 Developer ID 签名的发行版，并在 系统设置 → 隐私与安全性 → 本地网络 允许 dsh-xlink。";
 pub(super) fn connect_direct(
     service: &Arc<Service>,
     binding: &Binding,
@@ -275,10 +311,12 @@ pub(super) fn connect_direct(
     if !binding.direct(*endpoint.ip()) {
         return Err("对端地址不在当前网卡的直连子网内".into());
     }
-    let (pin, name) = probe_endpoint(service, binding, generation, endpoint, Some(expected))
-        .ok()
-        .flatten()
-        .ok_or("无法连接或验证对端，请核对直连地址、接收状态及本地网络权限")?;
+    let (pin, name) = match probe_endpoint(service, binding, generation, endpoint, Some(expected)) {
+        Ok(Some(value)) => value,
+        Ok(None) => return Err("无法验证对端设备身份，请核对直连地址与接收状态".into()),
+        Err(error) if local_network_blocked(&error) => return Err(LOCAL_NETWORK_HINT.into()),
+        Err(_) => return Err("无法连接或验证对端，请核对直连地址、接收状态及本地网络权限".into()),
+    };
     let mut state = service.state.lock().unwrap();
     if state.stopped || state.generation != generation || !binding.direct(*endpoint.ip()) {
         return Err("本机网络已变化，请重新确认网卡后再连接".into());
@@ -511,5 +549,24 @@ mod tests {
             narrow > reads[0] && narrow < reads[1],
             "短窗口必须设在读完探测回应之后、读自我介绍之前"
         );
+    }
+
+    /// macOS 本地网络隐私拒绝时 connect() 立即回 EHOSTUNREACH/EPERM；这要和
+    /// 对端离线、超时区分开，面板才能给出「去改系统权限」而不是「让对方开接收」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn local_network_denial_is_classified_apart_from_other_failures() {
+        assert!(local_network_blocked(&std::io::Error::from_raw_os_error(
+            65
+        )));
+        assert!(local_network_blocked(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!local_network_blocked(&std::io::Error::from(
+            std::io::ErrorKind::TimedOut
+        )));
+        assert!(!local_network_blocked(&std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused
+        )));
     }
 }

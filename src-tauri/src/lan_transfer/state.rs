@@ -137,6 +137,8 @@ pub(super) struct State {
     /// ——累计 4096 次邀请后，接收端会对所有新邀请永久回 Busy，直到进程重启。
     pub(super) seen: VecDeque<(String, String)>,
     pub(super) warning: Option<String>,
+    /// macOS 本地网络隐私拒绝了本次进程的局域网 TCP（未签名构建或权限被关）。
+    pub(super) blocked: bool,
     pub(super) online: HashMap<String, NearbyPeer>,
     pub(super) connections: HashMap<u64, Connection>,
     pub(super) browsing: Option<Instant>,
@@ -298,6 +300,7 @@ impl State {
         self.receipts.clear();
         self.seen.clear();
         self.warning = None;
+        self.blocked = false;
         self.binding = None;
         self.error = error;
         self.generation = self.generation.wrapping_add(1);
