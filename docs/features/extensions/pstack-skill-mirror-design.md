@@ -1,6 +1,6 @@
 # pstack 技能镜像仓与商店接入设计
 
-> **状态（2026-12-13）**：设计稿，未实施。形态为 **镜像仓 + 技能商店 + 发布内置快照**：镜像仓供更新，商店负责安装/更新/物化，应用随发布带一份 pstack 快照，首次启动或应用升级时种进技能库；用户可更新到镜像仓最新版，也可回退到内置快照。
+> **状态（2026-12-13，阶段 3 收口）**：已实施并完成隔离实例实机验收（阶段 1 镜像仓、阶段 2 壳侧种子/回退与面板、阶段 3 步骤 8/9 实机验收与更新回归；证据见 `F:/DevScratch/dsh-xlink/pstack-e2e/stage3-acceptance-report.md`，不属于仓库）。实现状态以架构文档与代码为准，本文保留契约口径。形态为 **镜像仓 + 技能商店 + 发布内置快照**：镜像仓供更新，商店负责安装/更新/物化，应用随发布带一份 pstack 快照，首次启动或应用升级时种进技能库；用户可更新到镜像仓最新版，也可回退到内置快照。
 > 2026-12-13 评审后修订 + 追加内置交付：安装 spec 统一用完整 URL；补跨包重名、同步空转、适配层生效与 MiniMax 约束；校正内核模型目录假设；新增 §2.6 发布快照、§4.5 种子/更新/回退与 §8 对应步骤。
 > 依据是 2026-12-12 的调研报告（`D:\DevScratch\MiniMax\dsh-xlink\pstack-research\pstack-research-2026-12-12.md`，不在仓库内）。本文只写设计与实施步骤，不含实现代码。
 > 商店侧契约见 [skill-management.md](skill-management.md)；内置插件那条通道（本次不用）见 [builtin-plugins.md](builtin-plugins.md)。
@@ -25,7 +25,7 @@
 - 不做内置插件（方案 B）：不碰 `builtins.rs`、`upstream.rs`、`materialize.rs`；pstack 是技能，用商店的种子包，不用插件 provider/rank 600 兜底。
 - 不带 Cursor 专属内容：`automations/benny/`（Cursor Automations）、`assets/logo.png`、`docs/guide/images/`。
 - 不带 statechart 的 Lean 4 与 TLA+ 语料（`skills/statechart/scripts/lean/`、`skills/statechart/scripts/test/corpus/`）。
-- 不解决 MiniMax 内核侧的适配。商店的 `mcode_enabled` 默认跟随启用，装完 MiniMax 也会同步这些原始 Cursor 技能；本文不设计 MiniMax 形态，不需要时应在面板按技能关掉 mcode。
+- 不解决 MiniMax 内核侧的适配。首次内置 seed 显式把 61 条技能的 `mcode_enabled` 置为 `false`（所有者 2026-12-13 拍板；手动用商店安装的同源包仍按商店默认跟随启用），需要时在面板逐条打开；本文不设计 MiniMax 形态。
 - 不自动拉上游。用户点「检查更新」才更新，与 ponytail 的自动同步不同；应用升级自带的**内置快照**在用户没主动更新过时自动跟随（见 4.5）。
 
 ### 1.3 关键事实与约束
@@ -222,7 +222,7 @@ src-tauri/resources/pstack/            # 生成物，不进 git
 - `scripts/prepare-pstack-bundle.mjs`：按 `PSTACK_BUNDLE_TAG` 取 tag（或本地镜像 checkout），跑与镜像仓 CI 同一套校验，写资源目录与 manifest；`--check` 校验逐文件 sha256、tag、`mirrorCommit`（tag 指向的镜像仓提交）、适配层存在。
 - `tauri.conf.json` 的 `resources` 加 `"resources/pstack": "pstack"`；发布构建缺 bundle 或 `--check` 失败就中止。
 - 发布记录里写内置的 pstack 版本/commit；安装包增加约 1.15 MB；`LICENSE` 随包（MIT）。
-- dev 用 `PSTACK_BUNDLE_DIR` 指向本地镜像 checkout；没有就跳过 seed，不阻断开发。
+- **两个环境变量分工不同，不要混用**：`PSTACK_BUNDLE_DIR` 只给打包脚本 `scripts/prepare-pstack-bundle.mjs` 用，指向本地镜像 checkout（与 `PSTACK_BUNDLE_TAG` 二选一）；`PSTACK_BUNDLE_ROOT` 只给 dev 壳运行时用，指向已含 `bundle-manifest.json` 的资源目录。壳不认 `PSTACK_BUNDLE_DIR`：显式传错会写 `store.warning` 并按 bundle 无效跳过 seed，不阻断启动。
 - 发布 job 在镜像同步成功后取最新 tag；镜像仓 lag 时内置快照可能落后，面板更新会提示。
 
 ## 3. 适配层
@@ -256,7 +256,9 @@ description: dsh-xlink 上运行任何 pstack 技能之前先读这份映射。U
 | --- | --- | --- |
 | `Task`（起子代理） | `subagent`（`description` 必填，brief 放 `prompt`；继续对话用 `send_message`） | 当前工作台会话可用；子代理类型按普通子代理处理（见 7.1/7.3） |
 | `AskQuestion` | `ask_user_question` | 当前工作台会话可用（见 7.2） |
-| todolist 工具 | 没有通用 todo 工具；把清单写进回复并逐阶段更新 | 不要为 pstack 清单另起任务树 |
+| todolist 工具 | `todo_write`（`0.3.0-rc.1` 内核自带 `@deepseek-ai/dsh-tool-todo`，预设已启用）；确实不可用时再把清单写进回复并逐阶段更新 | 见 7.2；不要为 pstack 清单另起任务树 |
+| 安装/管理插件（`/add-plugin`、Customize 侧栏 Plugins 页） | 不需要：pstack 已随应用内置种入技能库；换来源时才在面板「手动安装」填完整 URL（见 4.1） | 商店已装，按「已装」跳过并说明 |
+| `/plugin marketplace add`、`/plugin install` | 没有对应命令：dsh-xlink 的技能商店没有 marketplace 概念 | 无对应命令，跳过并说明 |
 | `Grep` / `Glob` | 优先用内核的 `grep` / `glob`；不可用时回退 shell `rg` | 当前会话有 `grep`/`glob` |
 | 跑另一个 pstack 技能（`/name` 或「the **name** skill」） | `Read <活动视图>/<name>/SKILL.md` 并照做 | 照 claude-code.md 的做法；不要指望技能工具能直接调 pstack 技能 |
 | 告诉用户敲命令 | 写 `/<name>`（本仓不加插件前缀） | dsh-xlink 的技能没有 `pstack:` 前缀 |
@@ -310,10 +312,15 @@ description: dsh-xlink 上运行任何 pstack 技能之前先读这份映射。U
 | `cursor-team-kit` 的 `/deslop`、`control-ui`、`control-cli` | 跳过并说明（那是另一个插件，不在 pstack 里） |
 | transcript 挖掘（`automate-me`、`recall`、`show-me-your-work` 读 `agent-transcripts/`） | 跳过并说明；这三处都明确要求只读本工作区的 transcript，没有对应目录就不猜 |
 | custom mode（Option/Alt+Enter 常驻） | 没有对应物。说明「pstack 在 dsh-xlink 上不能常驻，需要时重新打 `/poteto-mode`」 |
+| `/loop`（按间隔重跑某条指令） | 没有对应物：用 `todo_write` 逐阶段推进并在回复里报进度，跳过并说明 |
+| `/create-skill`（Cursor 生成技能骨架） | 没有对应命令：直接写 `<活动视图>/<name>/SKILL.md`，或用面板新建技能，跳过并说明 |
+| Cursor Plan Mode（`Shift+Tab` 计划模式） | 没有对应物：把计划写进回复 / `todo_write`，用户确认后再动手，跳过并说明 |
 
 ### 3.5 包根路径怎么告诉模型
 
 pstack 正文里的 `../../docs/...` 依赖「物理路径解析」：活动视图条目是 junction，操作系统按组件解析时，`..` 落在链接目标的父目录上，所以 `<活动视图>/poteto-help/../../docs/guide/01-setup.md` 实际解析到 `<包根>/docs/guide/01-setup.md`。但这依赖两件事：链接模式（复制模式下 `../../` 直接断），以及工具不做词法路径拼接（`path.join` 会先把 `..` 算掉）。两条都要验证，见 7.4；适配层不依赖它，所以不阻塞。
+
+> **2026-12-13 实测更正（Windows / Node 26）**：上面的「junction 物理解析」假设在 Windows 上**不成立**。Win32 路径处理会先按链接所在路径词法折叠 `..`，从活动视图出发的 `../../docs/...` 与 `path.join` 版本都返回 `ENOENT`；只有从中央库包根的物理路径读才成功。原始输出见 7.4。结论不变但理由更强：适配层**必须**给绝对包根路径，任何 `../../` 依赖都不能当成可用能力。
 
 所以适配层**不依赖相对路径**，直接给绝对路径。包根不能按 spec 形式写死：简写安装是 `<owner>__pstack-mirror`，URL 安装是 `github.com__<owner>__pstack-mirror`；统一用 URL 后实际是后者。给模型两条定位命令（Windows，pwsh）：
 
@@ -351,7 +358,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 
 内置快照在启动时种入；前置条件只有一条：活动视图里没有同名冲突（pstack 的 `how`、`why`、`tdd`、`recall` 等是通用名；商店跨包同名是整包安装失败）。有冲突时 seed 跳过并写 warning，先处理冲突再重启。
 
-1. 更新 dsh-xlink 并启动；壳在技能库种入内置快照（离线），面板出现 pstack 包，默认 61 条技能全部启用。
+1. 更新 dsh-xlink 并启动；壳在技能库种入内置快照（离线），面板出现 pstack 包，61 条技能默认 `enabled = true`、`mcode_enabled = false`。
 2. 工作台 `/` 菜单里出现 `/poteto-mode`、`/poteto-help`、`/setup-pstack`、`/pstack-dsh` 等命令。新会话第一次用 pstack 前先打 `/pstack-dsh`（适配层不会自动注入，见 4.4），再打 `/poteto-mode`。
 3. 上游更新时，面板点「检查更新」：商店比镜像仓 HEAD；有更新点「更新」，三段式替换并保留逐技能启用状态。
 4. 想回退时，包行点「回退到内置版本」，确认后覆盖当前更新版，保留逐技能启用状态；之后仍可再点更新。
@@ -360,7 +367,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 
 应用升级时，如果用户没有主动更新过（`installed_version == 上次内置种子版本`）且没有钉版，壳会用新应用的内置快照重种；用户更新过就不覆盖。规则见 4.5。
 
-> MiniMax：新技能的 `mcode_enabled` 默认跟随启用，装完 MiniMax 也会读到原始 Cursor 内容；本文不含 MiniMax 适配，不需要时在面板逐条关掉 mcode。
+> MiniMax：首次内置 seed 把 61 条技能的 `mcode_enabled` 显式置为 `false`（升级重种与回退只保留用户已有开关，不改回默认值），面板里逐条打开才会同步给 MiniMax；本文不含 MiniMax 适配。
 
 ### 4.3 60 条技能与 `/poteto-mode` 的呈现
 
@@ -388,6 +395,8 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 - item id/source 用镜像仓 URL 的 URL 分支（`parse_spec`），保证与用户手动 URL 安装、后续更新是同一个包；不要用简写。
 - item：origin `git`、source = `mirrorUrl`、repo_url = `mirrorUrl`、installed_version = `mirrorCommit` 前 7 位、pinned = false、mode = link、skills = 扫描结果、materialized_sha256 = 指纹。`pstackCommit` 只用于显示/版本说明，不能拿来当商店版本——商店更新比的是镜像仓 HEAD。
 - 中央库内容来自 bundle 复制（`.tmp-*` → 校验 → 发布），不联网；复制时排除 `bundle-manifest.json`（应用侧元数据，不是镜像包内容）。`.dsh-source.json` 写 git/source URL/version，后续 updater 正常接管。
+- **首次 seed 的默认开关**：61 条技能一律 `enabled = true`、`mcode_enabled = false`（所有者 2026-12-13 拍板）。升级自动重种与回退只保留用户已有的 `enabled` / `mcode_enabled`，不按默认值覆盖用户改过的开关。
+- **bundle 根从哪来**：打包脚本读 `PSTACK_BUNDLE_TAG`（或 `PSTACK_BUNDLE_DIR`）产出资源；壳运行时读 Tauri `resource_dir`，dev 用 `PSTACK_BUNDLE_ROOT` 覆盖。两者不可互换，见 2.6。
 - 种子状态 `<DSH_XLINK_HOME>/skills/packages/pstack-bundle.json`：`{ packageId, appVersion, seedVersion, seededAt }`；`seedVersion` 是 `mirrorCommit` 的短 hash（不是 `pstackCommit`）。写路径拿商店锁；失败只写 `store.warning`，不覆盖现有 item。
 
 **启动规则**（建窗前；先跑 `skills::reconcile` 清理孤儿，再 seed；seed 失败不影响 reconcile 结果）：
@@ -487,10 +496,11 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 | 内置快照过期/包体积 | 应用很旧，内置落后于镜像仓；安装包 +1.15MB | 面板更新提示；发布记录写内置版本；体积/许可检查 | 更新应用或点更新 |
 | 镜像仓回退/内置比远端新 | 无 tag 的 hash 判据没有时间序，面板可能提示“更新”到更旧的 HEAD | 镜像仓只前进；发布取最新 tag；回退镜像仓需同时发版/说明 | 不点更新或重新发版 |
 | 面板关停导致兄弟路径断链 | `poteto-mode` 的 `../<name>/SKILL.md` 指向活动视图，关掉某技能后读不到 | 适配层写明：活动视图里没有该条目时改读 `<包根>/skills/<name>/SKILL.md`（中央库保留全量） | 重新启用该技能 |
-| 复制模式（链接失败降级） | `../../docs/...` 从活动视图出发解析不到包根 | 适配层一律给绝对路径，不依赖 `../../` | 无需回滚 |
+| 相对引用（`../../docs/...`） | 链接与复制两种模式在 Windows 上都**不**成立：Win32 按链接所在路径词法折叠 `..`，见 7.4 实测 | 适配层一律给绝对包根路径，不依赖 `../../` | 无需回滚（正文不用改） |
+| 复制模式（链接失败降级） | `../../docs/...` 同样解析不到包根 | 同上：绝对路径 | 无需回滚 |
 | 许可 | MIT，要求保留版权与许可声明 | 镜像仓根、内置快照与安装包都带 `LICENSE`，README/发布说明写出处与上游 commit；`cursor-team-kit` 不打包 | 无 |
 | 体积/菜单 | T1 约 1.15 MB；`/` 菜单多 61 条用户命令（模型目录只多 2 条描述） | 体积预算 1.5 MB；菜单太长时默认只启用入口与原则 | 在面板逐条关停 |
-| MiniMax | 新技能的 `mcode_enabled` 默认跟随启用，MiniMax 侧读到原始 Cursor 内容（无映射） | 不需要 MiniMax 时装完在面板逐条关 mcode；本文不设计 MiniMax 适配 | 关掉 mcode |
+| MiniMax | 内置 seed 已把 `mcode_enabled` 置为 `false`；用户手动打开后 MiniMax 侧会读到原始 Cursor 内容（无映射） | 默认关闭；需要时在面板逐条打开 mcode；本文不设计 MiniMax 适配 | 关掉 mcode |
 | 第三方指令/脚本 | 内置快照在首次启动/升级时自动种入 60 条技能正文；statechart/watch-pr 等脚本可能被 agent 执行；应用安装包即信任边界 | 只从固定镜像仓 tag 打包；发布时审查 bundle；README/发布说明写出处；不要把 cursor-team-kit 打进包 | 卸载技能包 |
 | 与 ponytail 同时启用 | 两套「少写代码」规则叠加，ponytail 会话开始注入规则集，pstack 被调用时注入原则 | 由用户决定是否同时开；设计上不互斥 | 关掉其中一个 |
 
@@ -507,7 +517,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 ### 7.2 `AskQuestion` 与 todolist 的对应物
 
 - **要回答**：有没有结构化提问工具、有没有 todo 工具。
-- **已确认（当前工作台）**：有 `ask_user_question`；没有通用 todo 工具，清单写进回复并逐阶段更新即可，不要另起任务树。
+- **已确认（当前工作台）**：有 `ask_user_question`；`0.3.0-rc.1` 内核自带 `@deepseek-ai/dsh-tool-todo`（`todo_write`）且预设已启用，所以优先用 `todo_write` 维护 pstack 清单；若某次会话里该工具确实不可用，再把清单写进回复并逐阶段更新。
 
 ### 7.3 内核是否支持自定义子代理类型与只读子代理
 
@@ -525,6 +535,13 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
   3. 同一路径用 `path.join` 词法拼接再读，预期失败。这两条的差异就是适配层必须给绝对路径的理由。
   4. 把某个活动视图条目手工换成复制副本，重跑第 2 步，确认复制模式下 `../../` 失效。
 - **设计默认值**：一律用绝对包根路径，不依赖 `../../`。
+- **2026-12-13 隔离实例实测（Windows 11 / Node 26.12 / 活动视图 junction）**：
+  1. 文件可达：`<活动视图>/poteto-mode/` 下 `playbooks/`、`references/`、`scripts/`、`worker.md` 全部在，61 条技能逐条列出。
+  2. `fs.readFileSync('<活动视图>/poteto-help/../../docs/guide/01-setup.md')` → **`ENOENT`**（设计原预期成功，实测失败）。
+  3. `fs.readFileSync(path.join('<活动视图>/poteto-help', '../../docs/guide/01-setup.md'))` → `ENOENT`（符合预期）。
+  4. 把 `poteto-help` 复制到活动视图外的副本再按 2 读 → `ENOENT`（符合预期）。
+  5. 对照组：从中央库物理路径 `<包根>/skills/poteto-help/../../docs/guide/01-setup.md` 读 → 5601 B 成功；`<活动视图>/poteto-help/../poteto-mode/SKILL.md` 也成功（相邻技能）。说明 `..` 的基准是链接所在路径而非目标目录，`../../` 落到 `<活动视图>/../docs`。
+  6. 因此 adapter 的绝对路径指引是**必需**而不是可选优化；不要把 pstack 正文里的 `../../docs/...` 直接交给 Windows 侧的文件工具。
 
 ### 7.5 `#pin` 能不能用 commit sha
 

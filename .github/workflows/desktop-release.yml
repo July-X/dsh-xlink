@@ -52,13 +52,37 @@ jobs:
         run: |
           set -euo pipefail
           tag="${PSTACK_BUNDLE_TAG_VAR:-}"
+          # 优先级：① 解引用后指向镜像仓远端 HEAD 的 `mirror/v*` tag —— 内置快照
+          # 与商店「无 semver tag 比 HEAD」的判据同源，装进安装包的正是用户在面板
+          # 上会看到的那一版；② 按版本号排序取最大；③ 兜底固定 tag。
+          # 带注解的 tag 在 ls-remote 里多一行 `refs/tags/<tag>^{}`（peeled），
+          # 比较 HEAD 必须用 peeled 值，否则永远匹配不上。
           if [[ -z "$tag" ]]; then
             tag="$(node -e "
               const { execFileSync } = require('node:child_process');
-              const out = execFileSync('git', ['ls-remote', '--tags', '--refs', 'https://github.com/July-X/pstack-mirror', 'refs/tags/mirror/v*'], { encoding: 'utf8' });
-              const tags = out.split('\n').filter(Boolean).map((line) => line.split('refs/tags/')[1]);
+              const out = execFileSync('git', ['ls-remote', 'https://github.com/July-X/pstack-mirror', 'HEAD', 'refs/tags/mirror/v*'], { encoding: 'utf8' });
+              let head = '';
+              const direct = new Map();
+              const peeled = new Map();
+              for (const line of out.split('\n').filter(Boolean)) {
+                const parts = line.split('\t');
+                const sha = parts[0];
+                const ref = parts[1] || '';
+                if (ref === 'HEAD') { head = sha; continue; }
+                if (!ref.startsWith('refs/tags/')) continue;
+                const name = ref.slice('refs/tags/'.length);
+                if (name.endsWith('^{}')) peeled.set(name.slice(0, -3), sha);
+                else direct.set(name, sha);
+              }
+              const atHead = [...direct.keys()]
+                .filter((name) => (peeled.get(name) ?? direct.get(name)) === head)
+                .sort();
+              if (head && atHead.length) {
+                process.stdout.write(atHead[atHead.length - 1]);
+                process.exit(0);
+              }
               const score = (t) => t.replace(/^mirror\/v/, '').split(/[.-]/).map((p) => parseInt(p, 10) || 0);
-              tags.sort((a, b) => {
+              const tags = [...direct.keys()].sort((a, b) => {
                 const pa = score(a), pb = score(b);
                 for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
                   const d = (pa[i] ?? 0) - (pb[i] ?? 0);
