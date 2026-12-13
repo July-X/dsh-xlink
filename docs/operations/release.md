@@ -87,6 +87,17 @@
 
 **macOS 15+ 的局域网传输是这项决定的例外后果**：本地网络隐私只跟踪系统能识别签名的应用，未签名发行包不会弹授权框、TCP 直连会被系统直接拒绝（UDP 发现仍能收到回应）。因此要让局域网传输在 macOS 发行版可用，必须先接入 Developer ID 签名；在此之前面板会显示原因，并提供「在终端中重新启动」的临时入口。下表保留为将来若采购证书时的可选接入清单，不是当前发布的阻塞项。
 
+### 本地自用免费签名（不用于发布）
+
+没有 Developer ID 时，可以用免费 Apple Development 证书只为本机已安装的应用重签，让 macOS 的本地网络授权能跟踪到稳定身份：
+
+```sh
+./scripts/sign-macos-local.sh
+# 或在 Finder 双击 scripts/sign-macos-local.command
+```
+
+脚本会自动选择 Apple Development 身份、补装 Xcode 内置的 WWDR G3 中间证书、清掉中断留下的 `.cstemp`，然后签名并校验。签名后完全退出应用再重开；如仍被「本地网络」拦截，在系统设置里把 dsh-xlink 关闭再打开。每次更新覆盖应用后都要重跑。该签名只适合自用，公开发行仍需 Developer ID + 公证。
+
 | 目标 | 需要的资源 | 当前状态 |
 | --- | --- | --- |
 | Windows x64 应用与 NSIS 安装包 | Authenticode 代码签名证书及私钥（或 Azure Trusted Signing 的账户 / 证书配置）；证书主体、指纹、有效期与续期负责人 | 未提供；`tauri.conf.json` 没有 `certificateThumbprint`，workflow 没有 `signtool` 步骤 |
