@@ -29,6 +29,7 @@ describe("XLinkSender（隔离 Windows 桌面）", () => {
     // 等面板挂上，不等标题文字：这一页的 h1 放的是说明句（不是「局域网传输」），
     // 精确文本匹配既对不上、也会随说明改写而失效。
     await $(".lan-transfer").waitForDisplayed();
+    await $(".lan-network").click();
     const receive = await $('[role="switch"][aria-label="允许接收"]');
     await expect(receive).toHaveAttribute("aria-checked", "false");
     await expect(receive).toBeDisabled();
@@ -37,7 +38,7 @@ describe("XLinkSender（隔离 Windows 桌面）", () => {
     expect(value.supported).toBe(true);
     expect(value.receiving).toBe(false);
     expect(value.selected).toBe(null);
-    expect(value.pairing_code).toBe(null);
+    expect(Object.hasOwn(value, "pairing_code")).toBe(false);
     expect(value.peers).toEqual([]);
     const rejected = await call({ action: "set_receive", enabled: true });
     expect(rejected.reason).toContain("网卡");

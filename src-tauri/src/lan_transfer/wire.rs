@@ -11,7 +11,8 @@ use std::net::TcpStream;
 use std::sync::Arc;
 
 const MAX_FRAME: usize = 64 * 1024;
-const ALPN: &[u8] = b"xlink-sender/1";
+// /2 requires per-invitation consent, not a stored pairing.
+const ALPN: &[u8] = b"xlink-sender/2";
 pub(super) const MAX_FILES: usize = 32;
 pub(super) const MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
@@ -82,7 +83,7 @@ impl Identity {
         self.connect_with_pins(socket, Some(pins))
     }
 
-    pub(super) fn connect_pairing(
+    pub(super) fn connect_discovery(
         &self,
         socket: TcpStream,
     ) -> io::Result<(String, StreamOwned<ClientConnection, TcpStream>)> {
@@ -139,7 +140,7 @@ pub(super) fn accept(
     Ok((id, StreamOwned::new(conn, socket)))
 }
 
-// TLS proves key possession. Only short-code pairing may defer trust to PAKE.
+// Discovery proves possession only; an actual send pins the key shown in discovery.
 #[derive(Debug)]
 struct PeerProof(Option<Vec<String>>);
 impl ServerCertVerifier for PeerProof {
@@ -259,11 +260,15 @@ pub(super) struct File {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "op")]
 pub(super) enum Request {
-    Pair { secret: [u8; 32] },
-    PairPin { point: Vec<u8> },
     Probe,
-    Offer { id: String, files: Vec<File> },
-    Receipt { id: String },
+    Offer {
+        id: String,
+        files: Vec<File>,
+        sender_name: String,
+    },
+    Receipt {
+        id: String,
+    },
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "result")]
@@ -275,18 +280,11 @@ pub(super) enum Reply {
     Hello {
         name: String,
     },
-    PairPoint {
-        point: Vec<u8>,
-        proof: Vec<u8>,
-    },
     Denied,
     Busy,
     Expired,
     Rejected,
     Storage,
-    /// 已配对名额满（对端不能再登记新设备）。**要和 Storage 分开**：存储失败让用户
-    /// 去查数据目录，名额满要让他去对端删掉一台设备。
-    Limit,
     /// 摘要不符：收到的文件与发送端算出的对不上（传输中损坏）。
     /// **要和 Storage 分开**：这不是磁盘问题，要做的是重发这个文件。
     Corrupt,
@@ -301,7 +299,7 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
     #[test]
-    fn ticket_requires_the_pinned_server_and_proves_the_client_key() {
+    fn send_requires_the_pinned_server_and_proves_the_client_key() {
         let server = Identity::new().unwrap();
         let client = Identity::new().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -8,16 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub(super) const MAX_PEERS: usize = 16;
+pub(super) const MAX_NEARBY: usize = 16;
 
 /// 已处理过的邀请 ID 最多留多少条（防重放的窗口）。
 pub(super) const SEEN_LIMIT: usize = 4096;
 /// 每个对端各占多少条：SEEN_LIMIT 按信任名额平分。**不能全局共用一个 FIFO**——
 /// 一个已配对对端灌满窗口，就会把别的对端先前被拒或超时的邀请 id 挤出去，
 /// 那些 id 可以重放，接收端会重新弹确认。
-pub(super) const SEEN_PER_PEER: usize = SEEN_LIMIT / MAX_PEERS;
+pub(super) const SEEN_PER_PEER: usize = SEEN_LIMIT / MAX_NEARBY;
 pub(super) const INVITE_TIME: Duration = Duration::from_secs(90);
-pub(super) const CODE_TIME: Duration = Duration::from_secs(120);
 pub(super) const ALIVE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -36,12 +35,13 @@ pub(super) struct History {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Local {
+    // Preserve existing settings for rollback; these endpoints grant no authority.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(super) peers: HashMap<String, Option<SocketAddrV4>>,
     pub(super) folder: Option<PathBuf>,
     pub(super) history: VecDeque<History>,
-    /// 对端电脑名：pin → 名字。**只是显示标签，不是身份**——身份永远是密钥
-    /// 指纹。旧的 local.json 没有这一项，留空即可，不用迁移。
-    #[serde(default)]
+    // Preserve previous labels for rollback. New discovery names stay in memory.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub(super) names: HashMap<String, String>,
 }
 
@@ -69,28 +69,13 @@ impl Transfer {
 pub(super) struct Invitation {
     pub(super) id: String,
     pub(super) device: String,
+    pub(super) device_id: String,
+    pub(super) ip: Ipv4Addr,
     pub(super) files: Vec<wire::File>,
     pub(super) total: u64,
     pub(super) folder: PathBuf,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct Ticket {
-    pub(super) endpoint: SocketAddrV4,
-    pub(super) peer: String,
-    pub(super) secret: [u8; 32],
-}
-pub(super) struct Code {
-    pub(super) ticket: Ticket,
-    pub(super) pin: Option<String>,
-    pub(super) until: Instant,
-    pub(super) tries: u8,
-}
-impl Code {
-    pub(super) fn active(&self) -> bool {
-        self.until > Instant::now() && self.tries > 0
-    }
-}
 pub(super) struct Receiver {
     pub(super) tcp: TcpListener,
     pub(super) discover: Option<UdpSocket>,
@@ -122,6 +107,17 @@ pub(super) struct Connection {
     pub(super) deadline: Instant,
 }
 
+pub(super) struct NearbyPeer {
+    pub(super) endpoint: SocketAddrV4,
+    pub(super) name: Option<String>,
+    pub(super) seen: Instant,
+}
+impl NearbyPeer {
+    pub(super) fn active(&self) -> bool {
+        self.seen.elapsed() < ALIVE
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     pub(super) local: Local,
@@ -130,7 +126,6 @@ pub(super) struct State {
     pub(super) error: Option<String>,
     pub(super) receiver: Option<Receiver>,
     pub(super) draining: Option<TcpListener>,
-    pub(super) code: Option<Code>,
     pub(super) pending: Option<Pending>,
     pub(super) receive_job: Option<String>,
     pub(super) transfers: VecDeque<Transfer>,
@@ -142,7 +137,7 @@ pub(super) struct State {
     /// ——累计 4096 次邀请后，接收端会对所有新邀请永久回 Busy，直到进程重启。
     pub(super) seen: VecDeque<(String, String)>,
     pub(super) warning: Option<String>,
-    pub(super) online: HashMap<String, (SocketAddrV4, Instant)>,
+    pub(super) online: HashMap<String, NearbyPeer>,
     pub(super) connections: HashMap<u64, Connection>,
     pub(super) browsing: Option<Instant>,
     pub(super) stopped: bool,
@@ -171,9 +166,6 @@ impl Service {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Local::default(),
             Err(_) => return Err("无法读取局域网传输设置".into()),
         };
-        if local.peers.len() > MAX_PEERS || local.peers.keys().any(|id| !valid_pin(id)) {
-            return Err("局域网设备信任记录无效".into());
-        }
         // 设备密钥的落点：Windows 侧是 DPAPI 加密文件（`identity.dpapi`，文件名
         // 不能改——改了会让已安装的用户换一把设备身份、必须重新配对）；macOS 侧放在
         // 登录钥匙串里、不落文件，这个路径参数在 macOS 上不使用。
@@ -201,15 +193,6 @@ impl Service {
             .clone()
             .unwrap_or_else(|| self.root.join("received"))
     }
-    /// 把内存里的本机设置写回 local.json（退出前用一次）。
-    ///
-    /// 扫描线程记对端名时只改内存——落盘要 fsync，持着全局状态锁写会把 UI 快照
-    /// 轮询与新连接处理一起堵住。名字随本机设置一起落盘：配对、换目录、记历史
-    /// 这些用户动作都会写 local.json，退出前再补这一次，名字才不会随进程消失。
-    pub(super) fn flush(&self, state: &mut State) -> Result<(), String> {
-        let local = state.local.clone();
-        self.save(state, local)
-    }
     pub(super) fn save(&self, state: &mut State, local: Local) -> Result<(), String> {
         let bytes = serde_json::to_vec(&local).map_err(|_| "无法保存局域网传输设置")?;
         atomic_write_private(&self.file, &bytes).map_err(|_| "无法保存局域网传输设置")?;
@@ -224,19 +207,6 @@ impl Service {
         if self.save(&mut state, local).is_err() {
             state.warning = Some("文件结果未能写入本机历史".into());
         }
-    }
-    pub(super) fn add_peer(
-        &self,
-        state: &mut State,
-        peer: &str,
-        endpoint: Option<SocketAddrV4>,
-    ) -> Result<(), String> {
-        if state.peer_limit_reached(peer) {
-            return Err("已达到配对设备上限".into());
-        }
-        let mut local = state.local.clone();
-        local.peers.insert(peer.to_owned(), endpoint);
-        self.save(state, local)
     }
 }
 impl State {
@@ -271,10 +241,36 @@ impl State {
             }
             mine -= 1;
         }
+        // Nearby peers are not bounded by a saved trust list. Keep the total bounded too.
+        while self.seen.len() > SEEN_LIMIT {
+            self.seen.pop_front();
+        }
     }
-    /// 名额满了没有（新设备才能占位；已在册的不占）。
-    pub(super) fn peer_limit_reached(&self, peer: &str) -> bool {
-        !self.local.peers.contains_key(peer) && self.local.peers.len() >= MAX_PEERS
+    pub(super) fn observe_neighbor(
+        &mut self,
+        pin: String,
+        endpoint: SocketAddrV4,
+        name: Option<String>,
+        now: Instant,
+    ) {
+        if !self.online.contains_key(&pin) && self.online.len() >= MAX_NEARBY {
+            if let Some(oldest) = self
+                .online
+                .iter()
+                .min_by_key(|(_, peer)| peer.seen)
+                .map(|(pin, _)| pin.clone())
+            {
+                self.online.remove(&oldest);
+            }
+        }
+        self.online.insert(
+            pin,
+            NearbyPeer {
+                endpoint,
+                name,
+                seen: now,
+            },
+        );
     }
     pub(super) fn disable_receive(&mut self) {
         if let Some(receiver) = self.receiver.take() {
@@ -288,7 +284,6 @@ impl State {
             }
         }
         self.pending = None;
-        self.code = None;
     }
     pub(super) fn finish_receive(&mut self, id: &str) {
         if self.receive_job.as_deref() == Some(id) {
@@ -324,11 +319,9 @@ impl State {
     }
     /// 设备显示名：认得的电脑名优先，认不得就用指纹名兜底。
     pub(super) fn device_name(&self, pin: &str) -> String {
-        self.local
-            .names
+        self.online
             .get(pin)
-            .map(|name| machine::sanitize(name))
-            .filter(|name| !name.is_empty())
+            .and_then(|item| item.name.clone())
             .unwrap_or_else(|| wire::device(pin))
     }
 }
@@ -340,9 +333,6 @@ pub(super) fn time_ms() -> u64 {
 }
 pub(super) fn nonce() -> String {
     crate::shell::digest::hex(rand::random::<[u8; 16]>())
-}
-pub(super) fn valid_pin(pin: &str) -> bool {
-    valid_hex(pin, 64)
 }
 pub(super) fn valid_hex(value: &str, length: usize) -> bool {
     value.len() == length
@@ -414,6 +404,36 @@ mod tests {
         }
         assert_eq!(state.seen.len(), SEEN_PER_PEER);
         assert!(!state.receive_busy(), "记满防重放窗口不等于接收端忙");
+    }
+
+    #[test]
+    fn many_new_nearby_keys_do_not_make_the_replay_window_unbounded() {
+        let mut state = State::default();
+        for n in 0..SEEN_LIMIT + 10 {
+            state.remember_seen(&format!("peer-{n}"), "invite");
+        }
+        assert_eq!(state.seen.len(), SEEN_LIMIT);
+        assert!(state.seen_before(&format!("peer-{}", SEEN_LIMIT + 9), "invite"));
+        assert!(!state.receive_busy());
+    }
+
+    #[test]
+    fn nearby_device_cache_is_bounded_and_does_not_create_saved_trust() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let endpoint = "192.168.10.45:12345".parse().unwrap();
+        for n in 0..MAX_NEARBY + 1 {
+            state.observe_neighbor(
+                format!("nearby-{n}"),
+                endpoint,
+                None,
+                now + Duration::from_millis(n as u64),
+            );
+        }
+        assert_eq!(state.online.len(), MAX_NEARBY);
+        assert!(!state.online.contains_key("nearby-0"));
+        assert!(state.online.contains_key(&format!("nearby-{MAX_NEARBY}")));
+        assert!(state.local.peers.is_empty());
     }
 
     #[test]

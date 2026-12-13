@@ -1,5 +1,6 @@
 use super::{
     files::{self, Source},
+    machine,
     network::{self, Binding},
     state::*,
     wire::{self, Reply, Request},
@@ -40,10 +41,9 @@ impl Session {
                 >= 4
             || job.is_some_and(|id| {
                 peer.is_none_or(|pin| {
-                    !state.local.peers.contains_key(pin)
-                        || state
-                            .transfer(id)
-                            .is_none_or(|t| !t.active() || t.peer != pin)
+                    state
+                        .transfer(id)
+                        .is_none_or(|t| !t.active() || t.peer != pin)
                 })
             })
         {
@@ -68,11 +68,9 @@ impl Session {
     }
     fn authorized(&self, state: &State, peer: &str) -> bool {
         state.generation == self.generation
-            && state.local.peers.contains_key(peer)
-            && state
-                .connections
-                .get(&self.key)
-                .is_some_and(|conn| Instant::now() < conn.deadline)
+            && state.connections.get(&self.key).is_some_and(|conn| {
+                conn.peer.as_deref() == Some(peer) && Instant::now() < conn.deadline
+            })
     }
     pub(super) fn associate(
         &self,
@@ -121,9 +119,22 @@ pub(super) fn incoming(
     network::configure(&socket)?;
     let (peer, mut stream) = wire::accept(service.server.clone(), socket)?;
     let request: Request = wire::read(&mut stream)?;
-    if let Request::PairPin { point } = &request {
-        return super::pairing::accept(&session, &peer, &mut stream, point);
+    if peer == service.id {
+        return wire::write(&mut stream, &Reply::Denied);
     }
+    let sender_ip = match stream.sock.peer_addr()?.ip() {
+        std::net::IpAddr::V4(ip) => ip,
+        std::net::IpAddr::V6(_) => return Err(stale()),
+    };
+    let named_sender = match &request {
+        Request::Offer { sender_name, .. } => machine::sanitize(sender_name),
+        _ => String::new(),
+    };
+    let device = if named_sender.is_empty() {
+        wire::device(&peer)
+    } else {
+        named_sender
+    };
     let local_id = nonce();
     let decision = {
         let mut state = service.state.lock().unwrap();
@@ -132,9 +143,6 @@ pub(super) fn incoming(
         }
         session.associate(&mut state, &peer, None, network::TIMEOUT)?;
         match request {
-            Request::PairPin { .. } => unreachable!(),
-            Request::Pair { secret } => Err(pair_in(service, &mut state, &peer, secret)),
-            _ if !session.authorized(&state, &peer) => Err(Reply::Denied),
             Request::Probe => Err(if state.receiver.is_some() {
                 Reply::Ok
             } else {
@@ -143,7 +151,9 @@ pub(super) fn incoming(
             Request::Receipt { ref id } => {
                 Err(receipt(&state, &peer, id).unwrap_or(Reply::Expired))
             }
-            Request::Offer { ref id, ref files } => {
+            Request::Offer {
+                ref id, ref files, ..
+            } => {
                 if state.receiver.is_none() {
                     Err(Reply::Denied)
                 } else if let Some(answer) = receipt(&state, &peer, id) {
@@ -155,7 +165,9 @@ pub(super) fn incoming(
                 } else if let Some(total) = validate_offer(id, files) {
                     let view = Invitation {
                         id: local_id.clone(),
-                        device: state.device_name(&peer),
+                        device: device.clone(),
+                        device_id: wire::device(&peer),
+                        ip: sender_ip,
                         total,
                         files: files.clone(),
                         folder: service.folder(&state),
@@ -193,7 +205,7 @@ pub(super) fn incoming(
             return Ok(());
         }
     };
-    let Request::Offer { id, files } = request else {
+    let Request::Offer { id, files, .. } = request else {
         unreachable!()
     };
     notify();
@@ -246,7 +258,7 @@ pub(super) fn incoming(
                     task.state = "partial";
                 }
             }
-            if state.generation == session.generation && state.local.peers.contains_key(&peer) {
+            if session.authorized(&state, &peer) {
                 remember_receipt(
                     &mut state,
                     peer.clone(),
@@ -257,10 +269,6 @@ pub(super) fn incoming(
             }
         }
     }
-    let device = {
-        let state = service.state.lock().unwrap();
-        state.device_name(&peer)
-    };
     if !confirmed.is_empty() {
         service.remember(History {
             id: nonce(),
@@ -302,78 +310,6 @@ fn write_probe_answer(stream: &mut impl Write, answer: Reply, name: &str) -> io:
             },
         );
     }
-    Ok(())
-}
-
-fn pair_in(service: &Service, state: &mut State, peer: &str, secret: [u8; 32]) -> Reply {
-    if state.receiver.is_none() || peer == service.id {
-        return Reply::Denied;
-    }
-    let Some(code) = state.code.as_mut() else {
-        return Reply::Expired;
-    };
-    if !code.active() {
-        return Reply::Expired;
-    }
-    if code.pin.is_some() {
-        return Reply::Denied;
-    }
-    code.tries -= 1;
-    // Use the standard constant-time MAC verifier for the fixed-length secret.
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &code.ticket.secret);
-    let supplied = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret);
-    let proof = ring::hmac::sign(&supplied, b"xlink-pair");
-    if ring::hmac::verify(&key, b"xlink-pair", proof.as_ref()).is_err() {
-        return Reply::Denied;
-    }
-    let ticket = code.ticket.secret;
-    super::pairing::settle(service, state, peer, ticket)
-}
-pub(super) fn pair_out(
-    service: &Arc<Service>,
-    binding: &Binding,
-    generation: u64,
-    ticket: Ticket,
-) -> Result<(), String> {
-    if !valid_pin(&ticket.peer) || ticket.peer == service.id {
-        return Err("配对码无效，不能配对本机".into());
-    }
-    let socket = binding
-        .connect(ticket.endpoint)
-        .map_err(|_| "无法连接配对设备，请检查网卡和防火墙")?;
-    let _session = Session::register(
-        service,
-        generation,
-        &socket,
-        *ticket.endpoint.ip(),
-        Some(&ticket.peer),
-        None,
-    )
-    .map_err(|_| "配对已取消或网络已变更")?;
-    let mut stream = service
-        .identity
-        .connect(socket, &ticket.peer)
-        .map_err(|_| "配对设备身份验证失败")?;
-    wire::write(
-        &mut stream,
-        &Request::Pair {
-            secret: ticket.secret,
-        },
-    )
-    .map_err(|_| "配对连接已中断")?;
-    let reply: Reply =
-        wire::read(&mut stream).map_err(|_| "配对未确认，请在对端核实后生成新配对码")?;
-    if !matches!(reply, Reply::Ok) {
-        return Err(reason(&reply).into());
-    }
-    let mut state = service.state.lock().unwrap();
-    if !_session.route_ok(&state) {
-        return Err("网络已变更，请重新配对".into());
-    }
-    service.add_peer(&mut state, &ticket.peer, Some(ticket.endpoint))?;
-    state
-        .online
-        .insert(ticket.peer, (ticket.endpoint, Instant::now()));
     Ok(())
 }
 
@@ -495,22 +431,21 @@ pub(super) fn start_send(
     let id = nonce();
     let (binding, generation, endpoint) = {
         let mut state = service.state.lock().unwrap();
-        let (endpoint, _) = state
+        let endpoint = state
             .online
             .get(&peer)
-            .filter(|(_, last)| last.elapsed() < ALIVE)
-            .copied()
-            .ok_or("设备不再在线，请刷新设备列表")?;
+            .filter(|device| device.active())
+            .map(|device| device.endpoint)
+            .ok_or("设备不再在线，请确认对端仍开启接收")?;
         let binding = state.binding.clone().ok_or("请先确认网卡")?;
         if state.stopped
             || !binding.unchanged()
-            || !state.local.peers.contains_key(&peer)
             || state
                 .transfers
                 .iter()
                 .any(|t| t.direction == "sent" && t.active())
         {
-            return Err("设备未配对，或已有发送任务正在进行".into());
+            return Err("网络已失效，或已有发送任务正在进行".into());
         }
         let device = state.device_name(&peer);
         state.add_transfer(Transfer {
@@ -591,6 +526,7 @@ fn send(
             &Request::Offer {
                 id: id.into(),
                 files: offered.clone(),
+                sender_name: service.name.clone(),
             },
         )
         .map_err(|_| "无法发送邀请")?;
@@ -764,11 +700,10 @@ fn reason(reply: &Reply) -> &'static str {
     match reply {
         Reply::Busy => "接收端正在处理另一批文件",
         Reply::Rejected => "接收端拒绝了邀请",
-        Reply::Expired => "配对码、邀请或回执已过期",
+        Reply::Expired => "邀请或回执已过期",
         Reply::Storage => "接收端目录不可用、空间不足或写入失败",
-        Reply::Limit => "对端已达到配对设备上限，请在对端移除一台设备后重试",
         Reply::Corrupt => "有文件在传输中损坏（摘要不符），请重新发送这一批",
-        _ => "请求未获授权，请检查对端配对记录和接收开关",
+        _ => "请求未获授权，请检查对端是否开启接收",
     }
 }
 struct Meter<'a, T> {
@@ -827,109 +762,6 @@ mod tests {
     }
 
     use super::*;
-    use std::net::{TcpListener, UdpSocket};
-    use std::path::PathBuf;
-
-    #[test]
-    fn tls_pairing_persists_only_the_authenticated_pin_and_consumes_the_code() {
-        struct TestDir(PathBuf);
-        impl Drop for TestDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = TestDir(std::env::temp_dir().join(format!("xlink-lan-pair-{}", nonce())));
-        std::fs::create_dir(&dir.0).unwrap();
-        let local = dir.0.join("settings");
-        let service = Service::open_in(dir.0.clone(), &local).unwrap();
-        let identity = wire::Identity::new().unwrap();
-        let authenticated = identity.id().unwrap();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let std::net::SocketAddr::V4(endpoint) = listener.local_addr().unwrap() else {
-            unreachable!();
-        };
-        let secret = [0x95; 32];
-        let worker = std::thread::spawn({
-            let service = service.clone();
-            let authenticated = authenticated.clone();
-            move || {
-                let (socket, _) = listener.accept().unwrap();
-                network::configure(&socket).unwrap();
-                let (peer, mut stream) = wire::accept(service.server.clone(), socket).unwrap();
-                assert_eq!(peer, authenticated);
-                let mut state = service.state.lock().unwrap();
-                for step in 0..7 {
-                    match step {
-                        1 => {
-                            state.receiver = Some(Receiver {
-                                tcp: listener.try_clone().unwrap(),
-                                discover: None,
-                                reply: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
-                            });
-                            state.code = Some(Code {
-                                ticket: Ticket {
-                                    endpoint,
-                                    peer: service.id.clone(),
-                                    secret,
-                                },
-                                until: Instant::now(),
-                                pin: None,
-                                tries: 1,
-                            });
-                        }
-                        2 | 4 => {
-                            state.code = Some(Code {
-                                ticket: Ticket {
-                                    endpoint,
-                                    peer: service.id.clone(),
-                                    secret,
-                                },
-                                until: Instant::now() + CODE_TIME,
-                                pin: None,
-                                tries: 1,
-                            });
-                        }
-                        6 => state.disable_receive(),
-                        _ => {}
-                    }
-                    let Request::Pair { secret } = wire::read(&mut stream).unwrap() else {
-                        panic!("expected a pairing request");
-                    };
-                    // Loopback covers the TLS frame and pairing policy, not the LAN route check.
-                    let reply = pair_in(&service, &mut state, &peer, secret);
-                    wire::write(&mut stream, &reply).unwrap();
-                }
-            }
-        });
-        let socket = TcpStream::connect(endpoint).unwrap();
-        network::configure(&socket).unwrap();
-        let mut stream = identity.connect(socket, &service.id).unwrap();
-        for (step, supplied) in [secret, secret, [0x55; 32], secret, secret, secret, secret]
-            .into_iter()
-            .enumerate()
-        {
-            wire::write(&mut stream, &Request::Pair { secret: supplied }).unwrap();
-            let reply: Reply = wire::read(&mut stream).unwrap();
-            assert!(
-                match step {
-                    0 | 2 | 6 => matches!(reply, Reply::Denied),
-                    1 | 3 | 5 => matches!(reply, Reply::Expired),
-                    4 => matches!(reply, Reply::Ok),
-                    _ => unreachable!(),
-                },
-                "pairing step {step}"
-            );
-        }
-        worker.join().unwrap();
-        let reopened = Service::open_in(dir.0.clone(), &local).unwrap();
-        assert_eq!(reopened.id, service.id);
-        let state = reopened.state.lock().unwrap();
-        assert_eq!(state.local.peers.len(), 1);
-        assert_eq!(state.local.peers.get(&authenticated), Some(&None));
-        assert!(state.receiver.is_none() && state.code.is_none());
-        assert_eq!(reopened.folder(&state), dir.0.join("received"));
-    }
-
     /// 摘要不符不能回成存储失败：回错时发送端会让用户去查对端磁盘，
     /// 真正要做的却是重发这个文件。
     #[test]
@@ -985,47 +817,6 @@ mod tests {
         );
         assert_eq!(confirmed, [0, 1]);
     }
-    /// 名额满不能作废配对码（长码路径）：用户照文案去对端删掉一台设备后，要能用
-    /// 同一个码重试，而不是被逼回接收端重新生成。
-    #[test]
-    fn a_full_trust_list_keeps_the_long_pairing_code_usable() {
-        let dir = std::env::temp_dir().join(format!("xlink-lan-long-{}", nonce()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let service = Service::open_in(dir.clone(), &dir).unwrap();
-        let mut state = service.state.lock().unwrap();
-        state.receiver = Some(Receiver {
-            tcp: TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
-            discover: None,
-            reply: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
-        });
-        let secret = [0x42; 32];
-        state.code = Some(Code {
-            ticket: Ticket {
-                endpoint: "127.0.0.1:1".parse().unwrap(),
-                peer: service.id.clone(),
-                secret,
-            },
-            pin: None,
-            until: Instant::now() + CODE_TIME,
-            tries: 6,
-        });
-        for index in 0..MAX_PEERS {
-            state.local.peers.insert(format!("peer-{index}"), None);
-        }
-        assert!(matches!(
-            pair_in(&service, &mut state, "new-peer", secret),
-            Reply::Limit
-        ));
-        assert!(state.code.is_some(), "名额满时配对码必须留着");
-        state.local.peers.remove("peer-0");
-        assert!(matches!(
-            pair_in(&service, &mut state, "new-peer", secret),
-            Reply::Ok
-        ));
-        assert!(state.code.is_none(), "登记成功才作废配对码");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn cached_receipt_is_authentication_scoped_and_expires() {
         let mut state = State::default();

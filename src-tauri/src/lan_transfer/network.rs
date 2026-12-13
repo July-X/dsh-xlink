@@ -144,15 +144,16 @@ impl Binding {
         Ok(socket.into())
     }
 
-    pub(super) fn discovery_listener(&self) -> io::Result<UdpSocket> {
+    pub(super) fn discovery_listener(&self) -> io::Result<(UdpSocket, bool)> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         restrict_udp(&socket, self.index)?;
         // Winsock rejects binding to the multicast address itself. Filter the
         // interface before binding the UDP port; never fall back to unfiltered UDP.
         socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GROUP.port()).into())?;
-        socket.join_multicast_v4(GROUP.ip(), &self.ip)?;
+        // A failed multicast join must not discard the already bound broadcast listener.
+        let multicast = socket.join_multicast_v4(GROUP.ip(), &self.ip).is_ok();
         socket.set_nonblocking(true)?;
-        Ok(socket.into())
+        Ok((socket.into(), multicast))
     }
 }
 

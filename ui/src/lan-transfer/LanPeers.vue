@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
-import { Monitor, Search, Upload, UserMinus, UserPlus } from '@lucide/vue';
+import { Monitor, Search, Upload } from '@lucide/vue';
 import { listenFileDrop } from '../shell/bridge.js';
 import { formatActionError } from '../shell/notify.js';
 
@@ -10,7 +10,7 @@ const props = defineProps({
   networkReady: Boolean,
   busy: Boolean,
 });
-const emit = defineEmits(['pair', 'remove', 'pick', 'drop', 'drag']);
+const emit = defineEmits(['network', 'pick', 'drop', 'drag']);
 const cards = shallowRef(null);
 const search = shallowRef('');
 const hover = shallowRef('');
@@ -87,19 +87,20 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="lan-peers" aria-label="已配对设备">
+  <section class="lan-peers" aria-label="附近设备">
     <div class="lan-peer-toolbar">
       <el-input
         id="lan-peer-search" v-model="search" :prefix-icon="Search" placeholder="按设备名称或 IP 筛选"
         aria-label="按设备名称或 IP 筛选" aria-controls="lan-peer-list" :disabled="dragging" clearable
       />
-      <el-button :icon="UserPlus" aria-haspopup="dialog" @click="emit('pair')">配对设备</el-button>
     </div>
     <div class="lan-board">
       <div v-if="!matchingPeers.length" class="lan-empty" role="status">
         <Monitor :size="28" aria-hidden="true" />
-        <strong>{{ peers.length ? '没有符合筛选条件的设备' : '还没有配对设备' }}</strong>
-        <span>{{ peers.length ? '试试其他设备名称或 IP。' : '配对后，就可以把文件拖到在线设备上。' }}</span>
+        <strong>{{ peers.length ? '没有符合筛选条件的设备' : networkReady ? '正在查找附近设备' : '未连接到用于传输的网卡' }}</strong>
+        <span v-if="peers.length">试试其他设备名称或 IP。</span>
+        <span v-else-if="networkReady">让对方打开 dsh-xlink 的「允许接收」。两台设备须在同一局域网。</span>
+        <el-button v-else link type="primary" @click="emit('network')">选择局域网网卡</el-button>
       </div>
       <ul id="lan-peer-list" ref="cards" v-show="matchingPeers.length" class="lan-peer-grid">
         <li v-for="peer in matchingPeers" :key="peer.id" class="lan-peer">
@@ -112,12 +113,9 @@ onBeforeUnmount(() => {
             <Monitor :size="27" aria-hidden="true" />
             <strong>{{ peer.device }}</strong>
             <span>{{ networkReady && peer.ip ? peer.ip : '暂不可接收' }}</span>
-            <span class="lan-send"><Upload v-if="hover === peer.id" :size="12" aria-hidden="true" />{{ hover === peer.id ? '松手即发送' : '选文件发送' }}</span>
+            <span v-if="peer.device_id && peer.device_id !== peer.device">{{ peer.device_id }}</span>
+            <span class="lan-send"><Upload v-if="hover === peer.id" :size="12" aria-hidden="true" />{{ hover === peer.id ? '松手发邀请' : '选文件发送' }}</span>
           </button>
-          <el-button
-            class="lan-remove" link :icon="UserMinus" :disabled="busy"
-            :aria-label="`移除设备 ${peer.device}`" @click="emit('remove', peer.id)"
-          >移除</el-button>
         </li>
       </ul>
     </div>
@@ -164,7 +162,6 @@ onBeforeUnmount(() => {
 .lan-device:disabled { cursor: default; }
 .lan-device.offline { --device-tint: var(--overlay-soft); color: var(--text-muted); }
 .lan-device.offline .lan-send { visibility: hidden; }
-.lan-remove { font-size: 12px; }
 .lan-drop-error { margin: 0; color: var(--danger-strong); }
 @container (min-width: 480px) {
   .lan-board { min-height: 440px; }

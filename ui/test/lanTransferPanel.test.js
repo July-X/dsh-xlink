@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadPanel, mountPanel, settle, text, walk } from './lib/lanTransferPanel.mjs';
 
-test('restores local state and never redirects a native drop to a shifted or offline peer', async (t) => {
+test('shows nearby devices without pairing and never redirects a native drop to a shifted or offline peer', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const binding = { name: 'test nic', address: '192.168.7.2', netmask: '255.255.255.0', cidr: '192.168.7.0/24' };
-  const a = { id: 'full-fingerprint-a', ip: '192.168.7.3', device: 'AA01' };
-  const b = { id: 'full-fingerprint-b', ip: '192.168.7.4', device: 'AA02' };
+  const a = { id: 'full-fingerprint-a', ip: '192.168.7.3', device_id: 'XL-A', device: 'AA01' };
+  const b = { id: 'full-fingerprint-b', ip: '192.168.7.4', device_id: 'XL-B', device: 'AA02' };
   let snapshot = { supported: true, device: 'LOCAL', device_id: 'XL-LOCAL', interfaces: [binding], selected: binding, network_error: null, network_warning: null,
-    receiving: true, pairing_code: null, peers: [a, b], folder: 'C:/isolated/received',
-    invitation: { id: 'incoming', device: b.device, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
+    receiving: true, peers: [], folder: 'C:/isolated/received',
+    invitation: { id: 'incoming', device: b.device, device_id: b.device_id, ip: b.ip, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
     transfers: [
       { id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null, folder: null },
+      { id: 'identity-failure', direction: 'sent', device: b.device, state: 'failed', bytes: 0, total: 8, message: '对端身份校验失败', folder: null },
       { id: 'received', direction: 'received', device: b.device, state: 'saved', bytes: 8, total: 8, message: null, folder: 'C:/isolated/received' },
     ],
     history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
@@ -21,7 +22,6 @@ test('restores local state and never redirects a native drop to a shifted or off
   let unlistened = false;
   let hit;
   let delaySnapshot;
-  let pairingError;
   globalThis.window = {
     devicePixelRatio: 2,
     navigator: { userAgent: 'node' },
@@ -30,10 +30,8 @@ test('restores local state and never redirects a native drop to a shifted or off
         assert.equal(cmd, 'lan_transfer');
         calls.push(request);
         if (request.action === 'pick_and_send') throw new Error('请检查文件权限');
-        if (request.action === 'add_peer' && pairingError) throw pairingError;
         if (request.action === 'snapshot' && delaySnapshot) return delaySnapshot;
         if (request.action === 'accept') snapshot = { ...snapshot, invitation: null };
-        if (request.action === 'create_code') snapshot = { ...snapshot, pairing_code: request.direct ? 'XL1-synthetic-direct' : '004307' };
         return snapshot;
       } },
       webview: { getCurrentWebview: () => ({ async onDragDropEvent(fn) {
@@ -58,18 +56,27 @@ test('restores local state and never redirects a native drop to a shifted or off
   await settle();
   assert.deepEqual(calls, [{ action: 'snapshot' }]);
   for (const value of ['LOCAL', 'fixture.txt', 'C:/isolated/received']) assert.ok(text(root).includes(value));
+  assert.match(text(root), /正在查找附近设备/);
+  assert.doesNotMatch(text(root), /配对设备|配对码/);
+  snapshot = { ...snapshot, peers: [a, b] };
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.deepEqual(calls, [{ action: 'snapshot' }, { action: 'snapshot' }]);
+  assert.deepEqual(cards().map((card) => card.dataset.lanPeer), [a.id, b.id]);
+  assert.match(text(root), /XL-B/);
   // supported 为真时不得再显示「此构建未启用局域网传输」——macOS 放开后这一行
   // 是用户看到的第一个信号，它还在就等于功能没开。
   assert.doesNotMatch(text(root), /未启用局域网传输/);
   assert.match(text(root), /传输中.*12%/);
+  assert.match(text(root), /传输失败.*对端身份校验失败/);
   // 已保存的接收批次要能一键打开真实落盘目录（应用自建的 received/ 或用户自选目录）。
   const openFolder = find((node) => node.tag === 'el-button' && text(node) === '打开所在目录');
   assert.ok(openFolder.props.icon, '「打开所在目录」必须带图标');
   click('打开所在目录');
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'open_folder', id: 'received' });
-  // 截图里「移除」是纯文字：这几处按钮必须带语义图标。
-  for (const label of ['移除', '历史记录', '保存位置', '配对设备']) {
+  // 历史和保存位置仍是可点击的独立入口。
+  for (const label of ['历史记录', '保存位置']) {
     const button = find((node) => node.tag === 'el-button' && text(node) === label);
     assert.ok(button, `找不到按钮 ${label}`);
     assert.ok(button.props.icon, `「${label}」必须带图标`);
@@ -80,42 +87,6 @@ test('restores local state and never redirects a native drop to a shifted or off
   assert.ok(dialogWith('本机与网络'));
   assert.equal(find((node) => node.tag === 'el-switch').props['model-value'], true);
   close('本机与网络');
-  click('配对设备');
-  await settle();
-  click('生成六位配对码');
-  await settle();
-  assert.deepEqual(calls.at(-1), { action: 'create_code' });
-  const tiles = () => find((node) => node.tag === 'code' && node.props['aria-describedby'] === 'lan-pin-label');
-  assert.deepEqual(walk(tiles()).filter((node) => node.tag === 'span').map(text), [...'004307']);
-  const code = () => find((node) => node.props.id === 'lan-peer-code');
-  for (const invalid of ['12345', '12345a', '1234567']) {
-    code().props['onUpdate:modelValue'](invalid);
-    await settle();
-    assert.equal(find((node) => node.props['native-type'] === 'submit').props.disabled, true);
-  }
-  code().props['onUpdate:modelValue'](' 004307 ');
-  await settle();
-  pairingError = '已建立 TCP 连接，但未完成 TLS 握手。请确认两端都在运行兼容版本，并检查网络';
-  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
-  await settle();
-  assert.equal(text(find((node) => node.props.role === 'alert')), `添加设备失败：${pairingError}`);
-  assert.equal(code().props.modelValue, ' 004307 ');
-  pairingError = null;
-  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
-  await settle();
-  assert.deepEqual(calls.at(-1), { action: 'add_peer', code: '004307' });
-  assert.equal(code().props.modelValue, '');
-  click('使用长码直连');
-  await settle();
-  assert.deepEqual(calls.at(-1), { action: 'create_code', direct: true });
-  assert.equal(tiles(), undefined);
-  assert.equal(find((node) => node.props.id === 'lan-pairing-code').props['model-value'], 'XL1-synthetic-direct');
-  code().props['onUpdate:modelValue']('XL1-synthetic-direct');
-  await settle();
-  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
-  await settle();
-  assert.deepEqual(calls.at(-1), { action: 'add_peer', code: 'XL1-synthetic-direct' });
-  close('配对设备');
   click('保存位置');
   await settle();
   assert.ok(text(dialogWith('默认保存位置')).includes('C:/isolated/received'));
@@ -152,12 +123,16 @@ test('restores local state and never redirects a native drop to a shifted or off
   assert.match(text(find((node) => node.props.role === 'alert')), /请检查文件权限/);
   search.props['onUpdate:modelValue']('');
   await settle();
-  const [cardA, cardB] = cards();
-  cardA.bounds = { left: 0, right: 60, top: 0, bottom: 40 };
-  cardB.bounds = { left: 80, right: 140, top: 0, bottom: 40 };
+  function positionedCards() {
+    const [first, second] = cards();
+    first.bounds = { left: 0, right: 60, top: 0, bottom: 40 };
+    second.bounds = { left: 80, right: 140, top: 0, bottom: 40 };
+    return [first, second];
+  }
+  let [cardA, cardB] = positionedCards();
   hit = cardA;
   emitDrop('enter');
-  snapshot = { ...snapshot, peers: [b, { ...a, ip: null }] };
+  snapshot = { ...snapshot, peers: [b] };
   t.mock.timers.tick(1000);
   await settle();
   assert.deepEqual(cards().map((card) => card.dataset.lanPeer), [a.id, b.id]);
@@ -169,6 +144,8 @@ test('restores local state and never redirects a native drop to a shifted or off
   snapshot = { ...snapshot, peers: [a, b] };
   t.mock.timers.tick(1000);
   await settle();
+  [cardA, cardB] = positionedCards();
+  hit = cardA;
   emitDrop('enter');
   hit = cardB;
   emitDrop('drop');
