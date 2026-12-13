@@ -33,6 +33,16 @@ pub(crate) const MIRROR_URL: &str = "https://github.com/July-X/pstack-mirror";
 /// 种子状态文件，与 `store.json` 同级住在中央库里。`reconcile` 的暂存/
 /// 孤儿扫描必须显式放过它（见 `manage::recover_staging`）。
 pub(crate) const SEED_STATE_FILE: &str = "pstack-bundle.json";
+
+/// 包级总开关的判据：只有 pstack 镜像包走「一个开关管全包」的呈现。
+///
+/// 判据是**包 id**而不是「是不是内置 seed 的」——手动用完整 URL 安装的同一个
+/// 镜像包也应该是总开关；换成别的社区包则完全保持逐技能开关。id 由
+/// `manage::parse_spec(MIRROR_URL)` 现算，前端不硬编码字符串。
+pub(crate) fn is_package_toggle_id(id: &str) -> bool {
+    manage::parse_spec(MIRROR_URL).is_ok_and(|spec| spec.id == id)
+}
+
 /// 资源目录里的快照根（`resource_dir/pstack`，dev 下可由 `PSTACK_BUNDLE_DIR` 顶替）。
 const RESOURCE_DIR: &str = "pstack";
 const BUNDLE_MANIFEST: &str = "bundle-manifest.json";
@@ -807,6 +817,10 @@ mod tests {
             write_bundle(&self.bundle, commit, 60);
         }
 
+        fn rebuild_bundle_with(&self, commit: &str, plain_skills: usize) {
+            write_bundle(&self.bundle, commit, plain_skills);
+        }
+
         fn active_entries(&self) -> Vec<String> {
             let mut names: Vec<String> = fs::read_dir(paths::skills_active_root())
                 .expect("活动根")
@@ -1345,5 +1359,138 @@ mod tests {
             before,
             "连续两次同版本启动不得刷新种子状态文件"
         );
+    }
+
+    // --- 包级总开关（pstack：一行管全包，不枚举 61 条） ---------------------
+
+    #[test]
+    fn package_toggle_flag_is_only_for_the_mirror_package() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        let status = manage::status();
+        let row = status
+            .rows
+            .iter()
+            .find(|r| r.id == fx.package_id())
+            .expect("pstack 行");
+        assert!(row.package_toggle, "pstack 镜像包必须是包级总开关");
+        assert!(
+            !is_package_toggle_id("some-owner__other-package"),
+            "其它社区包不能走总开关"
+        );
+    }
+
+    #[test]
+    fn package_toggle_disables_and_reenables_every_skill() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        let item = fx.item().expect("item");
+        let id = fx.package_id();
+        assert_eq!(item.skills.len(), 61);
+        assert!(fx.active_entries().len() == 61, "首次 seed 全启用");
+
+        // 先手动把一条的 MiniMax 打开，停用整包时它必须保持开启。
+        manage::set_package_mcode_enabled_into(&fx.home, &id, true).expect("mcode 全开");
+        manage::set_package_enabled_into(&fx.home, &id, false, &mut |_| {}).expect("整包停用");
+        let disabled = fx.item().expect("item");
+        assert!(disabled.skills.iter().all(|e| !e.enabled), "61 条全部停用");
+        assert!(
+            disabled
+                .skills
+                .iter()
+                .all(|e| e.mcode_enabled == Some(true)),
+            "停用 DSH 不得连带改写 MiniMax 开关"
+        );
+        assert!(fx.active_entries().is_empty(), "活动视图 61 条链接全部摘除");
+
+        manage::set_package_enabled_into(&fx.home, &id, true, &mut |_| {}).expect("整包启用");
+        let enabled = fx.item().expect("item");
+        assert!(enabled.skills.iter().all(|e| e.enabled), "61 条全部启用");
+        assert_eq!(fx.active_entries().len(), 61, "活动视图 61 条链接恢复");
+        assert!(enabled.skills.iter().all(|e| e.mcode_enabled == Some(true)));
+    }
+
+    #[test]
+    fn package_enable_rolls_back_when_a_conflict_appears_midway() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        let id = fx.package_id();
+        manage::set_package_enabled_into(&fx.home, &id, false, &mut |_| {}).expect("整包停用");
+        assert!(fx.active_entries().is_empty());
+
+        // 活动视图里放一个不归技能库管理的同名条目：启用必然冲突。
+        let blocked = "demo-00";
+        let target = paths::skills_active_root().join(blocked);
+        fs::create_dir_all(&target).expect("conflict dir");
+        fs::write(
+            target.join("SKILL.md"),
+            "---\nname: demo-00\ndescription: 用户自己的同名技能\n---\n\n# 用户技能\n",
+        )
+        .expect("conflict skill");
+
+        let error = manage::set_package_enabled_into(&fx.home, &id, true, &mut |_| {});
+        assert!(error.is_err(), "中途冲突必须整包失败");
+        let after = fx.item().expect("item");
+        assert!(
+            after.skills.iter().all(|e| !e.enabled),
+            "清单必须保持原全禁状态，不能半包启用"
+        );
+        let entries = fx.active_entries();
+        assert_eq!(
+            entries,
+            vec![blocked.to_string()],
+            "只留下冲突条目，本次新物化的必须撤回"
+        );
+    }
+
+    #[test]
+    fn package_mcode_toggle_does_not_touch_activity_view() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        let id = fx.package_id();
+        let before = fx.active_entries();
+
+        manage::set_package_mcode_enabled_into(&fx.home, &id, true).expect("mcode 全开");
+        assert!(fx
+            .item()
+            .expect("item")
+            .skills
+            .iter()
+            .all(|e| e.mcode_enabled == Some(true)));
+        assert_eq!(fx.active_entries(), before, "MiniMax 开关不动物化");
+
+        manage::set_package_mcode_enabled_into(&fx.home, &id, false).expect("mcode 全关");
+        assert!(fx
+            .item()
+            .expect("item")
+            .skills
+            .iter()
+            .all(|e| e.mcode_enabled == Some(false)));
+        assert!(fx.item().expect("item").skills.iter().all(|e| e.enabled));
+        assert_eq!(fx.active_entries(), before);
+    }
+
+    #[test]
+    fn new_skills_inherit_whole_package_disabled_state() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        let id = fx.package_id();
+        manage::set_package_mcode_enabled_into(&fx.home, &id, true).expect("mcode 全开");
+        manage::set_package_enabled_into(&fx.home, &id, false, &mut |_| {}).expect("整包停用");
+
+        // 新快照多出一条技能（60 → 61 个 demo），升级重种必须继承整包状态。
+        fx.rebuild_bundle_with(COMMIT_B, 61);
+        assert_eq!(fx.seed("2.0.0"), SeedAction::Seeded);
+        let item = fx.item().expect("item");
+        assert_eq!(item.skills.len(), 62);
+        assert!(
+            item.skills.iter().all(|e| !e.enabled),
+            "全关状态下新增技能也必须保持停用"
+        );
+        assert!(
+            item.skills.iter().all(|e| e.mcode_enabled == Some(true)),
+            "整包 MiniMax 全开时新增技能继承 Some(true)"
+        );
+        assert!(fx.active_entries().is_empty());
     }
 }

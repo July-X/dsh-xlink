@@ -3253,6 +3253,29 @@ pub async fn skill_set_mcode_enabled(
     blocking(move || skills::manage::set_mcode_enabled(&id, &name, enabled)).await
 }
 
+/// 包级总开关：一次启用/停用整包全部技能（只有 pstack 镜像包走这条路）。
+///
+/// 与 `skill_set_enabled` 的区别是原子性：调用方看到的是一行开关，所以全开
+/// 中途遇冲突时要整批回滚，不能留下半包启用。
+#[tauri::command]
+pub async fn skill_set_package_enabled(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+    on_event: Channel<String>,
+) -> Result<(), String> {
+    run_skill_command(app, on_event, move |progress| {
+        skills::manage::set_package_enabled(&id, enabled, progress)
+    })
+    .await
+}
+
+/// 包级 MiniMax 总开关：整包统一置为接入/不接入，不碰活动视图与 DSH。
+#[tauri::command]
+pub async fn skill_set_package_mcode_enabled(id: String, enabled: bool) -> Result<(), String> {
+    blocking(move || skills::manage::set_package_mcode_enabled(&id, enabled)).await
+}
+
 /// 把技能包回退到**应用内置**的 pstack 快照（离线，保留逐技能启用状态）。
 ///
 /// 只有内置包 id 才接受；快照缺失/损坏时直接报错。确认框与按钮在 UI，

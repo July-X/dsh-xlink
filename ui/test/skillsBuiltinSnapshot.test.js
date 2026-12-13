@@ -171,7 +171,7 @@ test('确认后调用 skill_rollback_builtin，取消则什么都不做', async 
   await walk(cancelled.root).find((node) => node.props?.onClick).props.onClick();
   await settle();
   assert.equal(globalThis.__confirmCalls.length, 1, '点击先弹确认框');
-  assert.match(globalThis.__confirmCalls[0].text, /保留每个技能的启用状态/);
+  assert.match(globalThis.__confirmCalls[0].text, /保留当前的启用状态/);
   assert.match(globalThis.__confirmCalls[0].text, /仍可在这一行点「更新」/);
   assert.equal(progressCalls.length, 0, '取消后不得发命令');
   cancelled.unmount();

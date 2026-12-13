@@ -176,6 +176,10 @@ pub struct SkillRow {
     /// 决定显不显示「回退到内置版本」，**不得**自己去解析 `builtin_version`
     /// 那个给人看的字符串。
     pub builtin_commit: Option<String>,
+    /// 该包是否用**包级总开关**呈现启用范围（当前只有 pstack 镜像包）。
+    /// 判据在后端（`builtin::is_package_toggle_id`）：前端据此决定渲染一行
+    /// 总开关还是逐技能开关，不自己比对 URL/id。
+    pub package_toggle: bool,
 }
 
 /// 管理 UI 的技能聚合状态。
@@ -1621,6 +1625,30 @@ fn update_with_save(
     let mut kept_aside: Vec<String> = Vec::new();
 
     let mut updated = previous.clone();
+    // 包级总开关的整包态继承：这些包默认「全开 / 全关」是一个整体，上游新增
+    // 技能时不能让新条目破坏用户选的整包状态（全关后升级不该突然冒出新技能）。
+    let package_toggle = crate::skills::builtin::is_package_toggle_id(&previous.id);
+    let all_disabled =
+        package_toggle && !previous.skills.is_empty() && previous.skills.iter().all(|e| !e.enabled);
+    let unified_mcode = if package_toggle
+        && !previous.skills.is_empty()
+        && previous
+            .skills
+            .iter()
+            .all(|e| e.mcode_enabled == Some(true))
+    {
+        Some(true)
+    } else if package_toggle
+        && !previous.skills.is_empty()
+        && previous
+            .skills
+            .iter()
+            .all(|e| e.mcode_enabled == Some(false))
+    {
+        Some(false)
+    } else {
+        None
+    };
     updated.skills = fetched
         .skills
         .iter()
@@ -1630,14 +1658,16 @@ fn update_with_save(
                 name: s.name.clone(),
                 description: s.description.clone(),
                 path: s.rel.clone(),
-                // 保留的技能在更新后保持之前的启用状态；全新添加的技能默认启用。
-                enabled: old.map(|e| e.enabled).unwrap_or(true),
+                // 保留的技能在更新后保持之前的启用状态；全新添加的技能默认启用
+                //（整包总开关处于「全停用」时，新技能也保持停用）。
+                enabled: old.map(|e| e.enabled).unwrap_or(!all_disabled),
                 // MiniMax 的接入标记同样跨更新保留；**全新**技能取本次策略
-                //（内置快照显式关闭，普通更新跟随 DSH）。老清单里没有标记
+                //（内置快照显式关闭，普通更新跟随 DSH）。整包 MiniMax 开关
+                // 统一为开/关时，新技能继承那个统一值。老清单里没有标记
                 // （`None`）的条目原样保留，不会被 seed 顺手改写语义。
                 mcode_enabled: match old {
                     Some(e) => e.mcode_enabled,
-                    None => opts.new_mcode_enabled,
+                    None => unified_mcode.or(opts.new_mcode_enabled),
                 },
                 // 保留上一次的指纹：它是"这个条目曾由本商店落地"的证据，
                 // 在重新物化之前必须继续有效，否则 copy 模式的旧副本会在
@@ -1898,6 +1928,111 @@ fn set_mcode_enabled_into(
     Ok(())
 }
 
+/// 包级总开关：一次性启用 / 停用整包的全部技能（当前只有 pstack 走这条路）。
+///
+/// 与逐技能 [`set_enabled`] 的区别只在入口与原子性：用户看到的是一行开关，
+/// 所以「全开 / 全关」必须是一次事务——启用中途遇到同名冲突时，本次**新物化**
+/// 的条目要全部撤回、清单不写盘，绝不留下半包启用。
+pub fn set_package_enabled(
+    id: &str,
+    enabled: bool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<(), AppError> {
+    let home = resolve_home();
+    let _store_guard = lock_store_write(&home)?;
+    set_package_enabled_into(&home, id, enabled, on_progress)
+}
+
+pub(crate) fn set_package_enabled_into(
+    home: &Path,
+    id: &str,
+    enabled: bool,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<(), AppError> {
+    let mut item =
+        store_item(home, id).ok_or_else(|| AppError::Skill("技能包不在中央库中".into()))?;
+    let count = item.skills.len();
+    // 全量已经处于目标状态：幂等返回，不重写清单、不重落地。
+    if count == 0 || item.skills.iter().all(|entry| entry.enabled == enabled) {
+        return Ok(());
+    }
+    let pkg_dir = store_pkg_dir(home, id);
+    let mode = item.mode.clone();
+    // 老清单没有 MiniMax 标记时它跟随 DSH 的状态；整包切换前先按条目钉住
+    // 切换前的有效值，否则「停用 DSH」会连带把 MiniMax 那份一起停掉。
+    for entry in item.skills.iter_mut() {
+        if entry.mcode_enabled.is_none() {
+            entry.mcode_enabled = Some(entry.enabled);
+        }
+    }
+    let mut newly_materialized: Vec<usize> = Vec::new();
+    for index in 0..count {
+        if item.skills[index].enabled == enabled {
+            continue;
+        }
+        if enabled {
+            let entry = item.skills[index].clone();
+            match ensure_entry(home, &pkg_dir, &mode, &entry, false) {
+                Ok(outcome) => {
+                    item.skills[index].materialized_sha256 = outcome.fingerprint;
+                    item.actual_mode = outcome.mode;
+                    newly_materialized.push(index);
+                }
+                Err(error) => {
+                    // 中途失败：把本次新落地的条目按逆序撤回，清单保持原样。
+                    for done in newly_materialized.iter().rev() {
+                        let entry = item.skills[*done].clone();
+                        unmaterialize_entry(home, &pkg_dir, &entry);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            let entry = item.skills[index].clone();
+            unmaterialize_entry(home, &pkg_dir, &entry);
+        }
+    }
+    for entry in item.skills.iter_mut() {
+        entry.enabled = enabled;
+    }
+    upsert_item_unlocked(home, item.clone())?;
+    on_progress(&format!(
+        "已{} {} 全部 {count} 项技能（对运行中的工作台即时生效）",
+        if enabled { "启用" } else { "停用" },
+        item.name
+    ));
+    Ok(())
+}
+
+/// 包级 MiniMax 总开关：把整包所有技能的接入标记统一置为 `Some(enabled)`。
+/// 不碰活动视图、不影响 DSH；下次启动 MiniMax 时同步。
+pub fn set_package_mcode_enabled(id: &str, enabled: bool) -> Result<(), AppError> {
+    let home = resolve_home();
+    let _store_guard = lock_store_write(&home)?;
+    set_package_mcode_enabled_into(&home, id, enabled)
+}
+
+pub(crate) fn set_package_mcode_enabled_into(
+    home: &Path,
+    id: &str,
+    enabled: bool,
+) -> Result<(), AppError> {
+    let mut item =
+        store_item(home, id).ok_or_else(|| AppError::Skill("技能包不在中央库中".into()))?;
+    if item
+        .skills
+        .iter()
+        .all(|entry| entry.mcode_enabled == Some(enabled))
+    {
+        return Ok(());
+    }
+    for entry in item.skills.iter_mut() {
+        entry.mcode_enabled = Some(enabled);
+    }
+    upsert_item_unlocked(home, item)?;
+    Ok(())
+}
+
 /// 组装 UI 状态快照（不发起网络请求）。
 pub fn status() -> SkillStatus {
     status_for_home(&resolve_home())
@@ -1987,6 +2122,7 @@ fn status_for_home(home: &Path) -> SkillStatus {
                 .as_ref()
                 .filter(|b| b.package_id == item.id && item.origin == "git")
                 .map(|b| b.commit7()),
+            package_toggle: crate::skills::builtin::is_package_toggle_id(&item.id),
         });
     }
     // 判据在 paths：只有家目录本身就是内核眼里的「项目根」（`~/.git` 存在）

@@ -106,6 +106,7 @@ P5 之前的旧布局 `<xlink_home>/skills/` 既当中央库又当活动根，�
 ## 启用 / 禁用
 
 > **面板现状**：面板已接线启停。「已安装」卡片在包头为每个包内技能提供两个目标开关（`skill_set_enabled` / `skill_set_mcode_enabled`，分别挂 `skillEnabled:<包 id>:<技能名>` 与 `skillMcode:<包 id>:<技能名>` 的 loading key）。粒度是**单个技能**而不是整包：停用比整包卸载轻，条目留在中央库、随时可恢复。状态不一致（`enabled: true` 但条目不在活动根中）时保留「条目缺失」提示，可先「重新同步」。
+> **例外：pstack 镜像包用包级总开关**（2026-12-13 所有者要求）。后端 `SkillRow.package_toggle` 为 `true` 的包在面板只渲染一行「全部 N 项技能」+ DeepSeek / MiniMax 两枚总开关，不枚举子技能；开启 = 全包启用（`skill_set_package_enabled`，中途冲突整批回滚、不写半包），关闭 = 全包禁用且**先弹确认框**；MiniMax 走 `skill_set_package_mcode_enabled`（整包统一标记、不动物化）。判据只认 pstack-mirror 的包 id（内置 seed 与手动完整 URL 安装同一 id），其它社区包完全不受影响。整包停用状态下升级重种时，新增技能继承 `enabled = false`；MiniMax 统一开/关时同样继承。
 
 - **禁用** = 从活动根摘除该技能的条目（源完好保留在中央库），store.json 记 `enabled: false`；**启用** = 重建链接或副本并刷新指纹。
 - **两个内核各开各的**（2026-11-08 用户要求「安装本身应该是全局性质，通过启用控制它在那边内核生效」）：安装与中央库始终全局、只有一份，开关只决定哪个内核读到这份技能。DSH 那一侧就是上面的活动根启停（运行中的工作台即时生效）；MiniMax 那一侧是 store.json 里的 `mcode_enabled`（老清单没有这个字段时跟随 `enabled`，兼容加标记之前的行为）。切换 DSH 开关时，如果 `mcode_enabled` 还没被显式设置过，会先把当时的有效值钉住再改——否则「停用 DSH」会顺带把 MiniMax 那份也停掉。MiniMax 的同步在下次启动新内核时按 `mcode_enabled` 收（不看 DSH 的 `enabled`），同步失败 / 冲突的处置不变。

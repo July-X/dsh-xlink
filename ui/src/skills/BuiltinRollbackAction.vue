@@ -1,6 +1,6 @@
 <script setup>
 // 「回退到内置版本」动作。只在当前安装版本与内置快照 commit 不一致时出现；
-// 点击先弹确认框（写明会替换当前更新版、保留逐技能开关、之后仍可更新），
+// 点击先弹确认框（写明会替换当前更新版、保留当前启用状态、之后仍可更新），
 // 确认后走统一 loading key 与进度提示，避免连点或与其它动作串行。
 import { computed } from 'vue';
 import { RefreshLeft } from '@element-plus/icons-vue';
@@ -24,7 +24,7 @@ async function rollback() {
     v-if="visible"
     placement="top"
     effect="dark"
-    content="回退到应用内置的 pstack 快照（离线，保留逐技能启用状态）"
+    content="回退到应用内置的 pstack 快照（离线，保留当前启用状态）"
   >
     <el-button
       class="entity-action"

@@ -29,7 +29,7 @@ export function rollbackConfirmText(row) {
     ((row && row.name) || '该技能包') +
     ' 离线替换为应用内置版本 ' +
     version +
-    '，保留每个技能的启用状态（含 MiniMax 开关）。\n\n' +
+    '，保留当前的启用状态（含 MiniMax 开关）。\n\n' +
     '回退不联网；之后仍可在这一行点「更新」拉取镜像仓最新版。'
   );
 }
@@ -41,7 +41,7 @@ export function rollbackBuiltinSkill(id) {
     {
       cmd: 'skill_rollback_builtin',
       start: '正在用应用内置快照恢复技能包 …',
-      done: '已回退到内置版本，逐技能启用状态保持不变；仍可点「更新」拉取最新版',
+      done: '已回退到内置版本，当前启用状态保持不变；仍可点「更新」拉取最新版',
       fail: '回退到内置版本失败',
     },
     (channel) => ({ id, onEvent: channel })

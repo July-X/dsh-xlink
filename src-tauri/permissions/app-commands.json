@@ -305,6 +305,8 @@
           "skill_uninstall",
           "skill_set_enabled",
           "skill_set_mcode_enabled",
+          "skill_set_package_enabled",
+          "skill_set_package_mcode_enabled",
           "skill_move_aside_shadowed",
           "skill_move_aside_conflicts",
           "skill_check_updates",

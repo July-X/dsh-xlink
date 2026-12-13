@@ -359,11 +359,12 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 内置快照在启动时种入；前置条件只有一条：活动视图里没有同名冲突（pstack 的 `how`、`why`、`tdd`、`recall` 等是通用名；商店跨包同名是整包安装失败）。有冲突时 seed 跳过并写 warning，先处理冲突再重启。
 
 1. 更新 dsh-xlink 并启动；壳在技能库种入内置快照（离线），面板出现 pstack 包，61 条技能默认 `enabled = true`、`mcode_enabled = false`。
-2. 工作台 `/` 菜单里出现 `/poteto-mode`、`/poteto-help`、`/setup-pstack`、`/pstack-dsh` 等命令。新会话第一次用 pstack 前先打 `/pstack-dsh`（适配层不会自动注入，见 4.4），再打 `/poteto-mode`。
-3. 上游更新时，面板点「检查更新」：商店比镜像仓 HEAD；有更新点「更新」，三段式替换并保留逐技能启用状态。
-4. 想回退时，包行点「回退到内置版本」，确认后覆盖当前更新版，保留逐技能启用状态；之后仍可再点更新。
-5. 需要手动恢复/换来源时，才用「手动安装」填完整 URL；不要用简写。
-6. 停用某个技能，商店从活动视图摘掉条目，中央库保留；再启用时重建链接。
+2. **启用范围是包级总开关**（2026-12-13 所有者要求）：pstack 这一行只渲染「全部 61 项技能」+ DeepSeek / MiniMax 两枚总开关，不枚举 61 条逐项开关。开启 = 全包启用，关闭 = 全包禁用；**主动关闭会先弹确认框**（说明即时生效、文件仍留在中央技能库、随时可重新开启），取消则不调后端。其他社区技能包仍是逐技能开关，行为不变。
+3. 工作台 `/` 菜单里出现 `/poteto-mode`、`/poteto-help`、`/setup-pstack`、`/pstack-dsh` 等命令。新会话第一次用 pstack 前先打 `/pstack-dsh`（适配层不会自动注入，见 4.4），再打 `/poteto-mode`。
+4. 上游更新时，面板点「检查更新」：商店比镜像仓 HEAD；有更新点「更新」，三段式替换并保留当前的启用状态（整包开/关与 MiniMax 总开关）。
+5. 想回退时，包行点「回退到内置版本」，确认后覆盖当前更新版，保留当前的启用状态；之后仍可再点更新。
+6. 需要手动恢复/换来源时，才用「手动安装」填完整 URL；不要用简写。
+7. 停用整包（总开关）时，商店从活动视图摘掉全部条目，中央库保留；再开启时重建全部链接。历史上被逐项关过的包可能显示「部分启用（X/61）」，打开总开关会一次补齐。
 
 应用升级时，如果用户没有主动更新过（`installed_version == 上次内置种子版本`）且没有钉版，壳会用新应用的内置快照重种；用户更新过就不覆盖。规则见 4.5。
 
@@ -415,11 +416,18 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 - 更新走现有 `skill_update`：取镜像仓、重扫、增删链、保留启用状态；成功后 item.version != seedVersion，应用升级不会再覆盖用户的选择。
 - 远程 HEAD 等于内置 `mirrorCommit` 短 hash 时不显示更新；内置快照过期才显示。
 
-**回退。** 包行显示 `builtin_version`（来自 bundle manifest）和「回退到内置版本」动作（`installed_version != builtin commit` 时显示）：
-
-- `skill_rollback_builtin(id)`：只接受内置包 id；读 bundle，按种子同样的本地发布流程覆盖中央库（`.new-*`/`.backup-*` 三段式，失败恢复旧版），保留逐技能 `enabled`/`mcode_enabled`，`pinned = false`，`latest_version` 清空；进度说明“已回退到内置 <version>”。
+**回退。** 包行显示 `builtin_version`（来自 bundle manifest）和「回退到内置版本」动作（`installed_version != builtin commit` 时显示）：- `skill_rollback_builtin(id)`：只接受内置包 id；读 bundle，按种子同样的本地发布流程覆盖中央库（`.new-*`/`.backup-*` 三段式，失败恢复旧版），保留逐技能 `enabled`/`mcode_enabled`，`pinned = false`，`latest_version` 清空；进度说明“已回退到内置 <version>”。
 - 回退不联网；旧更新版可由「更新」重新拉回；确认框写明会替换当前更新版、保留技能开关。
 - 回退后 `seedState.seedVersion = bundle.mirrorCommit 前 7 位`，未来应用升级的自动跟随重新成立。
+
+**包级总开关（2026-12-13 所有者要求）。** pstack 在面板上的启用范围是**一个整包开关**，不枚举 61 条子技能：
+
+- 后端判据 `SkillRow.package_toggle = builtin::is_package_toggle_id(item.id)`：只有镜像包（内置 seed 或手动完整 URL 安装，两者同一 id）为 `true`；其它社区包仍逐技能呈现，行为不变。
+- 开启 = `skill_set_package_enabled(id, true)`：在商店锁内把全部技能重新物化，**任何一条中途失败（如同名冲突）都逆序撤回本次新物化的条目、不写 store**，不会出现半包启用。关闭 = 同一命令 `false`，全部摘链、中央库保留。
+- MiniMax 走 `skill_set_package_mcode_enabled`：整包统一 `Some(true/false)`，一个锁一次写盘，不碰活动视图。
+- **主动关闭先确认**：面板弹确认框说明「即时生效、文件仍在中央技能库、随时可重新开启」；取消不调后端。MiniMax 总开关同理，写明「不影响 DeepSeek 侧」。开启无需确认。
+- 升级重种与回退沿用整包态：既有全部技能停用时，新出现的技能继承 `enabled = false`；既有 `mcode_enabled` 统一为 `Some(true/false)` 时，新增技能继承该值。
+- 历史混合态（老版本逐项关过）显示「部分启用（X/61）」，打开总开关一次补齐。
 
 **迁移与冲突。**
 
