@@ -12,7 +12,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['network', 'pick', 'drop', 'drag']);
 const cards = shallowRef(null);
-const search = shallowRef('');
+const search = defineModel('search', { type: String, required: true });
 const hover = shallowRef('');
 const dropError = shallowRef('');
 const dragging = shallowRef(false);

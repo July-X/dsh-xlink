@@ -78,8 +78,8 @@ pub(super) struct Invitation {
 
 pub(super) struct Receiver {
     pub(super) tcp: TcpListener,
-    pub(super) discover: Option<UdpSocket>,
-    pub(super) reply: UdpSocket,
+    pub(super) discovery: Option<(UdpSocket, UdpSocket)>,
+    pub(super) discovery_warning: Option<String>,
 }
 pub(super) enum Decision {
     Accept(super::files::FrozenDirectory),
