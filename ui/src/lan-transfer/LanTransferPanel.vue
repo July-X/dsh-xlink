@@ -24,8 +24,8 @@ const busy = shallowRef(false);
 const isMacOS = /Macintosh/.test(navigator.userAgent);
 const loadError = shallowRef('');
 const actionError = shallowRef('');
-const settings = shallowRef('');
-const settingsTitles = { network: '本机与网络', direct: '局域网直连', folder: '默认保存位置', history: '本机传输历史' };
+const activeDialog = shallowRef('');
+const dialogTitles = { network: '本机与网络', direct: '局域网直连', folder: '默认保存位置', history: '本机传输历史' };
 const peerAddress = shallowRef('');
 const peerSearch = shallowRef('');
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
@@ -85,7 +85,7 @@ function selectInterface(key) {
 function openDirect() {
   peerAddress.value = '';
   actionError.value = '';
-  settings.value = 'direct';
+  activeDialog.value = 'direct';
 }
 
 async function connectDirect() {
@@ -93,7 +93,7 @@ async function connectDirect() {
   if (!address || !snapshot.value?.selected || snapshot.value.network_error) return;
   if (await act('connect_direct', { address })) {
     peerSearch.value = '';
-    if (settings.value === 'direct') settings.value = '';
+    if (activeDialog.value === 'direct') activeDialog.value = '';
   }
 }
 
@@ -121,11 +121,11 @@ onBeforeUnmount(() => {
       </h1>
       <div v-if="snapshot?.supported" class="lan-toolbar">
         <el-button :icon="Link" aria-haspopup="dialog" @click="openDirect">直连设备</el-button>
-        <el-button :icon="History" aria-haspopup="dialog" @click="settings = 'history'">历史记录</el-button>
-        <el-button :icon="FolderOpen" aria-haspopup="dialog" @click="settings = 'folder'">保存位置</el-button>
+        <el-button :icon="History" aria-haspopup="dialog" @click="activeDialog = 'history'">历史记录</el-button>
+        <el-button :icon="FolderOpen" aria-haspopup="dialog" @click="activeDialog = 'folder'">保存位置</el-button>
         <button
           class="lan-network" :class="{ connected: snapshot.selected && !snapshot.network_error }" type="button"
-          aria-haspopup="dialog" aria-description="打开本机网络设置" @click="settings = 'network'"
+          aria-haspopup="dialog" aria-description="打开本机网络设置" @click="activeDialog = 'network'"
         >
           <strong><Network :size="15" aria-hidden="true" />
             {{ snapshot.selected && !snapshot.network_error ? `局域网 IP ${snapshot.selected.address}` : '选择局域网网卡' }}
@@ -135,7 +135,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <p v-if="visibleError && !settings" class="lan-alert" role="alert">{{ visibleError }}</p>
+    <p v-if="visibleError && !activeDialog" class="lan-alert" role="alert">{{ visibleError }}</p>
     <p v-if="!snapshot && !loadError" role="status">正在读取本机传输状态…</p>
     <p v-else-if="snapshot && !snapshot.supported" role="status">此构建未启用局域网传输。当前仅支持 Windows 与 macOS。</p>
     <template v-else-if="snapshot">
@@ -147,7 +147,7 @@ onBeforeUnmount(() => {
         <LanPeers
           v-model:search="peerSearch"
           :peers="snapshot.peers" :busy="busy" :network-ready="!!snapshot.selected && !snapshot.network_error"
-          :online-peers="onlinePeers" @drag="freezeCards" @network="settings = 'network'"
+          :online-peers="onlinePeers" @drag="freezeCards" @network="activeDialog = 'network'"
           @pick="act('pick_and_send', { peer: $event })"
           @drop="(peer, paths) => act('send_dropped', { peer, paths })"
         />
@@ -180,11 +180,11 @@ onBeforeUnmount(() => {
       </div>
 
       <el-dialog
-        :model-value="!!settings" :title="settingsTitles[settings]"
-        :width="settings === 'history' ? 'min(760px, 92vw)' : 'min(480px, 92vw)'"
-        append-to-body align-center destroy-on-close @update:model-value="settings = ''"
+        :model-value="!!activeDialog" :title="dialogTitles[activeDialog]"
+        :width="activeDialog === 'history' ? 'min(760px, 92vw)' : 'min(480px, 92vw)'"
+        append-to-body align-center destroy-on-close @update:model-value="activeDialog = ''"
       >
-        <div v-if="settings === 'network'" class="lan-settings">
+        <div v-if="activeDialog === 'network'" class="lan-settings">
           <p>本机名称：<strong>{{ snapshot.device }}</strong></p>
           <p>本机设备编号：<strong>{{ snapshot.device_id }}</strong></p>
           <label for="lan-interface">绑定网卡</label>
@@ -211,7 +211,7 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <form v-else-if="settings === 'direct'" class="lan-settings" @submit.prevent="connectDirect">
+        <form v-else-if="activeDialog === 'direct'" class="lan-settings" @submit.prevent="connectDirect">
           <p>自动发现不到对方时，可以直连同一局域网的设备。接收文件仍需逐批确认。</p>
           <template v-if="snapshot.direct_address && !snapshot.network_error">
             <label for="lan-own-address">本机直连地址</label>
@@ -231,7 +231,7 @@ onBeforeUnmount(() => {
           </div>
         </form>
 
-        <div v-else-if="settings === 'folder'" class="lan-settings">
+        <div v-else-if="activeDialog === 'folder'" class="lan-settings">
           <p>更改目录只影响之后接受的文件。已保存的文件不会移动。</p>
           <strong class="lan-path">{{ snapshot.folder || '未设置' }}</strong>
           <div class="lan-controls">
@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <LanTransferHistory
-          v-else-if="settings === 'history'" :history="snapshot.history" :busy="busy"
+          v-else-if="activeDialog === 'history'" :history="snapshot.history" :busy="busy"
           @open-folder="act('open_folder', { id: $event })" @clear="act('clear_history')"
         />
         <p v-if="visibleError" class="lan-alert" role="alert">{{ visibleError }}</p>
