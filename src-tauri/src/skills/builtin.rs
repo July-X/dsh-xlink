@@ -163,6 +163,34 @@ fn remember(info: &BundleInfo) {
     }
 }
 
+/// 壳侧解析到的内置快照根。三态而不是 `Option`：**「没配」与「配错了」
+/// 必须分开**——前者是 dev 常态（静默跳过），后者要写 warning，否则按设计稿
+/// 配了变量却什么都没发生，用户看到的只是「内置包一直不出现」。
+pub(crate) enum BundleRoot {
+    /// 没有配置任何快照来源：dev 未打包时的正常状态。
+    Absent,
+    /// 快照目录就绪（含 `bundle-manifest.json`）。
+    Ready(PathBuf),
+    /// 显式配置了但不可用，或误用了脚本侧变量；理由要原样告诉用户。
+    Invalid(String),
+}
+
+impl BundleRoot {
+    pub(crate) fn ready(&self) -> Option<&Path> {
+        match self {
+            BundleRoot::Ready(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn problem(&self) -> Option<&str> {
+        match self {
+            BundleRoot::Invalid(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
 /// 一个目录本身是内置快照根、或它下面有 `pstack/` 子目录时返回快照根。
 fn bundle_at(path: PathBuf) -> Option<PathBuf> {
     if path.join(BUNDLE_MANIFEST).is_file() {
@@ -172,17 +200,55 @@ fn bundle_at(path: PathBuf) -> Option<PathBuf> {
     nested.join(BUNDLE_MANIFEST).is_file().then_some(nested)
 }
 
-/// 解析内置快照根：优先 dev 的 `PSTACK_BUNDLE_DIR`（指向
-/// `prepare-pstack-bundle.mjs` 生成的那份目录，或它的上级），其次 Tauri 资源目录。
+const ROOT_ENV: &str = "PSTACK_BUNDLE_ROOT";
+const SCRIPT_DIR_ENV: &str = "PSTACK_BUNDLE_DIR";
+
+/// 纯函数形式的解析：把三个来源摊开，好在单测里逐个构造。
 ///
-/// 两者都没有时返回 `None`——dev 环境没带 bundle 是正常状态，跳过 seed，
-/// 不阻断启动。只有带 `bundle-manifest.json` 的目录才算内置快照：没有逐文件
-/// sha256 就无法证明装进去的是哪一版，壳不猜。
-pub(crate) fn resolve_bundle_root(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("PSTACK_BUNDLE_DIR") {
-        return bundle_at(PathBuf::from(dir));
+/// `PSTACK_BUNDLE_ROOT` 只给壳运行时用（指向含 `bundle-manifest.json` 的快照
+/// 目录）；`PSTACK_BUNDLE_DIR` 是**打包脚本**的输入（镜像仓 checkout，本身没有
+/// manifest）。两者同名复用过一版，结果是按设计稿配好变量后 dev 壳静默不种——
+/// 变量语义必须在这里分开，误用时给出可操作的说明而不是装作没配。
+fn classify_bundle_root(
+    root_env: Option<PathBuf>,
+    script_dir_env: Option<PathBuf>,
+    resource_dir: Option<PathBuf>,
+) -> BundleRoot {
+    if let Some(path) = root_env {
+        return match bundle_at(path.clone()) {
+            Some(ready) => BundleRoot::Ready(ready),
+            None => BundleRoot::Invalid(format!(
+                "{ROOT_ENV}={} 不存在或缺少 {BUNDLE_MANIFEST}；先运行 npm run prep:pstack，再把 {ROOT_ENV} 指向 src-tauri/resources/pstack",
+                path.display()
+            )),
+        };
     }
-    bundle_at(tauri::Manager::path(app).resource_dir().ok()?)
+    if let Some(path) = script_dir_env {
+        return BundleRoot::Invalid(format!(
+            "{SCRIPT_DIR_ENV}={} 是打包脚本的输入（镜像仓 checkout，不含 {BUNDLE_MANIFEST}），壳运行时请改用 {ROOT_ENV} 指向 src-tauri/resources/pstack；先运行 npm run prep:pstack",
+            path.display()
+        ));
+    }
+    resource_dir
+        .and_then(bundle_at)
+        .map(BundleRoot::Ready)
+        .unwrap_or(BundleRoot::Absent)
+}
+
+/// 解析内置快照根：优先 dev 的 `PSTACK_BUNDLE_ROOT`，其次 Tauri 资源目录。
+///
+/// 两者都没有时返回 [`BundleRoot::Absent`]——dev 环境没带 bundle 是正常状态，
+/// 跳过 seed，不阻断启动。只有带 `bundle-manifest.json` 的目录才算内置快照：
+/// 没有逐文件 sha256 就无法证明装进去的是哪一版，壳不猜。
+pub(crate) fn resolve_bundle_root(app: &tauri::AppHandle) -> BundleRoot {
+    let root_env = std::env::var_os(ROOT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let script_dir_env = std::env::var_os(SCRIPT_DIR_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let resource_dir = tauri::Manager::path(app).resource_dir().ok();
+    classify_bundle_root(root_env, script_dir_env, resource_dir)
 }
 
 // --- 快照校验 --------------------------------------------------------------
@@ -420,6 +486,24 @@ fn warn_unlocked(home: &Path, text: &str) {
 
 /// 启动时确保内置快照已种入（`lib.rs` 在 `skills::reconcile` 之后、建窗前调用）。
 ///
+/// 先按 [`BundleRoot`] 区分「没配」与「配错」：配错要写 warning 并返回
+/// [`SeedAction::BundleInvalid`]，不能静默跳过。其余路径看 [`ensure_seeded`]。
+pub(crate) fn ensure_seeded_with(home: &Path, app_version: &str, root: BundleRoot) -> SeedAction {
+    match root {
+        BundleRoot::Absent => SeedAction::Unchanged,
+        BundleRoot::Invalid(reason) => {
+            warn(
+                home,
+                &format!("内置 pstack 技能快照配置不可用，本次跳过种入：{reason}"),
+            );
+            SeedAction::BundleInvalid
+        }
+        BundleRoot::Ready(path) => ensure_seeded(home, app_version, Some(&path)),
+    }
+}
+
+/// 启动时确保内置快照已种入（给定快照根）。
+///
 /// 任何「快照不可用 / 内容损坏 / 冲突 / 清单损坏」都只写 warning 并返回：
 /// seed 是增强，不是启动前提。返回 `Ok` 不代表种成功了——结果在
 /// [`SeedAction`] 里，日志与测试用它区分路径。
@@ -505,6 +589,9 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
             &PublishOptions::builtin_seed(&info.root, &info.commit7()),
             &mut |_| {},
         )?;
+        // 先装包、后写基线：中间若进程崩溃，包已在中央库而种子基线为 None，
+        // 后续启动不会自动覆盖它（没有可信基线时自动跟随不成立）。
+        // 宁可少一次自动跟随，也不拿「刚才装的是哪一版」去猜。
         write_seed_state(&SeedState::new(
             &info.package_id,
             app_version,
@@ -526,7 +613,7 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
         manage::update_resolved(
             home,
             &info.package_id,
-            &PublishOptions::builtin_restore(&info.root, &info.commit7()),
+            &PublishOptions::builtin_reseed(&info.root, &info.commit7()),
             &mut |_| {},
         )?;
         write_seed_state(&SeedState::new(
@@ -538,9 +625,13 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
     }
     // 用户已更新到镜像仓新版、钉了版本、或本来就是当前内置版本：不动内容，
     // 只在应用版本变化时刷新 `appVersion`（`seedVersion` 保持不变）。
+    //
+    // `seedVersion == None`（早先手动用完整 URL 装过）也要算 unchanged：
+    // 此时没有可信基线，每次启动重写只会白白刷新 `seededAt` 并让文件字节
+    // 每次都变，幂等性无从验证。
     let unchanged = state
         .as_ref()
-        .is_some_and(|s| s.app_version == app_version && s.seed_version.is_some());
+        .is_some_and(|s| s.package_id == info.package_id && s.app_version == app_version);
     if !unchanged {
         let seed_version = state.as_ref().and_then(|s| s.seed_version.clone());
         write_seed_state(&SeedState::new(&info.package_id, app_version, seed_version))?;
@@ -606,7 +697,7 @@ pub(crate) fn rollback_builtin(
     manage::update_resolved(
         home,
         &spec.id,
-        &PublishOptions::builtin_restore(&info.root, &info.commit7()),
+        &PublishOptions::builtin_rollback(&info.root, &info.commit7()),
         on_progress,
     )?;
     write_seed_state(&SeedState::new(
@@ -1134,5 +1225,125 @@ mod tests {
         );
         assert!(fx.item().is_none());
         assert!(fx.warning().is_none(), "dev 没带快照是正常状态，不该刷告警");
+    }
+
+    #[test]
+    fn app_upgrade_reseed_preserves_a_pending_update_badge() {
+        // 用户在应用升级前已经看到「可更新到 feedbee」，升级应用不能把这条
+        // 提示吞掉——那是用户自己的上下文，跟内置快照换没换版无关。
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        fx.edit_store(|store| {
+            let item = store
+                .items
+                .iter_mut()
+                .find(|i| i.id == fx.package_id())
+                .expect("item");
+            item.latest_version = Some("feedbee".into());
+        });
+        fx.rebuild_bundle(COMMIT_B);
+
+        assert_eq!(fx.seed("2.0.0"), SeedAction::Seeded);
+        assert_eq!(
+            fx.item().expect("item").latest_version.as_deref(),
+            Some("feedbee"),
+            "自动重种必须保留用户已经看到的更新提示"
+        );
+    }
+
+    #[test]
+    fn app_upgrade_reseed_clears_a_badge_equal_to_the_new_version() {
+        // 例外：那条提示指向的正好是这次装进去的版本，它已经不再「更新」。
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        fx.edit_store(|store| {
+            let item = store
+                .items
+                .iter_mut()
+                .find(|i| i.id == fx.package_id())
+                .expect("item");
+            item.latest_version = Some(COMMIT_B[..7].to_string());
+        });
+        fx.rebuild_bundle(COMMIT_B);
+
+        assert_eq!(fx.seed("2.0.0"), SeedAction::Seeded);
+        assert!(
+            fx.item().expect("item").latest_version.is_none(),
+            "指向当前版本的 latest 是假角标，重种后必须清掉"
+        );
+    }
+
+    #[test]
+    fn explicit_but_unusable_bundle_roots_warn_instead_of_skipping() {
+        let fx = Fixture::new(COMMIT_A);
+        let empty = fx.base.join("empty-bundle");
+        fs::create_dir_all(&empty).expect("empty bundle");
+        let mirrorish = fx.base.join("mirror-checkout");
+        fs::create_dir_all(&mirrorish).expect("mirror dir");
+        fs::write(mirrorish.join("pstack-version.json"), "{}\n").expect("version only");
+
+        // ① 显式 PSTACK_BUNDLE_ROOT 指到没有 bundle-manifest.json 的目录。
+        let root = classify_bundle_root(Some(empty.clone()), None, None);
+        assert_eq!(
+            ensure_seeded_with(&fx.home, "1.0.0", root),
+            SeedAction::BundleInvalid,
+            "显式配置无效目录不能静默跳过"
+        );
+        let warning = fx.warning().expect("必须写 warning");
+        assert!(
+            warning.contains("PSTACK_BUNDLE_ROOT") && warning.contains("prep:pstack"),
+            "warning 要给出可操作的下一步：{warning}"
+        );
+
+        // ② 误把打包脚本的 PSTACK_BUNDLE_DIR（镜像 checkout，无 manifest）当运行期配置。
+        let root = classify_bundle_root(None, Some(mirrorish), None);
+        let reason = root.problem().expect("误用脚本变量必须报错").to_string();
+        assert!(
+            reason.contains("PSTACK_BUNDLE_DIR") && reason.contains("PSTACK_BUNDLE_ROOT"),
+            "{reason}"
+        );
+        assert_eq!(
+            ensure_seeded_with(&fx.home, "1.0.0", root),
+            SeedAction::BundleInvalid
+        );
+        assert!(fx
+            .warning()
+            .is_some_and(|w| w.contains("PSTACK_BUNDLE_ROOT")));
+        assert!(fx.item().is_none(), "配置无效时不得发布内容");
+    }
+
+    #[test]
+    fn manual_install_without_seed_version_stays_idempotent() {
+        // 早先手动用完整 URL 装过镜像包的用户没有 seedVersion：同版本反复启动
+        // 不能再重写种子状态（否则每次启动 seededAt 都变，幂等无从谈起）。
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        fx.edit_store(|store| {
+            let item = store
+                .items
+                .iter_mut()
+                .find(|i| i.id == fx.package_id())
+                .expect("item");
+            item.installed_version = "feedbee".into();
+        });
+        let state_path = paths::skills_store_root().join(SEED_STATE_FILE);
+        fs::write(
+            &state_path,
+            format!(
+                "{{\"packageId\":\"{}\",\"appVersion\":\"1.0.0\"}}\n",
+                fx.package_id()
+            ),
+        )
+        .expect("state without seedVersion");
+        let before = fs::read(&state_path).expect("state");
+
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Unchanged);
+        assert_eq!(fs::read(&state_path).expect("state"), before);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Unchanged);
+        assert_eq!(
+            fs::read(&state_path).expect("state"),
+            before,
+            "连续两次同版本启动不得刷新种子状态文件"
+        );
     }
 }

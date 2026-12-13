@@ -34,10 +34,47 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
+      # 所有 job 共用这一份解析结果：多平台安装包、Rust 测试与 check:pstack
+      # 必须针对同一个镜像仓 tag，不能各自「取最新」而因时间差漂移。
+      pstack_tag: ${{ steps.pstack.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+
+      - name: Resolve pstack bundle tag
+        id: pstack
+        shell: bash
+        env:
+          # 显式覆盖优先（仓库变量）；否则在首个前置 job 里解析镜像仓最新
+          # `mirror/v*` tag，并作为唯一输出分发给所有下游 job。
+          PSTACK_BUNDLE_TAG_VAR: ${{ vars.PSTACK_BUNDLE_TAG }}
+        run: |
+          set -euo pipefail
+          tag="${PSTACK_BUNDLE_TAG_VAR:-}"
+          if [[ -z "$tag" ]]; then
+            tag="$(node -e "
+              const { execFileSync } = require('node:child_process');
+              const out = execFileSync('git', ['ls-remote', '--tags', '--refs', 'https://github.com/July-X/pstack-mirror', 'refs/tags/mirror/v*'], { encoding: 'utf8' });
+              const tags = out.split('\n').filter(Boolean).map((line) => line.split('refs/tags/')[1]);
+              const score = (t) => t.replace(/^mirror\/v/, '').split(/[.-]/).map((p) => parseInt(p, 10) || 0);
+              tags.sort((a, b) => {
+                const pa = score(a), pb = score(b);
+                for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+                  const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+                  if (d) return d;
+                }
+                return a.localeCompare(b);
+              });
+              if (tags.length) process.stdout.write(tags[tags.length - 1]);
+            ")"
+          fi
+          if [[ -z "$tag" ]]; then
+            echo "镜像仓 tag 解析失败，兜底 mirror/v0.15.51-aa9d1df" >&2
+            tag="mirror/v0.15.51-aa9d1df"
+          fi
+          echo "pstack bundle tag: $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -171,6 +208,9 @@ jobs:
 
       - name: Prepare pstack builtin snapshot
         # check:js 里的 check:pstack 需要资源先存在（与 check:builtin 同一条）。
+        # tag 取 preflight 的解析结果，与其余 job 完全一致。
+        env:
+          PSTACK_BUNDLE_TAG: ${{ needs.preflight.outputs.pstack_tag }}
         run: pnpm run prep:pstack
 
       # 本地与两条 workflow 共用同一份清单；release 编译由平台打包 job 负责。
@@ -212,6 +252,8 @@ jobs:
       - name: Prepare pstack builtin snapshot
         # 与内置插件同理：bundle.resources 的目录必须存在，缺它 cargo test 与
         # tauri build 都会失败；--check 也挡住「装进安装包的不是镜像仓那一版」。
+        env:
+          PSTACK_BUNDLE_TAG: ${{ needs.preflight.outputs.pstack_tag }}
         run: |
           node scripts/prepare-pstack-bundle.mjs
           node scripts/prepare-pstack-bundle.mjs --check
@@ -283,7 +325,9 @@ jobs:
       - name: Prepare pstack builtin snapshot
         # 发布快照（设计稿 §2.6）：从镜像仓 tag 取整棵树放 resources/pstack，
         # 再用 --check 逐文件复核。缺 bundle 或校验失败都直接中止发布构建——
-        # 装进用户机器的那份必须就是镜像仓那一版。
+        # 装进用户机器的那份必须就是镜像仓那一版，且与 preflight 解析的同一个 tag。
+        env:
+          PSTACK_BUNDLE_TAG: ${{ needs.preflight.outputs.pstack_tag }}
         run: |
           pnpm run prep:pstack
           pnpm run check:pstack

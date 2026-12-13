@@ -143,6 +143,17 @@ P5 之前的旧布局 `<xlink_home>/skills/` 既当中央库又当活动根，�
 
 Windows 上若旧技能目录暂时被占用，更新会短暂重试备份。备份仍失败时不会发布新版，原版本和启用状态保持不变。升级到修复后的构建后，请将仍在运行的 DSH 工作台重启一次，让受管技能监听切换为轮询；若仍失败，请关闭其他可能占用目录的程序后重试。
 
+## 内置 pstack 快照（种子包、更新与回退）
+
+发布构建把镜像仓（`https://github.com/July-X/pstack-mirror`）一个 tag 的整棵树放进应用资源 `resources/pstack/`，壳在启动时（`skills::reconcile` 之后、建窗前）把它当作一次**普通商店安装**种进中央库。它不是新的来源类型：item 与手动用完整 URL 安装完全同形（`origin: git`、`source = repo_url = 镜像仓 URL`、`installed_version = mirrorCommit 前 7 位`），后续的 `check_updates` / `skill_update` 无缝接管。
+
+- **首次 seed**：61 条技能全部 `enabled = true`，并**显式**把 `mcode_enabled` 置为 `false`（MiniMax 读到的是原始 Cursor 内容，用户需要时可在面板逐技能打开）。
+- **应用升级**：只有「未主动更新过」（`installed_version == seedState.seedVersion`）且未钉版的包才随新内置快照自动重种；重种保留逐技能 `enabled` / `mcode_enabled`，新出现的技能默认 `enabled = true, mcode_enabled = false`。用户更新过或钉过版的包不动内容，只刷新种子状态里的应用版本。自动重种**保留**用户已看到的「可更新到 x」提示（除非它正好等于刚种入的版本，此时清空避免假角标）。
+- **回退**：面板包行显示「内置 0.15.51 (6b545a7)」chip；当前安装版本与内置 commit 不一致时出现「回退到内置版本」按钮，确认后离线走同一套 `.tmp-*` → `.new-*` → `.backup-*` 替换，保留开关、解钉并清空 `latest_version`，之后仍可再点「更新」。
+- **卸载**：同一应用版本内不重种；跨应用版本且 item 仍不存在时恢复内置属性（本次不做「永不再种」偏好）。
+- **安全与幂等**：bundle 缺 `bundle-manifest.json`、逐文件 sha256 / `contentSha256` 不匹配、适配层缺失时跳过并写 `store.warning`；读不出或损坏的 `store.json` 绝不按空清单覆盖；活动视图有同名技能时跳过种入并提示先处理冲突。`skills/packages/pstack-bundle.json` 记录 `{ packageId, appVersion, seedVersion, seededAt }`，与 `store.json` 同级，暂存回收按前缀自然放过它。
+- **dev 联调**：`PSTACK_BUNDLE_ROOT` 指向生成好的快照目录（含 `bundle-manifest.json`），不是打包脚本用的 `PSTACK_BUNDLE_DIR`（镜像仓 checkout）；配错会写 warning 而不是静默跳过。接线与校验见[开发验证](../../operations/development.md)与[设计稿](pstack-skill-mirror-design.md)。
+
 ## 手动安装与社区浏览入口
 
 v1 只提供手动安装：与插件面板同款的「`<input>` 地址 + 回车安装」一行（`#skillSpec`，右侧 `↵` 为视觉提示），标题旁的信息图标 hover 展开支持的来源说明；placeholder 只引导 git 仓库地址（`https://github.com/owner/repo.git`、`owner/repo` 简写、追加 `#tag` 锁定版本）。`installSkill()` 与插件的 `installPlugin()` 同构；解析层（`skills.rs::parse_spec`）同时接受 npm 包名（`@scope/pkg@1.2.3`）与本地文件夹路径（绝对路径 / `~/…` / `local:` 前缀 / Windows 盘符路径），但 UI 不引导这两种来源。GitHub `dsh-skill` topic 在面板下方以链接常驻，供用户浏览社区资源后把地址粘贴到手动安装行。

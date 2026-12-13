@@ -102,7 +102,20 @@ WebDriver 拉起的窗口在后台，不调度 `requestAnimationFrame`，`App.vu
 
 判据本体放 `scripts/`，CI 和本地复用同一脚本。前置产物不存在时必须 exit 1 并提示生成命令，不能跳过后报通过。
 
-新增 `bundle.resources` 目录时确认全新 checkout 能生成它；所有会运行 Cargo 的 workflow job 必须先执行对应资源生成步骤。内置插件资源用 `npm run prep:builtin`，接线由 `scripts/dev-builtin.test.mjs` 验证。不要只在本机已有产物时验收。
+新增 `bundle.resources` 目录时确认全新 checkout 能生成它；所有会运行 Cargo 的 workflow job 必须先执行对应资源生成步骤。内置插件资源用 `npm run prep:builtin`，pstack 内置快照用 `npm run prep:pstack`；接线由 `scripts/dev-builtin.test.mjs` 等门禁验证。不要只在本机已有产物时验收。
+
+### pstack 内置快照与 `check:pstack`
+
+`src-tauri/resources/pstack/` 是构建期产物（`.gitignore` 挡住），同时登记在 `tauri.conf.json` 的 `bundle.resources` 里。本地跑 `npm run check` / `npm run check:static` 之前必须先 `npm run prep:pstack`（缺目录或 `--check` 不匹配会直接报错中止，不会静默跳过）。不想联网时可设 `PSTACK_BUNDLE_DIR` 指向本地镜像仓 checkout 再跑生成脚本。
+
+两个环境变量分属两侧，不要混用：
+
+| 变量 | 使用者 | 指向 |
+| --- | --- | --- |
+| `PSTACK_BUNDLE_DIR` | `scripts/prepare-pstack-bundle.mjs` | 镜像仓 checkout（有 `pstack-version.json`、没有 `bundle-manifest.json`） |
+| `PSTACK_BUNDLE_ROOT` | dev 壳运行时 `skills::builtin` | 生成好的快照目录（含 `bundle-manifest.json`，如 `src-tauri/resources/pstack`） |
+
+壳侧把 `PSTACK_BUNDLE_ROOT` 配错（目录不存在、缺 manifest）或误传 `PSTACK_BUNDLE_DIR` 时会写 `store.warning` 并跳过种入，不再静默当作「dev 没带快照」。
 
 源码扫描先在原文定位锚点，再对匹配区间应用 `productionRust()` 排除注释；锚点未找到必须失败。Tauri 入口是 `.setup(|app| {…})`，不能用不存在的 `fn setup(` 切区间。反向验证前先确认原始判据通过；再确认变异确实进入被测产物，失败来自目标断言，不能把编译失败当作判据命中。
 

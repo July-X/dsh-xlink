@@ -3266,10 +3266,13 @@ pub async fn skill_rollback_builtin(
     let bundle_root = skills::builtin::resolve_bundle_root(&app);
     let app_version = app.package_info().version.to_string();
     run_skill_command(app, on_event, move |progress| {
+        if let Some(reason) = bundle_root.problem() {
+            return Err(AppError::Skill(reason.to_string()));
+        }
         skills::builtin::rollback_builtin(
             &shell::paths::dirs_home(),
             &app_version,
-            bundle_root.as_deref(),
+            bundle_root.ready(),
             &id,
             progress,
         )

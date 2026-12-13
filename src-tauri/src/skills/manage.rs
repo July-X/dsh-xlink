@@ -765,6 +765,23 @@ const TMP_PREFIX: &str = ".tmp-";
 const NEW_PREFIX: &str = ".new-";
 const BACKUP_PREFIX: &str = ".backup-";
 
+/// 一次发布之后 `latest_version`（「有更新」角标的来源）怎么处理。
+///
+/// 这里必须是三态而不是布尔：`bool` 只有「跟到新版本」与「清空」两种，而
+/// **应用升级自动重种**恰恰是第三种——它既不该清掉用户原本看到的更新提示
+/// （那会在升级应用后凭空消失一个「→ 新版本」角标），也不该把 latest 跟成
+/// 刚装上的版本（那等于宣称「可更新到当前版本」）。改名成三态后，三条路径
+/// 各自写死自己的语义，不用再靠调用方脑补一个 bool 的含义。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LatestPolicy {
+    /// 正常安装 / 更新：把 latest 跟到刚发布的版本，清掉旧的「有更新」角标。
+    SetToInstalled,
+    /// 升级自动重种：保留原有 latest；若它恰好等于新装版本则清空。
+    Preserve,
+    /// 回退到内置版本：清空（旧更新版的角标必须立刻消失）。
+    Clear,
+}
+
 /// 一次「发布到中央库」的内容来源与写回策略。
 ///
 /// 联网安装/更新与内置快照（离线 bundle）共用同一条三段式链路
@@ -779,8 +796,8 @@ pub(crate) struct PublishOptions<'a> {
     local_version: Option<&'a str>,
     /// 本次**新出现**技能的 MiniMax 接入默认值（`None` = 老语义，跟随 enabled）。
     new_mcode_enabled: Option<bool>,
-    /// 写回 `latest_version = installed_version`（安装/更新的常规语义）。
-    mark_latest: bool,
+    /// `latest_version` 的写回策略，见 [`LatestPolicy`]。
+    latest: LatestPolicy,
     /// 是否清掉 `pinned`（回退必须解钉，让后续更新与自动跟随重新成立）。
     unpin: bool,
 }
@@ -792,7 +809,7 @@ impl PublishOptions<'static> {
             local_dir: None,
             local_version: None,
             new_mcode_enabled: None,
-            mark_latest: true,
+            latest: LatestPolicy::SetToInstalled,
             unpin: false,
         }
     }
@@ -805,18 +822,29 @@ impl<'a> PublishOptions<'a> {
             local_dir: Some(dir),
             local_version: Some(version),
             new_mcode_enabled: Some(false),
-            mark_latest: true,
+            latest: LatestPolicy::SetToInstalled,
             unpin: false,
         }
     }
 
-    /// 内置重种 / 回退：保留已有开关，新技能 MiniMax 关闭，解钉并清空 latest。
-    pub(crate) fn builtin_restore(dir: &'a Path, version: &'a str) -> Self {
+    /// 应用升级后的自动重种：保留用户已有的更新提示，不顺带解钉。
+    pub(crate) fn builtin_reseed(dir: &'a Path, version: &'a str) -> Self {
         Self {
             local_dir: Some(dir),
             local_version: Some(version),
             new_mcode_enabled: Some(false),
-            mark_latest: false,
+            latest: LatestPolicy::Preserve,
+            unpin: false,
+        }
+    }
+
+    /// 回退到内置版本：保留逐技能开关，解钉并清空 latest。
+    pub(crate) fn builtin_rollback(dir: &'a Path, version: &'a str) -> Self {
+        Self {
+            local_dir: Some(dir),
+            local_version: Some(version),
+            new_mcode_enabled: Some(false),
+            latest: LatestPolicy::Clear,
             unpin: true,
         }
     }
@@ -1625,12 +1653,18 @@ fn update_with_save(
     // 状态后卡片继续显示用户刚刚安装完成的「幻影新版本」。之后
     // check_updates 仍能在远端这次拉取之后又前进时重新抬高 latest_version。
     updated.installed_version = fetched.version.clone();
-    updated.latest_version = if opts.mark_latest {
-        Some(updated.installed_version.clone())
-    } else {
+    updated.latest_version = match opts.latest {
+        LatestPolicy::SetToInstalled => Some(updated.installed_version.clone()),
+        // 升级重种：用户手上原本的「→ 新版本」角标是**他们的**上下文，不能
+        // 因为应用升级就消失；但如果那条提示指向的正好是这次装进去的版本，
+        // 它已经不再「更新」，留着就是假角标。
+        LatestPolicy::Preserve => previous
+            .latest_version
+            .clone()
+            .filter(|latest| latest != &updated.installed_version),
         // 回退到内置版本：旧更新版的「有更新」角标必须一起消失，否则面板会
         // 在用户刚回退完时立刻提示再更新回去。
-        None
+        LatestPolicy::Clear => None,
     };
     if opts.unpin {
         updated.pinned = false;
@@ -2303,13 +2337,6 @@ fn recover_staging(home: &Path) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        // 内置快照的种子状态与 `store.json` 同级住在中央库里。它不是包目录，
-        // 也不是暂存目录：孤儿扫描与暂存回收都必须显式放过它，否则「没带
-        // `.dsh-id` 标记的目录」那条无条件回收分支会把它删掉（Windows 上
-        // `remove_dir_all` 对文件是空操作，但判据仍会把它当成待回收的残留）。
-        if name == crate::skills::builtin::SEED_STATE_FILE {
-            continue;
-        }
         let kind = if name.starts_with(TMP_PREFIX) {
             pkg::fetch::StagingKind::Tmp
         } else if name.starts_with(NEW_PREFIX) {
@@ -2317,6 +2344,10 @@ fn recover_staging(home: &Path) {
         } else if name.starts_with(BACKUP_PREFIX) {
             pkg::fetch::StagingKind::Backup
         } else {
+            // 不带暂存前缀的条目不是「这一次发布留下的中间态」：`store.json`、
+            // 内置快照的 `pstack-bundle.json` 与正式包目录都落在这里，暂存
+            // 回收既不读也不删它们。保留它们是这个分支的**事实**，不是额外
+            // 特判——将来加新的同级元数据文件同样自动安全。
             continue;
         };
         let marker = fs::read_to_string(entry.path().join(ID_MARKER))
@@ -2444,22 +2475,29 @@ mod tests {
     }
 
     #[test]
-    fn recover_staging_keeps_the_builtin_seed_state_file() {
-        // `pstack-bundle.json` 与 store.json 同级住在中央库里。它不是包目录、
-        // 也不是暂存目录：暂存回收与孤儿扫描都必须显式放过它，否则「没有 id
-        // 标记的残留」那条分支会把它当垃圾。
+    fn reconcile_cleans_staging_but_keeps_builtin_seed_state_file() {
+        // `pstack-bundle.json` 与 store.json 同级住在中央库里，不带暂存前缀；
+        // 暂存回收只处理 `.tmp-*` / `.new-*` / `.backup-*`，同级元数据自然
+        // 保留。这条用例从**真实入口** `reconcile()` 走一遍：放一个游离的
+        // `.tmp-deadbeef` 残留，确认它被清理、而种子状态一个字节都没动。
         let home = TestHome::new();
         let store = store_dir(&home.root());
-        let state = store.join(crate::skills::builtin::SEED_STATE_FILE);
         fs::create_dir_all(&store).unwrap();
-        fs::write(&state, "{\"packageId\":\"x\"}\n").unwrap();
+        let orphan = store.join(".tmp-deadbeef");
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("partial.txt"), "half fetched\n").unwrap();
+        let state = store.join(crate::skills::builtin::SEED_STATE_FILE);
+        let payload =
+            "{\"packageId\":\"github.com__July-X__pstack-mirror\",\"appVersion\":\"1.0.0\"}\n";
+        fs::write(&state, payload).unwrap();
 
-        recover_staging(&home.root());
+        reconcile();
 
+        assert!(!orphan.exists(), "游离的 .tmp-* 残留必须被清理");
         assert!(state.exists(), "内置快照的种子状态不能被暂存回收删掉");
         assert_eq!(
             fs::read_to_string(&state).unwrap(),
-            "{\"packageId\":\"x\"}\n",
+            payload,
             "内容也不能被改写"
         );
     }

@@ -26,10 +26,24 @@ export async function confirmDialog(title, text, ok) {
 }
 `,
   'shell/loading.js': `
-import { ref } from 'vue';
+import { reactive, ref } from 'vue';
+// 可控且**响应式**的 loading 状态：与真实模块一样用 reactive Map 登记 key，
+// 测试把它翻成 true 再断言模板真的把 disabled/loading 接到了控件上。
 export const globalBusy = ref(false);
-export function isLoading() { return false; }
-export function withLoading(key, fn) { globalThis.__loadingKeys.push(key); return Promise.resolve().then(fn); }
+export const loading = reactive(new Map());
+export function isLoading(key) {
+  return loading.get(key) === true;
+}
+export function setLoading(key, on) {
+  if (on) loading.set(key, true);
+  else loading.delete(key);
+}
+export function withLoading(key, fn) {
+  if (loading.get(key)) return Promise.resolve(undefined);
+  loading.set(key, true);
+  (globalThis.__loadingKeys ??= []).push(key);
+  return Promise.resolve().then(fn).finally(() => loading.delete(key));
+}
 `,
 };
 
@@ -169,8 +183,38 @@ test('确认后调用 skill_rollback_builtin，取消则什么都不做', async 
   assert.equal(progressCalls.length, 1);
   assert.equal(progressCalls[0].options.cmd, 'skill_rollback_builtin');
   assert.equal(progressCalls[0].payload.id, row.id);
-  assert.deepEqual(globalThis.__loadingKeys, ['builtinRollback:' + row.id], '共用统一 loading key');
+  assert.ok(
+    globalThis.__loadingKeys.includes('builtinRollback:' + row.id),
+    '共用统一 loading key',
+  );
   confirmed.unmount();
+});
+
+test('globalBusy 与 loading 真正驱动回退按钮的 disabled / loading 状态', async (t) => {
+  const Action = await rollbackAction(t);
+  const { globalBusy, setLoading } = await import('../src/shell/loading.js');
+  const row = { id: 'pkg', name: 'pstack', installed_version: 'feedbee', builtin_commit: '6b545a7', builtin_version: '0.15.51 (6b545a7)' };
+  const buttonOf = (root) => walk(root).find((node) => node.props?.onClick);
+  globalThis.__loadingKeys = [];
+  globalThis.__confirmCalls = [];
+
+  const busy = mount(Action, { row });
+  globalBusy.value = true;
+  await settle();
+  assert.equal(buttonOf(busy.root).props.disabled, true, 'globalBusy 时按钮必须禁用');
+  globalBusy.value = false;
+  await settle();
+  assert.equal(buttonOf(busy.root).props.disabled, false, '解除 busy 后恢复可点');
+  busy.unmount();
+
+  const loading = mount(Action, { row });
+  setLoading('builtinRollback:' + row.id, true);
+  await settle();
+  assert.equal(buttonOf(loading.root).props.loading, true, '同一 loading key 必须显示 spinner');
+  setLoading('builtinRollback:' + row.id, false);
+  await settle();
+  assert.equal(buttonOf(loading.root).props.loading, false);
+  loading.unmount();
 });
 
 test('回退失败只收敛为失败提示，不把异常抛回面板', async (t) => {
@@ -188,6 +232,8 @@ test('回退失败只收敛为失败提示，不把异常抛回面板', async (t
   await settle();
   assert.equal(progressCalls.length, 1);
   assert.match(progressCalls[0].options.fail, /回退到内置版本失败/);
+  const { loading } = await import('../src/shell/loading.js');
+  assert.equal(loading.has('builtinRollback:pkg'), false, '失败后必须释放 loading key');
   mounted.unmount();
   globalThis.__rollbackMode = 'ok';
 });

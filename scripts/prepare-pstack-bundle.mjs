@@ -7,6 +7,8 @@
 //   PSTACK_BUNDLE_DIR=F:/DevScratch/dsh-xlink/pstack-mirror node scripts/prepare-pstack-bundle.mjs
 //     本地开发联调：直接读一份镜像 checkout 的当前 HEAD 与内容。
 // 两个都没设时按固定 tag（下方 DEFAULT_TAG）取——`npm run prep:pstack` 开箱可用。
+// 例外是 CI：`CI=true` 时两者都没设会直接报错退出，发布/CI 的 tag 必须由
+// workflow 显式解析并传入，禁止静默使用本地开发兜底。
 //
 // 校验模式：
 //   node scripts/prepare-pstack-bundle.mjs --check
@@ -85,9 +87,16 @@ function walkFiles(dir, base = dir) {
   if (!existsSync(dir)) return [];
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    // 仓库自身文件（git 元数据 / 同步暂存 / Actions）在任何深度都不算内容。
-    if (EXCLUDED_DIRS.includes(entry.name)) continue;
     const full = join(dir, entry.name);
+    if (entry.name === '.git') {
+      // 顶层 `.git` 是这份 checkout 自身的元数据；子目录里再出现就是嵌套
+      // 仓库/子模块——它的内容不在 tag 树的普通文件里，打进去等于发布一份
+      // 来路不明、且与 `--check` 逐文件清单对不上的东西，直接拒绝。
+      if (dir === base) continue;
+      fail(`发现嵌套 .git：${full}；镜像内容里不应有子仓库或子模块，拒绝打包`);
+    }
+    // 仓库自身文件（同步暂存 / Actions 工作流）在任何深度都不算内容。
+    if (entry.name === '.staging' || entry.name === '.github') continue;
     if (isLinkLike(full)) fail(`内容树里不允许符号链接/junction：${full}`);
     if (entry.isDirectory()) out.push(...walkFiles(full, base));
     else if (entry.isFile()) out.push(relative(base, full).split('\\').join('/'));
@@ -252,8 +261,7 @@ function sourceContent() {
   const localDir = process.env.PSTACK_BUNDLE_DIR?.trim();
   if (tag && localDir) fail('PSTACK_BUNDLE_TAG 与 PSTACK_BUNDLE_DIR 只能设一个');
 
-  if (localDir) {
-    const dir = resolve(localDir);
+  if (localDir) {    const dir = resolve(localDir);
     if (!existsSync(join(dir, 'pstack-version.json'))) {
       fail(`PSTACK_BUNDLE_DIR=${dir} 不是镜像仓 checkout（缺 pstack-version.json）`);
     }
@@ -265,6 +273,11 @@ function sourceContent() {
     return { dir, cleanup: () => {}, mirrorTag: tags[0] ?? `mirror/HEAD-${head.slice(0, 7)}`, mirrorCommit: head };
   }
 
+  // CI 不允许靠硬编码兜底：发布/CI 的 tag 必须由 workflow 显式解析并传入，
+  // 否则「今天绿的检查」与「明天打出来的安装包」可能不是同一个镜像版本。
+  if (!tag && /^(1|true)$/i.test(process.env.CI ?? '')) {
+    fail('CI 环境必须显式设置 PSTACK_BUNDLE_TAG（或 PSTACK_BUNDLE_DIR）；禁止静默回退 DEFAULT_TAG，请由 workflow 解析并传入同一个 tag');
+  }
   const wanted = tag || DEFAULT_TAG;
   const parent = mkdtempSync(join(tmpdir(), 'dsh-pstack-bundle-'));
   const dir = join(parent, 'mirror');

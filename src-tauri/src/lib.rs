@@ -267,10 +267,10 @@ pub fn run() {
             // 先让对账把上一轮崩溃留下的暂存目录收拾干净，再把内置快照种进
             // 中央库；两者都发生在建窗前，用户不会看到技能列表先错后修。
             // 没有快照（dev 未带 bundle）或快照损坏时只写 warning，不阻断启动。
-            crate::skills::builtin::ensure_seeded(
+            crate::skills::builtin::ensure_seeded_with(
                 &crate::shell::paths::dirs_home(),
                 &app.package_info().version.to_string(),
-                crate::skills::builtin::resolve_bundle_root(app.handle()).as_deref(),
+                crate::skills::builtin::resolve_bundle_root(app.handle()),
             );
             // 插件中央库的启动对账，与上面那句同构、同一批事故类型。此前
             // `plugins::center::reconcile_store` 定义在那里却**零生产调用方**
