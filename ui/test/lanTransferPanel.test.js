@@ -16,6 +16,8 @@ test('shows nearby devices without pairing and never redirects a native drop to 
     transfers: [
       { id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null, folder: null },
       { id: 'identity-failure', direction: 'sent', device: b.device, state: 'failed', bytes: 0, total: 8, message: '对端身份校验失败', folder: null },
+      { id: 'zero-saved', direction: 'sent', device: '空回执设备', state: 'failed', bytes: 8, total: 8, message: '有文件在传输中损坏（摘要不符）', folder: null },
+      { id: 'lost-receipt', direction: 'sent', device: '回执未到设备', state: 'unconfirmed', bytes: 8, total: 8, message: '发送后未收到落盘确认', folder: null },
       { id: 'received', direction: 'received', device: b.device, state: 'saved', bytes: 8, total: 8, message: null, folder: 'C:/isolated/received' },
     ],
     history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
@@ -63,6 +65,11 @@ test('shows nearby devices without pairing and never redirects a native drop to 
   await settle();
   assert.deepEqual(calls, [{ action: 'snapshot' }]);
   for (const value of ['LOCAL', 'fixture.txt', 'C:/isolated/received']) assert.ok(text(root).includes(value));
+  const failed = text(find((node) => node.tag === 'li' && text(node).includes('空回执设备')));
+  const unknown = text(find((node) => node.tag === 'li' && text(node).includes('回执未到设备')));
+  assert.match(failed, /传输失败.*摘要不符/);
+  assert.doesNotMatch(failed, /未确认送达|先在接收端核实|重新发送这一批/);
+  assert.match(unknown, /未确认送达.*请先在接收端核实/);
   assert.match(text(root), /正在查找附近设备/);
   assert.doesNotMatch(text(root), /配对设备|配对码/);
   snapshot = { ...snapshot, peers: [a, b] };

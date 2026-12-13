@@ -475,10 +475,10 @@ fn send(
 ) {
     let mut confirmed = Vec::new();
     let mut offered = Vec::new();
-    let mut submitted = false;
-    let mut complete = false;
-    // 有一个文件在传输中损坏（摘要不符）：这一批照发，但要把真实原因告诉用户。
+    // The receiver cannot publish a file until it has received the digest.
+    let mut awaiting_commit = false;
     let mut corrupted = false;
+    let mut storage_failed = false;
     let result = (|| -> Result<(), String> {
         let sources = paths
             .iter()
@@ -556,6 +556,7 @@ fn send(
         for (index, source) in sources.into_iter().enumerate() {
             let answer = wire::read(&mut stream).map_err(|_| "连接已中断，未收到文件准备确认")?;
             if matches!(answer, Reply::Storage) {
+                storage_failed = true;
                 continue;
             }
             if !matches!(answer, Reply::Ok) {
@@ -568,56 +569,64 @@ fn send(
                     id,
                 })
                 .map_err(|_| "源文件发生变化或连接已中断")?;
-            submitted = true;
+            awaiting_commit = true;
             stream
                 .write_all(&digest)
                 .and_then(|_| stream.flush())
-                .map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
-            let answer =
-                wire::read(&mut stream).map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
+                .map_err(|_| "发送后未收到落盘确认")?;
+            let answer = wire::read(&mut stream).map_err(|_| "发送后未收到落盘确认")?;
             if matches!(answer, Reply::Ok) {
                 confirmed.push(index);
             } else if matches!(answer, Reply::Corrupt) {
-                // 摘要不符：这个文件不能算落盘，但**不是对端磁盘的问题**。
-                // 记下来继续发下一个，最后把原因说清楚。
                 corrupted = true;
-            } else if !matches!(answer, Reply::Storage) {
+            } else if matches!(answer, Reply::Storage) {
+                storage_failed = true;
+            } else {
                 return Err(reason(&answer).into());
             }
+            awaiting_commit = false;
         }
-        let answer = wire::read(&mut stream).map_err(|_| "未收到本批最终回执，请在接收端核实")?;
-        complete = apply_receipt(answer, offered.len(), &mut confirmed)
-            .ok_or("收到的落盘回执无效，请在接收端核实")?;
+        // All per-file results are already known; an absent or invalid final
+        // receipt does not turn those confirmed outcomes back into unknowns.
+        if let Ok(answer) = wire::read(&mut stream) {
+            let _ = apply_receipt(answer, offered.len(), &mut confirmed);
+        }
         Ok(())
     })();
-    let mut message = result.as_ref().err().cloned().or_else(|| {
-        corrupted.then(|| "有文件在传输中损坏（摘要不符），请重新发送这一批".to_string())
-    });
-    if result.is_err() && submitted {
+    let mut error = result.err();
+    if awaiting_commit {
         if let Some(answer) = query(service, binding, generation, endpoint, peer, id) {
-            if let Some(final_result) = apply_receipt(answer, offered.len(), &mut confirmed) {
-                complete = final_result;
-                message = None;
+            if apply_receipt(answer, offered.len(), &mut confirmed).is_some() {
+                awaiting_commit = false;
+                error = None;
             }
         }
     }
+    let complete = !offered.is_empty() && confirmed.len() == offered.len();
     let mut state = service.state.lock().unwrap();
     if let Some(task) = state.transfer(id) {
-        if complete {
-            task.state = "delivered";
-        } else if !confirmed.is_empty() {
-            task.state = "partial";
-        } else if task.state != "canceled" {
-            task.state = if submitted && message.is_some() {
-                "unconfirmed"
-            } else {
-                "failed"
-            };
-        }
-        task.message = message.or_else(|| {
-            (task.state != "delivered" && task.state != "canceled")
-                .then(|| "接收端未保存本批全部文件".into())
-        });
+        let canceled = task.state == "canceled";
+        task.state = send_status(complete, !confirmed.is_empty(), awaiting_commit, canceled);
+        task.message = match task.state {
+            "delivered" => None,
+            "canceled" => Some("已取消传输".into()),
+            "partial" if awaiting_commit => {
+                Some("部分文件已保存；其余文件请先在接收端核实，不要直接重发。".into())
+            }
+            _ => error
+                .or_else(|| corrupted.then(|| reason(&Reply::Corrupt).into()))
+                .or_else(|| storage_failed.then(|| reason(&Reply::Storage).into()))
+                .or_else(|| {
+                    Some(
+                        if confirmed.is_empty() {
+                            "接收端未保存本批文件"
+                        } else {
+                            "接收端只保存了本批部分文件"
+                        }
+                        .into(),
+                    )
+                }),
+        };
     }
     drop(state);
     let device = {
@@ -640,6 +649,25 @@ fn send(
         });
     }
 }
+fn send_status(
+    complete: bool,
+    any_confirmed: bool,
+    awaiting_commit: bool,
+    canceled: bool,
+) -> &'static str {
+    if complete {
+        "delivered"
+    } else if any_confirmed {
+        "partial"
+    } else if awaiting_commit {
+        "unconfirmed"
+    } else if canceled {
+        "canceled"
+    } else {
+        "failed"
+    }
+}
+
 fn query(
     service: &Arc<Service>,
     binding: &Binding,
@@ -702,7 +730,7 @@ fn reason(reply: &Reply) -> &'static str {
         Reply::Rejected => "接收端拒绝了邀请",
         Reply::Expired => "邀请或回执已过期",
         Reply::Storage => "接收端目录不可用、空间不足或写入失败",
-        Reply::Corrupt => "有文件在传输中损坏（摘要不符），请重新发送这一批",
+        Reply::Corrupt => "有文件在传输中损坏（摘要不符）",
         _ => "请求未获授权，请检查对端是否开启接收",
     }
 }
@@ -770,10 +798,7 @@ mod tests {
         assert!(matches!(prepare_reply(&mismatch), Reply::Corrupt));
         let disk = io::Error::other("no space left on device");
         assert!(matches!(prepare_reply(&disk), Reply::Storage));
-        assert_eq!(
-            reason(&Reply::Corrupt),
-            "有文件在传输中损坏（摘要不符），请重新发送这一批"
-        );
+        assert_eq!(reason(&Reply::Corrupt), "有文件在传输中损坏（摘要不符）");
     }
 
     #[test]
@@ -816,6 +841,56 @@ mod tests {
             Some(true)
         );
         assert_eq!(confirmed, [0, 1]);
+    }
+
+    #[test]
+    fn valid_zero_file_receipt_resolves_an_unconfirmed_commit() {
+        let mut confirmed = Vec::new();
+        for (answer, expected) in [
+            (Reply::Expired, "unconfirmed"),
+            (
+                Reply::Receipt {
+                    confirmed: vec![0],
+                    complete: true,
+                },
+                "unconfirmed",
+            ),
+            (
+                Reply::Receipt {
+                    confirmed: vec![],
+                    complete: false,
+                },
+                "failed",
+            ),
+            (
+                Reply::Receipt {
+                    confirmed: vec![0],
+                    complete: false,
+                },
+                "partial",
+            ),
+            (
+                Reply::Receipt {
+                    confirmed: vec![0, 1],
+                    complete: true,
+                },
+                "delivered",
+            ),
+        ] {
+            let receipt = apply_receipt(answer, 2, &mut confirmed);
+            assert_eq!(
+                send_status(
+                    confirmed.len() == 2,
+                    !confirmed.is_empty(),
+                    receipt.is_none(),
+                    false
+                ),
+                expected
+            );
+        }
+        assert_eq!(send_status(false, true, true, false), "partial");
+        assert_eq!(send_status(false, false, false, true), "canceled");
+        assert_eq!(send_status(false, false, true, true), "unconfirmed");
     }
     #[test]
     fn cached_receipt_is_authentication_scoped_and_expires() {
