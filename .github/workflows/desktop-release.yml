@@ -169,6 +169,10 @@ jobs:
         # The standalone protocol fixture itself does not run tauri-build.
         run: pnpm run prep:builtin
 
+      - name: Prepare pstack builtin snapshot
+        # check:js 里的 check:pstack 需要资源先存在（与 check:builtin 同一条）。
+        run: pnpm run prep:pstack
+
       # 本地与两条 workflow 共用同一份清单；release 编译由平台打包 job 负责。
       - name: Check JavaScript, plugins and UI bundle
         run: pnpm run check:js
@@ -204,6 +208,13 @@ jobs:
 
       - name: Prepare builtin plugin resources
         run: node scripts/prepare-builtin-plugins.mjs
+
+      - name: Prepare pstack builtin snapshot
+        # 与内置插件同理：bundle.resources 的目录必须存在，缺它 cargo test 与
+        # tauri build 都会失败；--check 也挡住「装进安装包的不是镜像仓那一版」。
+        run: |
+          node scripts/prepare-pstack-bundle.mjs
+          node scripts/prepare-pstack-bundle.mjs --check
 
       - name: Check Rust tests and Clippy
         run: npm run check:rust:tests
@@ -268,6 +279,14 @@ jobs:
         # cargo test 与两个平台的 tauri build 会同时死于
         # `resource path 'resources/builtin-plugins' doesn't exist`。
         run: pnpm run prep:builtin
+
+      - name: Prepare pstack builtin snapshot
+        # 发布快照（设计稿 §2.6）：从镜像仓 tag 取整棵树放 resources/pstack，
+        # 再用 --check 逐文件复核。缺 bundle 或校验失败都直接中止发布构建——
+        # 装进用户机器的那份必须就是镜像仓那一版。
+        run: |
+          pnpm run prep:pstack
+          pnpm run check:pstack
 
       - name: Verify signing key pair
         # Windows runner 默认 shell 是 PowerShell，而这一步用的是 bash 语法；
