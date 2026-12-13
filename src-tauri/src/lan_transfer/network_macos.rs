@@ -119,10 +119,14 @@ impl Binding {
     }
 
     pub(super) fn discovery_listener(&self) -> io::Result<UdpSocket> {
+        self.discovery_listener_on(GROUP.port())
+    }
+
+    fn discovery_listener_on(&self, port: u16) -> io::Result<UdpSocket> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         bind_interface(&socket, self.index)?;
         // 绑死组地址会丢掉定向广播；IP_BOUND_IF 已经把入站限制到本接口。
-        socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GROUP.port()).into())?;
+        socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
         // 只加入本接口的组：别的网卡上的同名组不会送到这个套接字。
         socket.join_multicast_v4(GROUP.ip(), &self.ip)?;
         socket.set_nonblocking(true)?;
@@ -326,7 +330,8 @@ mod tests {
         let Some(binding) = any_binding() else {
             return;
         };
-        let listener = match binding.discovery_listener() {
+        // 让系统分配端口，避免与运行中的接收端争用生产端口。
+        let listener = match binding.discovery_listener_on(0) {
             Ok(listener) => listener,
             Err(error) => panic!("多播监听失败：{error}"),
         };
