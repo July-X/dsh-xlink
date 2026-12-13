@@ -7,12 +7,17 @@ test('shows nearby devices without pairing and never redirects a native drop to 
   const binding = { name: 'test nic', address: '192.168.7.2', netmask: '255.255.255.0', cidr: '192.168.7.0/24' };
   const a = { id: 'full-fingerprint-a', ip: '192.168.7.3', device_id: 'XL-A', device: 'AA01' };
   const b = { id: 'full-fingerprint-b', ip: '192.168.7.4', device_id: 'XL-B', device: 'AA02' };
+  const directPeer = { id: 'ab'.repeat(32), ip: '192.168.7.5', device_id: 'XL-ABABABAB', device: 'Direct Peer' };
+  const directAddress = `${directPeer.ip}:45678 ${directPeer.id}`;
+  const localAddress = `${binding.address}:44444 ${'12'.repeat(32)}`;
   let snapshot = { supported: true, device: 'LOCAL', device_id: 'XL-LOCAL', interfaces: [binding], selected: binding, network_error: null, network_warning: null,
-    receiving: true, peers: [], folder: 'C:/isolated/received',
+    receiving: true, direct_address: localAddress, peers: [], folder: 'C:/isolated/received',
     invitation: { id: 'incoming', device: b.device, device_id: b.device_id, ip: b.ip, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
     transfers: [
       { id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null, folder: null },
       { id: 'identity-failure', direction: 'sent', device: b.device, state: 'failed', bytes: 0, total: 8, message: '对端身份校验失败', folder: null },
+      { id: 'zero-saved', direction: 'sent', device: '空回执设备', state: 'failed', bytes: 8, total: 8, message: '有文件在传输中损坏（摘要不符）', folder: null },
+      { id: 'lost-receipt', direction: 'sent', device: '回执未到设备', state: 'unconfirmed', bytes: 8, total: 8, message: '发送后未收到落盘确认', folder: null },
       { id: 'received', direction: 'received', device: b.device, state: 'saved', bytes: 8, total: 8, message: null, folder: 'C:/isolated/received' },
     ],
     history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
@@ -30,6 +35,10 @@ test('shows nearby devices without pairing and never redirects a native drop to 
         assert.equal(cmd, 'lan_transfer');
         calls.push(request);
         if (request.action === 'pick_and_send') throw new Error('请检查文件权限');
+        if (request.action === 'connect_direct') {
+          if (request.address !== directAddress) throw new Error('请检查完整直连地址');
+          snapshot = { ...snapshot, peers: [...snapshot.peers, directPeer] };
+        }
         if (request.action === 'snapshot' && delaySnapshot) return delaySnapshot;
         if (request.action === 'accept') snapshot = { ...snapshot, invitation: null };
         return snapshot;
@@ -56,6 +65,11 @@ test('shows nearby devices without pairing and never redirects a native drop to 
   await settle();
   assert.deepEqual(calls, [{ action: 'snapshot' }]);
   for (const value of ['LOCAL', 'fixture.txt', 'C:/isolated/received']) assert.ok(text(root).includes(value));
+  const failed = text(find((node) => node.tag === 'li' && text(node).includes('空回执设备')));
+  const unknown = text(find((node) => node.tag === 'li' && text(node).includes('回执未到设备')));
+  assert.match(failed, /传输失败.*摘要不符/);
+  assert.doesNotMatch(failed, /未确认送达|先在接收端核实|重新发送这一批/);
+  assert.match(unknown, /未确认送达.*请先在接收端核实/);
   assert.match(text(root), /正在查找附近设备/);
   assert.doesNotMatch(text(root), /配对设备|配对码/);
   snapshot = { ...snapshot, peers: [a, b] };
@@ -64,6 +78,29 @@ test('shows nearby devices without pairing and never redirects a native drop to 
   assert.deepEqual(calls, [{ action: 'snapshot' }, { action: 'snapshot' }]);
   assert.deepEqual(cards().map((card) => card.dataset.lanPeer), [a.id, b.id]);
   assert.match(text(root), /XL-B/);
+  find((node) => node.props.id === 'lan-peer-search').props['onUpdate:modelValue']('not discovered');
+  await settle();
+  assert.equal(cards().length, 0);
+  click('直连设备');
+  await settle();
+  const dialog = dialogWith('局域网直连');
+  assert.equal(find((node) => node.props.id === 'lan-own-address').props['model-value'], localAddress);
+  const address = find((node) => node.props.id === 'lan-peer-address');
+  address.props['onUpdate:modelValue']('incomplete');
+  await settle();
+  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.match(text(dialog), /请检查完整直连地址/);
+  address.props['onUpdate:modelValue'](directAddress);
+  await settle();
+  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.deepEqual(calls.at(-1), { action: 'connect_direct', address: directAddress });
+  assert.equal(dialogWith('局域网直连'), undefined);
+  assert.ok(cards().some((card) => card.dataset.lanPeer === directPeer.id));
+  snapshot = { ...snapshot, peers: [a, b] };
+  t.mock.timers.tick(1000);
+  await settle();
   // supported 为真时不得再显示「此构建未启用局域网传输」——macOS 放开后这一行
   // 是用户看到的第一个信号，它还在就等于功能没开。
   assert.doesNotMatch(text(root), /未启用局域网传输/);

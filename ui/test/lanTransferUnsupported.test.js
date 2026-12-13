@@ -21,7 +21,7 @@ test('shows the unsupported notice and no operable UI when the build has the fea
         assert.equal(cmd, 'lan_transfer');
         calls.push(request);
         return { supported: false, device: '', device_id: '', interfaces: [], selected: null, network_error: null,
-          network_warning: null, receiving: false, peers: [], invitation: null,
+          network_warning: null, receiving: false, direct_address: null, peers: [], invitation: null,
           transfers: [], folder: '', history: [] };
       } },
       webview: { getCurrentWebview: () => ({ async onDragDropEvent() { return () => {}; } }) },

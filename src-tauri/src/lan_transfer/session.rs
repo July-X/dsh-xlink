@@ -8,12 +8,13 @@ use super::{
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
-    sync::Arc,
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
 const SESSION_LIMIT: usize = 12;
 const SESSION_TIME: Duration = Duration::from_secs(45 * 60);
+const INVITE_POLL: Duration = Duration::from_millis(100);
 
 pub(super) struct Session {
     pub(super) service: Arc<Service>,
@@ -172,11 +173,12 @@ pub(super) fn incoming(
                         files: files.clone(),
                         folder: service.folder(&state),
                     };
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    let until = Instant::now() + INVITE_TIME;
                     state.pending = Some(Pending {
                         view,
                         peer: peer.clone(),
-                        until: Instant::now() + INVITE_TIME,
+                        until,
                         decision: tx,
                     });
                     state.remember_seen(&peer, id);
@@ -187,15 +189,15 @@ pub(super) fn incoming(
                         Some(&local_id),
                         INVITE_TIME + network::TIMEOUT,
                     )?;
-                    Ok(rx)
+                    Ok((rx, until))
                 } else {
                     Err(Reply::Denied)
                 }
             }
         }
     };
-    let decision = match decision {
-        Ok(rx) => rx,
+    let (decision, until) = match decision {
+        Ok(waiting) => waiting,
         Err(answer) => {
             if matches!(request, Request::Probe) {
                 write_probe_answer(&mut stream, answer, &service.name)?;
@@ -209,32 +211,29 @@ pub(super) fn incoming(
         unreachable!()
     };
     notify();
-    let selected = decision.recv_timeout(INVITE_TIME);
+    let folder =
+        match wait_for_invitation(&service.state, &local_id, &stream.sock, decision, until)? {
+            Some(Decision::Accept(folder)) => folder,
+            Some(Decision::Reject) => return wire::write(&mut stream, &Reply::Rejected),
+            None => {
+                let reply = if service.state.lock().unwrap().receiver.is_none() {
+                    Reply::Denied
+                } else {
+                    Reply::Expired
+                };
+                return wire::write(&mut stream, &reply);
+            }
+        };
     let mut confirmed = Vec::new();
-    let mut folder_path = None;
-    let result = match selected {
-        Ok(Decision::Accept(folder)) => {
-            folder_path = Some(folder.path().to_owned());
-            receive_files(
-                &session,
-                &peer,
-                &local_id,
-                &files,
-                &folder,
-                &mut stream,
-                &mut confirmed,
-            )
-        }
-        Ok(Decision::Reject) => wire::write(&mut stream, &Reply::Rejected),
-        Err(_) => {
-            let reply = if service.state.lock().unwrap().receiver.is_none() {
-                Reply::Denied
-            } else {
-                Reply::Expired
-            };
-            wire::write(&mut stream, &reply)
-        }
-    };
+    let result = receive_files(
+        &session,
+        &peer,
+        &local_id,
+        &files,
+        &folder,
+        &mut stream,
+        &mut confirmed,
+    );
     let complete = confirmed.len() == files.len();
     let indices = confirmed
         .iter()
@@ -243,30 +242,22 @@ pub(super) fn incoming(
     {
         let mut state = service.state.lock().unwrap();
         state.finish_receive(&local_id);
-        if folder_path.is_some() {
-            if let Some(task) = state.transfer(&local_id) {
-                if task.state != "canceled" {
-                    task.state = if complete {
-                        "saved"
-                    } else if confirmed.is_empty() {
-                        "failed"
-                    } else {
-                        "partial"
-                    };
-                    task.message = (!complete).then(|| "未能保存本批全部文件".into());
-                } else if !confirmed.is_empty() {
-                    task.state = "partial";
-                }
+        if let Some(task) = state.transfer(&local_id) {
+            if task.state != "canceled" {
+                task.state = if complete {
+                    "saved"
+                } else if confirmed.is_empty() {
+                    "failed"
+                } else {
+                    "partial"
+                };
+                task.message = (!complete).then(|| "未能保存本批全部文件".into());
+            } else if !confirmed.is_empty() {
+                task.state = "partial";
             }
-            if session.authorized(&state, &peer) {
-                remember_receipt(
-                    &mut state,
-                    peer.clone(),
-                    id.clone(),
-                    indices.clone(),
-                    complete,
-                );
-            }
+        }
+        if session.authorized(&state, &peer) {
+            remember_receipt(&mut state, peer.clone(), id, indices.clone(), complete);
         }
     }
     if !confirmed.is_empty() {
@@ -278,20 +269,79 @@ pub(super) fn incoming(
             finished_at: time_ms(),
             files: confirmed.into_iter().map(|(_, name)| name).collect(),
             partial: !complete,
-            folder: folder_path.clone(),
+            folder: Some(folder.path().to_owned()),
         });
     }
     result?;
-    if folder_path.is_some() {
-        wire::write(
-            &mut stream,
-            &Reply::Receipt {
-                confirmed: indices,
-                complete,
-            },
-        )?;
+    wire::write(
+        &mut stream,
+        &Reply::Receipt {
+            confirmed: indices,
+            complete,
+        },
+    )
+}
+
+fn wait_for_invitation(
+    state: &Mutex<State>,
+    id: &str,
+    socket: &TcpStream,
+    decision: mpsc::Receiver<Decision>,
+    until: Instant,
+) -> io::Result<Option<Decision>> {
+    let selected = watch_invitation(socket, &decision, until);
+    if !matches!(selected, Ok(Some(Decision::Accept(_)))) {
+        let mut state = state.lock().unwrap();
+        state.finish_receive(id);
+        // An accept may have raced with EOF and already created a running card.
+        if let Some(task) = state.transfer(id).filter(|task| task.active()) {
+            task.state = "failed";
+            task.message = Some("邀请已失效，未接收文件".into());
+        }
     }
-    Ok(())
+    selected
+}
+
+fn watch_invitation(
+    socket: &TcpStream,
+    decision: &mpsc::Receiver<Decision>,
+    until: Instant,
+) -> io::Result<Option<Decision>> {
+    let read_timeout = socket.read_timeout()?;
+    let selected = (|| loop {
+        match decision.try_recv() {
+            Ok(decision) => return Ok(Some(decision)),
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        // Use at least 1 ms: Winsock represents a zero read timeout as infinite.
+        socket.set_read_timeout(Some(remaining.clamp(Duration::from_millis(1), INVITE_POLL)))?;
+        // The sender must wait for our reply. Treat any new socket data (e.g.
+        // a TLS close alert) as an ended wait, without reading file payloads.
+        match socket.peek(&mut [0u8; 1]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected data before invitation decision",
+                ))
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    })();
+    let restored = socket.set_read_timeout(read_timeout);
+    selected.and_then(|choice| restored.map(|()| choice))
 }
 
 /// 探测回应 + 自我介绍。
@@ -475,10 +525,10 @@ fn send(
 ) {
     let mut confirmed = Vec::new();
     let mut offered = Vec::new();
-    let mut submitted = false;
-    let mut complete = false;
-    // 有一个文件在传输中损坏（摘要不符）：这一批照发，但要把真实原因告诉用户。
+    // The receiver cannot publish a file until it has received the digest.
+    let mut awaiting_commit = false;
     let mut corrupted = false;
+    let mut storage_failed = false;
     let result = (|| -> Result<(), String> {
         let sources = paths
             .iter()
@@ -556,6 +606,7 @@ fn send(
         for (index, source) in sources.into_iter().enumerate() {
             let answer = wire::read(&mut stream).map_err(|_| "连接已中断，未收到文件准备确认")?;
             if matches!(answer, Reply::Storage) {
+                storage_failed = true;
                 continue;
             }
             if !matches!(answer, Reply::Ok) {
@@ -568,56 +619,64 @@ fn send(
                     id,
                 })
                 .map_err(|_| "源文件发生变化或连接已中断")?;
-            submitted = true;
+            awaiting_commit = true;
             stream
                 .write_all(&digest)
                 .and_then(|_| stream.flush())
-                .map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
-            let answer =
-                wire::read(&mut stream).map_err(|_| "发送后未收到落盘确认，请在接收端核实")?;
+                .map_err(|_| "发送后未收到落盘确认")?;
+            let answer = wire::read(&mut stream).map_err(|_| "发送后未收到落盘确认")?;
             if matches!(answer, Reply::Ok) {
                 confirmed.push(index);
             } else if matches!(answer, Reply::Corrupt) {
-                // 摘要不符：这个文件不能算落盘，但**不是对端磁盘的问题**。
-                // 记下来继续发下一个，最后把原因说清楚。
                 corrupted = true;
-            } else if !matches!(answer, Reply::Storage) {
+            } else if matches!(answer, Reply::Storage) {
+                storage_failed = true;
+            } else {
                 return Err(reason(&answer).into());
             }
+            awaiting_commit = false;
         }
-        let answer = wire::read(&mut stream).map_err(|_| "未收到本批最终回执，请在接收端核实")?;
-        complete = apply_receipt(answer, offered.len(), &mut confirmed)
-            .ok_or("收到的落盘回执无效，请在接收端核实")?;
+        // All per-file results are already known; an absent or invalid final
+        // receipt does not turn those confirmed outcomes back into unknowns.
+        if let Ok(answer) = wire::read(&mut stream) {
+            let _ = apply_receipt(answer, offered.len(), &mut confirmed);
+        }
         Ok(())
     })();
-    let mut message = result.as_ref().err().cloned().or_else(|| {
-        corrupted.then(|| "有文件在传输中损坏（摘要不符），请重新发送这一批".to_string())
-    });
-    if result.is_err() && submitted {
+    let mut error = result.err();
+    if awaiting_commit {
         if let Some(answer) = query(service, binding, generation, endpoint, peer, id) {
-            if let Some(final_result) = apply_receipt(answer, offered.len(), &mut confirmed) {
-                complete = final_result;
-                message = None;
+            if apply_receipt(answer, offered.len(), &mut confirmed).is_some() {
+                awaiting_commit = false;
+                error = None;
             }
         }
     }
+    let complete = !offered.is_empty() && confirmed.len() == offered.len();
     let mut state = service.state.lock().unwrap();
     if let Some(task) = state.transfer(id) {
-        if complete {
-            task.state = "delivered";
-        } else if !confirmed.is_empty() {
-            task.state = "partial";
-        } else if task.state != "canceled" {
-            task.state = if submitted && message.is_some() {
-                "unconfirmed"
-            } else {
-                "failed"
-            };
-        }
-        task.message = message.or_else(|| {
-            (task.state != "delivered" && task.state != "canceled")
-                .then(|| "接收端未保存本批全部文件".into())
-        });
+        let canceled = task.state == "canceled";
+        task.state = send_status(complete, !confirmed.is_empty(), awaiting_commit, canceled);
+        task.message = match task.state {
+            "delivered" => None,
+            "canceled" => Some("已取消传输".into()),
+            "partial" if awaiting_commit => {
+                Some("部分文件已保存；其余文件请先在接收端核实，不要直接重发。".into())
+            }
+            _ => error
+                .or_else(|| corrupted.then(|| reason(&Reply::Corrupt).into()))
+                .or_else(|| storage_failed.then(|| reason(&Reply::Storage).into()))
+                .or_else(|| {
+                    Some(
+                        if confirmed.is_empty() {
+                            "接收端未保存本批文件"
+                        } else {
+                            "接收端只保存了本批部分文件"
+                        }
+                        .into(),
+                    )
+                }),
+        };
     }
     drop(state);
     let device = {
@@ -640,6 +699,25 @@ fn send(
         });
     }
 }
+fn send_status(
+    complete: bool,
+    any_confirmed: bool,
+    awaiting_commit: bool,
+    canceled: bool,
+) -> &'static str {
+    if complete {
+        "delivered"
+    } else if any_confirmed {
+        "partial"
+    } else if awaiting_commit {
+        "unconfirmed"
+    } else if canceled {
+        "canceled"
+    } else {
+        "failed"
+    }
+}
+
 fn query(
     service: &Arc<Service>,
     binding: &Binding,
@@ -702,7 +780,7 @@ fn reason(reply: &Reply) -> &'static str {
         Reply::Rejected => "接收端拒绝了邀请",
         Reply::Expired => "邀请或回执已过期",
         Reply::Storage => "接收端目录不可用、空间不足或写入失败",
-        Reply::Corrupt => "有文件在传输中损坏（摘要不符），请重新发送这一批",
+        Reply::Corrupt => "有文件在传输中损坏（摘要不符）",
         _ => "请求未获授权，请检查对端是否开启接收",
     }
 }
@@ -762,6 +840,87 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn disconnected_invitation_releases_the_receive_slot_before_expiry() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (receiver, _) = listener.accept().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let until = Instant::now() + Duration::from_millis(800);
+        let state = Mutex::new(State {
+            receive_job: Some("incoming".into()),
+            pending: Some(Pending {
+                view: Invitation {
+                    id: "incoming".into(),
+                    device: "Synthetic sender".into(),
+                    device_id: "XL-FIXTURE".into(),
+                    ip: Ipv4Addr::LOCALHOST,
+                    files: vec![],
+                    total: 0,
+                    folder: Default::default(),
+                },
+                peer: "fixture-peer".into(),
+                until,
+                decision: tx,
+            }),
+            ..State::default()
+        });
+        sender.shutdown(std::net::Shutdown::Both).unwrap();
+        let result = wait_for_invitation(&state, "incoming", &receiver, rx, until);
+        assert!(
+            matches!(result, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof),
+            "sender shutdown must interrupt the wait, not look like an expired invitation"
+        );
+        let state = state.lock().unwrap();
+        assert!(state.pending.is_none() && !state.receive_busy());
+    }
+
+    #[test]
+    fn live_invitation_can_still_be_accepted_and_keeps_the_receive_slot() {
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("xlink-lan-invite-{}", nonce()));
+        std::fs::create_dir(&path).unwrap();
+        let dir = TestDir(path);
+        let folder = prepare(&dir.0, None, 0).unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (receiver, _) = listener.accept().unwrap();
+        receiver.set_read_timeout(Some(network::TIMEOUT)).unwrap();
+        let state = Mutex::new(State {
+            receive_job: Some("incoming".into()),
+            ..State::default()
+        });
+        let (decision, rx) = mpsc::sync_channel(1);
+        let (done, result) = mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let until = Instant::now() + Duration::from_secs(3);
+                let _ = done.send(wait_for_invitation(
+                    &state, "incoming", &receiver, rx, until,
+                ));
+            });
+            assert!(matches!(
+                result.recv_timeout(INVITE_POLL * 2),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert!(decision.send(Decision::Accept(folder)).is_ok());
+            assert!(matches!(
+                result
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap(),
+                Some(Decision::Accept(_))
+            ));
+        });
+        assert!(state.lock().unwrap().receive_busy());
+        assert_eq!(receiver.read_timeout().unwrap(), Some(network::TIMEOUT));
+    }
     /// 摘要不符不能回成存储失败：回错时发送端会让用户去查对端磁盘，
     /// 真正要做的却是重发这个文件。
     #[test]
@@ -770,10 +929,7 @@ mod tests {
         assert!(matches!(prepare_reply(&mismatch), Reply::Corrupt));
         let disk = io::Error::other("no space left on device");
         assert!(matches!(prepare_reply(&disk), Reply::Storage));
-        assert_eq!(
-            reason(&Reply::Corrupt),
-            "有文件在传输中损坏（摘要不符），请重新发送这一批"
-        );
+        assert_eq!(reason(&Reply::Corrupt), "有文件在传输中损坏（摘要不符）");
     }
 
     #[test]
@@ -816,6 +972,56 @@ mod tests {
             Some(true)
         );
         assert_eq!(confirmed, [0, 1]);
+    }
+
+    #[test]
+    fn valid_zero_file_receipt_resolves_an_unconfirmed_commit() {
+        let mut confirmed = Vec::new();
+        for (answer, expected) in [
+            (Reply::Expired, "unconfirmed"),
+            (
+                Reply::Receipt {
+                    confirmed: vec![0],
+                    complete: true,
+                },
+                "unconfirmed",
+            ),
+            (
+                Reply::Receipt {
+                    confirmed: vec![],
+                    complete: false,
+                },
+                "failed",
+            ),
+            (
+                Reply::Receipt {
+                    confirmed: vec![0],
+                    complete: false,
+                },
+                "partial",
+            ),
+            (
+                Reply::Receipt {
+                    confirmed: vec![0, 1],
+                    complete: true,
+                },
+                "delivered",
+            ),
+        ] {
+            let receipt = apply_receipt(answer, 2, &mut confirmed);
+            assert_eq!(
+                send_status(
+                    confirmed.len() == 2,
+                    !confirmed.is_empty(),
+                    receipt.is_none(),
+                    false
+                ),
+                expected
+            );
+        }
+        assert_eq!(send_status(false, true, true, false), "partial");
+        assert_eq!(send_status(false, false, false, true), "canceled");
+        assert_eq!(send_status(false, false, true, true), "unconfirmed");
     }
     #[test]
     fn cached_receipt_is_authentication_scoped_and_expires() {

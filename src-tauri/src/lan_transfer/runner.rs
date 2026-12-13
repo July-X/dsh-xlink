@@ -7,7 +7,7 @@ use super::{
 };
 use std::{
     collections::HashSet,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -66,7 +66,7 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
                 }
             }
             if let Some(rx) = &state.receiver {
-                if let Some(udp) = &rx.discover {
+                if let Some((udp, reply)) = &rx.discovery {
                     let mut bytes = [0; 64];
                     for _ in 0..8 {
                         let from = match udp.recv_from(&mut bytes) {
@@ -82,7 +82,7 @@ fn run(service: &Arc<Service>, app: &AppHandle) {
                         }
                         if let Ok(addr) = rx.tcp.local_addr() {
                             bytes[12..14].copy_from_slice(&addr.port().to_be_bytes());
-                            let _ = rx.reply.send_to(&bytes[..14], from);
+                            let _ = reply.send_to(&bytes[..14], from);
                         }
                         next_response = now + Duration::from_millis(100);
                     }
@@ -216,14 +216,16 @@ fn scan(service: Arc<Service>, binding: Binding, generation: u64, udp: Option<Ud
         .lock()
         .unwrap()
         .online
-        .values()
-        .map(|peer| peer.endpoint)
+        .iter()
+        .filter(|(_, peer)| peer.active())
+        .map(|(pin, peer)| (peer.endpoint, Some(pin.clone())))
         .collect::<Vec<_>>();
     let mut tried = HashSet::new();
-    for endpoint in hints
+    for (endpoint, expected) in hints
         .into_iter()
+        .map(|endpoint| (endpoint, None))
         .chain(live)
-        .filter(|endpoint| tried.insert(*endpoint))
+        .filter(|(endpoint, _)| tried.insert(*endpoint))
     {
         {
             let state = service.state.lock().unwrap();
@@ -234,7 +236,13 @@ fn scan(service: Arc<Service>, binding: Binding, generation: u64, udp: Option<Ud
                 break;
             }
         }
-        if let Ok(Some((pin, name))) = probe(&service, &binding, generation, endpoint) {
+        if let Ok(Some((pin, name))) = probe_endpoint(
+            &service,
+            &binding,
+            generation,
+            endpoint,
+            expected.as_deref(),
+        ) {
             let mut state = service.state.lock().unwrap();
             if state.generation == generation && !state.stopped {
                 state.observe_neighbor(pin, endpoint, name, Instant::now());
@@ -257,26 +265,64 @@ fn peer_name_of(name: &str) -> Option<String> {
     let name = machine::sanitize(name);
     (!name.is_empty()).then_some(name)
 }
-fn probe(
+pub(super) fn connect_direct(
     service: &Arc<Service>,
     binding: &Binding,
     generation: u64,
     endpoint: SocketAddrV4,
+    expected: &str,
+) -> Result<(), String> {
+    if !binding.direct(*endpoint.ip()) {
+        return Err("对端地址不在当前网卡的直连子网内".into());
+    }
+    let (pin, name) = probe_endpoint(service, binding, generation, endpoint, Some(expected))
+        .ok()
+        .flatten()
+        .ok_or("无法连接或验证对端，请核对直连地址、接收状态及本地网络权限")?;
+    let mut state = service.state.lock().unwrap();
+    if state.stopped || state.generation != generation || !binding.direct(*endpoint.ip()) {
+        return Err("本机网络已变化，请重新确认网卡后再连接".into());
+    }
+    let now = Instant::now();
+    state.browsing = Some(now + Duration::from_secs(12));
+    state.observe_neighbor(pin, endpoint, name, now);
+    Ok(())
+}
+
+fn probe_endpoint(
+    service: &Arc<Service>,
+    binding: &Binding,
+    generation: u64,
+    endpoint: SocketAddrV4,
+    expected: Option<&str>,
 ) -> std::io::Result<Option<(String, Option<String>)>> {
     let socket = binding.connect(endpoint)?;
-    socket.set_read_timeout(Some(Duration::from_millis(800)))?;
-    socket.set_write_timeout(Some(Duration::from_millis(800)))?;
     let session = Session::register(service, generation, &socket, *endpoint.ip(), None, None)?;
-    let (pin, mut stream) = service.identity.connect_discovery(socket)?;
-    if pin == service.id {
-        return Ok(None);
-    }
-    {
+    probe(socket, &service.identity, &service.id, expected, |pin| {
         let mut state = service.state.lock().unwrap();
         if !session.route_ok(&state) {
-            return Ok(None);
+            return Ok(false);
         }
-        session.associate(&mut state, &pin, None, Duration::from_secs(2))?;
+        session.associate(&mut state, pin, None, Duration::from_secs(2))?;
+        Ok(true)
+    })
+}
+
+fn probe(
+    socket: TcpStream,
+    identity: &wire::Identity,
+    own_pin: &str,
+    expected: Option<&str>,
+    session_ready: impl FnOnce(&str) -> std::io::Result<bool>,
+) -> std::io::Result<Option<(String, Option<String>)>> {
+    socket.set_read_timeout(Some(Duration::from_millis(800)))?;
+    socket.set_write_timeout(Some(Duration::from_millis(800)))?;
+    let (pin, mut stream) = match expected {
+        Some(pin) => (pin.to_owned(), identity.connect(socket, pin)?),
+        None => identity.connect_discovery(socket)?,
+    };
+    if pin == own_pin || !session_ready(&pin)? {
+        return Ok(None);
     }
     wire::write(&mut stream, &Request::Probe)?;
     if !matches!(wire::read(&mut stream)?, Reply::Ok) {
@@ -302,6 +348,45 @@ fn notify(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_direct_probe_uses_the_shared_fingerprint_before_sending_a_request() {
+        let sender = wire::Identity::new().unwrap();
+        let receiver = wire::Identity::new().unwrap();
+        let sender_pin = sender.id().unwrap();
+        let receiver_pin = receiver.id().unwrap();
+        for (expected, matches) in [("0".repeat(64), false), (receiver_pin.clone(), true)] {
+            let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let cfg = receiver.server().unwrap();
+            let worker = std::thread::spawn(move || -> std::io::Result<String> {
+                let (accepted, _) = listener.accept()?;
+                super::super::network::configure(&accepted)?;
+                let (pin, mut stream) = wire::accept(cfg, accepted)?;
+                assert!(matches!(wire::read(&mut stream)?, Request::Probe));
+                wire::write(&mut stream, &Reply::Ok)?;
+                wire::write(
+                    &mut stream,
+                    &Reply::Hello {
+                        name: "直连设备".into(),
+                    },
+                )?;
+                Ok(pin)
+            });
+            let result = probe(socket, &sender, &sender_pin, Some(&expected), |_| Ok(true));
+            let seen_by_receiver = worker.join().unwrap();
+            if matches {
+                assert_eq!(
+                    result.unwrap(),
+                    Some((receiver_pin.clone(), Some("直连设备".into())))
+                );
+                assert_eq!(seen_by_receiver.unwrap(), sender_pin);
+            } else {
+                assert!(result.is_err());
+                assert!(seen_by_receiver.is_err());
+            }
+        }
+    }
 
     #[test]
     fn discovery_waits_for_a_delayed_reply_from_an_unpaired_endpoint() {

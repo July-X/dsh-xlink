@@ -3,7 +3,7 @@ use crate::hooks::network::{self, LanInterface};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    net::Shutdown,
+    net::{Shutdown, SocketAddrV4},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -42,6 +42,7 @@ enum Action {
     Snapshot,
     SelectInterface { interface: LanInterface },
     SetReceive { enabled: bool },
+    ConnectDirect { address: String },
     PickAndSend { peer: String },
     SendDropped { peer: String, paths: Vec<PathBuf> },
     Accept { id: String },
@@ -91,21 +92,23 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
         Action::SetReceive { enabled: false } => state.disable_receive(),
         Action::SetReceive { enabled: true } if state.receiver.is_none() => {
             let binding = state.binding.clone().ok_or("请先确认网卡")?;
-            let reply = binding
-                .discover_socket()
-                .map_err(|_| "无法准备所选网卡的发现应答")?;
             // Prompt on explicit opt-in, not when the panel is opened.
             #[cfg(target_os = "macos")]
             binding.prompt_local_network();
-            let (discover, warning) = match binding.discovery_listener() {
-                Ok((socket, true)) => (Some(socket), None),
-                Ok((socket, false)) => (
-                    Some(socket),
+            let (discovery, warning) = match binding.discover_socket().and_then(|reply| {
+                binding
+                    .discovery_listener()
+                    .map(|(listen, multicast)| ((listen, reply), multicast))
+            }) {
+                Ok((sockets, true)) => (Some(sockets), None),
+                Ok((sockets, false)) => (
+                    Some(sockets),
                     Some("组播不可用，仍可通过当前子网广播发现".into()),
                 ),
-                Err(_) => {
-                    return Err("无法启用自动发现，请检查网卡、防火墙和系统本地网络权限".into())
-                }
+                Err(_) => (
+                    None,
+                    Some("无法启用自动发现，可在同一局域网尝试直连".into()),
+                ),
             };
             let tcp = state
                 .draining
@@ -113,14 +116,24 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                 .map(Ok)
                 .unwrap_or_else(|| binding.listen())
                 .map_err(|_| "无法在所选网卡上启用接收，请检查网络及防火墙")?;
-            state.warning = warning;
             state.receiver = Some(Receiver {
                 tcp,
-                discover,
-                reply,
+                discovery,
+                discovery_warning: warning,
             });
         }
         Action::SetReceive { .. } => {}
+        Action::ConnectDirect { address } => {
+            let (endpoint, pin) =
+                parse_direct_address(&address).ok_or("请粘贴对端的完整直连地址")?;
+            let binding = state.binding.clone().ok_or("请先确认网卡")?;
+            if pin == service.id || *endpoint.ip() == binding.ip {
+                return Err("不能直连本机".into());
+            }
+            let generation = state.generation;
+            drop(state);
+            runner::connect_direct(service, &binding, generation, endpoint, &pin)?;
+        }
         Action::PickAndSend { peer } => {
             drop(state);
             if let Some(picked) = app.dialog().file().blocking_pick_files() {
@@ -154,7 +167,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             drop(state);
             if let Some(path) = app.dialog().file().blocking_pick_folder() {
                 let path = path.into_path().map_err(|_| "请选择本机目录")?;
-                FrozenDirectory::open(&path, 0)
+                prepare(&service.root, Some(&path), 0)
                     .map_err(|_| format!("请选择可写的{VOLUME_HINT}"))?;
                 change_folder(service, Some(path))?;
             }
@@ -275,6 +288,17 @@ fn cancel(state: &mut State, id: &str) {
         }
     }
 }
+fn parse_direct_address(address: &str) -> Option<(SocketAddrV4, String)> {
+    if address.len() > 128 {
+        return None;
+    }
+    let mut parts = address.split_ascii_whitespace();
+    let endpoint: SocketAddrV4 = parts.next()?.parse().ok()?;
+    let pin = parts.next()?.to_ascii_lowercase();
+    (endpoint.port() != 0 && valid_hex(&pin, 64) && parts.next().is_none())
+        .then_some((endpoint, pin))
+}
+
 fn snapshot(service: &Service) -> Value {
     let (interfaces, interface_error) = match network::interfaces() {
         Ok(items) => (items, None),
@@ -303,10 +327,18 @@ fn snapshot(service: &Service) -> Value {
         "id": id, "device": state.device_name(id), "device_id": wire::device(id), "ip": peer.endpoint.ip()
     })).collect::<Vec<_>>();
     let history = state.local.history.iter().map(|item| json!({ "id": item.id, "device": item.device, "direction": item.direction, "finished_at": item.finished_at, "files": item.files, "partial": item.partial })).collect::<Vec<_>>();
+    let direct_address = state.receiver.as_ref().and_then(|rx| {
+        let endpoint = rx.tcp.local_addr().ok()?;
+        Some(format!("{endpoint} {}", service.id))
+    });
+    let discovery_warning = state
+        .receiver
+        .as_ref()
+        .and_then(|rx| rx.discovery_warning.as_ref());
     json!({
         "supported": true, "device": service.name.clone(), "device_id": wire::device(&service.id), "interfaces": interfaces,
         "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_ref().or(interface_error.as_ref()),
-        "receiving": state.receiver.is_some(), "network_warning": state.warning,
+        "receiving": state.receiver.is_some(), "direct_address": direct_address, "network_warning": state.warning.as_ref().or(discovery_warning),
         "peers": peers, "invitation": state.pending.as_ref().filter(|p| p.until > Instant::now()).map(|p| &p.view),
         "transfers": state.transfers, "folder": service.folder(&state), "history": history
     })
@@ -322,6 +354,27 @@ pub(super) fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_address_requires_an_ipv4_port_and_a_full_fingerprint() {
+        let pin = "ab".repeat(32);
+        let endpoint: SocketAddrV4 = "192.168.7.5:12345".parse().unwrap();
+        let address = format!("  {endpoint} {}  ", pin.to_ascii_uppercase());
+        assert_eq!(
+            parse_direct_address(&address),
+            Some((endpoint, pin.clone()))
+        );
+        for invalid in [
+            endpoint.to_string(),
+            format!("{endpoint} XL-ABABABAB"),
+            format!("{endpoint} {} trailing", pin),
+            format!("192.168.7.5:0 {pin}"),
+            format!("[::1]:12345 {pin}"),
+            format!("example.test:12345 {pin}"),
+        ] {
+            assert_eq!(parse_direct_address(&invalid), None);
+        }
+    }
 
     /// 面板靠 `snapshot.supported` 决定要不要显示「此构建未启用局域网传输」。
     /// 这条判据一旦为假，macOS 上用户看到的就是那句提示——所以直接钉住。
@@ -355,9 +408,17 @@ mod tests {
         let service = Service::open_in(dir.0.clone(), &dir.0).unwrap();
         let pin = "c".repeat(64);
         let addr = "192.168.10.23:12345".parse().unwrap();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listening = listener.local_addr().unwrap();
+        assert_eq!(snapshot(&service)["direct_address"], Value::Null);
         {
             let mut state = service.state.lock().unwrap();
             assert!(state.local.peers.is_empty());
+            state.receiver = Some(Receiver {
+                tcp: listener,
+                discovery: None,
+                discovery_warning: Some("没有自动发现".into()),
+            });
             state.observe_neighbor(
                 pin.clone(),
                 addr,
@@ -369,6 +430,11 @@ mod tests {
         assert_eq!(snapshot["peers"][0]["device"], json!("附近 MacBook"));
         assert_eq!(snapshot["peers"][0]["device_id"], json!(wire::device(&pin)));
         assert_eq!(snapshot["peers"][0]["ip"], json!("192.168.10.23"));
+        assert_eq!(
+            snapshot["direct_address"],
+            json!(format!("{listening} {}", service.id))
+        );
+        assert_eq!(snapshot["network_warning"], json!("没有自动发现"));
         assert!(snapshot.get("pairing_code").is_none());
     }
 

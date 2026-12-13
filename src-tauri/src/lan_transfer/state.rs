@@ -78,8 +78,8 @@ pub(super) struct Invitation {
 
 pub(super) struct Receiver {
     pub(super) tcp: TcpListener,
-    pub(super) discover: Option<UdpSocket>,
-    pub(super) reply: UdpSocket,
+    pub(super) discovery: Option<(UdpSocket, UdpSocket)>,
+    pub(super) discovery_warning: Option<String>,
 }
 pub(super) enum Decision {
     Accept(super::files::FrozenDirectory),
@@ -346,6 +346,9 @@ pub(super) fn prepare(
     bytes: u64,
 ) -> std::io::Result<super::files::FrozenDirectory> {
     match custom {
+        #[cfg(target_os = "macos")]
+        Some(path) => super::files::FrozenDirectory::open_custom(root, path, bytes),
+        #[cfg(windows)]
         Some(path) => super::files::FrozenDirectory::open(path, bytes),
         None => super::files::FrozenDirectory::open_default(root, bytes),
     }

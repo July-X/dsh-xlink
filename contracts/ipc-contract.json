@@ -527,6 +527,7 @@
                   "snapshot",
                   "select_interface",
                   "set_receive",
+                  "connect_direct",
                   "pick_and_send",
                   "send_dropped",
                   "accept",
@@ -565,6 +566,9 @@
               "enabled": {
                 "type": "boolean"
               },
+              "address": {
+                "type": "string"
+              },
               "peer": {
                 "type": "string"
               },
@@ -592,6 +596,7 @@
           "network_error",
           "network_warning",
           "receiving",
+          "direct_address",
           "peers",
           "invitation",
           "transfers",
@@ -677,6 +682,12 @@
           },
           "receiving": {
             "type": "boolean"
+          },
+          "direct_address": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "peers": {
             "type": "array",
