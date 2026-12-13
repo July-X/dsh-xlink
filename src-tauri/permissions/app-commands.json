@@ -308,6 +308,7 @@
           "skill_move_aside_shadowed",
           "skill_move_aside_conflicts",
           "skill_check_updates",
+          "skill_rollback_builtin",
           "notification_status",
           "notification_mark_read",
           "notification_save_settings",

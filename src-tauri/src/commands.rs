@@ -3253,6 +3253,31 @@ pub async fn skill_set_mcode_enabled(
     blocking(move || skills::manage::set_mcode_enabled(&id, &name, enabled)).await
 }
 
+/// 把技能包回退到**应用内置**的 pstack 快照（离线，保留逐技能启用状态）。
+///
+/// 只有内置包 id 才接受；快照缺失/损坏时直接报错。确认框与按钮在 UI，
+/// 判据（包 id 与内置 commit）由后端给——前端不硬编码 URL 或 commit。
+#[tauri::command]
+pub async fn skill_rollback_builtin(
+    app: AppHandle,
+    id: String,
+    on_event: Channel<String>,
+) -> Result<(), String> {
+    let bundle_root = skills::builtin::resolve_bundle_root(&app);
+    let app_version = app.package_info().version.to_string();
+    run_skill_command(app, on_event, move |progress| {
+        skills::builtin::rollback_builtin(
+            &shell::paths::dirs_home(),
+            &app_version,
+            bundle_root.as_deref(),
+            &id,
+            progress,
+        )
+        .map(|_| ())
+    })
+    .await
+}
+
 /// 把盖住活动视图的那几份同名条目**改名让路**（只改名，不删除；回退 = 改回
 /// 原名）。面板上的「移走被盖住的条目」，不要求工作台停止——内核 watcher 会
 /// 自己发现，壳管理的那一份当场接管。

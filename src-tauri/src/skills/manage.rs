@@ -170,6 +170,12 @@ pub struct SkillRow {
     pub description: Option<String>,
     pub installed_at: String,
     pub updated_at: String,
+    /// 应用内置快照的可读版本（`0.15.51 (6b545a7)`）；只有内置包才给。
+    pub builtin_version: Option<String>,
+    /// 应用内置快照的 commit 短 hash。前端据此与 `installed_version` 比较来
+    /// 决定显不显示「回退到内置版本」，**不得**自己去解析 `builtin_version`
+    /// 那个给人看的字符串。
+    pub builtin_commit: Option<String>,
 }
 
 /// 管理 UI 的技能聚合状态。
@@ -377,7 +383,9 @@ fn id_for_name(raw: &str) -> Result<String, AppError> {
 /// 这把锁存在的理由。要用 `Steal` 的只有启动对账那种可推迟的只读路径，它自己调
 /// [`crate::skills::store_lock::lock_both`]。薄封装让「写路径必须 Fail」成为
 /// 默认：五个调用点写同一个 helper，比五处各写一遍策略更难写错。
-fn lock_store_write(home: &Path) -> Result<crate::skills::store_lock::StoreGuard, AppError> {
+pub(crate) fn lock_store_write(
+    home: &Path,
+) -> Result<crate::skills::store_lock::StoreGuard, AppError> {
     crate::skills::store_lock::lock_both(&store_dir(home), StealPolicy::Fail)
         .map_err(AppError::Skill)
 }
@@ -638,6 +646,17 @@ fn scan_package_skills(
     Ok(found)
 }
 
+/// 包内会被物化的技能名（与安装/更新共用同一个扫描器）。
+///
+/// 内置 seed 在发布之前要回答「这些名字会不会在活动视图里撞上别人的技能」。
+/// 判据必须与随后真正落地的那一组一致——读 bundle 的 `pstack-manifest.json`
+/// 只能证明镜像仓当时列了什么，证明不了当前扫描器接受哪些。
+pub(crate) fn scan_skill_names(dir: &Path) -> Result<Vec<String>, AppError> {
+    let mut warnings = Vec::new();
+    let scanned = scan_package_skills(dir, &mut |m| warnings.push(m.to_string()))?;
+    Ok(scanned.into_iter().map(|s| s.name).collect())
+}
+
 fn walk_package(
     root: &Path,
     dir: &Path,
@@ -730,7 +749,6 @@ fn walk_package(
 }
 
 // --- 获取 -----------------------------------------------------------------
-
 /// 递归地将 source 复制到 target，若已存在则替换。
 ///
 /// 递归复制目录——委托到 [`pkg::copy_tree`]（共享层）。Skills 场景下
@@ -746,6 +764,64 @@ fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
 const TMP_PREFIX: &str = ".tmp-";
 const NEW_PREFIX: &str = ".new-";
 const BACKUP_PREFIX: &str = ".backup-";
+
+/// 一次「发布到中央库」的内容来源与写回策略。
+///
+/// 联网安装/更新与内置快照（离线 bundle）共用同一条三段式链路
+///（`.tmp-*` → 校验 → `.new-*` → 备份 → 正式目录），差别只在这几项：
+/// 内容从哪儿来、版本串写什么、新技能的 MiniMax 默认值、以及回退特有的
+/// 「解钉 + 清空 latest」。把这些差异收进一个值，好过让 builtin 模块再抄一套
+/// 平行的发布/备份/回滚逻辑——那套逻辑一旦分叉，回滚语义就会悄悄不一致。
+pub(crate) struct PublishOptions<'a> {
+    /// 本地内容目录（内置快照 bundle 根）。`None` = 按 spec 的 origin 联网获取。
+    local_dir: Option<&'a Path>,
+    /// 本地内容的版本串（内置快照取 `mirrorCommit` 前 7 位）。
+    local_version: Option<&'a str>,
+    /// 本次**新出现**技能的 MiniMax 接入默认值（`None` = 老语义，跟随 enabled）。
+    new_mcode_enabled: Option<bool>,
+    /// 写回 `latest_version = installed_version`（安装/更新的常规语义）。
+    mark_latest: bool,
+    /// 是否清掉 `pinned`（回退必须解钉，让后续更新与自动跟随重新成立）。
+    unpin: bool,
+}
+
+impl PublishOptions<'static> {
+    /// 普通联网安装/更新。
+    pub(crate) fn remote() -> Self {
+        Self {
+            local_dir: None,
+            local_version: None,
+            new_mcode_enabled: None,
+            mark_latest: true,
+            unpin: false,
+        }
+    }
+}
+
+impl<'a> PublishOptions<'a> {
+    /// 首次内置 seed：全新技能全部启用，MiniMax 由所有者拍板显式关闭。
+    pub(crate) fn builtin_seed(dir: &'a Path, version: &'a str) -> Self {
+        Self {
+            local_dir: Some(dir),
+            local_version: Some(version),
+            new_mcode_enabled: Some(false),
+            mark_latest: true,
+            unpin: false,
+        }
+    }
+
+    /// 内置重种 / 回退：保留已有开关，新技能 MiniMax 关闭，解钉并清空 latest。
+    pub(crate) fn builtin_restore(dir: &'a Path, version: &'a str) -> Self {
+        Self {
+            local_dir: Some(dir),
+            local_version: Some(version),
+            new_mcode_enabled: Some(false),
+            mark_latest: false,
+            unpin: true,
+        }
+    }
+}
+
 /// 单次成功的「获取并发布」周期的结果。
 struct FetchedPackage {
     /// 该包发布后的中央库目录。
@@ -767,6 +843,7 @@ struct FetchedPackage {
 fn fetch_into_store(
     home: &Path,
     spec: &SkillSpec,
+    opts: &PublishOptions<'_>,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<FetchedPackage, AppError> {
     let store = store_dir(home);
@@ -779,12 +856,18 @@ fn fetch_into_store(
     // 场景下的巧合。我们把 `tmp → new` 改名时标记会跟着内容一起过去，
     // 因此先 fetch 再写标记，让改名把它顺带带到新的暂存路径。
 
-    let version = match spec.origin.as_str() {
-        "npm" => fetch_npm(spec, &tmp, on_progress),
-        "git" => fetch_git(spec, &tmp, on_progress),
-        "local" => fetch_local(spec, &tmp, on_progress),
-        other => Err(AppError::Skill(format!("未知来源 {other:?}"))),
+    let version = match (opts.local_dir, opts.local_version) {
+        (Some(dir), Some(version)) => {
+            copy_bundle_into(dir, &tmp, on_progress).map(|_| version.to_string())
+        }
+        _ => match spec.origin.as_str() {
+            "npm" => fetch_npm(spec, &tmp, on_progress),
+            "git" => fetch_git(spec, &tmp, on_progress),
+            "local" => fetch_local(spec, &tmp, on_progress),
+            other => Err(AppError::Skill(format!("未知来源 {other:?}"))),
+        },
     };
+
     let version = match version {
         Ok(v) => v,
         Err(e) => {
@@ -935,6 +1018,35 @@ fn fetch_local(
     // 复制进来的 .git 目录在这里毫无用处，还会撑大中央库。
     let _ = fs::remove_dir_all(dest.join(".git"));
     Ok(String::from("local"))
+}
+
+/// 把内置快照 bundle 的内容复制进暂存目录。
+///
+/// 与 `fetch_local` 的差别有三点，都是内置交付特有的：
+/// 1. 复制时排除 `bundle-manifest.json`——那是应用侧元数据（tag/commit/逐文件
+///    sha256），不是镜像包内容，进了中央库就会被当成用户可见的文件；
+/// 2. 排除 `.git` / `.staging` / `.github`（镜像仓自身文件，发布脚本已剔除，
+///    这里兜住 `PSTACK_BUNDLE_DIR` 直指镜像 checkout 的开发场景）；
+/// 3. 版本串不走这里——内置快照的版本是 `mirrorCommit` 前 7 位，由调用方给。
+fn copy_bundle_into(
+    source: &Path,
+    dest: &Path,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<(), AppError> {
+    on_progress(&format!("正在读取内置快照 {}", source.display()));
+    if let Err(e) = copy_tree(source, dest) {
+        let _ = fs::remove_dir_all(dest);
+        return Err(AppError::Skill(format!("复制内置快照失败：{e}")));
+    }
+    for junk in [".git", ".staging", ".github", "bundle-manifest.json"] {
+        let path = dest.join(junk);
+        if path.is_dir() {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
+    Ok(())
 }
 
 // --- 落地 -----------------------------------------------------------------
@@ -1246,7 +1358,7 @@ pub(crate) fn keep_aside(target: &Path, reason: &str) -> Result<String, AppError
 ///
 /// 调用方必须已经持有商店锁，因此这里用 `_unlocked` 的读写，不再取锁。
 /// 读不出来（清单损坏）时静默跳过：告警本身不该让已经完成的操作失败。
-fn append_store_warning_unlocked(home: &Path, text: &str) {
+pub(crate) fn append_store_warning_unlocked(home: &Path, text: &str) {
     let Ok(mut store) = load_store_checked(home) else {
         return;
     };
@@ -1338,16 +1450,19 @@ pub fn install(
     let home = resolve_home();
     // 写路径：抢不到锁就报错，绝不抢——两个壳同时改 store.json 正是这把锁要防的。
     let _store_guard = lock_store_write(&home)?;
-    install_into(&home, spec_str, mode, on_progress)
+    let spec = parse_spec(spec_str)?;
+    install_resolved(&home, &spec, mode, &PublishOptions::remote(), on_progress)
 }
 
-fn install_into(
+/// 安装一个已解析的 spec。内置快照 seed 走同一条路（内容来自 bundle，
+/// 版本取 mirrorCommit 短 hash），因此这里不区分来源。
+pub(crate) fn install_resolved(
     home: &Path,
-    spec_str: &str,
+    spec: &SkillSpec,
     mode: &str,
+    opts: &PublishOptions<'_>,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<SkillStoreItem, AppError> {
-    let spec = parse_spec(spec_str)?;
     if store_item(home, &spec.id).is_some() {
         return Err(AppError::Skill(format!(
             "{} 已安装，请使用「更新」",
@@ -1373,7 +1488,7 @@ fn install_into(
         skills: Vec::new(),
     };
 
-    let fetched = fetch_into_store(home, &spec, on_progress)?;
+    let fetched = fetch_into_store(home, spec, opts, on_progress)?;
     item.installed_version = fetched.version.clone();
     // 落地与写清单放在一个可回滚的段里：内核 watcher 会立刻把已落地的条目当
     // 新技能加载，任何一步失败都必须把已落地的条目摘掉，否则会留下「工作台里
@@ -1387,8 +1502,10 @@ fn install_into(
                 path: skill.rel.clone(),
                 enabled: true,
                 materialized_sha256: None,
-                // 新装技能两个内核默认都接入；之后在面板上可以单独关掉任一侧。
-                mcode_enabled: None,
+                // 普通安装默认两个内核都接入；内置快照按所有者拍板显式关掉
+                // MiniMax（`opts.new_mcode_enabled = Some(false)`），用户之后
+                // 可在面板逐技能打开。
+                mcode_enabled: opts.new_mcode_enabled,
             };
             let outcome = ensure_entry(home, &fetched.dir, &item.mode, &entry, false)?;
             item.actual_mode = outcome.mode;
@@ -1417,28 +1534,52 @@ fn install_into(
 pub fn update(id: &str, on_progress: &mut dyn FnMut(&str)) -> Result<SkillStoreItem, AppError> {
     let home = resolve_home();
     let _store_guard = lock_store_write(&home)?;
-    update_into(&home, id, on_progress)
+    update_resolved(&home, id, &PublishOptions::remote(), on_progress)
 }
 
+/// 测试用的兼容入口：旧用例按「spec 字符串」安装。生产路径走
+/// [`install_resolved`]（内置快照需要已解析的 spec 与发布选项）。
+#[cfg(test)]
+fn install_into(
+    home: &Path,
+    spec_str: &str,
+    mode: &str,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<SkillStoreItem, AppError> {
+    let spec = parse_spec(spec_str)?;
+    install_resolved(home, &spec, mode, &PublishOptions::remote(), on_progress)
+}
+
+#[cfg(test)]
 fn update_into(
     home: &Path,
     id: &str,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<SkillStoreItem, AppError> {
-    update_with_save(home, id, on_progress, upsert_item_unlocked)
+    update_resolved(home, id, &PublishOptions::remote(), on_progress)
+}
+
+pub(crate) fn update_resolved(
+    home: &Path,
+    id: &str,
+    opts: &PublishOptions<'_>,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<SkillStoreItem, AppError> {
+    update_with_save(home, id, opts, on_progress, upsert_item_unlocked)
 }
 
 fn update_with_save(
     home: &Path,
     id: &str,
+    opts: &PublishOptions<'_>,
     on_progress: &mut dyn FnMut(&str),
     save: impl FnOnce(&Path, SkillStoreItem) -> Result<(), AppError>,
 ) -> Result<SkillStoreItem, AppError> {
     let previous =
         store_item(home, id).ok_or_else(|| AppError::Skill("技能包不在中央库中".into()))?;
     // 本地包按设计不参与版本检查，但手动「更新」是编辑源文件夹后的
-    // 重新同步途径。
-    if previous.pinned && previous.origin != "local" {
+    // 重新同步途径。回退到内置版本是唯一允许解钉的入口（`opts.unpin`）。
+    if previous.pinned && previous.origin != "local" && !opts.unpin {
         return Err(AppError::Skill(format!(
             "{} 已锁定版本 {}，如需升级请卸载后重新安装（不带版本号）",
             previous.name, previous.installed_version
@@ -1446,7 +1587,7 @@ fn update_with_save(
     }
     let spec = parse_spec(&previous.source)?;
     on_progress(&format!("正在更新 {}", previous.name));
-    let fetched = fetch_into_store(home, &spec, on_progress)?;
+    let fetched = fetch_into_store(home, &spec, opts, on_progress)?;
     // 覆盖了不归技能库所有的同名条目时记下改名后的路径（见 `keep_aside`），
     // 循环结束后写进中央库告警，供面板展示（P0-6）。
     let mut kept_aside: Vec<String> = Vec::new();
@@ -1463,8 +1604,13 @@ fn update_with_save(
                 path: s.rel.clone(),
                 // 保留的技能在更新后保持之前的启用状态；全新添加的技能默认启用。
                 enabled: old.map(|e| e.enabled).unwrap_or(true),
-                // MiniMax 的接入标记同样跨更新保留；新技能没有标记（跟随 DSH）。
-                mcode_enabled: old.and_then(|e| e.mcode_enabled),
+                // MiniMax 的接入标记同样跨更新保留；**全新**技能取本次策略
+                //（内置快照显式关闭，普通更新跟随 DSH）。老清单里没有标记
+                // （`None`）的条目原样保留，不会被 seed 顺手改写语义。
+                mcode_enabled: match old {
+                    Some(e) => e.mcode_enabled,
+                    None => opts.new_mcode_enabled,
+                },
                 // 保留上一次的指纹：它是"这个条目曾由本商店落地"的证据，
                 // 在重新物化之前必须继续有效，否则 copy 模式的旧副本会在
                 // 刷新路径上被误判成外来条目。
@@ -1479,7 +1625,16 @@ fn update_with_save(
     // 状态后卡片继续显示用户刚刚安装完成的「幻影新版本」。之后
     // check_updates 仍能在远端这次拉取之后又前进时重新抬高 latest_version。
     updated.installed_version = fetched.version.clone();
-    updated.latest_version = Some(updated.installed_version.clone());
+    updated.latest_version = if opts.mark_latest {
+        Some(updated.installed_version.clone())
+    } else {
+        // 回退到内置版本：旧更新版的「有更新」角标必须一起消失，否则面板会
+        // 在用户刚回退完时立刻提示再更新回去。
+        None
+    };
+    if opts.unpin {
+        updated.pinned = false;
+    }
 
     // 目录移动、活动根落地与写清单放在一个可回滚的段里：任何一步失败都要把
     // 中央库换回旧版本（备份在 `fetched.backup` 里），否则会出现「清单是旧
@@ -1743,6 +1898,9 @@ fn status_for_home(home: &Path) -> SkillStatus {
         }
     };
     let root = skills_root(home);
+    // 内置快照身份：只有包 id 与内置包一致（且来源是 git）时才给这行加回退
+    // 元数据。判据在后端，前端不硬编码 URL/id/commit。
+    let builtin = crate::skills::builtin::bundle_info();
     let mut rows = Vec::new();
     let mut updates = 0;
     for item in &store.items {
@@ -1787,6 +1945,14 @@ fn status_for_home(home: &Path) -> SkillStatus {
             description: item.description.clone(),
             installed_at: item.installed_at.clone(),
             updated_at: item.updated_at.clone(),
+            builtin_version: builtin
+                .as_ref()
+                .filter(|b| b.package_id == item.id && item.origin == "git")
+                .map(|b| b.display_version()),
+            builtin_commit: builtin
+                .as_ref()
+                .filter(|b| b.package_id == item.id && item.origin == "git")
+                .map(|b| b.commit7()),
         });
     }
     // 判据在 paths：只有家目录本身就是内核眼里的「项目根」（`~/.git` 存在）
@@ -2137,6 +2303,13 @@ fn recover_staging(home: &Path) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
+        // 内置快照的种子状态与 `store.json` 同级住在中央库里。它不是包目录，
+        // 也不是暂存目录：孤儿扫描与暂存回收都必须显式放过它，否则「没带
+        // `.dsh-id` 标记的目录」那条无条件回收分支会把它删掉（Windows 上
+        // `remove_dir_all` 对文件是空操作，但判据仍会把它当成待回收的残留）。
+        if name == crate::skills::builtin::SEED_STATE_FILE {
+            continue;
+        }
         let kind = if name.starts_with(TMP_PREFIX) {
             pkg::fetch::StagingKind::Tmp
         } else if name.starts_with(NEW_PREFIX) {
@@ -2268,6 +2441,27 @@ mod tests {
         assert!(!orphan.exists(), "无标记的 .tmp-* 残留必须被回收");
         assert!(real.exists(), "带标记的正式目录不能被删");
         assert!(prefixed.exists(), "名字以暂存前缀开头的正式目录不能被删");
+    }
+
+    #[test]
+    fn recover_staging_keeps_the_builtin_seed_state_file() {
+        // `pstack-bundle.json` 与 store.json 同级住在中央库里。它不是包目录、
+        // 也不是暂存目录：暂存回收与孤儿扫描都必须显式放过它，否则「没有 id
+        // 标记的残留」那条分支会把它当垃圾。
+        let home = TestHome::new();
+        let store = store_dir(&home.root());
+        let state = store.join(crate::skills::builtin::SEED_STATE_FILE);
+        fs::create_dir_all(&store).unwrap();
+        fs::write(&state, "{\"packageId\":\"x\"}\n").unwrap();
+
+        recover_staging(&home.root());
+
+        assert!(state.exists(), "内置快照的种子状态不能被暂存回收删掉");
+        assert_eq!(
+            fs::read_to_string(&state).unwrap(),
+            "{\"packageId\":\"x\"}\n",
+            "内容也不能被改写"
+        );
     }
 
     #[test]
@@ -2799,15 +2993,21 @@ mod tests {
 
         for contents in [original, b"locally edited old skill".to_vec()] {
             fs::write(active.join("old-skill/SKILL.md"), &contents).unwrap();
-            let result = update_with_save(&home.root(), &item.id, &mut |_| {}, |_, _| {
-                assert!(active.join("added-skill/SKILL.md").is_file());
-                assert_ne!(fs::read(user.join("SKILL.md")).unwrap(), b"user contents");
-                assert_ne!(
-                    fs::read(active.join("old-skill/SKILL.md")).unwrap(),
-                    contents
-                );
-                Err(AppError::Io("fixture: 清单写入失败".into()))
-            });
+            let result = update_with_save(
+                &home.root(),
+                &item.id,
+                &PublishOptions::remote(),
+                &mut |_| {},
+                |_, _| {
+                    assert!(active.join("added-skill/SKILL.md").is_file());
+                    assert_ne!(fs::read(user.join("SKILL.md")).unwrap(), b"user contents");
+                    assert_ne!(
+                        fs::read(active.join("old-skill/SKILL.md")).unwrap(),
+                        contents
+                    );
+                    Err(AppError::Io("fixture: 清单写入失败".into()))
+                },
+            );
             assert!(result.unwrap_err().to_string().contains("清单写入失败"));
             assert!(!active.join("added-skill").exists());
             assert_eq!(fs::read(user.join("SKILL.md")).unwrap(), b"user contents");

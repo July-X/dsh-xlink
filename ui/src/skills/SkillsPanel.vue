@@ -6,6 +6,8 @@
 // 排版目标：包信息与动作分区；版本 tag 与包名同行，包级说明收敛为单行并通过
 // Tooltip 承载全文；逐技能开关放在包头，包体保持简洁。
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
+import BuiltinVersionChip from './BuiltinVersionChip.vue';
+import BuiltinRollbackAction from './BuiltinRollbackAction.vue';
 import { mcodeExperience } from '../kernel/experience.js';
 import { mcode, refreshMcodeStatus } from '../kernel/mcode.js';
 import { computed, watch } from 'vue';
@@ -267,6 +269,9 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
             <span class="meta-version">{{ row.installed_version || '—' }}</span>
             <span v-if="row.latest_version" class="meta-upgrade">→ {{ row.latest_version }}</span>
             <span v-if="row.pinned && row.origin !== 'local'" class="meta-pinned">已锁定版本</span>
+            <!-- 内置快照版本 chip：只有壳给出 `builtin_version` 且包 id 匹配时
+                 才有内容，判据在后端（见 skills/builtinSnapshot.js）。 -->
+            <BuiltinVersionChip :row="row" />
           </div>
           <div class="skills-row__targets" role="cell">
             <div v-for="skill in row.skills" :key="'skill-control-' + skill.name" class="skill-targets">
@@ -302,6 +307,9 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
             </div>
           </div>
           <div class="skills-row__actions entity-actions" role="cell">
+            <!-- 回退到内置版本：当前安装版本与内置快照 commit 不一致时才出现。
+                 判据与确认文案都在 skills/builtinSnapshot.js，前端不解析版本串。 -->
+            <BuiltinRollbackAction :row="row" />
             <el-tooltip v-if="row.latest_version" :content="'更新到 ' + row.latest_version" placement="top" effect="dark">
               <el-button
                 class="entity-action entity-action-update"

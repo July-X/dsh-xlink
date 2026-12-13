@@ -263,6 +263,15 @@ pub fn run() {
             // （P0-4），只在存在时删「指向中央库的链接」与「指纹仍在清单里的
             // copy 孤儿」两类，用户自己放进去的内容永远不碰。
             crate::skills::manage::reconcile();
+            // 内置 pstack 技能快照的种子（设计稿 §4.5）。放在 reconcile 之后：
+            // 先让对账把上一轮崩溃留下的暂存目录收拾干净，再把内置快照种进
+            // 中央库；两者都发生在建窗前，用户不会看到技能列表先错后修。
+            // 没有快照（dev 未带 bundle）或快照损坏时只写 warning，不阻断启动。
+            crate::skills::builtin::ensure_seeded(
+                &crate::shell::paths::dirs_home(),
+                &app.package_info().version.to_string(),
+                crate::skills::builtin::resolve_bundle_root(app.handle()).as_deref(),
+            );
             // 插件中央库的启动对账，与上面那句同构、同一批事故类型。此前
             // `plugins::center::reconcile_store` 定义在那里却**零生产调用方**
             //（2026-10-12 全仓 grep 证实：四个调用点全在 `#[cfg(test)]` 内），
@@ -693,6 +702,7 @@ pub fn run() {
             commands::skill_move_aside_shadowed,
             skills::skill_conflict::skill_move_aside_conflicts,
             commands::skill_check_updates,
+            commands::skill_rollback_builtin,
             commands::notification_status,
             commands::notification_mark_read,
             commands::notification_save_settings,
