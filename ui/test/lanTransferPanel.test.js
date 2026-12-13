@@ -12,6 +12,7 @@ test('shows nearby devices without pairing and never redirects a native drop to 
     invitation: { id: 'incoming', device: b.device, device_id: b.device_id, ip: b.ip, files: [{ name: 'fixture.txt', size: 8 }], total: 8, folder: 'C:/isolated/received' },
     transfers: [
       { id: 'transfer', direction: 'sent', device: a.device, state: 'running', bytes: 1, total: 8, message: null, folder: null },
+      { id: 'identity-failure', direction: 'sent', device: b.device, state: 'failed', bytes: 0, total: 8, message: '对端身份校验失败', folder: null },
       { id: 'received', direction: 'received', device: b.device, state: 'saved', bytes: 8, total: 8, message: null, folder: 'C:/isolated/received' },
     ],
     history: [{ id: 'history', direction: 'received', device: b.device, files: ['old.txt'], finished_at: 1, partial: true }],
@@ -67,6 +68,7 @@ test('shows nearby devices without pairing and never redirects a native drop to 
   // 是用户看到的第一个信号，它还在就等于功能没开。
   assert.doesNotMatch(text(root), /未启用局域网传输/);
   assert.match(text(root), /传输中.*12%/);
+  assert.match(text(root), /传输失败.*对端身份校验失败/);
   // 已保存的接收批次要能一键打开真实落盘目录（应用自建的 received/ 或用户自选目录）。
   const openFolder = find((node) => node.tag === 'el-button' && text(node) === '打开所在目录');
   assert.ok(openFolder.props.icon, '「打开所在目录」必须带图标');
