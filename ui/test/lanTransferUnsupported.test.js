@@ -21,7 +21,7 @@ test('shows the unsupported notice and no operable UI when the build has the fea
         assert.equal(cmd, 'lan_transfer');
         calls.push(request);
         return { supported: false, device: '', device_id: '', interfaces: [], selected: null, network_error: null,
-          network_warning: null, receiving: false, pairing_code: null, peers: [], invitation: null,
+          network_warning: null, receiving: false, peers: [], invitation: null,
           transfers: [], folder: '', history: [] };
       } },
       webview: { getCurrentWebview: () => ({ async onDragDropEvent() { return () => {}; } }) },
@@ -36,5 +36,5 @@ test('shows the unsupported notice and no operable UI when the build has the fea
   assert.match(text(root), /此构建未启用局域网传输/);
   // 门禁关着时不该出现任何可操作的界面。
   assert.doesNotMatch(text(root), /选择局域网网卡/);
-  assert.doesNotMatch(text(root), /配对设备/);
+  assert.doesNotMatch(text(root), /正在查找附近设备/);
 });

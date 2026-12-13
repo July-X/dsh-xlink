@@ -1,19 +1,18 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
 import {
-  Check, Copy, FolderOpen, FolderPlus, History, KeyRound, Monitor, Network, RotateCcw, UserPlus, X,
+  Check, FolderOpen, FolderPlus, History, Monitor, Network, RotateCcw, X,
 } from '@lucide/vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { formatBytes } from '../shell/labels.js';
-import { confirmDialog, formatActionError, toastActionError, toastSuccess } from '../shell/notify.js';
+import { confirmDialog, formatActionError } from '../shell/notify.js';
 import LanPeers from './LanPeers.vue';
 import LanTransferActivity from './LanTransferActivity.vue';
 import LanTransferHistory from './LanTransferHistory.vue';
 
 const messages = {
-  select_interface: '绑定网卡', set_receive: '更改接收设置', create_code: '生成配对码',
-  add_peer: '添加设备', remove_peer: '移除设备', pick_and_send: '发送文件', send_dropped: '发送文件',
+  select_interface: '绑定网卡', set_receive: '更改接收设置', pick_and_send: '发送文件', send_dropped: '发送文件',
   accept: '接受邀请', reject: '拒绝邀请', cancel: '取消传输', pick_folder: '选择接收目录',
   reset_folder: '恢复默认目录', open_folder: '打开所在文件夹', clear_history: '清除历史',
 };
@@ -25,10 +24,7 @@ const isMacOS = /Macintosh/.test(navigator.userAgent);
 const loadError = shallowRef('');
 const actionError = shallowRef('');
 const settings = shallowRef('');
-const peerCode = shallowRef('');
-const canPair = computed(() => !busy.value && snapshot.value?.selected && !snapshot.value.network_error &&
-  /^(?:[0-9]{6}|XL1-[A-Za-z0-9_-]+)$/.test(peerCode.value.trim()));
-const settingsTitles = { network: '本机与网络', pairing: '配对设备', folder: '默认保存位置', history: '本机传输历史' };
+const settingsTitles = { network: '本机与网络', folder: '默认保存位置', history: '本机传输历史' };
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
 const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
 let active = false;
@@ -58,8 +54,7 @@ async function act(action, fields) {
   busy.value = true;
   actionError.value = '';
   try {
-    if (action === 'remove_peer' && !await confirmDialog('移除配对设备', '移除后需要重新配对，双方之间正在进行的传输也会停止。', '移除')) return false;
-    if (action === 'clear_history' && !await confirmDialog('清除传输历史', '仅清除本机记录，不删除文件或配对。', '清除')) return false;
+    if (action === 'clear_history' && !await confirmDialog('清除传输历史', '仅清除本机记录，不删除保存过的文件。', '清除')) return false;
     if (!active) return false;
     revision += 1;
     const next = await ipcCall('lan_transfer', { request: { action, ...fields } });
@@ -88,21 +83,6 @@ function freezeCards(dragging) {
   dragSnapshot.value = dragging ? { snapshot: latest.value, error: visibleError.value } : null;
 }
 
-async function addPeer() {
-  const entered = peerCode.value;
-  if (canPair.value &&
-    await act('add_peer', { code: entered.trim() }) && peerCode.value === entered) peerCode.value = '';
-}
-
-async function copyPairingCode() {
-  try {
-    await navigator.clipboard.writeText(snapshot.value.pairing_code);
-    toastSuccess('配对码已复制');
-  } catch (error) {
-    toastActionError('复制配对码失败', error, '可在对端手动输入六位数字');
-  }
-}
-
 onMounted(() => {
   active = true;
   void refresh();
@@ -119,7 +99,7 @@ onBeforeUnmount(() => {
     <header class="page-head lan-header">
       <h1 class="page-head__text lan-intro">
         <PageHeadIcon page="lanTransfer" aria-hidden="true" />
-        <span>把文件拖到目标设备上，发起局域网传输。每批文件都需要接收方确认。</span>
+        <span>附近开启接收的设备会自动出现。把文件拖到设备上，对方接受后开始传输。</span>
       </h1>
       <div v-if="snapshot?.supported" class="lan-toolbar">
         <el-button :icon="History" aria-haspopup="dialog" @click="settings = 'history'">历史记录</el-button>
@@ -147,15 +127,15 @@ onBeforeUnmount(() => {
       <div class="lan-layout">
         <LanPeers
           :peers="snapshot.peers" :busy="busy" :network-ready="!!snapshot.selected && !snapshot.network_error"
-          :online-peers="onlinePeers" @drag="freezeCards" @pair="settings = 'pairing'"
-          @remove="act('remove_peer', { peer: $event })"
+          :online-peers="onlinePeers" @drag="freezeCards" @network="settings = 'network'"
           @pick="act('pick_and_send', { peer: $event })"
           @drop="(peer, paths) => act('send_dropped', { peer, paths })"
         />
 
         <aside v-if="snapshot.invitation || snapshot.transfers.length" class="lan-side" aria-label="文件接收和传输进度">
           <section v-if="snapshot.invitation" class="lan-invitation" aria-labelledby="lan-invitation-heading">
-            <h2 id="lan-invitation-heading">设备 {{ snapshot.invitation.device }} 发来文件</h2>
+            <h2 id="lan-invitation-heading">{{ snapshot.invitation.device }} 发来文件</h2>
+            <p>{{ snapshot.invitation.ip }} · {{ snapshot.invitation.device_id }}</p>
             <ul class="lan-files">
               <li v-for="(file, index) in snapshot.invitation.files" :key="index">
                 <span>{{ file.name }}</span><small>{{ formatBytes(file.size) }}</small>
@@ -211,45 +191,6 @@ onBeforeUnmount(() => {
           />
         </div>
 
-        <div v-else-if="settings === 'pairing'" class="lan-settings">
-          <p v-if="!snapshot.selected || snapshot.network_error">
-            配对前请先<el-button link type="primary" @click="settings = 'network'">选择局域网网卡</el-button>。
-          </p>
-          <p v-else-if="!snapshot.receiving">
-            如需让对方添加本机，请先在<el-button link type="primary" @click="settings = 'network'">网络设置</el-button>中开启接收。
-          </p>
-          <form class="lan-settings" @submit.prevent="addPeer">
-            <label for="lan-peer-code">对端配对码</label>
-            <el-input id="lan-peer-code" v-model="peerCode" inputmode="numeric" autocomplete="off" :maxlength="1024" placeholder="输入六位配对码，或粘贴长配对码" />
-            <el-button type="primary" native-type="submit" :icon="UserPlus" :disabled="!canPair">添加设备</el-button>
-          </form>
-          <div class="lan-settings lan-share">
-            <div class="lan-controls">
-              <el-button
-                :icon="KeyRound" :disabled="busy || !snapshot.receiving || !!snapshot.network_error"
-                @click="act('create_code')"
-              >生成六位配对码</el-button>
-              <el-button link :disabled="busy || !snapshot.receiving || !!snapshot.network_error" @click="act('create_code', { direct: true })">使用长码直连</el-button>
-            </div>
-            <template v-if="snapshot.pairing_code">
-              <template v-if="snapshot.pairing_code.startsWith('XL1-')">
-                <label for="lan-pairing-code">长配对码</label>
-                <el-input id="lan-pairing-code" :model-value="snapshot.pairing_code" readonly />
-              </template>
-              <template v-else>
-                <span id="lan-pin-label">六位配对码</span>
-                <div class="lan-pin-row">
-                  <code class="lan-pin" aria-describedby="lan-pin-label">
-                    <span v-for="(digit, index) in snapshot.pairing_code" :key="index">{{ digit }}</span>
-                  </code>
-                  <el-button link type="primary" :icon="Copy" @click="copyPairingCode">复制配对码</el-button>
-                </div>
-              </template>
-              <p>仅通过可信渠道分享，2 分钟内有效，成功后立即失效。</p>
-            </template>
-          </div>
-        </div>
-
         <div v-else-if="settings === 'folder'" class="lan-settings">
           <p>更改目录只影响之后接受的文件。已保存的文件不会移动。</p>
           <strong class="lan-path">{{ snapshot.folder || '未设置' }}</strong>
@@ -303,16 +244,6 @@ onBeforeUnmount(() => {
   white-space: normal; overflow-wrap: anywhere;
 }
 :global(.lan-interface-options .el-select-dropdown__item) { height: auto; padding-block: 8px; line-height: 1.5; }
-.lan-share { border-top: 1px solid var(--border); padding-top: 12px; width: 100%; }
-.lan-pin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; width: 100%; min-width: 0; }
-.lan-pin {
-  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; width: min(100%, 18rem);
-  color: var(--text); font: 600 24px/1 var(--font-mono);
-}
-.lan-pin span {
-  display: grid; place-items: center; height: 48px;
-  border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface-sunken);
-}
 .lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: 8px; }
 .lan-alert, .lan-warning { padding: 8px 12px; border-radius: 8px; }
 .lan-hint { color: var(--text-muted); font-size: 12px; line-height: 1.5; }

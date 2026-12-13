@@ -527,9 +527,6 @@
                   "snapshot",
                   "select_interface",
                   "set_receive",
-                  "create_code",
-                  "add_peer",
-                  "remove_peer",
                   "pick_and_send",
                   "send_dropped",
                   "accept",
@@ -568,12 +565,6 @@
               "enabled": {
                 "type": "boolean"
               },
-              "direct": {
-                "type": "boolean"
-              },
-              "code": {
-                "type": "string"
-              },
               "peer": {
                 "type": "string"
               },
@@ -601,7 +592,6 @@
           "network_error",
           "network_warning",
           "receiving",
-          "pairing_code",
           "peers",
           "invitation",
           "transfers",
@@ -688,12 +678,6 @@
           "receiving": {
             "type": "boolean"
           },
-          "pairing_code": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "peers": {
             "type": "array",
             "items": {
@@ -701,7 +685,8 @@
               "required": [
                 "id",
                 "device",
-                "ip"
+                "ip",
+                "device_id"
               ],
               "additionalProperties": false,
               "properties": {
@@ -712,10 +697,10 @@
                   "type": "string"
                 },
                 "ip": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
+                  "type": "string"
+                },
+                "device_id": {
+                  "type": "string"
                 }
               }
             }
@@ -730,7 +715,9 @@
               "device",
               "files",
               "total",
-              "folder"
+              "folder",
+              "device_id",
+              "ip"
             ],
             "additionalProperties": false,
             "properties": {
@@ -765,6 +752,12 @@
                 "minimum": 0
               },
               "folder": {
+                "type": "string"
+              },
+              "device_id": {
+                "type": "string"
+              },
+              "ip": {
                 "type": "string"
               }
             }

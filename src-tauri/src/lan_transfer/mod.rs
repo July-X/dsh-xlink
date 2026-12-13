@@ -14,8 +14,6 @@ mod machine;
 #[cfg(any(windows, target_os = "macos"))]
 mod network_common;
 #[cfg(any(windows, target_os = "macos"))]
-mod pairing;
-#[cfg(any(windows, target_os = "macos"))]
 mod runner;
 #[cfg(any(windows, target_os = "macos"))]
 mod session;
@@ -71,7 +69,7 @@ pub(crate) async fn lan_transfer(
 /// 「此构建未启用局域网传输」。
 #[cfg(not(any(windows, target_os = "macos")))]
 fn unsupported_snapshot() -> Value {
-    serde_json::json!({ "supported": false, "device": "", "device_id": "", "interfaces": [], "selected": null, "network_error": null, "network_warning": null, "receiving": false, "pairing_code": null, "peers": [], "invitation": null, "transfers": [], "folder": "", "history": [] })
+    serde_json::json!({ "supported": false, "device": "", "device_id": "", "interfaces": [], "selected": null, "network_error": null, "network_warning": null, "receiving": false, "peers": [], "invitation": null, "transfers": [], "folder": "", "history": [] })
 }
 fn is_local_panel(window: &Webview) -> bool {
     window.label() == "main"
@@ -158,7 +156,6 @@ mod tests {
             "network_error",
             "network_warning",
             "receiving",
-            "pairing_code",
             "peers",
             "invitation",
             "transfers",

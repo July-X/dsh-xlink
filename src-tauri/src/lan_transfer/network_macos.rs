@@ -118,19 +118,20 @@ impl Binding {
         Ok(socket.into())
     }
 
-    pub(super) fn discovery_listener(&self) -> io::Result<UdpSocket> {
+    pub(super) fn discovery_listener(&self) -> io::Result<(UdpSocket, bool)> {
         self.discovery_listener_on(GROUP.port())
     }
 
-    fn discovery_listener_on(&self, port: u16) -> io::Result<UdpSocket> {
+    fn discovery_listener_on(&self, port: u16) -> io::Result<(UdpSocket, bool)> {
         let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
         bind_interface(&socket, self.index)?;
         // 绑死组地址会丢掉定向广播；IP_BOUND_IF 已经把入站限制到本接口。
         socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
         // 只加入本接口的组：别的网卡上的同名组不会送到这个套接字。
-        socket.join_multicast_v4(GROUP.ip(), &self.ip)?;
+        // A failed multicast join must not discard the already bound broadcast listener.
+        let multicast = socket.join_multicast_v4(GROUP.ip(), &self.ip).is_ok();
         socket.set_nonblocking(true)?;
-        Ok(socket.into())
+        Ok((socket.into(), multicast))
     }
 
     /// macOS 15+ 的本地网络权限只在进程发起一次局域网访问时才会弹窗。接收端
@@ -336,7 +337,7 @@ mod tests {
             Err(error) => panic!("多播监听失败：{error}"),
         };
         assert_eq!(
-            listener.local_addr().unwrap().ip(),
+            listener.0.local_addr().unwrap().ip(),
             Ipv4Addr::UNSPECIFIED,
             "发现端口必须绑到 0.0.0.0：绑死组地址会漏掉直发探测"
         );
