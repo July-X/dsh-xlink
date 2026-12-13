@@ -476,11 +476,18 @@ const SEED_STATE_STATE: crate::shell::state::StateCtx = crate::shell::state::Sta
 
 // --- 启动 seed -------------------------------------------------------------
 
+/// 内置 pstack 自己写的 `store.warning` 统一前缀。
+///
+/// 成功种入 / 成功回退后要清掉的只有「内置快照自己说过的话」；商店更新保留了
+/// 用户改名文件之类的警告必须原样留着。判据是前缀，不解析整句文案。
+pub(crate) const WARNING_PREFIX: &str = "内置 pstack：";
+
 /// 写一条中央库级告警；调用方**未持锁**时用它（内部取锁）。
 fn warn(home: &Path, text: &str) {
+    let text = format!("{WARNING_PREFIX}{text}");
     eprintln!("dsh-xlink: {text}");
     if let Ok(_guard) = manage::lock_store_write(home) {
-        manage::append_store_warning_unlocked(home, text);
+        manage::append_store_warning_unlocked(home, &text);
     }
 }
 
@@ -490,8 +497,9 @@ fn warn(home: &Path, text: &str) {
 /// `warn` 会在这里自锁——启动 seed 的几条分支（冲突、清单损坏、种入失败）
 /// 恰好都在持锁上下文里。
 fn warn_unlocked(home: &Path, text: &str) {
+    let text = format!("{WARNING_PREFIX}{text}");
     eprintln!("dsh-xlink: {text}");
-    manage::append_store_warning_unlocked(home, text);
+    manage::append_store_warning_unlocked(home, &text);
 }
 
 /// 启动时确保内置快照已种入（`lib.rs` 在 `skills::reconcile` 之后、建窗前调用）。
@@ -558,7 +566,7 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
         Ok(store) => store,
         Err(error) => {
             // 写 warning 的路径同样读不出清单，于是这一步是尽力而为（不覆盖）。
-            manage::append_store_warning_unlocked(
+            warn_unlocked(
                 home,
                 &format!(
                     "技能清单读不出来，本次跳过内置 pstack 种子（{error}）；技能清单没有被改写"
@@ -607,6 +615,9 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
             app_version,
             Some(info.commit7()),
         ))?;
+        // 种入真的成功了：此前因冲突/坏配置留下的内置快照告警已经过时，
+        // 留在面板顶部只会让用户以为问题还在。只清自己前缀的告警。
+        manage::clear_store_warning_unlocked(home, WARNING_PREFIX);
         return Ok(SeedAction::Seeded);
     };
 
@@ -631,6 +642,7 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
             app_version,
             Some(info.commit7()),
         ))?;
+        manage::clear_store_warning_unlocked(home, WARNING_PREFIX);
         return Ok(SeedAction::Seeded);
     }
     // 用户已更新到镜像仓新版、钉了版本、或本来就是当前内置版本：不动内容，
@@ -715,6 +727,8 @@ pub(crate) fn rollback_builtin(
         app_version,
         Some(info.commit7()),
     ))?;
+    // 回退成功即代表内置快照回到可用状态：清掉此前内置快照的旧告警。
+    manage::clear_store_warning_unlocked(home, WARNING_PREFIX);
     let count = manage::load_store_checked(home)
         .map(|store| {
             store
@@ -1468,6 +1482,66 @@ mod tests {
             .all(|e| e.mcode_enabled == Some(false)));
         assert!(fx.item().expect("item").skills.iter().all(|e| e.enabled));
         assert_eq!(fx.active_entries(), before);
+    }
+
+    #[test]
+    fn stale_package_warning_is_cleared_after_successful_seed() {
+        let fx = Fixture::new(COMMIT_A);
+        // 先造一次冲突：活动视图里放用户自己的同名技能，seed 会跳过并写告警。
+        let blocked = "demo-00";
+        let target = paths::skills_active_root().join(blocked);
+        fs::create_dir_all(&target).expect("conflict dir");
+        fs::write(
+            target.join("SKILL.md"),
+            "---\nname: demo-00\ndescription: 用户自己的技能\n---\n",
+        )
+        .expect("conflict skill");
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Conflict);
+        let warning = fx.warning().expect("冲突应写 warning");
+        assert!(
+            warning.starts_with(WARNING_PREFIX),
+            "内置快照的告警必须带可识别前缀：{warning}"
+        );
+
+        // 用户解决冲突后重启：种入成功时旧告警必须自动消失。
+        fs::remove_dir_all(&target).expect("移走冲突");
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        assert_eq!(fx.warning(), None, "成功种入后旧的内置告警不能残留");
+    }
+
+    #[test]
+    fn unrelated_store_warning_survives_seed() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        fx.edit_store(|store| {
+            store.warning = Some("商店更新时改名保留了用户文件".into());
+        });
+        // 触发一次成功的升级重种：只清内置快照自己的告警。
+        fx.rebuild_bundle(COMMIT_B);
+        assert_eq!(fx.seed("2.0.0"), SeedAction::Seeded);
+        assert_eq!(
+            fx.warning().as_deref(),
+            Some("商店更新时改名保留了用户文件"),
+            "非内置快照来源的 warning 不得被种入清掉"
+        );
+    }
+
+    #[test]
+    fn rollback_clears_package_warning() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        fx.edit_store(|store| {
+            store.warning = Some(format!("{WARNING_PREFIX}旧的冲突告警"));
+        });
+        rollback_builtin(
+            &fx.home,
+            "1.0.0",
+            Some(&fx.bundle),
+            &fx.package_id(),
+            &mut |_| {},
+        )
+        .expect("回退");
+        assert_eq!(fx.warning(), None, "回退成功后旧的内置告警必须清掉");
     }
 
     #[test]

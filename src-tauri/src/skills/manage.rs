@@ -1398,6 +1398,26 @@ pub(crate) fn append_store_warning_unlocked(home: &Path, text: &str) {
     let _ = save_store_unlocked(home, &store);
 }
 
+/// 清掉**以 `prefix` 开头**的中央库告警；其它来源的 warning 原样保留。
+///
+/// 内置快照在成功种入 / 成功回退后用它收掉自己留下的旧告警（冲突、坏配置、
+/// 清单读不出来）。判据是前缀而不是解析文案：文案会改，归属不会。
+/// 调用方必须已持有商店锁。
+pub(crate) fn clear_store_warning_unlocked(home: &Path, prefix: &str) {
+    let Ok(mut store) = load_store_checked(home) else {
+        return;
+    };
+    if !store
+        .warning
+        .as_deref()
+        .is_some_and(|warning| warning.starts_with(prefix))
+    {
+        return;
+    }
+    store.warning = None;
+    let _ = save_store_unlocked(home, &store);
+}
+
 /// 移除某个技能的活动根条目，但仅当它仍由本商店拥有时执行（链接指向中央库，
 /// 或内容与记录的指纹一致）；被改写过的、用户重新创建的条目保持不动。
 fn unmaterialize_entry(home: &Path, pkg_dir: &Path, entry: &SkillEntry) {

@@ -410,6 +410,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
      - 其他情况（用户已更新、钉版、id 不同）→ 不动用户内容；只写 `seedState`（`packageId`、`appVersion=current`），`seedVersion` 不变。
 3. seed/重种/回退走与 `update` 相同的增删链（新增补链、消失拆链）；成功写 item、物化、写 state（`packageId`, `appVersion=current`, `seedVersion=bundle.mirrorCommit 前 7 位`）；失败回滚，旧 item 与活动视图不变。
 4. 同一 app 版本反复启动不重复 seed；seed 幂等。
+5. **旧告警随成功一起消失**：内置快照自己写的 `store.warning` 统一带前缀 `内置 pstack：`；真正种入成功或回退成功后，壳只清这个前缀的告警，其它来源（商店更新改名保留用户文件等）的 warning 原样保留。
 
 **更新。** 面板「检查更新」用现有 `check_updates`：无 semver tag 的 git 源比镜像仓 HEAD；种子 item 的 `installed_version` 是内置 commit，所以内置快照就是基线。
 
