@@ -124,9 +124,10 @@ pub(super) fn connect(
     generation: u64,
     pin: &str,
 ) -> Result<(), String> {
-    let hints = runner::pairing_hints(binding)
-        .map_err(|_| "无法发现配对设备，请检查网卡和防火墙，或使用长配对码")?;
-    if hints.is_empty() {
+    let mut hints = runner::pairing_hints(binding)
+        .map_err(|_| "无法发现配对设备，请检查网卡和防火墙，或使用长配对码")?
+        .peekable();
+    if hints.peek().is_none() {
         return Err(
             "未发现正在配对的设备。请确认对端已开启接收并生成六位码，或使用长配对码".into(),
         );

@@ -37,7 +37,7 @@ pub(super) fn subnet_broadcast(ip: Ipv4Addr, mask: u32) -> Option<Ipv4Addr> {
     (hosts >= 3).then(|| Ipv4Addr::from(u32::from(ip) | hosts))
 }
 
-/// 配对发现零应答时的单播补扫目标：同直连子网里的每个主机地址。
+/// 首轮未能配对时的单播补扫目标：同直连子网里的每个主机地址。
 ///
 /// 超过 256 个主机的子网不扫——补扫只在用户点「配对」时发生，但把 /16 扫一遍
 /// 既慢又像端口扫描。地址再过一遍 `same_direct_subnet`：网络号、广播号、本机
