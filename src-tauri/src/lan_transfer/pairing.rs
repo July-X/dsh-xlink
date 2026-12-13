@@ -10,6 +10,7 @@ use pakery_crypto::{P256Group, Spake2P256};
 use pakery_spake2::{PartyA, PartyB};
 use std::{
     io,
+    net::{SocketAddrV4, TcpStream},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -124,23 +125,60 @@ pub(super) fn connect(
     generation: u64,
     pin: &str,
 ) -> Result<(), String> {
-    let mut hints = runner::pairing_hints(binding)
-        .map_err(|_| "无法发现配对设备，请检查网卡和防火墙，或使用长配对码")?
-        .peekable();
-    if hints.peek().is_none() {
-        return Err(
-            "未发现正在配对的设备。请确认对端已开启接收并生成六位码，或使用长配对码".into(),
-        );
+    let hints = runner::pairing_hints(binding)
+        .map_err(|_| "无法发现配对设备，请检查网卡和防火墙，或使用长配对码")?;
+    connect_candidates(service, generation, pin, hints, |endpoint| {
+        binding.connect(endpoint)
+    })
+}
+
+// 按失败阶段排序：遍历所有发现候选（包括单播补查）后，报告最深入的失败。
+// UDP 和对端尚未用短码证明的回复都不可信，不回显任何端点、密钥或对端文案。
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Failure {
+    Discovery,
+    Tcp,
+    Session,
+    Tls,
+    SameIdentity,
+    Exchange,
+    Unverified,
+}
+
+impl Failure {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Discovery => "未发现正在配对的设备。请确认对端已开启接收并生成六位码，或使用长配对码",
+            Self::Tcp => "收到配对发现应答，但无法建立可用的 TCP 连接。请检查两端选择的网卡、本地网络权限及对端防火墙",
+            Self::Session => "无法建立本机配对会话。请确认网卡未变更，等待正在进行的连接结束后重试",
+            Self::Tls => "已建立 TCP 连接，但未完成 TLS 握手。请确认两端都在运行兼容版本，并检查网络",
+            Self::SameIdentity => "有候选设备与本机使用相同的设备身份。请确认对端是另一台独立安装的设备",
+            Self::Exchange => "TLS 握手成功，但六位码验证消息未能完整交换。请确认对端仍在接收，或使用长配对码",
+            Self::Unverified => "未能验证六位码。请在对端确认接收已开启并生成新码，或使用长配对码",
+        }
     }
+}
+
+fn connect_candidates(
+    service: &Arc<Service>,
+    generation: u64,
+    pin: &str,
+    hints: impl IntoIterator<Item = SocketAddrV4>,
+    mut dial: impl FnMut(SocketAddrV4) -> io::Result<TcpStream>,
+) -> Result<(), String> {
+    let mut failure = Failure::Discovery;
     for endpoint in hints {
-        let Ok(socket) = binding.connect(endpoint) else {
+        failure = failure.max(Failure::Tcp);
+        let Ok(socket) = dial(endpoint) else {
             continue;
         };
+        failure = failure.max(Failure::Session);
         let Ok(session) =
             Session::register(service, generation, &socket, *endpoint.ip(), None, None)
         else {
             continue;
         };
+        failure = failure.max(Failure::Tls);
         let timeout = Some(Duration::from_millis(900));
         if socket.set_read_timeout(timeout).is_err() || socket.set_write_timeout(timeout).is_err() {
             continue;
@@ -149,13 +187,19 @@ pub(super) fn connect(
             continue;
         };
         if peer == service.id {
+            failure = failure.max(Failure::SameIdentity);
             continue;
         }
+        failure = failure.max(Failure::Exchange);
         let Ok(channel) = stream.conn.export_keying_material([0; 32], LABEL, None) else {
             continue;
         };
-        let Ok(proof) = verify_receiver(&mut stream, pin, &channel) else {
-            continue;
+        let proof = match verify_receiver(&mut stream, pin, &channel) {
+            Ok(proof) => proof,
+            Err(stage) => {
+                failure = failure.max(stage);
+                continue;
+            }
         };
         {
             let mut state = service.state.lock().unwrap();
@@ -194,25 +238,27 @@ pub(super) fn connect(
         state.online.insert(peer, (endpoint, Instant::now()));
         return Ok(());
     }
-    Err("配对未成功，请检查六位配对码、对端接收状态和网络，或使用长配对码".into())
+    Err(failure.message().into())
 }
 
 fn verify_receiver(
     stream: &mut (impl io::Read + io::Write),
     pin: &str,
     channel: &[u8; 32],
-) -> io::Result<Vec<u8>> {
+) -> Result<Vec<u8>, Failure> {
+    let password = password(pin).map_err(|_| Failure::Unverified)?;
     let (point, exchange) =
-        PartyA::<Spake2P256>::start(&password(pin)?, CLIENT, SERVER, channel, &mut rand::rng())
-            .map_err(|_| rejected())?;
-    wire::write(stream, &Request::PairPin { point })?;
-    let Reply::PairPoint { point, proof } = wire::read(stream)? else {
-        return Err(rejected());
+        PartyA::<Spake2P256>::start(&password, CLIENT, SERVER, channel, &mut rand::rng())
+            .map_err(|_| Failure::Unverified)?;
+    wire::write(stream, &Request::PairPin { point }).map_err(|_| Failure::Exchange)?;
+    let Reply::PairPoint { point, proof } = wire::read(stream).map_err(|_| Failure::Exchange)?
+    else {
+        return Err(Failure::Unverified);
     };
-    let result = exchange.finish(&point).map_err(|_| rejected())?;
+    let result = exchange.finish(&point).map_err(|_| Failure::Unverified)?;
     result
         .verify_peer_confirmation(&proof)
-        .map_err(|_| rejected())?;
+        .map_err(|_| Failure::Unverified)?;
     Ok(result.into_confirmation_mac())
 }
 
@@ -241,7 +287,112 @@ fn verify_sender(
 mod tests {
     use super::*;
     use crate::lan_transfer::state::{Code, Ticket};
-    use std::net::{TcpListener, TcpStream};
+    use std::{
+        net::{SocketAddr, TcpListener},
+        path::PathBuf,
+    };
+
+    #[test]
+    fn short_code_reports_the_furthest_failure_after_trying_all_candidates() {
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("xlink-lan-stages-{}", super::super::state::nonce()));
+        std::fs::create_dir(&dir).unwrap();
+        let dir = TestDir(dir);
+        let service = Service::open_in(dir.0.clone(), &dir.0).unwrap();
+        let generation = service.state.lock().unwrap().generation;
+        let pin = "004307";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(endpoint) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        let unreachable = |_| Err(io::Error::other("raw socket details"));
+        assert!(
+            connect_candidates(&service, generation, pin, [], unreachable)
+                .unwrap_err()
+                .contains("未发现")
+        );
+        let tcp_error =
+            connect_candidates(&service, generation, pin, [endpoint], unreachable).unwrap_err();
+        assert!(tcp_error.contains("无法建立可用的 TCP 连接"));
+        assert!(!tcp_error.contains("raw socket details"));
+
+        // 用真实 TCP 与 TLS 测发送端错误分流；不模拟所选网卡和对端接收循环。
+        let unreachable_endpoint =
+            SocketAddrV4::new(*endpoint.ip(), if endpoint.port() == 1 { 2 } else { 1 });
+        let peer = wire::Identity::new().unwrap().server().unwrap();
+        for (stage, config, read_pin, reply_expired, generation) in [
+            (
+                "无法建立本机配对会话",
+                None,
+                false,
+                false,
+                generation.wrapping_add(1),
+            ),
+            ("未完成 TLS 握手", None, false, false, generation),
+            (
+                "使用相同的设备身份",
+                Some(service.server.clone()),
+                false,
+                false,
+                generation,
+            ),
+            (
+                "六位码验证消息未能完整交换",
+                Some(peer.clone()),
+                true,
+                false,
+                generation,
+            ),
+            ("未能验证六位码", Some(peer), true, true, generation),
+        ] {
+            let mut worker = None;
+            let mut tried = Vec::new();
+            let result = connect_candidates(
+                &service,
+                generation,
+                pin,
+                [endpoint, unreachable_endpoint],
+                |candidate| {
+                    tried.push(candidate);
+                    if candidate != endpoint {
+                        return unreachable(candidate);
+                    }
+                    let socket = TcpStream::connect(endpoint)?;
+                    let (accepted, _) = listener.accept()?;
+                    worker = config.clone().map(|config| {
+                        std::thread::spawn(move || {
+                            super::super::network::configure(&accepted).unwrap();
+                            let (_, mut stream) = wire::accept(config, accepted).unwrap();
+                            if read_pin {
+                                assert!(matches!(
+                                    wire::read(&mut stream).unwrap(),
+                                    Request::PairPin { .. }
+                                ));
+                            }
+                            if reply_expired {
+                                wire::write(&mut stream, &Reply::Expired).unwrap();
+                            }
+                        })
+                    });
+                    Ok(socket)
+                },
+            );
+            if let Some(worker) = worker {
+                worker.join().unwrap();
+            }
+            assert_eq!(tried, [endpoint, unreachable_endpoint]);
+            let error = result.unwrap_err();
+            assert!(error.contains(stage), "expected stage {stage}, got {error}");
+            assert!(!error.contains(pin));
+            assert!(service.state.lock().unwrap().local.peers.is_empty());
+        }
+    }
 
     #[test]
     fn pairing_authenticates_matching_codes_only_on_the_same_tls_channel() {
@@ -288,7 +439,7 @@ mod tests {
             if index == 0 {
                 wire::write(&mut stream, &proof.unwrap()).unwrap();
             } else {
-                assert!(proof.is_err());
+                assert!(matches!(proof, Err(Failure::Unverified)));
             }
         }
         worker.join().unwrap();

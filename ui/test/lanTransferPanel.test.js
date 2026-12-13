@@ -21,6 +21,7 @@ test('restores local state and never redirects a native drop to a shifted or off
   let unlistened = false;
   let hit;
   let delaySnapshot;
+  let pairingError;
   globalThis.window = {
     devicePixelRatio: 2,
     navigator: { userAgent: 'node' },
@@ -29,6 +30,7 @@ test('restores local state and never redirects a native drop to a shifted or off
         assert.equal(cmd, 'lan_transfer');
         calls.push(request);
         if (request.action === 'pick_and_send') throw new Error('请检查文件权限');
+        if (request.action === 'add_peer' && pairingError) throw pairingError;
         if (request.action === 'snapshot' && delaySnapshot) return delaySnapshot;
         if (request.action === 'accept') snapshot = { ...snapshot, invitation: null };
         if (request.action === 'create_code') snapshot = { ...snapshot, pairing_code: request.direct ? 'XL1-synthetic-direct' : '004307' };
@@ -93,6 +95,12 @@ test('restores local state and never redirects a native drop to a shifted or off
   }
   code().props['onUpdate:modelValue'](' 004307 ');
   await settle();
+  pairingError = '已建立 TCP 连接，但未完成 TLS 握手。请确认两端都在运行兼容版本，并检查网络';
+  find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(text(find((node) => node.props.role === 'alert')), `添加设备失败：${pairingError}`);
+  assert.equal(code().props.modelValue, ' 004307 ');
+  pairingError = null;
   find((node) => node.tag === 'form').props.onSubmit({ preventDefault() {} });
   await settle();
   assert.deepEqual(calls.at(-1), { action: 'add_peer', code: '004307' });
