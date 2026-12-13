@@ -172,11 +172,32 @@ function readJson(path, what) {
   }
 }
 
-function frontmatterName(text) {
+function frontmatterBlock(text) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
-  if (!match) return null;
-  const line = /^name:\s*(.+)$/m.exec(match[1]);
+  return match ? match[1] : null;
+}
+
+function frontmatterName(text) {
+  const block = frontmatterBlock(text);
+  if (!block) return null;
+  const line = /^name:\s*(.+)$/m.exec(block);
   return line ? line[1].trim().replace(/^["']|["']$/g, '') : null;
+}
+
+/**
+ * 存储层扫描（`manage.rs::walk_package`）会跳过缺 description 的技能，种入时
+ * 不报错、只写一条进度；打包阶段先按同一判据拦，别让坏 frontmatter 进包。
+ */
+function frontmatterDescription(text) {
+  const block = frontmatterBlock(text);
+  if (!block) return null;
+  const line = /^description:\s*(\S.*)$/m.exec(block);
+  return line ? line[1].trim() : null;
+}
+
+/** 与内核的技能名规则一致（`manage.rs::is_kebab_case`）。 */
+function isKebabCase(name) {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
 }
 
 /**
@@ -218,8 +239,11 @@ function validateBundle(dir) {
     if (!skillDirs.includes(name)) fail(`pstack-manifest.json 列出的技能 ${name} 在 skills/ 下不存在`);
     const skillMd = join(dir, 'skills', name, 'SKILL.md');
     if (!existsSync(skillMd)) fail(`技能 ${name} 缺 SKILL.md`);
-    const actual = frontmatterName(readFileSync(skillMd, 'utf8'));
+    const text = readFileSync(skillMd, 'utf8');
+    const actual = frontmatterName(text);
     if (actual !== name) fail(`技能 ${name} 的 frontmatter name 是 ${actual ?? '(缺失)'}，与目录名不一致`);
+    if (!isKebabCase(actual)) fail(`技能 ${name} 的 frontmatter name 不是 kebab-case：${actual}`);
+    if (!frontmatterDescription(text)) fail(`技能 ${name} 的 frontmatter 缺 description；存储层会跳过它`);
   }
 
   // 3. 适配层：丢了等于映射失效。
@@ -328,6 +352,12 @@ if (checkMode) {
   if (!/^mirror\/v\d+\.\d+\.\d+-[0-9a-f]{7}$/.test(String(bundleManifest.mirrorTag ?? ''))) {
     fail(`bundle-manifest.json 的 mirrorTag 形状不对：${bundleManifest.mirrorTag}`);
   }
+  if (!/^[0-9a-f]{40}$/.test(String(bundleManifest.pstackCommit ?? ''))) {
+    fail(`bundle-manifest.json 的 pstackCommit 不是 40 位 hex：${bundleManifest.pstackCommit}`);
+  }
+  if (String(bundleManifest.mirrorTag).slice(-7) !== String(bundleManifest.pstackCommit).slice(0, 7)) {
+    fail(`bundle-manifest.json 的 mirrorTag 后缀与 pstackCommit 不一致：${bundleManifest.mirrorTag} / ${bundleManifest.pstackCommit}`);
+  }
   if (!Array.isArray(bundleManifest.files) || bundleManifest.files.length === 0) {
     fail('bundle-manifest.json 没有逐文件清单；重新执行 npm run prep:pstack');
   }
@@ -362,6 +392,18 @@ if (checkMode) {
   const { dir, cleanup, mirrorTag, mirrorCommit } = sourceContent();
   try {
     const { version, manifest } = validateBundle(dir);
+    if (/^mirror\/HEAD-/.test(mirrorTag)) {
+      fail(
+        `本地 checkout 缺少 mirror/v 标签，无法确定内置 tag（当前 ${mirrorTag}）；先给 checkout 打 tag 或改用 PSTACK_BUNDLE_TAG`,
+      );
+    }
+    if (mirrorTag.slice(-7) !== version.upstreamCommit.slice(0, 7)) {
+      fail(`内置 tag 的后缀与 pstackCommit 不一致：${mirrorTag} / ${version.upstreamCommit}`);
+    }
+    const pointed = git(['rev-parse', `${mirrorTag}^{commit}`], dir);
+    if (pointed !== mirrorCommit) {
+      fail(`tag ${mirrorTag} 指向 ${pointed}，与 mirrorCommit ${mirrorCommit} 不一致`);
+    }
     rmSync(outputBase, { recursive: true, force: true });
     mkdirSync(outputBase, { recursive: true });
     for (const entry of readdirSync(dir, { withFileTypes: true })) {

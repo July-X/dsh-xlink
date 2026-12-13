@@ -360,6 +360,24 @@ pub(crate) fn load_and_validate(root: &Path) -> Result<BundleInfo, String> {
             manifest.mirror_tag
         ));
     }
+    if !is_commit(&manifest.pstack_commit) {
+        return Err(format!(
+            "内置快照的 pstackCommit 不是 40 位 hex：{:?}",
+            manifest.pstack_commit
+        ));
+    }
+    // tag 后缀是上游 pstack 的提交短 hash，不是镜像仓提交；`--check` 在离线侧
+    // 能核对的只有这一条，别让它与 `pstackCommit` 各说各话。
+    let tag_suffix = manifest.mirror_tag.rsplit('-').next().unwrap_or("");
+    if tag_suffix.len() != 7
+        || !tag_suffix.chars().all(|c| c.is_ascii_hexdigit())
+        || !manifest.pstack_commit.starts_with(tag_suffix)
+    {
+        return Err(format!(
+            "内置快照的 mirrorTag 后缀与 pstackCommit 不一致：{:?} / {:?}",
+            manifest.mirror_tag, manifest.pstack_commit
+        ));
+    }
     if manifest.files.is_empty() {
         return Err("内置快照缺少逐文件 sha256 清单".into());
     }
@@ -600,12 +618,20 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
             return Ok(SeedAction::Conflict);
         }
         let spec = manage::parse_spec(MIRROR_URL)?;
+        // 扫描阶段被跳过的技能走 on_progress 的「跳过 …」消息；种子在启动期
+        // 跑，没有面板承接这些行，收集起来落成 store.warning，别让用户看到
+        // 少了几项却没有任何解释。
+        let mut skipped: Vec<String> = Vec::new();
         manage::install_resolved(
             home,
             &spec,
             "link",
             &PublishOptions::builtin_seed(&info.root, &info.commit7()),
-            &mut |_| {},
+            &mut |message| {
+                if message.starts_with("跳过 ") {
+                    skipped.push(message.to_string());
+                }
+            },
         )?;
         // 先装包、后写基线：中间若进程崩溃，包已在中央库而种子基线为 None，
         // 后续启动不会自动覆盖它（没有可信基线时自动跟随不成立）。
@@ -618,6 +644,16 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
         // 种入真的成功了：此前因冲突/坏配置留下的内置快照告警已经过时，
         // 留在面板顶部只会让用户以为问题还在。只清自己前缀的告警。
         manage::clear_store_warning_unlocked(home, WARNING_PREFIX);
+        if !skipped.is_empty() {
+            warn_unlocked(
+                home,
+                &format!(
+                    "种入时跳过 {} 项技能（{}）；检查内置快照的 frontmatter",
+                    skipped.len(),
+                    skipped.join("；")
+                ),
+            );
+        }
         return Ok(SeedAction::Seeded);
     };
 
@@ -631,11 +667,16 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
         .is_some_and(|seed| seed == item.installed_version);
     let followed = seeded_baseline && !item.pinned && info.commit7() != item.installed_version;
     if followed {
+        let mut skipped: Vec<String> = Vec::new();
         manage::update_resolved(
             home,
             &info.package_id,
             &PublishOptions::builtin_reseed(&info.root, &info.commit7()),
-            &mut |_| {},
+            &mut |message| {
+                if message.starts_with("跳过 ") {
+                    skipped.push(message.to_string());
+                }
+            },
         )?;
         write_seed_state(&SeedState::new(
             &info.package_id,
@@ -643,6 +684,16 @@ fn seed_locked(home: &Path, app_version: &str, info: &BundleInfo) -> Result<Seed
             Some(info.commit7()),
         ))?;
         manage::clear_store_warning_unlocked(home, WARNING_PREFIX);
+        if !skipped.is_empty() {
+            warn_unlocked(
+                home,
+                &format!(
+                    "重种时跳过 {} 项技能（{}）；检查内置快照的 frontmatter",
+                    skipped.len(),
+                    skipped.join("；")
+                ),
+            );
+        }
         return Ok(SeedAction::Seeded);
     }
     // 用户已更新到镜像仓新版、钉了版本、或本来就是当前内置版本：不动内容，
@@ -910,7 +961,9 @@ mod tests {
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let manifest = serde_json::json!({
             "mirrorUrl": MIRROR_URL,
-            "mirrorTag": format!("mirror/v0.15.51-{}", &commit[..7]),
+            // tag 后缀是上游 pstack 的 commit（与真实数据一致），不是镜像仓提交；
+            // 镜像仓提交由 `mirrorCommit` 单独承载。
+            "mirrorTag": "mirror/v0.15.51-aa9d1df",
             "mirrorCommit": commit,
             "pstackVersion": "0.15.51",
             "pstackCommit": "aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb",
@@ -1433,12 +1486,13 @@ mod tests {
         assert!(fx.active_entries().is_empty());
 
         // 活动视图里放一个不归技能库管理的同名条目：启用必然冲突。
-        let blocked = "demo-00";
+        // 放在第二条而不是第一条：第一条先物化成功，冲突后才会真的走到逆序撤回。
+        let blocked = "demo-01";
         let target = paths::skills_active_root().join(blocked);
         fs::create_dir_all(&target).expect("conflict dir");
         fs::write(
             target.join("SKILL.md"),
-            "---\nname: demo-00\ndescription: 用户自己的同名技能\n---\n\n# 用户技能\n",
+            "---\nname: demo-01\ndescription: 用户自己的同名技能\n---\n\n# 用户技能\n",
         )
         .expect("conflict skill");
 
@@ -1450,6 +1504,10 @@ mod tests {
             "清单必须保持原全禁状态，不能半包启用"
         );
         let entries = fx.active_entries();
+        assert!(
+            !entries.contains(&"demo-00".to_string()),
+            "第一条 demo-00 已物化成功，冲突后必须被逆序撤回"
+        );
         assert_eq!(
             entries,
             vec![blocked.to_string()],

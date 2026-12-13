@@ -18,6 +18,8 @@
 3. 一份适配层（一个技能目录），把 pstack 正文里的 Cursor 名字映射到 dsh-xlink 上能用的东西。
 4. 一份内置快照：发布构建把镜像仓的 tag 放进应用资源；壳在首次启动/应用升级时按商店包格式种进技能库；面板提供“更新到最新”和“回退到内置版本”。
 
+> **授权留痕（2026-12-13 19:01）**：第 4 项（内置基础快照：种子、回退、发布打包、面板入口）是在 2026-12-13 拍板「方案 A：技能商店 + 自建镜像仓，仓库零改动」之后，由用户补充追加的授权。追加后壳侧改动面不再为零：多出内置种子/回退、资源管线与面板入口（见 2.6、4.5）。用户 2026-12-13 19:01 确认该追加。本文此前只写「用户要求…」，没有日期与来源，这里补齐。
+
 ### 1.2 不做什么
 
 - 不改商店的取源/更新/物化逻辑。安装、更新、回退复用现有的包格式与三段式；只新增“内置快照种子/回退”这一层（见 4.5）。
@@ -219,7 +221,7 @@ src-tauri/resources/pstack/            # 生成物，不进 git
 └── pstack-version.json pstack-manifest.json
 ```
 
-- `scripts/prepare-pstack-bundle.mjs`：按 `PSTACK_BUNDLE_TAG` 取 tag（或本地镜像 checkout），跑与镜像仓 CI 同一套校验，写资源目录与 manifest；`--check` 校验逐文件 sha256、tag、`mirrorCommit`（tag 指向的镜像仓提交）、适配层存在。
+- `scripts/prepare-pstack-bundle.mjs`：按 `PSTACK_BUNDLE_TAG` 取 tag（或本地镜像 checkout），跑与镜像仓 CI 同一套校验，写资源目录与 manifest；`--check` 校验逐文件 sha256、tag 后缀与 `pstackCommit` 一致、`mirrorCommit` 形状、适配层存在。tag 确实指向 `mirrorCommit` 这件事由生成阶段在 checkout 上用 `git rev-parse <tag>` 核对；`--check` 不联网，不承担这条。
 - `tauri.conf.json` 的 `resources` 加 `"resources/pstack": "pstack"`；发布构建缺 bundle 或 `--check` 失败就中止。
 - 发布记录里写内置的 pstack 版本/commit；安装包增加约 1.15 MB；`LICENSE` 随包（MIT）。
 - **两个环境变量分工不同，不要混用**：`PSTACK_BUNDLE_DIR` 只给打包脚本 `scripts/prepare-pstack-bundle.mjs` 用，指向本地镜像 checkout（与 `PSTACK_BUNDLE_TAG` 二选一）；`PSTACK_BUNDLE_ROOT` 只给 dev 壳运行时用，指向已含 `bundle-manifest.json` 的资源目录。壳不认 `PSTACK_BUNDLE_DIR`：显式传错会写 `store.warning` 并按 bundle 无效跳过 seed，不阻断启动。
@@ -650,8 +652,8 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 | 适配层位置 | 镜像仓的 `adapter/` 目录 | `skills/pstack-dsh/` 技能目录 | 商店只物化技能目录；包根的 `adapter/` 不进 `<available_skills>`，模型只有知道绝对路径才读得到 |
 | 安装 spec | 未细化 | 统一用完整 URL；内置 seed 也用它 | `parse_spec` 两条分支算出的中央库 id 不同；简写安装后更新会按 URL 重新解析成另一个 id（见 4.1），混用会在活动视图同名冲突；URL 分支还支持 `#tag`/`#sha` |
 | 模型上下文 | 60 个技能都会出现在技能目录里，占固定上下文 | 59 个 `disable-model-invocation` 技能不进模型目录；模型目录只多 2 条描述 | 当前内核调用策略（见 4.4/7.6） |
-| 交付形态 | 方案 A（商店+镜像仓，零改动）或方案 B（内置插件） | A + 发布内置快照种子 | 用户要求“更新 dsh-xlink 即可用，可选更新/回退”；内置插件会破坏逐技能开关（见 4.5） |
-| 产品改动 | A 零改动 | 新增内置种子/回退 + 发布打包；商店取源/更新/物化不动 | 内置交付必须有壳侧 seed/rollback 与资源管线 |
-| 内置快照 | 未涉及 | 发布 job 取镜像仓最新 tag，`resources/pstack`，首次/升级 seed，离线可用 | 用户要求“发布时内置最新版本” |
+| 交付形态 | 方案 A（商店+镜像仓，零改动）或方案 B（内置插件） | A + 发布内置快照种子 | 用户 2026-12-13 要求“更新 dsh-xlink 即可用，可选更新/回退”，2026-12-13 19:01 确认追加内置快照授权（见 1.1）；内置插件会破坏逐技能开关（见 4.5） |
+| 产品改动 | A 零改动 | 新增内置种子/回退 + 发布打包；商店取源/更新/物化不动 | 内置交付必须有壳侧 seed/rollback 与资源管线（2026-12-13 19:01 追加授权，见 1.1） |
+| 内置快照 | 未涉及 | 发布 job 取镜像仓最新 tag，`resources/pstack`，首次/升级 seed，离线可用 | 用户 2026-12-13 要求“发布时内置最新版本”，同日 19:01 确认（见 1.1） |
 | 版本判据 | 与商店「无 tag 比 HEAD 短 hash」对接 | 同上，另加镜像仓 tag 用于钉版本 | 镜像仓不打 semver tag，避免商店走 `ls-remote --tags` 那条判据 |
 | 24 小时节流与 30 分钟退避 | 参照 ponytail | 镜像侧靠 cron 周期与「失败不自动重试」实现 | Actions runner 是一次性的，状态不落盘；效果等价但不是同一套实现 |

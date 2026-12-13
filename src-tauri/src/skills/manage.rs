@@ -1969,6 +1969,11 @@ pub(crate) fn set_package_enabled_into(
     enabled: bool,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<(), AppError> {
+    // 整包启停只对镜像包成立：它是产品判据 `SkillRow.package_toggle` 的同一
+    // 来源，命令层也按它挡一次，别让内部调用方绕过面板直接停掉别的包。
+    if !crate::skills::builtin::is_package_toggle_id(id) {
+        return Err(AppError::Skill("只有镜像包支持整包启停".into()));
+    }
     let mut item =
         store_item(home, id).ok_or_else(|| AppError::Skill("技能包不在中央库中".into()))?;
     let count = item.skills.len();
@@ -2037,6 +2042,9 @@ pub(crate) fn set_package_mcode_enabled_into(
     id: &str,
     enabled: bool,
 ) -> Result<(), AppError> {
+    if !crate::skills::builtin::is_package_toggle_id(id) {
+        return Err(AppError::Skill("只有镜像包支持整包启停".into()));
+    }
     let mut item =
         store_item(home, id).ok_or_else(|| AppError::Skill("技能包不在中央库中".into()))?;
     if item

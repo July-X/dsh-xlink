@@ -148,12 +148,29 @@ function packageMissingCount(row) {
   return row.skills.filter((skill) => skill.enabled && !skill.present).length;
 }
 
-function packageMcodeTip(row) {
-  const state = packageMcodeAllEnabled(row) ? '整包已启用' : '整包未启用';
+// MiniMax 不可用的三种原因共用一份说明；单技能开关与包级总开关都从
+// `mcodeStateNote` 取，别让一处改了、另一处还说「尚未安装」。
+function mcodeStateNote() {
   if (!mcode.view?.instance_id) {
-    return 'MiniMax：' + state + '。尚未安装 MiniMax，安装后可在此控制是否启用整包技能。';
+    return '尚未安装 MiniMax，安装后可在此控制是否启用。';
   }
+  if (mcode.view.skills_state === 'legacy_unavailable') {
+    return '当前为早期创建的实例，暂不支持自动同步技能。';
+  }
+  if (mcode.view.skills_state === 'platform_unavailable') {
+    return '当前操作系统暂不支持 MiniMax 技能同步。';
+  }
+  return '';
+}
+
+function mcodeTip(state) {
+  const note = mcodeStateNote();
+  if (note) return 'MiniMax：' + state + '。' + note;
   return 'MiniMax：' + state + '，下次启动 MiniMax 工作台后生效，与 DeepSeek 互不影响。';
+}
+
+function packageMcodeTip(row) {
+  return mcodeTip(packageMcodeAllEnabled(row) ? '整包已启用' : '整包未启用');
 }
 
 // 主动关闭要确认：一次开关会动 61 条技能，且对运行中的工作台即时生效。
@@ -198,17 +215,7 @@ const mcodeTargetReady = computed(() => {
 });
 
 function skillMcodeTip(skill) {
-  const state = skill.mcode_enabled ? '已启用' : '未启用';
-  if (!mcode.view?.instance_id) {
-    return 'MiniMax：' + state + '。尚未安装 MiniMax，安装后可在此控制是否启用。';
-  }
-  if (mcode.view.skills_state === 'legacy_unavailable') {
-    return 'MiniMax：' + state + '。当前为早期创建的实例，暂不支持自动同步技能。';
-  }
-  if (mcode.view.skills_state === 'platform_unavailable') {
-    return 'MiniMax：' + state + '。当前操作系统暂不支持 MiniMax 技能同步。';
-  }
-  return 'MiniMax：' + state + '，下次启动 MiniMax 工作台后生效，与 DeepSeek 互不影响。';
+  return mcodeTip(skill.mcode_enabled ? '已启用' : '未启用');
 }
 
 // 存储位置与生效规则原本占整整一段正文（窄窗口下换行成两三行），收进标题旁的
