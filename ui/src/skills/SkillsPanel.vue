@@ -344,9 +344,14 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
             <span class="origin-chip" :class="'origin-chip-' + row.origin">{{ originLabel(row.origin) }}</span>
           </div>
           <div class="skills-row__version" role="cell">
-            <span class="meta-version">{{ row.installed_version || '—' }}</span>
-            <span v-if="row.latest_version" class="meta-upgrade">→ {{ row.latest_version }}</span>
-            <span v-if="row.pinned && row.origin !== 'local'" class="meta-pinned">已锁定版本</span>
+            <!-- 竖排：上行是当前版本（及箭头 / 锁定），下行是内置快照 chip。
+                 横排放不下 `0.15.51` + `内置 0.15.51 (6b545a7)`（约 260px），
+                 窄一点的版本列会被 chip 撑破、压到「启用范围」列上。 -->
+            <div class="skills-version-main">
+              <span class="meta-version">{{ row.installed_version || '—' }}</span>
+              <span v-if="row.latest_version" class="meta-upgrade">→ {{ row.latest_version }}</span>
+              <span v-if="row.pinned && row.origin !== 'local'" class="meta-pinned">已锁定版本</span>
+            </div>
             <!-- 内置快照版本 chip：只有壳给出 `builtin_version` 且包 id 匹配时
                  才有内容，判据在后端（见 skills/builtinSnapshot.js）。 -->
             <BuiltinVersionChip :row="row" />
@@ -354,41 +359,47 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           <div class="skills-row__targets" role="cell">
             <!-- 包级总开关（pstack）：一行管全包，不枚举 61 条子技能。
                  判据在后端 `row.package_toggle`，其它社区包继续走下面的逐技能分支。 -->
-            <div v-if="row.package_toggle" class="skill-targets">
-              <span class="target-name">全部 {{ row.skills.length }} 项技能</span>
-              <span v-if="packagePartiallyEnabled(row)" class="target-name">
-                部分启用（{{ packageEnabledCount(row) }}/{{ row.skills.length }}）
-              </span>
-              <el-tag v-if="packageMissingCount(row) > 0" size="small" type="warning" effect="plain">
-                文件缺失（{{ packageMissingCount(row) }}）
-              </el-tag>
-              <!-- 主动关闭会一次摘掉整包技能，所以先弹确认框；开启直接执行
-                   （后端保证全开是原子的，中途冲突整批回滚）。 -->
-              <span class="target-control" tabindex="0" :aria-label="'DeepSeek：' + row.name">
-                <span class="target-label deepseek-wordmark">DeepSeek</span>
-                <el-switch
-                  :model-value="packageAllEnabled(row)"
-                  :loading="isLoading(packageEnabledKey(row.id))"
-                  :disabled="globalBusy"
-                  size="small"
-                  :aria-label="(packageAllEnabled(row) ? '停用 ' : '启用 ') + row.name + ' 全部技能'"
-                  @change="(value) => togglePackageSkills(row, value)"
-                />
-              </span>
-              <el-tooltip v-if="mcodeExperience" placement="top" :content="packageMcodeTip(row)">
-                <span class="target-control" tabindex="0" :aria-label="'MiniMax：' + packageMcodeTip(row)">
-                  <span class="target-label minimax-wordmark">MiniMax</span>
-                  <el-switch
-                    :model-value="packageMcodeAllEnabled(row)"
-                    :loading="isLoading(packageMcodeKey(row.id))"
-                    :disabled="globalBusy || !mcodeTargetReady"
-                    size="small"
-                    :aria-label="'MiniMax 接入技能 ' + row.name + ' 全部技能'"
-                    @change="(value) => togglePackageMcode(row, value)"
-                  />
-                  <span v-if="packageMcodeAllEnabled(row)" class="target-state">下次启动生效</span>
+            <div v-if="row.package_toggle" class="skill-package-toggle">
+              <!-- 摘要与开关分行：混在一个 inline-flex 里时「全部 61 项技能 +
+                   DeepSeek」占满首行，MiniMax 被挤到第二行孤零零挂着。 -->
+              <div class="skill-package-summary">
+                <span class="target-name">全部 {{ row.skills.length }} 项技能</span>
+                <span v-if="packagePartiallyEnabled(row)" class="target-name">
+                  部分启用（{{ packageEnabledCount(row) }}/{{ row.skills.length }}）
                 </span>
-              </el-tooltip>
+                <el-tag v-if="packageMissingCount(row) > 0" size="small" type="warning" effect="plain">
+                  文件缺失（{{ packageMissingCount(row) }}）
+                </el-tag>
+              </div>
+              <div class="skill-targets">
+                <!-- 主动关闭会一次摘掉整包技能，所以先弹确认框；开启直接执行
+                     （后端保证全开是原子的，中途冲突整批回滚）。 -->
+                <span class="target-control" tabindex="0" :aria-label="'DeepSeek：' + row.name">
+                  <span class="target-label deepseek-wordmark">DeepSeek</span>
+                  <el-switch
+                    :model-value="packageAllEnabled(row)"
+                    :loading="isLoading(packageEnabledKey(row.id))"
+                    :disabled="globalBusy"
+                    size="small"
+                    :aria-label="(packageAllEnabled(row) ? '停用 ' : '启用 ') + row.name + ' 全部技能'"
+                    @change="(value) => togglePackageSkills(row, value)"
+                  />
+                </span>
+                <el-tooltip v-if="mcodeExperience" placement="top" :content="packageMcodeTip(row)">
+                  <span class="target-control" tabindex="0" :aria-label="'MiniMax：' + packageMcodeTip(row)">
+                    <span class="target-label minimax-wordmark">MiniMax</span>
+                    <el-switch
+                      :model-value="packageMcodeAllEnabled(row)"
+                      :loading="isLoading(packageMcodeKey(row.id))"
+                      :disabled="globalBusy || !mcodeTargetReady"
+                      size="small"
+                      :aria-label="'MiniMax 接入技能 ' + row.name + ' 全部技能'"
+                      @change="(value) => togglePackageMcode(row, value)"
+                    />
+                    <span v-if="packageMcodeAllEnabled(row)" class="target-state">下次启动生效</span>
+                  </span>
+                </el-tooltip>
+              </div>
             </div>
             <template v-else>
             <div v-for="skill in row.skills" :key="'skill-control-' + skill.name" class="skill-targets">
@@ -603,8 +614,13 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
 .skills-table__head,
 .skills-row {
   display: grid;
-  /* 目标列放得下「MiniMax + 开关 + 下次启动生效」；操作列三枚按钮不挤进目标列。 */
-  grid-template-columns: minmax(150px, 1fr) 110px 100px 210px 120px;
+  /* 技能/包名 | 来源 | 版本 | 启用范围 | 操作。
+     五列最小总宽 150+72+160+220+120 + 4×12(gap) = 770px：
+     版本列 100 → 160px 才放得下 14px 的 `0.15.51` 与下一行 12px 的
+     `内置 0.15.51 (6b545a7)`（原 100px 时 chip 直接向右穿到「启用范围」列）；
+     来源列只有 `git` / `npm` / `本地`（约 45px），110 → 72px 足够，
+     让出来的宽度给版本列，五列总最小宽仍比折叠断点窄 10px。 */
+  grid-template-columns: minmax(150px, 1fr) 72px 160px 220px 120px;
   gap: 12px;
   align-items: start;
   min-width: 0;
@@ -625,25 +641,59 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
 .skills-row__main { min-width: 0; }
 .skills-row__main .entity-head { flex-wrap: wrap; row-gap: 4px; }
 .skills-row__main .entity-name { overflow-wrap: anywhere; }
-.skills-row__origin,
-.skills-row__version {
+.skills-row__origin {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
 }
+/* 版本格竖排：上行 = 当前版本（+ 升级箭头 / 锁定），下行 = 内置快照 chip。
+   横排时两者加起来约 260px，任何窄一点的版本列都会被 chip 撑破。 */
+.skills-row__version {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.skills-version-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+}
 .skills-row__targets { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* 包级总开关（pstack）：摘要一行、DeepSeek / MiniMax 两枚总开关并排一行。 */
+.skill-package-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.skill-package-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
 .skills-row__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; }
 .target-state { font-size: var(--fs-3); color: var(--text-muted); white-space: nowrap; }
 
-@container (max-width: 719px) {
+/* 779px = 五列最小总宽 770px + 一点余量：再窄就折叠，避免 720–770px
+   区间里五列被压到溢出（旧的 719px 断点在最小总宽之下，自己就漏了 51px）。 */
+@container (max-width: 779px) {
   .skills-table__head { display: none; }
   .skills-row { grid-template-columns: minmax(0, 1fr) auto; }
   .skills-row__main { grid-column: 1; grid-row: 1; }
   .skills-row__actions { grid-column: 2; grid-row: 1; }
   .skills-row__origin { grid-column: 1; grid-row: 2; }
-  .skills-row__version { grid-column: 2; grid-row: 2; justify-content: flex-end; }
+  /* 折叠态版本格在 `auto` 列里：不封顶的话超长版本串会把整列撑宽、挤掉名称列，
+     chip 的 `max-width: 100%` 也跟着水涨船高。160px 与宽态版本列同档。 */
+  .skills-row__version { grid-column: 2; grid-row: 2; align-items: flex-end; max-width: 160px; }
   .skills-row__targets { grid-column: 1 / -1; grid-row: 3; }
 }
 .skill-targets,

@@ -217,6 +217,107 @@ test('globalBusy 与 loading 真正驱动回退按钮的 disabled / loading 状�
   loading.unmount();
 });
 
+// --- 版本列 / 启用范围列的排版防回归（2026-12-13 所有者暗色截图）-----------
+//
+// 症状：版本列只有 100px，`内置 0.15.51 (6b545a7)` 用 14px + nowrap 渲染约
+// 175px，直接向右穿到「启用范围」列，压在 MiniMax 标签上。修法有三段，缺一段
+// 都会复发：chip 自己要能截断、版本列要放得下、五列最小总宽要落在折叠断点内。
+// 这一组断言只读源码（不跑浏览器），实机几何由 dispatch 的截图 + rect 数据覆盖。
+
+const themeCss = () => readFileSync('ui/src/theme.css', 'utf8');
+const skillsPanelSource = () => readFileSync('ui/src/skills/SkillsPanel.vue', 'utf8');
+
+function ruleBody(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+  assert.ok(match, `找不到 ${selector} 的规则`);
+  return match[1];
+}
+
+test('内置版本 chip 自己就能截断：inline-block + ellipsis + 12px 徽标档', () => {
+  const chip = ruleBody(themeCss(), '.builtin-chip');
+  // inline-block 才能让 Chromium/WebView2 对直接文本节点做省略号裁切；
+  // inline-flex 会把文字包进匿名块，`text-overflow` 静默失效。
+  assert.match(chip, /display:\s*inline-block;/, '必须是 inline-block，否则省略号不生效');
+  assert.match(chip, /max-width:\s*100%;/, 'chip 不得超出所在格');
+  assert.match(chip, /overflow:\s*hidden;/);
+  assert.match(chip, /text-overflow:\s*ellipsis;/);
+  assert.match(chip, /font-size:\s*var\(--fs-3\);/, '12px 徽标档，与 14px 的主版本号分层');
+  assert.doesNotMatch(chip, /display:\s*inline-flex;/, 'inline-flex 下省略号不生效');
+});
+
+test('版本列放得下两行内容，五列最小总宽收在折叠断点内', () => {
+  const panel = skillsPanelSource();
+  const grid = ruleBody(panel, '.skills-row');
+  const columnsText = /grid-template-columns:\s*([^;]+);/.exec(grid);
+  assert.ok(columnsText, '版本列表格必须有 grid-template-columns');
+
+  // `minmax(150px, 1fr) 72px 160px 220px 120px` → [150, 72, 160, 220, 120]。
+  const tracks = [...columnsText[1].matchAll(/minmax\(\s*([\d.]+)px[^)]*\)|([\d.]+)px/g)];
+  assert.equal(tracks.length, 5, '必须是五列');
+  const mins = tracks.map(([, minmaxPx, fixedPx]) => Number(minmaxPx ?? fixedPx));
+
+  // 第 3 列 = 版本列。`内置 0.15.51 (6b545a7)` 12px + padding 约 140px，
+  // 加上 14px 主版本号，160px 才够两行都不截断。
+  assert.ok(mins[2] >= 150, `版本列宽度 ${mins[2]}px 小于 150px，chip 会溢出`);
+  assert.ok(mins[1] <= 72, `来源列 ${mins[1]}px 过宽，白占版本列的空间`);
+
+  const gap = Number(/gap:\s*(\d+)px;/.exec(grid)?.[1]);
+  assert.ok(Number.isFinite(gap), '五列必须有显式 gap');
+  const total = mins.reduce((sum, px) => sum + px, 0) + gap * (mins.length - 1);
+  assert.equal(total, 770, `五列最小总宽应按 150+72+160+220+120+4×12 算出 770，实际 ${total}`);
+
+  // 折叠断点必须 ≥ 最小总宽，否则 720–770px 区间里五列被压到溢出。
+  const breakpoints = [...panel.matchAll(/@container\s*\(max-width:\s*(\d+)px\)/g)].map((m) => Number(m[1]));
+  assert.ok(breakpoints.length > 0, '技能表必须有 @container 折叠断点');
+  const narrowest = Math.min(...breakpoints);
+  assert.ok(narrowest >= total, `折叠断点 ${narrowest}px 小于五列最小总宽 ${total}px`);
+});
+
+test('版本格竖排：主版本行与内置 chip 分两行，不横着挤一列', () => {
+  const panel = skillsPanelSource();
+  const versionCell = panel.slice(
+    panel.indexOf('<div class="skills-row__version"'),
+    panel.indexOf('<div class="skills-row__targets"'),
+  );
+  assert.match(versionCell, /<div class="skills-version-main">/, '主版本号包一层 flex 行');
+  assert.match(versionCell, /class="meta-version"/);
+  assert.ok(
+    versionCell.indexOf('</div>') < versionCell.indexOf('<BuiltinVersionChip'),
+    'chip 必须排在 `.skills-version-main` 之外（下一行）',
+  );
+
+  const versionCss = ruleBody(panel, '.skills-row__version');
+  assert.match(versionCss, /flex-direction:\s*column;/, '版本格必须竖排');
+  assert.match(versionCss, /align-items:\s*flex-start;/);
+  const mainCss = ruleBody(panel, '.skills-version-main');
+  assert.match(mainCss, /flex-wrap:\s*wrap;/);
+  assert.match(mainCss, /max-width:\s*100%;/);
+  // 窄态靠右：折叠后版本格在第二列，右对齐才与操作列同一条边。
+  assert.match(panel, /\.skills-row__version\s*\{\s*grid-column:\s*2;\s*grid-row:\s*2;\s*align-items:\s*flex-end;/);
+});
+
+test('包级总开关：摘要与 DeepSeek / MiniMax 分成两行，不再挤成一段', () => {
+  const panel = skillsPanelSource();
+  const start = panel.indexOf('v-if="row.package_toggle"');
+  assert.ok(start >= 0);
+  const end = panel.indexOf('v-else', start);
+  const branch = panel.slice(start, end);
+
+  assert.match(branch, /class="skill-package-toggle"/, '外层必须是独立容器');
+  assert.match(
+    branch,
+    /<div class="skill-package-summary">[\s\S]*全部 \{\{ row\.skills\.length \}\} 项技能[\s\S]*<\/div>\s*<div class="skill-targets">/,
+    '摘要标签必须独占一行，两枚总开关才排到第二行',
+  );
+
+  const toggleCss = ruleBody(panel, '.skill-package-toggle');
+  assert.match(toggleCss, /flex-direction:\s*column;/);
+  const summaryCss = ruleBody(panel, '.skill-package-summary');
+  assert.match(summaryCss, /flex-wrap:\s*wrap;/);
+  assert.match(summaryCss, /align-items:\s*center;/);
+});
+
 test('回退失败只收敛为失败提示，不把异常抛回面板', async (t) => {
   const Action = await rollbackAction(t);
   const { progressCalls } = await import('../src/shell/progress.js');
