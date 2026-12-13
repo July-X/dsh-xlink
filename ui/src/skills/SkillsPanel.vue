@@ -377,6 +377,28 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
                 <el-tag v-if="packageMissingCount(row) > 0" size="small" type="warning" effect="plain">
                   文件缺失（{{ packageMissingCount(row) }}）
                 </el-tag>
+                <!-- 与上游 pstack 的差别和用法：只挂在包级行，不占常驻空间。
+                     依据见设计稿 3、4.3、4.4、4.5；文案改动时同步
+                     `ui/test/skillPackageToggle.test.js` 的断言。 -->
+                <el-tooltip placement="top" effect="dark">
+                  <template #content>
+                    和上游 pstack 的差别<br />
+                    · 多一个适配技能 pstack-dsh：映射 Cursor 的工具名和包内路径<br />
+                    · 启用是整包总开关，不逐条开关<br />
+                    · MiniMax 侧默认关，要用面板的 MiniMax 总开关整包打开<br />
+                    · 59 条技能不进模型目录，从 / 菜单手动打<br />
+                    <br />
+                    怎么用<br />
+                    · 新会话先打 /pstack-dsh，再打 /poteto-mode<br />
+                    · 更新点「检查更新」，更新过才会出现「回退到内置版本」
+                  </template>
+                  <el-icon
+                    class="head-tip-icon"
+                    tabindex="0"
+                    role="note"
+                    aria-label="pstack 集成与上游的差别和使用方法"
+                  ><InfoFilled /></el-icon>
+                </el-tooltip>
               </div>
               <div class="skill-targets">
                 <!-- 主动关闭会一次摘掉整包技能，所以先弹确认框；开启直接执行

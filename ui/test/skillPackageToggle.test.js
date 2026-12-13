@@ -119,6 +119,17 @@ test('Rust 命令签名、注册与权限清单三处齐全', () => {
   assert.match(acl, /"skill_set_package_mcode_enabled"/);
 });
 
+test('pstack 行的提示写清与上游差别和两条斜杠命令', () => {
+  const branch = packageBranch();
+  assert.match(branch, /pstack-dsh/, '提示要写清多出的适配技能');
+  assert.match(branch, /\/pstack-dsh/);
+  assert.match(branch, /\/poteto-mode/);
+  assert.match(branch, /整包总开关/);
+  // 提示只挂在包级分支；逐技能分支不该出现这份说明。
+  const perSkill = panel.slice(panel.indexOf('<template v-else>'));
+  assert.doesNotMatch(perSkill, /\/poteto-mode/);
+});
+
 test('后端整包切换是原子的：冲突时回滚新物化且不写清单', () => {
   const manage = readShellSource('manage.rs');
   assert.match(manage, /pub\(crate\) fn set_package_enabled_into\(/);
