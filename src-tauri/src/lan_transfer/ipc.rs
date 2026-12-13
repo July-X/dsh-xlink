@@ -154,7 +154,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             drop(state);
             if let Some(path) = app.dialog().file().blocking_pick_folder() {
                 let path = path.into_path().map_err(|_| "请选择本机目录")?;
-                FrozenDirectory::open(&path, 0)
+                prepare(&service.root, Some(&path), 0)
                     .map_err(|_| format!("请选择可写的{VOLUME_HINT}"))?;
                 change_folder(service, Some(path))?;
             }

@@ -23,8 +23,7 @@
 //!   （`RENAME_EXCL`），落不了盘。黑名单会漏掉新出现的网络文件系统。
 //!
 //! **与 Windows 侧的已知差异**：macOS 没有「句柄关闭即删除」，落盘中途进程
-//! 被杀会留下 `.xlink-lan-<pid>-*.part`；下一次打开接收目录时按 pid 清理已无主
-//! 的那几个（见 `sweep_stale`）。
+//! 被杀可能留下暂存文件；只在应用的私有暂存目录按 pid 清理，不扫描收件目录。
 
 use super::files_common::read_exact_digest;
 #[cfg(test)]
@@ -46,6 +45,7 @@ const O_NOFOLLOW: libc::c_int = 0x00000100;
 /// 落盘临时文件名前缀。带 pid 是为了认出「主人已经没了」的残留。
 const STAGE_PREFIX: &str = ".xlink-lan-";
 const STAGE_SUFFIX: &str = ".part";
+const STAGE_DIRECTORY: &str = ".received-staging";
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -170,6 +170,16 @@ fn open_dir(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(file)
 }
 
+fn ensure_child_dir(parent: &File, name: &OsStr) -> io::Result<File> {
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), cstr(name)?.as_ptr(), 0o700) } != 0 {
+        let error = last_error();
+        if error.raw_os_error() != Some(libc::EEXIST) {
+            return Err(error);
+        }
+    }
+    open_dir(parent, name)
+}
+
 /// 打开根目录的一个直接子项。
 ///
 /// macOS 的 `/var`、`/tmp`、`/etc` 都是指向 `/private/…` 的系统链接
@@ -264,14 +274,19 @@ fn remove_child(dir: &File, name: &OsStr) -> io::Result<()> {
 }
 
 /// 原子改名，且**不覆盖**已存在的目标。
-fn rename_exclusive(dir: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
+fn rename_exclusive(
+    source_dir: &File,
+    from: &OsStr,
+    dest_dir: &File,
+    to: &OsStr,
+) -> io::Result<()> {
     let source = cstr(from)?;
     let target = cstr(to)?;
     if unsafe {
         libc::renameatx_np(
-            dir.as_raw_fd(),
+            source_dir.as_raw_fd(),
             source.as_ptr(),
-            dir.as_raw_fd(),
+            dest_dir.as_raw_fd(),
             target.as_ptr(),
             libc::RENAME_EXCL,
         )
@@ -459,8 +474,7 @@ fn read_dir_names(dir: &File) -> io::Result<Vec<String>> {
 /// 判断主人是否还活着（`kill(pid, 0)` 只查存在性、不发信号），只删死掉的那几个
 /// —— 活着的实例正在写的文件不能碰。
 ///
-/// **只对默认接收目录做**：那是应用自己建的目录，删的也只可能是本应用按固定
-/// 命名建的暂存文件（归属可证）。用户自选的目录不扫描、不删——那是用户的地方。
+/// 只扫描应用的私有暂存目录；正式文件和用户自选目录都不扫描。
 fn sweep_stale(dir: &File) {
     let Ok(names) = read_dir_names(dir) else {
         return;
@@ -574,6 +588,7 @@ impl Source {
 pub(super) struct FrozenDirectory {
     path: PathBuf,
     directories: Vec<File>,
+    staging: Option<File>,
 }
 
 impl FrozenDirectory {
@@ -581,34 +596,72 @@ impl FrozenDirectory {
     /// 里写自己命名的文件，不去清理别的（哪怕名字看着像我们的暂存文件）。
     pub(super) fn open(path: &Path, total: u64) -> io::Result<Self> {
         let directories = pin_directories(path)?;
-        Self::check(path.to_owned(), directories, total)
+        Self::check(path.to_owned(), directories, None, total)
     }
 
-    /// 默认接收目录（应用自建的 `received/`）。无主残留在这里清。
+    pub(super) fn open_custom(root: &Path, path: &Path, total: u64) -> io::Result<Self> {
+        let directories = pin_directories(path)?;
+        let root = pin_directories(root)?;
+        match stat_at(root.last().unwrap(), OsStr::new(STAGE_DIRECTORY)) {
+            Ok(staging) => {
+                for dir in &directories {
+                    let dir = stat(dir)?;
+                    if dir.st_dev == staging.st_dev && dir.st_ino == staging.st_ino {
+                        return Err(invalid("cannot receive into the private staging directory"));
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Self::check(path.to_owned(), directories, None, total)
+    }
+
+    /// 正式文件与自动清扫的暂存文件必须位于不同的目录。
     pub(super) fn open_default(data_root: &Path, total: u64) -> io::Result<Self> {
         let mut directories = pin_directories(data_root)?;
         let parent = directories.last().unwrap();
-        let received = OsStr::new("received");
-        // SAFETY: 名字是常量；fd 在本次调用内有效。
-        if unsafe { libc::mkdirat(parent.as_raw_fd(), cstr(received)?.as_ptr(), 0o700) } != 0 {
-            let error = last_error();
-            if error.raw_os_error() != Some(libc::EEXIST) {
-                return Err(error);
-            }
+        let received = ensure_child_dir(parent, OsStr::new("received"))?;
+        let staging = ensure_child_dir(parent, OsStr::new(STAGE_DIRECTORY))?;
+        let dest = stat(&received)?;
+        let stage = stat(&staging)?;
+        if stage.st_dev != dest.st_dev
+            || stage.st_ino == dest.st_ino
+            || stage.st_uid != unsafe { libc::geteuid() }
+            || stage.st_mode & 0o077 != 0
+        {
+            return Err(invalid(
+                "staging must be private and on the destination volume",
+            ));
         }
-        directories.push(open_dir(parent, received)?);
-        let directory = directories.last().unwrap();
-        sweep_stale(directory);
-        Self::check(data_root.join("received"), directories, total)
+        directories.push(received);
+        Self::check(
+            data_root.join("received"),
+            directories,
+            Some(staging),
+            total,
+        )
     }
 
-    fn check(path: PathBuf, directories: Vec<File>, total: u64) -> io::Result<Self> {
+    fn check(
+        path: PathBuf,
+        directories: Vec<File>,
+        staging: Option<File>,
+        total: u64,
+    ) -> io::Result<Self> {
         let directory = directories.last().unwrap();
         ensure_landing_volume(directory)?;
+        if let Some(staging) = &staging {
+            sweep_stale(staging);
+        }
         if total > free_space(directory)? {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
-        let frozen = Self { path, directories };
+        let frozen = Self {
+            path,
+            directories,
+            staging,
+        };
         drop(frozen.stage("probe")?);
         Ok(frozen)
     }
@@ -621,14 +674,21 @@ impl FrozenDirectory {
         self.directories.last().unwrap()
     }
 
+    fn staging_directory(&self) -> &File {
+        self.staging.as_ref().unwrap_or_else(|| self.directory())
+    }
+
     fn verify_pinned(&self) -> io::Result<()> {
-        self.directories.iter().try_for_each(|file| {
-            let value = stat(file)?;
-            if value.st_mode & libc::S_IFMT != libc::S_IFDIR {
-                return Err(invalid("not an ordinary directory"));
-            }
-            Ok(())
-        })
+        self.directories
+            .iter()
+            .chain(self.staging.iter())
+            .try_for_each(|file| {
+                let value = stat(file)?;
+                if value.st_mode & libc::S_IFMT != libc::S_IFDIR {
+                    return Err(invalid("not an ordinary directory"));
+                }
+                Ok(())
+            })
     }
 
     pub(super) fn stage(&self, name: &str) -> io::Result<StagedFile<'_>> {
@@ -639,7 +699,7 @@ impl FrozenDirectory {
             std::process::id(),
             rand::random::<u128>()
         );
-        let file = create_child(self.directory(), OsStr::new(&temporary))?;
+        let file = create_child(self.staging_directory(), OsStr::new(&temporary))?;
         self.verify_pinned()?;
         Ok(StagedFile {
             directory: self,
@@ -680,7 +740,10 @@ impl<'a> StagedFile<'a> {
                 // 收了一半就失败：句柄在这里关掉、半截文件在这里删掉，不给目录
                 // 留残骸（Windows 侧靠 delete-on-close 达到同一效果）。
                 drop(file);
-                let _ = remove_child(self.directory.directory(), OsStr::new(&self.temporary));
+                let _ = remove_child(
+                    self.directory.staging_directory(),
+                    OsStr::new(&self.temporary),
+                );
                 Err(error)
             }
         }
@@ -714,7 +777,10 @@ impl Drop for StagedFile<'_> {
         }
         // 句柄先关，再删名字：macOS 允许删掉已打开的文件，但先关更干净。
         drop(self.file.take());
-        let _ = remove_child(self.directory.directory(), OsStr::new(&self.temporary));
+        let _ = remove_child(
+            self.directory.staging_directory(),
+            OsStr::new(&self.temporary),
+        );
     }
 }
 
@@ -731,8 +797,9 @@ impl<'a> PreparedFile<'a> {
                 suffixed_name(&self.0.name, index)
             };
             match rename_exclusive(
-                directory.directory(),
+                directory.staging_directory(),
                 OsStr::new(&self.0.temporary),
+                directory.directory(),
                 OsStr::new(&name),
             ) {
                 Ok(()) => {
@@ -921,6 +988,24 @@ mod tests {
     }
 
     #[test]
+    fn default_staging_does_not_share_the_published_directory() {
+        let temp = TestDir::new();
+        let frozen = FrozenDirectory::open_default(&temp.0, 4).unwrap();
+        let mut first = frozen.stage("saved.txt").unwrap();
+        first.receive(&mut &b"data"[..], 4).unwrap();
+        first.commit(Sha256::digest(b"data").into()).unwrap();
+        let second = frozen.stage("next.txt").unwrap();
+        assert_eq!(fs::read_dir(frozen.path()).unwrap().count(), 1);
+        drop(second);
+        let reopened = FrozenDirectory::open_default(&temp.0, 0).unwrap();
+        assert_eq!(
+            fs::read(reopened.path().join("saved.txt")).unwrap(),
+            b"data"
+        );
+        assert!(FrozenDirectory::open_custom(&temp.0, &temp.0.join(STAGE_DIRECTORY), 0).is_err());
+    }
+
+    #[test]
     fn abandoned_process_leaves_no_staging_file_after_sweep() {
         const CHILD_DIR: &str = "XLINK_TEST_LAN_MAC_ABANDONED_STAGE";
         if let Some(home) = std::env::var_os(CHILD_DIR) {
@@ -942,10 +1027,13 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(41));
+        let staging = temp.0.join(STAGE_DIRECTORY);
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 1);
         // 主人已死（pid 不在了），下一次打开默认接收目录时清掉残留。
         drop(frozen);
         let again = FrozenDirectory::open_default(&temp.0, 0).unwrap();
         assert_eq!(std::fs::read_dir(again.path()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
     }
 
     /// 选中的源是 FIFO/字符设备时必须立刻拒，不能把传输任务永久挂住。
