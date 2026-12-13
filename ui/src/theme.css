@@ -2848,6 +2848,22 @@ html:not(.dark) .home-whale {
   flex-shrink: 0;
 }
 
+/* 内置快照 chip：与落地模式 chip 同形，走 info 调，避免和「已锁定版本」
+   那枚 warning 色标签抢注意力。 */
+.builtin-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  font-size: var(--fs-5);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, var(--text-secondary));
+  background: var(--overlay-soft);
+  border: 1px dashed var(--accent, var(--text-secondary));
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
 /* 「链接」档与插件页 `.entity-mode.is-link` 同一套 success 口径：原先写死的
    EP 浅色绿 #67c23a 在浅底上 2.2:1，暗色底上又偏灰。 */
 .mode-chip-link {

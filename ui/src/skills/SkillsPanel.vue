@@ -6,6 +6,8 @@
 // 排版目标：包信息与动作分区；版本 tag 与包名同行，包级说明收敛为单行并通过
 // Tooltip 承载全文；逐技能开关放在包头，包体保持简洁。
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
+import BuiltinVersionChip from './BuiltinVersionChip.vue';
+import BuiltinRollbackAction from './BuiltinRollbackAction.vue';
 import { mcodeExperience } from '../kernel/experience.js';
 import { mcode, refreshMcodeStatus } from '../kernel/mcode.js';
 import { computed, watch } from 'vue';
@@ -18,6 +20,8 @@ import {
   uninstallSkill,
   setSkillEnabled,
   setSkillMcodeEnabled,
+  setPackageSkillEnabled,
+  setPackageSkillMcodeEnabled,
   moveAsideShadowedSkills,
   moveAsideConflictingSkills,
   checkSkillUpdates,
@@ -105,6 +109,82 @@ function skillMcodeKey(id, name) {
 function toggleSkillMcode(row, skill, enabled) {
   return withLoading(skillMcodeKey(row.id, skill.name), () =>
     setSkillMcodeEnabled(row.id, skill.name, enabled)
+  );
+}
+
+// --- 包级总开关（只有 row.package_toggle 的包，例如 pstack） ------------------
+//
+// 所有者要求「启用范围」对 pstack 是一个总开关：开启 = 全包启用，关闭 = 全包
+// 禁用，不在 61 条逐项开关里让用户选。判据在后端（`package_toggle`），UI 只按
+// 它选择渲染方式；其它社区包仍走上面的逐技能分支，行为不变。
+function packageEnabledKey(id) {
+  return `pkgEnabled:${id}`;
+}
+
+function packageMcodeKey(id) {
+  return `pkgMcode:${id}`;
+}
+
+function packageAllEnabled(row) {
+  return row.skills.length > 0 && row.skills.every((skill) => skill.enabled);
+}
+
+function packageMcodeAllEnabled(row) {
+  return row.skills.length > 0 && row.skills.every((skill) => skill.mcode_enabled);
+}
+
+function packageEnabledCount(row) {
+  return row.skills.filter((skill) => skill.enabled).length;
+}
+
+// 历史数据里可能出现混合启用态（老版本逐项关过、或升级前的手工状态）：
+// 总开关仍可用，但要如实标出「部分启用」，不能让用户以为整包全开。
+function packagePartiallyEnabled(row) {
+  const enabled = packageEnabledCount(row);
+  return enabled > 0 && enabled < row.skills.length;
+}
+
+function packageMissingCount(row) {
+  return row.skills.filter((skill) => skill.enabled && !skill.present).length;
+}
+
+function packageMcodeTip(row) {
+  const state = packageMcodeAllEnabled(row) ? '整包已启用' : '整包未启用';
+  if (!mcode.view?.instance_id) {
+    return 'MiniMax：' + state + '。尚未安装 MiniMax，安装后可在此控制是否启用整包技能。';
+  }
+  return 'MiniMax：' + state + '，下次启动 MiniMax 工作台后生效，与 DeepSeek 互不影响。';
+}
+
+// 主动关闭要确认：一次开关会动 61 条技能，且对运行中的工作台即时生效。
+// 开启不需要确认（加回来是用户的明确意图，且失败会整批回滚）。
+async function togglePackageSkills(row, value) {
+  if (value === false) {
+    const ok = await confirmDialog(
+      '停用 ' + row.name + ' 全部技能？',
+      '停用后将从 DeepSeek 工作台移除 ' + row.name + ' 全部 ' + row.skills.length +
+        ' 项技能并即时生效，文件仍保留在中央技能库，随时可重新开启。',
+      '停用'
+    );
+    if (!ok) return;
+  }
+  await withLoading(packageEnabledKey(row.id), () =>
+    setPackageSkillEnabled(row.id, row.name, row.skills.length, value)
+  );
+}
+
+async function togglePackageMcode(row, value) {
+  if (value === false) {
+    const ok = await confirmDialog(
+      '关闭 ' + row.name + ' 的 MiniMax 接入？',
+      '关闭后下次启动 MiniMax 工作台将不再同步 ' + row.name + ' 全部 ' +
+        row.skills.length + ' 项技能，不影响 DeepSeek 侧。',
+      '关闭'
+    );
+    if (!ok) return;
+  }
+  await withLoading(packageMcodeKey(row.id), () =>
+    setPackageSkillMcodeEnabled(row.id, row.name, row.skills.length, value)
   );
 }
 
@@ -267,8 +347,50 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
             <span class="meta-version">{{ row.installed_version || '—' }}</span>
             <span v-if="row.latest_version" class="meta-upgrade">→ {{ row.latest_version }}</span>
             <span v-if="row.pinned && row.origin !== 'local'" class="meta-pinned">已锁定版本</span>
+            <!-- 内置快照版本 chip：只有壳给出 `builtin_version` 且包 id 匹配时
+                 才有内容，判据在后端（见 skills/builtinSnapshot.js）。 -->
+            <BuiltinVersionChip :row="row" />
           </div>
           <div class="skills-row__targets" role="cell">
+            <!-- 包级总开关（pstack）：一行管全包，不枚举 61 条子技能。
+                 判据在后端 `row.package_toggle`，其它社区包继续走下面的逐技能分支。 -->
+            <div v-if="row.package_toggle" class="skill-targets">
+              <span class="target-name">全部 {{ row.skills.length }} 项技能</span>
+              <span v-if="packagePartiallyEnabled(row)" class="target-name">
+                部分启用（{{ packageEnabledCount(row) }}/{{ row.skills.length }}）
+              </span>
+              <el-tag v-if="packageMissingCount(row) > 0" size="small" type="warning" effect="plain">
+                文件缺失（{{ packageMissingCount(row) }}）
+              </el-tag>
+              <!-- 主动关闭会一次摘掉整包技能，所以先弹确认框；开启直接执行
+                   （后端保证全开是原子的，中途冲突整批回滚）。 -->
+              <span class="target-control" tabindex="0" :aria-label="'DeepSeek：' + row.name">
+                <span class="target-label deepseek-wordmark">DeepSeek</span>
+                <el-switch
+                  :model-value="packageAllEnabled(row)"
+                  :loading="isLoading(packageEnabledKey(row.id))"
+                  :disabled="globalBusy"
+                  size="small"
+                  :aria-label="(packageAllEnabled(row) ? '停用 ' : '启用 ') + row.name + ' 全部技能'"
+                  @change="(value) => togglePackageSkills(row, value)"
+                />
+              </span>
+              <el-tooltip v-if="mcodeExperience" placement="top" :content="packageMcodeTip(row)">
+                <span class="target-control" tabindex="0" :aria-label="'MiniMax：' + packageMcodeTip(row)">
+                  <span class="target-label minimax-wordmark">MiniMax</span>
+                  <el-switch
+                    :model-value="packageMcodeAllEnabled(row)"
+                    :loading="isLoading(packageMcodeKey(row.id))"
+                    :disabled="globalBusy || !mcodeTargetReady"
+                    size="small"
+                    :aria-label="'MiniMax 接入技能 ' + row.name + ' 全部技能'"
+                    @change="(value) => togglePackageMcode(row, value)"
+                  />
+                  <span v-if="packageMcodeAllEnabled(row)" class="target-state">下次启动生效</span>
+                </span>
+              </el-tooltip>
+            </div>
+            <template v-else>
             <div v-for="skill in row.skills" :key="'skill-control-' + skill.name" class="skill-targets">
               <el-tag v-if="skill.enabled && !skill.present" size="small" type="warning" effect="plain">
                 文件缺失
@@ -300,8 +422,12 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
                 </span>
               </el-tooltip>
             </div>
+            </template>
           </div>
           <div class="skills-row__actions entity-actions" role="cell">
+            <!-- 回退到内置版本：当前安装版本与内置快照 commit 不一致时才出现。
+                 判据与确认文案都在 skills/builtinSnapshot.js，前端不解析版本串。 -->
+            <BuiltinRollbackAction :row="row" />
             <el-tooltip v-if="row.latest_version" :content="'更新到 ' + row.latest_version" placement="top" effect="dark">
               <el-button
                 class="entity-action entity-action-update"

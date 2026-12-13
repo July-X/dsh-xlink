@@ -52,6 +52,15 @@ jobs:
         # The standalone protocol fixture itself does not run tauri-build.
         run: pnpm run prep:builtin
 
+      - name: Prepare pstack builtin snapshot
+        # check:static 里的 check:pstack 与 check:builtin 同一条纪律：资源是
+        # 构建期产物，先生成再校验；缺产物时 --check 直接报错而不是静默放行。
+        env:
+          # 显式传同一个镜像仓 tag：CI 不允许依赖脚本里的硬编码兜底
+          # （CI=true 时脚本本身也会拒绝静默回退）。
+          PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
+        run: pnpm run prep:pstack
+
       # 本地与两条 workflow 共用同一份清单；release 编译由平台打包 job 负责。
       - name: Check JavaScript, plugins and UI bundle
         run: pnpm run check:js
@@ -86,6 +95,17 @@ jobs:
 
       - name: Prepare builtin plugin resources
         run: node scripts/prepare-builtin-plugins.mjs
+
+      - name: Prepare pstack builtin snapshot
+        # resources/pstack 同样登记在 tauri.conf.json 的 bundle.resources 里，
+        # tauri-build 会校验目录存在：少这一步 cargo test 会死于
+        # `resource path 'resources/pstack' doesn't exist`。--check 顺带证明
+        # 内置快照与镜像仓 tag 一致（tag / commit / contentSha256 / 逐文件 sha256）。
+        env:
+          PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
+        run: |
+          node scripts/prepare-pstack-bundle.mjs
+          node scripts/prepare-pstack-bundle.mjs --check
 
       - name: Check Rust tests and Clippy
         run: npm run check:rust:tests
@@ -144,6 +164,15 @@ jobs:
         # 同样死于 `resource path 'resources/builtin-plugins' doesn't exist`。
         shell: bash
         run: node scripts/prepare-builtin-plugins.mjs
+
+      - name: Prepare pstack builtin snapshot
+        # 同上：bundle.resources 里的每一项都会被 build script 校验。
+        env:
+          PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
+        shell: bash
+        run: |
+          node scripts/prepare-pstack-bundle.mjs
+          node scripts/prepare-pstack-bundle.mjs --check
 
       - name: Run Rust tests on Windows
         # 判据口径与本地 `npm run check` 的 check:rust 一致（`--locked`），只是不带

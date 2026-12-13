@@ -88,6 +88,37 @@ export function setSkillEnabled(id, name, enabled) {
   );
 }
 
+/// 包级总开关：一次启用/停用整包全部技能（当前只有 pstack 镜像包这样呈现）。
+///
+/// 用户看到的是一行开关而不是 61 条逐项开关；后端保证「全开」是原子的
+/// （中途遇到同名冲突会整批回滚，不会留半包）。
+export function setPackageSkillEnabled(id, name, count, enabled) {
+  const verb = enabled ? '启用' : '停用';
+  return withProgress(
+    {
+      cmd: 'skill_set_package_enabled',
+      start: `正在${verb} ${name} 全部 ${count} 项技能 …`,
+      done: `${name} 全部 ${count} 项技能已${verb}` + effectSuffix(),
+      fail: `${verb}失败：${name}`,
+    },
+    (channel) => ({ id, enabled, onEvent: channel })
+  );
+}
+
+/// 包级 MiniMax 总开关：整包统一接入/不接入，不碰活动视图、不影响 DSH。
+export function setPackageSkillMcodeEnabled(id, name, count, enabled) {
+  const verb = enabled ? '启用' : '停用';
+  return withProgress(
+    {
+      cmd: 'skill_set_package_mcode_enabled',
+      start: `正在${verb} ${name} 全部 ${count} 项技能的 MiniMax 接入 …`,
+      done: `已在 MiniMax ${verb} ${name} 全部 ${count} 项技能，下次启动生效`,
+      fail: `${verb}失败：${name}`,
+    },
+    () => ({ id, enabled })
+  );
+}
+
 /// 技能接入 MiniMax 的开关。安装与中央库是全局的，这里只改目标标记：
 /// 不动物化、不影响 DSH；下次启动 MiniMax 工作台时同步。
 export function setSkillMcodeEnabled(id, name, enabled) {

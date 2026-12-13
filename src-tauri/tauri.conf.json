@@ -45,7 +45,8 @@
     "shortDescription": "DeepSeek Harness desktop shell",
     "longDescription": "Desktop shell that runs the DeepSeek Harness web UI with kernel version management and updates.",
     "resources": {
-      "resources/builtin-plugins": "builtin-plugins"
+      "resources/builtin-plugins": "builtin-plugins",
+      "resources/pstack": "pstack"
     },
     "icon": [
       "icons/32x32.png",

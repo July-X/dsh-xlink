@@ -60,6 +60,14 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: pnpm run prep:builtin
 
+      - name: Prepare pstack builtin snapshot
+        # 预热 job 同样会跑 tauri build（--no-bundle），bundle.resources 的每个
+        # 目录都必须存在，所以这里也要生成快照。tag 显式传入，与正式发布同一份。
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        env:
+          PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
+        run: pnpm run prep:pstack
+
       - name: Compile the release dependency graph without packaging
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: pnpm exec tauri build --no-bundle -- --locked

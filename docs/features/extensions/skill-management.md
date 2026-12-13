@@ -106,6 +106,7 @@ P5 之前的旧布局 `<xlink_home>/skills/` 既当中央库又当活动根，�
 ## 启用 / 禁用
 
 > **面板现状**：面板已接线启停。「已安装」卡片在包头为每个包内技能提供两个目标开关（`skill_set_enabled` / `skill_set_mcode_enabled`，分别挂 `skillEnabled:<包 id>:<技能名>` 与 `skillMcode:<包 id>:<技能名>` 的 loading key）。粒度是**单个技能**而不是整包：停用比整包卸载轻，条目留在中央库、随时可恢复。状态不一致（`enabled: true` 但条目不在活动根中）时保留「条目缺失」提示，可先「重新同步」。
+> **例外：pstack 镜像包用包级总开关**（2026-12-13 所有者要求）。后端 `SkillRow.package_toggle` 为 `true` 的包在面板只渲染一行「全部 N 项技能」+ DeepSeek / MiniMax 两枚总开关，不枚举子技能；开启 = 全包启用（`skill_set_package_enabled`，中途冲突整批回滚、不写半包），关闭 = 全包禁用且**先弹确认框**；MiniMax 走 `skill_set_package_mcode_enabled`（整包统一标记、不动物化）。判据只认 pstack-mirror 的包 id（内置 seed 与手动完整 URL 安装同一 id），其它社区包完全不受影响。整包停用状态下升级重种时，新增技能继承 `enabled = false`；MiniMax 统一开/关时同样继承。
 
 - **禁用** = 从活动根摘除该技能的条目（源完好保留在中央库），store.json 记 `enabled: false`；**启用** = 重建链接或副本并刷新指纹。
 - **两个内核各开各的**（2026-11-08 用户要求「安装本身应该是全局性质，通过启用控制它在那边内核生效」）：安装与中央库始终全局、只有一份，开关只决定哪个内核读到这份技能。DSH 那一侧就是上面的活动根启停（运行中的工作台即时生效）；MiniMax 那一侧是 store.json 里的 `mcode_enabled`（老清单没有这个字段时跟随 `enabled`，兼容加标记之前的行为）。切换 DSH 开关时，如果 `mcode_enabled` 还没被显式设置过，会先把当时的有效值钉住再改——否则「停用 DSH」会顺带把 MiniMax 那份也停掉。MiniMax 的同步在下次启动新内核时按 `mcode_enabled` 收（不看 DSH 的 `enabled`），同步失败 / 冲突的处置不变。
@@ -142,6 +143,17 @@ P5 之前的旧布局 `<xlink_home>/skills/` 既当中央库又当活动根，�
 「检查更新」遍历 store.json 写回结果；网络请求在商店写锁之外执行，提交时会重新读取清单并确认安装版本没有变化，避免旧检查结果覆盖并发完成的更新。UI 徽标与逐行「更新」按钮沿用插件面板。更新 = 原位重拉中央库（`.tmp-*` → `.new-*` → `.backup-*` 三段式替换）→ **重新扫描技能集合并校正物化视图**（新增补链、消失拆链并在进度里列出增删明细，幸存技能保留各自的启用状态）→ 即时生效。已有复制副本（包括 link 失败的回退副本）在来源内容变化时也重新物化；用户改过的副本先移走保留，记录指纹读不出不能作为相同内容的证据。本地文件夹来源不做版本检查，但保留手动「重新同步」：改完源文件夹后一键重导并按同样的增删逻辑校正物化视图。
 
 Windows 上若旧技能目录暂时被占用，更新会短暂重试备份。备份仍失败时不会发布新版，原版本和启用状态保持不变。升级到修复后的构建后，请将仍在运行的 DSH 工作台重启一次，让受管技能监听切换为轮询；若仍失败，请关闭其他可能占用目录的程序后重试。
+
+## 内置 pstack 快照（种子包、更新与回退）
+
+发布构建把镜像仓（`https://github.com/July-X/pstack-mirror`）一个 tag 的整棵树放进应用资源 `resources/pstack/`，壳在启动时（`skills::reconcile` 之后、建窗前）把它当作一次**普通商店安装**种进中央库。它不是新的来源类型：item 与手动用完整 URL 安装完全同形（`origin: git`、`source = repo_url = 镜像仓 URL`、`installed_version = mirrorCommit 前 7 位`），后续的 `check_updates` / `skill_update` 无缝接管。
+
+- **首次 seed**：61 条技能全部 `enabled = true`，并**显式**把 `mcode_enabled` 置为 `false`（MiniMax 读到的是原始 Cursor 内容，用户需要时可在面板用 MiniMax 总开关整包打开）。
+- **应用升级**：只有「未主动更新过」（`installed_version == seedState.seedVersion`）且未钉版的包才随新内置快照自动重种；重种保留当前启用状态（整包停用时新增技能继承 `enabled = false`，MiniMax 统一开/关时继承该值，混合态回落 `enabled = true, mcode_enabled = false`）。用户更新过或钉过版的包不动内容，只刷新种子状态里的应用版本。自动重种**保留**用户已看到的「可更新到 x」提示（除非它正好等于刚种入的版本，此时清空避免假角标）。
+- **回退**：面板包行显示「内置 0.15.51 (6b545a7)」chip；当前安装版本与内置 commit 不一致时出现「回退到内置版本」按钮，确认后离线走同一套 `.tmp-*` → `.new-*` → `.backup-*` 替换，保留开关、解钉并清空 `latest_version`，之后仍可再点「更新」。
+- **卸载**：同一应用版本内不重种；跨应用版本且 item 仍不存在时恢复内置属性（本次不做「永不再种」偏好）。
+- **安全与幂等**：bundle 缺 `bundle-manifest.json`、逐文件 sha256 / `contentSha256` 不匹配、适配层缺失时跳过并写 `store.warning`；读不出或损坏的 `store.json` 绝不按空清单覆盖；活动视图有同名技能时跳过种入并提示先处理冲突。`skills/packages/pstack-bundle.json` 记录 `{ packageId, appVersion, seedVersion, seededAt }`，与 `store.json` 同级，暂存回收按前缀自然放过它。
+- **dev 联调**：`PSTACK_BUNDLE_ROOT` 指向生成好的快照目录（含 `bundle-manifest.json`），不是打包脚本用的 `PSTACK_BUNDLE_DIR`（镜像仓 checkout）；配错会写 warning 而不是静默跳过。接线与校验见[开发验证](../../operations/development.md)与[设计稿](pstack-skill-mirror-design.md)。
 
 ## 手动安装与社区浏览入口
 
