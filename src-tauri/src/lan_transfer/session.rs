@@ -8,12 +8,13 @@ use super::{
 use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
-    sync::Arc,
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
 const SESSION_LIMIT: usize = 12;
 const SESSION_TIME: Duration = Duration::from_secs(45 * 60);
+const INVITE_POLL: Duration = Duration::from_millis(100);
 
 pub(super) struct Session {
     pub(super) service: Arc<Service>,
@@ -172,11 +173,12 @@ pub(super) fn incoming(
                         files: files.clone(),
                         folder: service.folder(&state),
                     };
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    let until = Instant::now() + INVITE_TIME;
                     state.pending = Some(Pending {
                         view,
                         peer: peer.clone(),
-                        until: Instant::now() + INVITE_TIME,
+                        until,
                         decision: tx,
                     });
                     state.remember_seen(&peer, id);
@@ -187,15 +189,15 @@ pub(super) fn incoming(
                         Some(&local_id),
                         INVITE_TIME + network::TIMEOUT,
                     )?;
-                    Ok(rx)
+                    Ok((rx, until))
                 } else {
                     Err(Reply::Denied)
                 }
             }
         }
     };
-    let decision = match decision {
-        Ok(rx) => rx,
+    let (decision, until) = match decision {
+        Ok(waiting) => waiting,
         Err(answer) => {
             if matches!(request, Request::Probe) {
                 write_probe_answer(&mut stream, answer, &service.name)?;
@@ -209,32 +211,29 @@ pub(super) fn incoming(
         unreachable!()
     };
     notify();
-    let selected = decision.recv_timeout(INVITE_TIME);
+    let folder =
+        match wait_for_invitation(&service.state, &local_id, &stream.sock, decision, until)? {
+            Some(Decision::Accept(folder)) => folder,
+            Some(Decision::Reject) => return wire::write(&mut stream, &Reply::Rejected),
+            None => {
+                let reply = if service.state.lock().unwrap().receiver.is_none() {
+                    Reply::Denied
+                } else {
+                    Reply::Expired
+                };
+                return wire::write(&mut stream, &reply);
+            }
+        };
     let mut confirmed = Vec::new();
-    let mut folder_path = None;
-    let result = match selected {
-        Ok(Decision::Accept(folder)) => {
-            folder_path = Some(folder.path().to_owned());
-            receive_files(
-                &session,
-                &peer,
-                &local_id,
-                &files,
-                &folder,
-                &mut stream,
-                &mut confirmed,
-            )
-        }
-        Ok(Decision::Reject) => wire::write(&mut stream, &Reply::Rejected),
-        Err(_) => {
-            let reply = if service.state.lock().unwrap().receiver.is_none() {
-                Reply::Denied
-            } else {
-                Reply::Expired
-            };
-            wire::write(&mut stream, &reply)
-        }
-    };
+    let result = receive_files(
+        &session,
+        &peer,
+        &local_id,
+        &files,
+        &folder,
+        &mut stream,
+        &mut confirmed,
+    );
     let complete = confirmed.len() == files.len();
     let indices = confirmed
         .iter()
@@ -243,30 +242,22 @@ pub(super) fn incoming(
     {
         let mut state = service.state.lock().unwrap();
         state.finish_receive(&local_id);
-        if folder_path.is_some() {
-            if let Some(task) = state.transfer(&local_id) {
-                if task.state != "canceled" {
-                    task.state = if complete {
-                        "saved"
-                    } else if confirmed.is_empty() {
-                        "failed"
-                    } else {
-                        "partial"
-                    };
-                    task.message = (!complete).then(|| "未能保存本批全部文件".into());
-                } else if !confirmed.is_empty() {
-                    task.state = "partial";
-                }
+        if let Some(task) = state.transfer(&local_id) {
+            if task.state != "canceled" {
+                task.state = if complete {
+                    "saved"
+                } else if confirmed.is_empty() {
+                    "failed"
+                } else {
+                    "partial"
+                };
+                task.message = (!complete).then(|| "未能保存本批全部文件".into());
+            } else if !confirmed.is_empty() {
+                task.state = "partial";
             }
-            if session.authorized(&state, &peer) {
-                remember_receipt(
-                    &mut state,
-                    peer.clone(),
-                    id.clone(),
-                    indices.clone(),
-                    complete,
-                );
-            }
+        }
+        if session.authorized(&state, &peer) {
+            remember_receipt(&mut state, peer.clone(), id, indices.clone(), complete);
         }
     }
     if !confirmed.is_empty() {
@@ -278,20 +269,79 @@ pub(super) fn incoming(
             finished_at: time_ms(),
             files: confirmed.into_iter().map(|(_, name)| name).collect(),
             partial: !complete,
-            folder: folder_path.clone(),
+            folder: Some(folder.path().to_owned()),
         });
     }
     result?;
-    if folder_path.is_some() {
-        wire::write(
-            &mut stream,
-            &Reply::Receipt {
-                confirmed: indices,
-                complete,
-            },
-        )?;
+    wire::write(
+        &mut stream,
+        &Reply::Receipt {
+            confirmed: indices,
+            complete,
+        },
+    )
+}
+
+fn wait_for_invitation(
+    state: &Mutex<State>,
+    id: &str,
+    socket: &TcpStream,
+    decision: mpsc::Receiver<Decision>,
+    until: Instant,
+) -> io::Result<Option<Decision>> {
+    let selected = watch_invitation(socket, &decision, until);
+    if !matches!(selected, Ok(Some(Decision::Accept(_)))) {
+        let mut state = state.lock().unwrap();
+        state.finish_receive(id);
+        // An accept may have raced with EOF and already created a running card.
+        if let Some(task) = state.transfer(id).filter(|task| task.active()) {
+            task.state = "failed";
+            task.message = Some("邀请已失效，未接收文件".into());
+        }
     }
-    Ok(())
+    selected
+}
+
+fn watch_invitation(
+    socket: &TcpStream,
+    decision: &mpsc::Receiver<Decision>,
+    until: Instant,
+) -> io::Result<Option<Decision>> {
+    let read_timeout = socket.read_timeout()?;
+    let selected = (|| loop {
+        match decision.try_recv() {
+            Ok(decision) => return Ok(Some(decision)),
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        // Use at least 1 ms: Winsock represents a zero read timeout as infinite.
+        socket.set_read_timeout(Some(remaining.clamp(Duration::from_millis(1), INVITE_POLL)))?;
+        // The sender must wait for our reply. Treat any new socket data (e.g.
+        // a TLS close alert) as an ended wait, without reading file payloads.
+        match socket.peek(&mut [0u8; 1]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unexpected data before invitation decision",
+                ))
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    })();
+    let restored = socket.set_read_timeout(read_timeout);
+    selected.and_then(|choice| restored.map(|()| choice))
 }
 
 /// 探测回应 + 自我介绍。
@@ -790,6 +840,87 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn disconnected_invitation_releases_the_receive_slot_before_expiry() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (receiver, _) = listener.accept().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let until = Instant::now() + Duration::from_millis(800);
+        let state = Mutex::new(State {
+            receive_job: Some("incoming".into()),
+            pending: Some(Pending {
+                view: Invitation {
+                    id: "incoming".into(),
+                    device: "Synthetic sender".into(),
+                    device_id: "XL-FIXTURE".into(),
+                    ip: Ipv4Addr::LOCALHOST,
+                    files: vec![],
+                    total: 0,
+                    folder: Default::default(),
+                },
+                peer: "fixture-peer".into(),
+                until,
+                decision: tx,
+            }),
+            ..State::default()
+        });
+        sender.shutdown(std::net::Shutdown::Both).unwrap();
+        let result = wait_for_invitation(&state, "incoming", &receiver, rx, until);
+        assert!(
+            matches!(result, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof),
+            "sender shutdown must interrupt the wait, not look like an expired invitation"
+        );
+        let state = state.lock().unwrap();
+        assert!(state.pending.is_none() && !state.receive_busy());
+    }
+
+    #[test]
+    fn live_invitation_can_still_be_accepted_and_keeps_the_receive_slot() {
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("xlink-lan-invite-{}", nonce()));
+        std::fs::create_dir(&path).unwrap();
+        let dir = TestDir(path);
+        let folder = prepare(&dir.0, None, 0).unwrap();
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _sender = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (receiver, _) = listener.accept().unwrap();
+        receiver.set_read_timeout(Some(network::TIMEOUT)).unwrap();
+        let state = Mutex::new(State {
+            receive_job: Some("incoming".into()),
+            ..State::default()
+        });
+        let (decision, rx) = mpsc::sync_channel(1);
+        let (done, result) = mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let until = Instant::now() + Duration::from_secs(3);
+                let _ = done.send(wait_for_invitation(
+                    &state, "incoming", &receiver, rx, until,
+                ));
+            });
+            assert!(matches!(
+                result.recv_timeout(INVITE_POLL * 2),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert!(decision.send(Decision::Accept(folder)).is_ok());
+            assert!(matches!(
+                result
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap(),
+                Some(Decision::Accept(_))
+            ));
+        });
+        assert!(state.lock().unwrap().receive_busy());
+        assert_eq!(receiver.read_timeout().unwrap(), Some(network::TIMEOUT));
+    }
     /// 摘要不符不能回成存储失败：回错时发送端会让用户去查对端磁盘，
     /// 真正要做的却是重发这个文件。
     #[test]
