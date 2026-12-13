@@ -536,7 +536,8 @@
                   "pick_folder",
                   "reset_folder",
                   "open_folder",
-                  "clear_history"
+                  "clear_history",
+                  "restart_from_terminal"
                 ]
               },
               "interface": {
@@ -679,6 +680,12 @@
               "string",
               "null"
             ]
+          },
+          "local_network_blocked": {
+            "type": "boolean"
+          },
+          "terminal_restart": {
+            "type": "boolean"
           },
           "receiving": {
             "type": "boolean"

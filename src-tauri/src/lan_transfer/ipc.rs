@@ -52,6 +52,7 @@ enum Action {
     ResetFolder,
     OpenFolder { id: String },
     ClearHistory,
+    RestartFromTerminal,
 }
 
 pub(super) fn invoke(app: &AppHandle, request: Value) -> Result<Value, String> {
@@ -190,6 +191,10 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
             local.history.clear();
             service.save(&mut state, local)?;
         }
+        Action::RestartFromTerminal => {
+            drop(state);
+            restart_from_terminal(service)?;
+        }
     }
     Ok(())
 }
@@ -264,6 +269,43 @@ fn folder_for(state: &State, id: &str) -> Option<PathBuf> {
                 .and_then(|h| h.folder.clone())
         })
 }
+#[cfg(target_os = "macos")]
+fn restart_from_terminal(service: &Service) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let exe = std::env::current_exe().map_err(|_| "无法定位当前应用")?;
+    let script = service.root.join("restart-lan.command");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec {}\n",
+            shell_single_quote(&exe.to_string_lossy())
+        ),
+    )
+    .map_err(|_| "无法写入终端启动脚本")?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
+        .map_err(|_| "无法设置终端启动脚本权限")?;
+    let status = std::process::Command::new("/usr/bin/open")
+        .args(["-a", "Terminal"])
+        .arg(&script)
+        .status()
+        .map_err(|_| "无法启动终端")?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "无法启动终端".to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn restart_from_terminal(_: &Service) -> Result<(), String> {
+    Err("仅 macOS 支持从终端重新启动".into())
+}
+
+/// 单引号转义，路径里有空格或引号也不会把 .command 变成命令注入点。
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 fn change_folder(service: &Service, path: Option<PathBuf>) -> Result<(), String> {
     let mut state = service.state.lock().unwrap();
     let mut local = state.local.clone();
@@ -335,10 +377,19 @@ fn snapshot(service: &Service) -> Value {
         .receiver
         .as_ref()
         .and_then(|rx| rx.discovery_warning.as_ref());
+    let network_warning = if state.blocked {
+        Some(runner::LOCAL_NETWORK_HINT)
+    } else {
+        state
+            .warning
+            .as_deref()
+            .or(discovery_warning.map(String::as_str))
+    };
     json!({
         "supported": true, "device": service.name.clone(), "device_id": wire::device(&service.id), "interfaces": interfaces,
         "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_ref().or(interface_error.as_ref()),
-        "receiving": state.receiver.is_some(), "direct_address": direct_address, "network_warning": state.warning.as_ref().or(discovery_warning),
+        "receiving": state.receiver.is_some(), "direct_address": direct_address, "network_warning": network_warning,
+        "local_network_blocked": state.blocked, "terminal_restart": cfg!(target_os = "macos"),
         "peers": peers, "invitation": state.pending.as_ref().filter(|p| p.until > Instant::now()).map(|p| &p.view),
         "transfers": state.transfers, "folder": service.folder(&state), "history": history
     })
@@ -487,5 +538,33 @@ mod tests {
         *NATIVE_DROP.lock().unwrap() =
             Some((Instant::now() - Duration::from_secs(5), paths.clone()));
         assert!(!consume_drop(&paths));
+    }
+
+    /// macOS 本地网络隐私拦截时，面板必须给出原因和终端重启入口，不能只显示
+    /// 「正在查找附近设备」。这条判据靠 UDP 已经收到回应、但 TCP 探测被系统拒绝。
+    #[test]
+    fn snapshot_explains_a_blocked_local_network() {
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestDir(std::env::temp_dir().join(format!("xlink-lan-blocked-{}", nonce())));
+        let service = Service::open_in(dir.0.clone(), &dir.0).unwrap();
+        service.state.lock().unwrap().blocked = true;
+        let value = snapshot(&service);
+        assert_eq!(value["local_network_blocked"], json!(true));
+        assert_eq!(value["network_warning"], json!(runner::LOCAL_NETWORK_HINT));
+        assert_eq!(value["terminal_restart"], json!(cfg!(target_os = "macos")));
+    }
+
+    #[test]
+    fn shell_quote_keeps_the_restart_path_one_argument() {
+        assert_eq!(
+            shell_single_quote("/Applications/dsh xlink.app/Contents/MacOS/dsh-xlink"),
+            "'/Applications/dsh xlink.app/Contents/MacOS/dsh-xlink'"
+        );
+        assert_eq!(shell_single_quote("a'b"), "'a'\\''b'");
     }
 }
