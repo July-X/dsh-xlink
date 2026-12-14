@@ -496,7 +496,7 @@ pub fn migrate_legacy_rotated_logs(logs_dir: &Path) {
 /// 而日志面板读取也要求 `read_log_file` 拿到一个纯文件名。旧实现直接往
 /// 末尾追加（`X.log.1`）会把扩展名变成 `1`，于是被轮转出去的历史日志
 /// 在面板里完全不可见 —— 而它们恰好是事故排查时最需要的那几 MB。
-fn rotated_log_path(path: &Path, index: u8) -> PathBuf {
+pub(crate) fn rotated_log_path(path: &Path, index: u8) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())

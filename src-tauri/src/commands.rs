@@ -1140,9 +1140,8 @@ pub(crate) fn start_kernel_blocking(
 /// 成功启动的 warning 先放进共享状态：登录自启、hook 分析补启没有前端能
 /// 直接接住 report，管理面板下一次可见时再从 get_status 里补弹一次。
 fn remember_startup_warning(app: &AppHandle, warning: Option<&str>) {
-    let Some(warning) = warning else { return };
     if let Some(state) = app.try_state::<AppState>() {
-        *crate::lock(&state.pending_startup_warning) = Some(warning.to_string());
+        *crate::lock(&state.pending_startup_warning) = warning.map(str::to_string);
     }
 }
 

@@ -788,25 +788,47 @@ impl KernelLogCursor {
     /// 启动后新增的文本。同路径换了文件（轮转 / 截断）或文件变短时从头读；
     /// 跨午夜会写进新一天的日志，两份文件里新增的部分都要算上。
     fn new_text(&self, after: &Path) -> String {
-        if after == self.path {
-            return log_since(&self.path, self.offset, &self.head);
+        let mut text = self.text_at(&self.path);
+        if after != self.path {
+            text.push_str(&log_since(after, 0, &[]).0);
         }
-        let mut text = log_since(&self.path, self.offset, &self.head);
-        text.push_str(&log_since(after, 0, &[]));
+        text
+    }
+
+    /// 启动前的文件里 offset 之后的新内容。文件在启动中途被大小轮转时，
+    /// 启动早期写的行已经在 .1 备份里；备份的开头还是启动前那段才算它。
+    fn text_at(&self, path: &Path) -> String {
+        let (mut text, replaced) = log_since(path, self.offset, &self.head);
+        if replaced && self.offset > 0 {
+            let backup = crate::shell::process::rotated_log_path(path, 1);
+            if let Ok(bytes) = std::fs::read(&backup) {
+                if bytes.starts_with(&self.head) {
+                    let start = usize::try_from(self.offset)
+                        .unwrap_or(usize::MAX)
+                        .min(bytes.len());
+                    let mut earlier = String::from_utf8_lossy(&bytes[start..]).into_owned();
+                    earlier.push_str(&text);
+                    text = earlier;
+                }
+            }
+        }
         text
     }
 }
 
-/// 读取 `offset` 之后的文本；文件变短或开头已不是启动前那段时从头读。
-fn log_since(path: &Path, offset: u64, head: &[u8]) -> String {
+/// 读取 `offset` 之后的文本，并返回文件是否已不是启动前那份（开头已变）。
+fn log_since(path: &Path, offset: u64, head: &[u8]) -> (String, bool) {
     let Ok(bytes) = std::fs::read(path) else {
-        return String::new();
+        return (String::new(), false);
     };
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);
     let shortened = offset > bytes.len();
     let replaced = !head.is_empty() && !bytes.starts_with(head);
     let start = if shortened || replaced { 0 } else { offset };
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
+    (
+        String::from_utf8_lossy(&bytes[start..]).into_owned(),
+        replaced,
+    )
 }
 
 /// 从本次启动的内核日志里取出「因版本不兼容被跳过的 profile bundle」和内核版本。
@@ -3010,7 +3032,18 @@ dsh: skipping profile bundle "old-plugin": Error: Plugin old-plugin@0.1.0 is inc
         std::fs::write(&next, "after midnight\n").unwrap();
         assert_eq!(cursor.new_text(&next), "stray\nafter midnight\n");
 
+        // 启动写了几行后撞上大小轮转：那几行进了 .1，新文件里是之后的输出。
+        std::fs::write(&path, "old line\n").unwrap();
+        let cursor = KernelLogCursor::now(path.clone());
+        std::fs::write(&path, "old line\nbefore roll\n").unwrap();
+        let rotated = crate::shell::process::rotated_log_path(&path, 1);
+        std::fs::rename(&path, &rotated).unwrap();
+        std::fs::write(&path, "after roll\n").unwrap();
+        assert_eq!(cursor.new_text(&path), "before roll\nafter roll\n");
+
         // 文件被截得比旧 offset 还短：从头读。
+        std::fs::write(&path, "a bit longer old\n").unwrap();
+        let cursor = KernelLogCursor::now(path.clone());
         std::fs::write(&path, "tiny").unwrap();
         assert_eq!(cursor.new_text(&path), "tiny");
         cleanup(&data_dir);
