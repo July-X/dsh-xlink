@@ -1534,6 +1534,7 @@ mod tests {
     impl StoreWriteBlock {
         fn new() -> Self {
             let dir = paths::skills_store_root();
+            #[cfg(windows)]
             let store = dir.join("store.json");
             #[cfg(unix)]
             {
