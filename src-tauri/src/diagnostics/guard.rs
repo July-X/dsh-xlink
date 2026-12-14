@@ -765,6 +765,74 @@ fn refresh_wiring(
 fn log_tail(deps: &GuardDeps<'_>) -> String {
     read_tail(&kernel_log_path(deps), LOG_TAIL_BYTES)
 }
+
+/// 启动前记录的日志偏移之后新增的文本。文件被轮转 / 截断时从头读。
+fn log_since(path: &Path, offset: u64) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let start = usize::try_from(offset).unwrap_or(0).min(bytes.len());
+    String::from_utf8_lossy(&bytes[start..]).into_owned()
+}
+
+/// 从本次启动的内核日志里取出「因版本不兼容被跳过的 profile bundle」和内核版本。
+///
+/// 内核只把这类包从 `dsh.profile.bundles` 里跳过、照常起服务；stderr 进日志文件，
+/// 用户看不到，壳在启动成功后用一条 warning 提醒去工作台「插件」页手动升级。
+fn skipped_incompatible_bundles(log: &str) -> (Vec<String>, Option<String>) {
+    const MARK: &str = "skipping profile bundle \"";
+    const INCOMPATIBLE: &str = " is incompatible with dsh ";
+    let mut names: Vec<String> = Vec::new();
+    let mut kernel_version: Option<String> = None;
+    for line in log.lines() {
+        if !line.contains(MARK) || !line.contains(INCOMPATIBLE) {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once(MARK) else {
+            continue;
+        };
+        let Some((name, _)) = rest.split_once('"') else {
+            continue;
+        };
+        if name.is_empty() || names.iter().any(|seen| seen == name) {
+            continue;
+        }
+        names.push(name.to_string());
+        if kernel_version.is_none() {
+            kernel_version = line.split_once(INCOMPATIBLE).and_then(|(_, after)| {
+                after
+                    .split(':')
+                    .next()
+                    .map(str::trim)
+                    .filter(|version| !version.is_empty())
+                    .map(str::to_string)
+            });
+        }
+    }
+    (names, kernel_version)
+}
+
+/// 面向面板的升级提醒；没有跳过的包时返回 `None`。
+fn incompatible_bundles_warning(names: &[String], kernel_version: Option<&str>) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    const MAX_LISTED: usize = 4;
+    let listed = names
+        .iter()
+        .take(MAX_LISTED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("、");
+    let more = if names.len() > MAX_LISTED { " 等" } else { "" };
+    let kernel = kernel_version
+        .map(|version| format!("当前内核 {version}"))
+        .unwrap_or_else(|| String::from("当前内核"));
+    Some(format!(
+        "检测到 {} 个用户安装的插件与{kernel}不兼容，内核已跳过它们：{listed}{more}。请在 DSH 工作台左侧「插件」页手动升级这些插件，重启工作台后生效。",
+        names.len()
+    ))
+}
 // --- 编排 --------------------------------------------------------------------
 /// 在启动防护下启动当前活动的内核。向 UI 返回报告，并在成功路径上
 /// 一起返回存活中的子进程（调用方把它注册到应用状态并记录其 pid）。
@@ -820,6 +888,12 @@ fn guarded_start_with_cancel(
     // 本次防护是否真的改过隔离 / 接线。没改过就不必用一次完整的 pnpm install
     // 去"恢复"（P2-3）。
     let mut quarantined_this_run = false;
+    // 本轮启动前记下内核日志的长度：就绪后只看这次新增的日志。同一天的日志
+    // 跨多次启动累积，拿尾部去猜会把已经升级好的旧记录反复提醒。
+    let kernel_log = kernel_log_path(deps);
+    let log_offset = std::fs::metadata(&kernel_log)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
     // 第 1 次尝试：完全按既有接线启动。
     on_progress("正在启动工作台…");
     let (verdict, child) = boot_once(deps, on_progress, None, cancelled);
@@ -829,6 +903,9 @@ fn guarded_start_with_cancel(
     // 没有子进程但得到 `Ready` 判定，意味着流程中途已有别的东西开始
     // 应答端口；这也属于一个正在运行的工作台。
     if matches!(verdict, BootVerdict::Ready) {
+        let (skipped, kernel_version) =
+            skipped_incompatible_bundles(&log_since(&kernel_log, log_offset));
+        let warning = incompatible_bundles_warning(&skipped, kernel_version.as_deref());
         clear_incident(deps.data_dir);
         return (
             StartReport {
@@ -836,7 +913,7 @@ fn guarded_start_with_cancel(
                 running: true,
                 safe_mode: !prior_quarantine.items.is_empty(),
                 incident: None,
-                warning: None,
+                warning,
                 run_id: None,
             },
             child,
@@ -2823,5 +2900,52 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
         );
         drop(listener);
         cleanup(&data_dir);
+    }
+
+    /// 不兼容的用户插件只被内核跳过、不会阻止启动；壳要把「去升级」变成
+    /// 启动成功后的可见提醒，而不是只留在用户看不到的日志文件里。
+    #[test]
+    fn skipped_incompatible_bundles_become_a_startup_warning() {
+        let log = r#"dsh: skipping profile bundle "@deepseek-ai/dsh-subagent-codex": Error: Plugin @deepseek-ai/dsh-subagent-codex@0.2.3-alpha.4 is incompatible with dsh 0.3.0-rc.1: requirements {"a":"0.2.3-alpha.4"}.
+dsh: skipping profile bundle "@deepseek-ai/dsh-feishu": Error: Plugin @deepseek-ai/dsh-feishu@0.2.3-alpha.4 is incompatible with dsh 0.3.0-rc.1: requirements {"b":"0.2.3-alpha.4"}.
+dsh web: http://127.0.0.1:5090/?token=x
+"#;
+        let (names, version) = skipped_incompatible_bundles(log);
+        assert_eq!(
+            names,
+            vec!["@deepseek-ai/dsh-subagent-codex", "@deepseek-ai/dsh-feishu"]
+        );
+        assert_eq!(version.as_deref(), Some("0.3.0-rc.1"));
+        let warning = incompatible_bundles_warning(&names, version.as_deref())
+            .expect("有跳过项就必须给面板一条提醒");
+        assert!(warning.contains("0.3.0-rc.1"), "{warning}");
+        assert!(warning.contains("dsh-feishu"), "{warning}");
+        assert!(
+            warning.contains("「插件」页"),
+            "文案要指出手动升级的地方：{warning}"
+        );
+    }
+
+    /// 只有「版本不兼容」才提醒；平台不支持、包解析失败是别的原因，不能混进
+    /// 升级清单，重复的日志行也不能重复计数。
+    #[test]
+    fn skipped_incompatible_bundles_ignore_other_skip_reasons_and_dedupe() {
+        let log = r#"dsh: skipping profile bundle "unknown-bundle": Error: dsh: cannot resolve profile bundle "unknown-bundle".
+dsh: skipping profile bundle "platform-only": Error: bundle does not support this platform.
+dsh: skipping profile bundle "old-plugin": Error: Plugin old-plugin@0.1.0 is incompatible with dsh 0.3.0-rc.1: requirements {}.
+dsh: skipping profile bundle "old-plugin": Error: Plugin old-plugin@0.1.0 is incompatible with dsh 0.3.0-rc.1: requirements {}.
+"#;
+        let (names, _) = skipped_incompatible_bundles(log);
+        assert_eq!(names, vec!["old-plugin"]);
+        assert!(
+            incompatible_bundles_warning(&names, None)
+                .expect("有跳过项就要有提醒")
+                .contains("当前内核"),
+            "取不到内核版本时也要能提醒"
+        );
+        assert!(
+            incompatible_bundles_warning(&[], Some("0.3.0-rc.1")).is_none(),
+            "没有跳过项时不能凭空弹提醒"
+        );
     }
 }

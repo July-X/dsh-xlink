@@ -163,7 +163,10 @@ pub(crate) fn after_started(
         // 非致命异常照样要进日志文件（stderr）与面板（report.warning）。
         if let Some(warning) = crate::commands::register_child(state, data_dir, port, child) {
             eprintln!("dsh-xlink: {warning}");
-            report.warning = Some(warning);
+            report.warning = Some(match report.warning.take() {
+                Some(existing) => format!("{warning}\n{existing}"),
+                None => warning,
+            });
         }
     }
     // 内核已经在服务（本次是新拉起的，或者端口上本来就有一个健康实例
