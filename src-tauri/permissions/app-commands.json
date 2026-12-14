@@ -120,6 +120,7 @@
       "commands": {
         "allow": [
           "get_status",
+          "clear_startup_warning",
           "detect_node",
           "install_node",
           "save_settings",

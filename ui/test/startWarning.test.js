@@ -22,8 +22,13 @@ test('非致命启动异常必须从 stderr 走到面板提示', () => {
   const startup = readShellSource('startup_run.rs');
   assert.match(
     startup,
-    /report\.warning = Some\(warning\)/,
-    'startup_run.rs 必须把 register_child 的 warning 放进启动报告',
+    /report\.warning = Some\(match report\.warning\.take\(\)/,
+    'startup_run.rs 必须把 register_child 的 warning 并入已有启动报告（不能覆盖兼容性提醒）',
+  );
+  assert.match(
+    startup,
+    /Some\(existing\) => format!\("\{warning\}；\{existing\}"\)/,
+    '两条 warning 不能用换行拼接——toast 会把换行折叠成空格，读成一句',
   );
   const commands = readShellSource('commands.rs');
   assert.match(
@@ -42,7 +47,27 @@ test('非致命启动异常必须从 stderr 走到面板提示', () => {
 
   const store = read('ui/src/store.js');
   assert.match(store, /if \(report\.warning\)/, 'store.js 必须处理启动结果里的 warning');
-  assert.match(store, /toast\(report\.warning/, 'warning 必须以提示形式展示给用户');
+  assert.match(store, /showStartupWarning\(report\.warning\)/, 'warning 必须交给提示入口展示');
+  assert.match(store, /toast\(warning, 10000, 'warning'\)/, 'warning 必须以提示形式展示给用户');
+});
+
+test('后台启动的 warning 走 get_status 补弹，弹完清掉', () => {
+  const commands = readShellSource('commands.rs');
+  assert.match(commands, /pending_startup_warning: Mutex<Option<String>>/);
+  assert.match(
+    commands,
+    /if report\.running \{\s*remember_startup_warning\(app, report\.warning\.as_deref\(\)\);/,
+    '成功启动的 report.warning 必须存给没有前端接住的后台启动路径',
+  );
+  assert.match(commands, /pub fn clear_startup_warning\(state: State<'_, AppState>, warning: String\)/);
+  assert.match(read('src-tauri/src/lib.rs'), /commands::clear_startup_warning,/, '清除命令必须注册');
+  const contract = JSON.parse(read('contracts/ipc-contract.json'));
+  assert.equal(contract.commands.get_status.response.properties.startup_warning?.optional, true);
+  const store = read('ui/src/store.js');
+  assert.match(store, /view\.startup_warning/);
+  assert.match(store, /if \(!document\.hidden\)/, '窗口隐藏时不能弹 toast 并清掉 warning');
+  assert.match(store, /invoke\('clear_startup_warning', \{ warning \}\)/);
+  assert.match(store, /showStartupWarning\(report\.warning\)/);
 });
 
 

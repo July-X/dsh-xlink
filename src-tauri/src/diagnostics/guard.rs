@@ -766,12 +766,46 @@ fn log_tail(deps: &GuardDeps<'_>) -> String {
     read_tail(&kernel_log_path(deps), LOG_TAIL_BYTES)
 }
 
-/// 启动前记录的日志偏移之后新增的文本。文件被轮转 / 截断时从头读。
-fn log_since(path: &Path, offset: u64) -> String {
+/// 启动前记下的内核日志位置。除字节位置外还记文件开头的一小段：日志按大小
+/// 轮转时路径不变，新文件可能很快又长过旧 offset，只比长度认不出来。
+struct KernelLogCursor {
+    path: PathBuf,
+    offset: u64,
+    head: Vec<u8>,
+}
+
+impl KernelLogCursor {
+    fn now(path: PathBuf) -> Self {
+        let (offset, head) = std::fs::read(&path)
+            .map(|bytes| {
+                let head = bytes[..bytes.len().min(256)].to_vec();
+                (bytes.len() as u64, head)
+            })
+            .unwrap_or((0, Vec::new()));
+        Self { path, offset, head }
+    }
+
+    /// 启动后新增的文本。同路径换了文件（轮转 / 截断）或文件变短时从头读；
+    /// 跨午夜会写进新一天的日志，两份文件里新增的部分都要算上。
+    fn new_text(&self, after: &Path) -> String {
+        if after == self.path {
+            return log_since(&self.path, self.offset, &self.head);
+        }
+        let mut text = log_since(&self.path, self.offset, &self.head);
+        text.push_str(&log_since(after, 0, &[]));
+        text
+    }
+}
+
+/// 读取 `offset` 之后的文本；文件变短或开头已不是启动前那段时从头读。
+fn log_since(path: &Path, offset: u64, head: &[u8]) -> String {
     let Ok(bytes) = std::fs::read(path) else {
         return String::new();
     };
-    let start = usize::try_from(offset).unwrap_or(0).min(bytes.len());
+    let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+    let shortened = offset > bytes.len();
+    let replaced = !head.is_empty() && !bytes.starts_with(head);
+    let start = if shortened || replaced { 0 } else { offset };
     String::from_utf8_lossy(&bytes[start..]).into_owned()
 }
 
@@ -833,6 +867,13 @@ fn incompatible_bundles_warning(names: &[String], kernel_version: Option<&str>) 
         names.len()
     ))
 }
+
+/// 本次启动新增日志里的兼容性提醒。`current_log` 是此刻解析出的日志路径，
+/// 跨午夜时它和 cursor 里记的文件不是同一个。
+fn startup_warning_from_log(cursor: &KernelLogCursor, current_log: &Path) -> Option<String> {
+    let (names, kernel_version) = skipped_incompatible_bundles(&cursor.new_text(current_log));
+    incompatible_bundles_warning(&names, kernel_version.as_deref())
+}
 // --- 编排 --------------------------------------------------------------------
 /// 在启动防护下启动当前活动的内核。向 UI 返回报告，并在成功路径上
 /// 一起返回存活中的子进程（调用方把它注册到应用状态并记录其 pid）。
@@ -888,12 +929,9 @@ fn guarded_start_with_cancel(
     // 本次防护是否真的改过隔离 / 接线。没改过就不必用一次完整的 pnpm install
     // 去"恢复"（P2-3）。
     let mut quarantined_this_run = false;
-    // 本轮启动前记下内核日志的长度：就绪后只看这次新增的日志。同一天的日志
+    // 本轮启动前记下内核日志的位置：就绪后只看这次新增的日志。同一天的日志
     // 跨多次启动累积，拿尾部去猜会把已经升级好的旧记录反复提醒。
-    let kernel_log = kernel_log_path(deps);
-    let log_offset = std::fs::metadata(&kernel_log)
-        .map(|meta| meta.len())
-        .unwrap_or(0);
+    let log_cursor = KernelLogCursor::now(kernel_log_path(deps));
     // 第 1 次尝试：完全按既有接线启动。
     on_progress("正在启动工作台…");
     let (verdict, child) = boot_once(deps, on_progress, None, cancelled);
@@ -903,9 +941,7 @@ fn guarded_start_with_cancel(
     // 没有子进程但得到 `Ready` 判定，意味着流程中途已有别的东西开始
     // 应答端口；这也属于一个正在运行的工作台。
     if matches!(verdict, BootVerdict::Ready) {
-        let (skipped, kernel_version) =
-            skipped_incompatible_bundles(&log_since(&kernel_log, log_offset));
-        let warning = incompatible_bundles_warning(&skipped, kernel_version.as_deref());
+        let warning = startup_warning_from_log(&log_cursor, &kernel_log_path(deps));
         clear_incident(deps.data_dir);
         return (
             StartReport {
@@ -1007,7 +1043,7 @@ fn guarded_start_with_cancel(
                         running: true,
                         safe_mode: true,
                         incident: Some(incident),
-                        warning: None,
+                        warning: startup_warning_from_log(&log_cursor, &kernel_log_path(deps)),
                         run_id: None,
                     },
                     child2,
@@ -1113,7 +1149,7 @@ fn guarded_start_with_cancel(
                         running: true,
                         safe_mode: true,
                         incident: Some(incident),
-                        warning: None,
+                        warning: startup_warning_from_log(&log_cursor, &kernel_log_path(deps)),
                         run_id: None,
                     },
                     child3,
@@ -2947,5 +2983,36 @@ dsh: skipping profile bundle "old-plugin": Error: Plugin old-plugin@0.1.0 is inc
             incompatible_bundles_warning(&[], Some("0.3.0-rc.1")).is_none(),
             "没有跳过项时不能凭空弹提醒"
         );
+    }
+
+    #[test]
+    fn log_cursor_reads_only_new_text_across_rotation_and_date_change() {
+        let (data_dir, _env) = temp_data_dir("log-cursor");
+        let path = data_dir.join("kernel.log");
+        let next = data_dir.join("kernel-next.log");
+
+        std::fs::write(&path, "old line\n").unwrap();
+        let cursor = KernelLogCursor::now(path.clone());
+        std::fs::write(&path, "old line\nfresh line\n").unwrap();
+        assert_eq!(cursor.new_text(&path), "fresh line\n");
+
+        // 路径不变但文件被同名替换（大小轮转），新文件已经比旧 offset 长。
+        std::fs::write(&path, "replacement line that is longer than the old file\n").unwrap();
+        assert_eq!(
+            cursor.new_text(&path),
+            "replacement line that is longer than the old file\n"
+        );
+
+        // 跨午夜写到新日期的文件：旧文件在 offset 之后的部分和新文件都要读。
+        std::fs::write(&path, "old line\nbefore midnight\n").unwrap();
+        let cursor = KernelLogCursor::now(path.clone());
+        std::fs::write(&path, "old line\nbefore midnight\nstray\n").unwrap();
+        std::fs::write(&next, "after midnight\n").unwrap();
+        assert_eq!(cursor.new_text(&next), "stray\nafter midnight\n");
+
+        // 文件被截得比旧 offset 还短：从头读。
+        std::fs::write(&path, "tiny").unwrap();
+        assert_eq!(cursor.new_text(&path), "tiny");
+        cleanup(&data_dir);
     }
 }

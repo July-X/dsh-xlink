@@ -26,6 +26,7 @@ export { checkUpdates };
 
 export const store = reactive({
   // get_status 的完整返回：{ kernel, node, settings, shell_version, dev_build, shell_mode, quarantined, last_incident, official_chat_open }
+  // 背景启动（自启 / hook 分析）留下的 warning 只在有值时多带一个 startup_warning。
   view: null,
   // 设置文件损坏时的提示（端口已回退到默认值）。
   settingsWarning: '',
@@ -71,6 +72,16 @@ function initialDevUi() {
 // （启动编排自己会 toast）；初始化为 null，首轮轮询不提示。
 let lastRunning = null;
 
+// 后台启动（登录自启、hook 分析补启）没有前端接住 report.warning：后端把它留在
+// get_status 里，面板可见时补弹一次再清掉。记住上次弹的文案，挡住确认请求
+// 往返期间的下一次轮询；下一次读不到 warning 就复位，同一条以后还能再弹。
+let lastStartupWarning = '';
+function showStartupWarning(warning) {
+  lastStartupWarning = warning;
+  toast(warning, 10000, 'warning');
+  invoke('clear_startup_warning', { warning }).catch(() => {});
+}
+
 // get_status 可能同时被动作完成后的 refreshAll 与后台轮询调用。只允许最近
 // 发出的请求提交快照，避免恢复动作已经清掉隔离记录后，较早的轮询响应又把
 // 旧 quarantined / last_incident 写回界面。
@@ -85,6 +96,13 @@ function applyStatus(view, requestSeq) {
   if (requestSeq !== statusRequestSeq) return false;
   store.view = view;
   lastRunning = view.kernel.running;
+  if (!document.hidden) {
+    if (view.startup_warning && view.startup_warning !== lastStartupWarning) {
+      showStartupWarning(view.startup_warning);
+    } else if (!view.startup_warning) {
+      lastStartupWarning = '';
+    }
+  }
   store.settingsWarning = view.kernel.settings_warning || '';
   store.lastIncident = view.last_incident || null;
   applyBuildClass();
@@ -455,7 +473,7 @@ export function startWorkbench({ openWindow = true, enablePlugin } = {}) {
       // 启动，但两个内核同时占着同一个数据目录需要用户去处理——此前它只写进 stderr，
       // 面板上完全看不到。后端文案自带下一步，原样展示。
       if (report.warning) {
-        toast(report.warning, 10000, 'warning');
+        showStartupWarning(report.warning);
       }
       if (report.incident) {
         showIncident(report.incident);

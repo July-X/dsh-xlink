@@ -319,6 +319,7 @@ pub fn run() {
                 official_chat_runtime: Mutex::new(
                     harness::official_chat::OfficialChatRuntime::new(0),
                 ),
+                pending_startup_warning: Mutex::new(None),
             });
             // Gemini · Antigravity 的 ACP 连接表：壳级状态，不进 AppState
             // （内核状态仍只有 AppState 一处）。
@@ -512,6 +513,7 @@ pub fn run() {
             shell::appearance::report_shell_theme,
             shell::appearance::get_shell_theme,
             commands::get_status,
+            commands::clear_startup_warning,
             commands::detect_node,
             commands::install_node,
             commands::save_settings,

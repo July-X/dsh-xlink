@@ -79,6 +79,9 @@ pub struct AppState {
     ///
     /// 判据与时序见 [`official_chat::OfficialChatRuntime`]。
     pub official_chat_runtime: Mutex<OfficialChatRuntime>,
+    /// 后台启动（登录自启、hook 分析补启）成功却没有前端接住 report.warning
+    /// 时暂存在这里；管理面板下一次 get_status 会带上它，弹完由命令清掉。
+    pub pending_startup_warning: Mutex<Option<String>>,
 }
 
 /// 管理面板首次渲染所需的全部信息。
@@ -108,6 +111,10 @@ pub struct StatusView {
     /// 轮询以同样的 2.5s 节奏观察这个标志，让面板按钮的文案在「打
     /// 开官方对话」和「关闭官方对话」之间切换而无需额外的 IPC 往返。
     pub official_chat_open: bool,
+    /// 后台成功启动留下的 warning。面板可见时弹一次，再调
+    /// `clear_startup_warning` 清掉。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_warning: Option<String>,
 }
 
 /// 把同步/阻塞逻辑放到阻塞线程池执行，并把两类失败折成命令层统一的
@@ -1123,7 +1130,28 @@ pub(crate) fn start_kernel_blocking(
         if started_dsh {
             crate::plugins::builtin::upstream::schedule_check(family, instance_id);
         }
+        if report.running {
+            remember_startup_warning(app, report.warning.as_deref());
+        }
         Ok(report)
+    }
+}
+
+/// 成功启动的 warning 先放进共享状态：登录自启、hook 分析补启没有前端能
+/// 直接接住 report，管理面板下一次可见时再从 get_status 里补弹一次。
+fn remember_startup_warning(app: &AppHandle, warning: Option<&str>) {
+    let Some(warning) = warning else { return };
+    if let Some(state) = app.try_state::<AppState>() {
+        *crate::lock(&state.pending_startup_warning) = Some(warning.to_string());
+    }
+}
+
+/// 面板已经展示过这条启动 warning：只清同一段文案，避免轮询反复弹。
+#[tauri::command]
+pub fn clear_startup_warning(state: State<'_, AppState>, warning: String) {
+    let mut pending = crate::lock(&state.pending_startup_warning);
+    if pending.as_deref() == Some(warning.as_str()) {
+        *pending = None;
     }
 }
 

@@ -133,6 +133,7 @@ mod tests {
             quarantined: Vec::new(),
             last_incident: None,
             official_chat_open: false,
+            startup_warning: None,
         }
     }
 
@@ -185,6 +186,9 @@ mod tests {
     #[test]
     fn status_dto_matches_contract() {
         assert_response("get_status", serde_json::to_value(sample_status()).unwrap());
+        let mut with_warning = sample_status();
+        with_warning.startup_warning = Some(String::from("后台启动留下的提醒"));
+        assert_response("get_status", serde_json::to_value(with_warning).unwrap());
     }
 
     #[test]

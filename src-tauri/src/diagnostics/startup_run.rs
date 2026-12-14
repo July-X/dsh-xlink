@@ -164,7 +164,7 @@ pub(crate) fn after_started(
         if let Some(warning) = crate::commands::register_child(state, data_dir, port, child) {
             eprintln!("dsh-xlink: {warning}");
             report.warning = Some(match report.warning.take() {
-                Some(existing) => format!("{warning}\n{existing}"),
+                Some(existing) => format!("{warning}；{existing}"),
                 None => warning,
             });
         }

@@ -207,6 +207,7 @@ pub(crate) fn collect_status(app: &AppHandle, data_dir: &Path, source: Option<&s
     let last_incident = perf.measure("last_incident", || {
         crate::diagnostics::startup_run::load_incident(data_dir)
     });
+    let startup_warning = crate::lock(&state.pending_startup_warning).clone();
     let view = StatusView {
         shell_version: app.package_info().version.to_string(),
         dev_build: cfg!(debug_assertions),
@@ -217,6 +218,7 @@ pub(crate) fn collect_status(app: &AppHandle, data_dir: &Path, source: Option<&s
         last_incident,
         settings,
         official_chat_open,
+        startup_warning,
     };
     perf.finish();
     view

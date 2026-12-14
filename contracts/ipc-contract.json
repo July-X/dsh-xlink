@@ -163,6 +163,10 @@
           },
           "official_chat_open": {
             "type": "boolean"
+          },
+          "startup_warning": {
+            "type": "string",
+            "optional": true
           }
         }
       },
