@@ -104,9 +104,13 @@ WebDriver 拉起的窗口在后台，不调度 `requestAnimationFrame`，`App.vu
 
 新增 `bundle.resources` 目录时确认全新 checkout 能生成它；所有会运行 Cargo 的 workflow job 必须先执行对应资源生成步骤。内置插件资源用 `npm run prep:builtin`，pstack 内置快照用 `npm run prep:pstack`；接线由 `scripts/dev-builtin.test.mjs` 等门禁验证。不要只在本机已有产物时验收。
 
+**Rust 门禁自带前置**：`npm run check:rust:tests`（以及包着它的 `check:rust:ci` / `check:rust`）先跑 `prep:frontend-dist` → `prep:builtin` → `prep:pstack`，再用 `check:builtin` / `check:pstack` 复核一遍产物，最后才进 cargo。干净 checkout 上直接跑 Rust 门禁即可，不必先手工备产物。`prep:pstack` 要联网（浅克隆镜像仓），不想联网时设 `PSTACK_BUNDLE_DIR` 指向本地镜像仓 checkout。Windows 那个 job 不走 npm，仍按同一顺序直调脚本本体。
+
 ### pstack 内置快照与 `check:pstack`
 
-`src-tauri/resources/pstack/` 是构建期产物（`.gitignore` 挡住），同时登记在 `tauri.conf.json` 的 `bundle.resources` 里。本地跑 `npm run check` / `npm run check:static` 之前必须先 `npm run prep:pstack`（缺目录或 `--check` 不匹配会直接报错中止，不会静默跳过）。不想联网时可设 `PSTACK_BUNDLE_DIR` 指向本地镜像仓 checkout 再跑生成脚本。
+`src-tauri/resources/pstack/` 是构建期产物（`.gitignore` 挡住），同时登记在 `tauri.conf.json` 的 `bundle.resources` 里。JS 侧跑 `npm run check` / `npm run check:static` 之前必须先 `npm run prep:pstack`（缺目录或 `--check` 不匹配会直接报错中止，不会静默跳过）；Rust 侧的门禁自己会备产物，见上一节。不想联网时可设 `PSTACK_BUNDLE_DIR` 指向本地镜像仓 checkout 再跑生成脚本。
+
+**别拿占位目录顶替产物**：正式打包必须装进镜像仓那一版，空目录或半份内容都不能进安装包。让某个门禁在缺产物时也能跑，用「先生成再校验」的前置（`prep:*` + `check:*`），不要改 `build.rs` 去造占位目录——那等于让缺产物也打得出来。同理，前端占位页只服务于 Rust 编译（tauri-codegen 要求 `frontendDist` 目录存在），真前端由 `beforeBuildCommand`（`npm run build:ui`）产出，vite 会先清空目录，占位页进不了安装包。
 
 两个环境变量分属两侧，不要混用：
 

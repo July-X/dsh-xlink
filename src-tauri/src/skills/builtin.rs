@@ -1515,6 +1515,91 @@ mod tests {
         );
     }
 
+    /// 让技能清单**写不下去**，用来验证「清单写失败必须回滚」。
+    ///
+    /// 只挡写、不挡读：Windows 把 store.json 设为只读（`atomic_write` 的替换
+    /// 步骤要先删旧文件，只读文件删不掉）；Unix 把清单目录改成 r-x（临时文件
+    /// 建不出来）。两种做法下函数开头那次读取都照常成功。
+    struct StoreWriteBlock {
+        #[cfg(windows)]
+        store: PathBuf,
+        /// 改之前的权限，原样还回去——只读位是这次故意加的，
+        /// 还原时不能顺手把它抹成别的样子。
+        #[cfg(windows)]
+        original: fs::Permissions,
+        #[cfg(unix)]
+        dir: PathBuf,
+    }
+
+    impl StoreWriteBlock {
+        fn new() -> Self {
+            let dir = paths::skills_store_root();
+            let store = dir.join("store.json");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).expect("清单目录只读");
+            }
+            #[cfg(windows)]
+            let original = fs::metadata(&store).expect("清单存在").permissions();
+            #[cfg(windows)]
+            {
+                let mut permissions = original.clone();
+                permissions.set_readonly(true);
+                fs::set_permissions(&store, permissions).expect("清单只读");
+            }
+            Self {
+                #[cfg(windows)]
+                store,
+                #[cfg(windows)]
+                original,
+                #[cfg(unix)]
+                dir,
+            }
+        }
+    }
+
+    impl Drop for StoreWriteBlock {
+        fn drop(&mut self) {
+            // 还原权限：清单目录/文件恢复原样，否则 Fixture 收尾删不掉整棵目录。
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
+            }
+            #[cfg(windows)]
+            {
+                let _ = fs::set_permissions(&self.store, self.original.clone());
+            }
+        }
+    }
+
+    /// 清单写失败时，整包停用必须把本次摘掉的条目放回去。
+    ///
+    /// 停用与启用一样是「一次事务」：清单没写成，工作台里就不能留下
+    /// 「技能已经没了、清单却还说启用」的半截状态。
+    #[test]
+    fn package_disable_restores_entries_when_the_store_cannot_be_written() {
+        let fx = Fixture::new(COMMIT_A);
+        assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
+        let id = fx.package_id();
+        let before = fx.active_entries();
+        assert_eq!(before.len(), 61, "首次 seed 全启用");
+
+        // 让清单写不下去（读照常成功，只有写失败）。
+        let block = StoreWriteBlock::new();
+        let error = manage::set_package_enabled_into(&fx.home, &id, false, &mut |_| {});
+        drop(block);
+
+        assert!(error.is_err(), "清单写失败必须报错");
+        let after = fx.item().expect("item");
+        assert!(
+            after.skills.iter().all(|e| e.enabled),
+            "清单必须保持原全启状态，不能半包停用"
+        );
+        assert_eq!(fx.active_entries(), before, "本次摘掉的条目必须全部放回去");
+    }
+
     #[test]
     fn package_mcode_toggle_does_not_touch_activity_view() {
         let fx = Fixture::new(COMMIT_A);

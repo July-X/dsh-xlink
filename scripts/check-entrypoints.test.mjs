@@ -58,21 +58,38 @@ test('静态检查不编译 Rust；发布总闸保留单测、零警告和 relea
   assert.equal(new Set(full).size, full.length, '总闸不应重复执行同一命令');
 });
 
+test('Rust 清单自带产物准备：干净 checkout 上直接跑 Rust 门禁就能起来', () => {
+  const rustPrep = commands('check:rust:tests');
+  for (const name of ['prep:builtin', 'prep:pstack', 'prep:frontend-dist']) {
+    assert.ok(rustPrep.includes(scripts[name]), `check:rust:tests 必须先备产物：${name}`);
+  }
+  // 准备步骤要排在 cargo 前面——否则 cargo 会在产物还不存在时就编译。
+  const firstCargo = rustPrep.findIndex((command) => command.startsWith('cargo '));
+  assert.ok(firstCargo > 0, 'check:rust:tests 必须先备产物再进 cargo');
+  for (const name of ['prep:builtin', 'prep:pstack', 'prep:frontend-dist']) {
+    assert.ok(rustPrep.indexOf(scripts[name]) < firstCargo, `${name} 必须排在 cargo 前面`);
+  }
+});
+
 test('日常与发布的并行 quality job 共用清单，并先生成内置资源', () => {
   for (const name of ['desktop-ci', 'desktop-release']) {
     const source = read(`../.github/workflows/${name}.yml`);
     for (const [job, prepare, checks] of [
       ['quality-js', 'pnpm run prep:builtin', ['pnpm run check:js']],
-      ['quality-rust', 'node scripts/prepare-builtin-plugins.mjs', ['npm run check:rust:fmt', 'npm run check:rust:tests']],
+      // quality-rust 的产物准备由 check:rust:tests 自己带（package.json 的前置），
+      // workflow 里不再单列一步——单列就会和总闸里的同一条命令重复执行。
+      ['quality-rust', null, ['npm run check:rust:fmt', 'npm run check:rust:tests']],
     ]) {
       const quality = source.match(new RegExp(`^  ${job}:\\n([\\s\\S]*?)(?=^  \\S|$(?![\\s\\S]))`, 'm'))?.[1];
       assert.ok(quality, `${name} 缺少 ${job}`);
       const runs = [...quality.matchAll(/^\s+run: (.+)$/gm)].map((match) => match[1]);
-      for (const command of [prepare, ...checks]) {
+      for (const command of [...(prepare ? [prepare] : []), ...checks]) {
         assert.equal(runs.filter((run) => run === command).length, 1, `${name}/${job}: ${command}`);
       }
       // fmt does not execute the application build script; all compilation follows prep.
-      assert.ok(runs.indexOf(prepare) < runs.indexOf(checks.at(-1)));
+      if (prepare) {
+        assert.ok(runs.indexOf(prepare) < runs.indexOf(checks.at(-1)));
+      }
       assert.ok(!runs.some((run) => /^cargo\b/.test(run)), 'Rust 清单应复用 package.json');
     }
   }

@@ -1420,12 +1420,20 @@ pub(crate) fn clear_store_warning_unlocked(home: &Path, prefix: &str) {
 
 /// 移除某个技能的活动根条目，但仅当它仍由本商店拥有时执行（链接指向中央库，
 /// 或内容与记录的指纹一致）；被改写过的、用户重新创建的条目保持不动。
-fn unmaterialize_entry(home: &Path, pkg_dir: &Path, entry: &SkillEntry) {
+///
+/// 返回**是否真的摘掉了这一条**。`remove_target` 不报删除错误，所以这里按
+/// 「目标本身还在不在」判断：删失败的条目仍然留在活动根里，回滚时不能把它
+/// 当成已摘掉再重做一遍（那会多出一份内容）。
+fn unmaterialize_entry(home: &Path, pkg_dir: &Path, entry: &SkillEntry) -> bool {
     let target = skill_target_path(home, entry);
     let source = resolved_source(&pkg_dir.join(&entry.path));
     if entry_is_owned(&target, &source, entry) {
         remove_target(&target);
+        // 用 symlink_metadata：断链的符号链接仍然算「还在」，
+        // 跟 `exists()` 那种跟随链接的判断不是一回事。
+        return fs::symlink_metadata(&target).is_err();
     }
+    false
 }
 
 /// 放弃本次发布：删掉新内容，把备份换回正式目录。
@@ -1991,6 +1999,9 @@ pub(crate) fn set_package_enabled_into(
         }
     }
     let mut newly_materialized: Vec<usize> = Vec::new();
+    // 停用方向：记下**本次真的摘掉**的条目。清单写失败时按这份名单放回去——
+    // 只放回确实摘掉的；没摘掉的（删失败、或本来就不归商店管）原样不动。
+    let mut removed: Vec<SkillEntry> = Vec::new();
     for index in 0..count {
         if item.skills[index].enabled == enabled {
             continue;
@@ -2014,13 +2025,27 @@ pub(crate) fn set_package_enabled_into(
             }
         } else {
             let entry = item.skills[index].clone();
-            unmaterialize_entry(home, &pkg_dir, &entry);
+            if unmaterialize_entry(home, &pkg_dir, &entry) {
+                removed.push(entry);
+            }
         }
     }
     for entry in item.skills.iter_mut() {
         entry.enabled = enabled;
     }
-    upsert_item_unlocked(home, item.clone())?;
+    // 清单写失败 → 把本次摘掉的条目放回去。停用与启用一样是「一次事务」：
+    // 不能留下「技能已经没了、清单却还说启用」的半截状态。
+    if let Err(error) = upsert_item_unlocked(home, item.clone()) {
+        for entry in removed.iter().rev() {
+            if let Err(restore) = ensure_entry(home, &pkg_dir, &mode, entry, false) {
+                eprintln!(
+                    "dsh-xlink: 整包停用失败后恢复 {} 失败：{restore}",
+                    entry.name
+                );
+            }
+        }
+        return Err(error);
+    }
     on_progress(&format!(
         "已{} {} 全部 {count} 项技能（对运行中的工作台即时生效）",
         if enabled { "启用" } else { "停用" },

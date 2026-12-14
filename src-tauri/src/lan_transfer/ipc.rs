@@ -302,6 +302,11 @@ fn restart_from_terminal(_: &Service) -> Result<(), String> {
 }
 
 /// 单引号转义，路径里有空格或引号也不会把 .command 变成命令注入点。
+///
+/// 只有 macOS 的「在终端中重新启动」用得上它（写的是 POSIX shell 脚本），
+/// 所以按平台一起门控——不门控的话，Windows 上这个函数没人用，
+/// `cargo clippy -- -D warnings` 会因 dead_code 报错。
+#[cfg(target_os = "macos")]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -559,6 +564,7 @@ mod tests {
         assert_eq!(value["terminal_restart"], json!(cfg!(target_os = "macos")));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn shell_quote_keeps_the_restart_path_one_argument() {
         assert_eq!(

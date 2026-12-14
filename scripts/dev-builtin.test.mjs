@@ -251,8 +251,11 @@ test('每个会编译 Rust 的 workflow job 都先生成内嵌插件资源', () 
 
     for (const job of compiling) {
       const prepareAt = job.source.search(/^\s+run:\s+(?:pnpm run prep:builtin|node scripts\/prepare-builtin-plugins\.mjs)\s*$/m);
+      // 走 check:rust:tests 的 job 不必再单列一步：那条命令自己先备产物
+      // （package.json 的前置，另有 check-entrypoints.test.mjs 钉住这条链）。
+      const viaRustScript = job.source.search(/^\s+run:\s+(?:pnpm|npm) run check:rust:(?:ci|tests)\s*$/m);
       assert.ok(
-        prepareAt >= 0 && prepareAt < job.source.search(compilation),
+        (prepareAt >= 0 && prepareAt < job.source.search(compilation)) || viaRustScript >= 0,
         `${workflow} 的 job「${job.name}」会编译但没生成内嵌插件资源——` +
           'tauri 的 build script 会校验 bundle.resources，新 checkout 上必然死于 ' +
           "`resource path 'resources/builtin-plugins' doesn't exist`",

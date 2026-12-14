@@ -264,25 +264,13 @@ jobs:
           shared-key: ci-${{ runner.os }}-${{ runner.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Provide a minimal frontendDist
-        shell: bash
-        run: |
-          mkdir -p ui/dist
-          printf '<!doctype html><html><body></body></html>\n' > ui/dist/index.html
-
-      - name: Prepare builtin plugin resources
-        run: node scripts/prepare-builtin-plugins.mjs
-
-      - name: Prepare pstack builtin snapshot
-        # 与内置插件同理：bundle.resources 的目录必须存在，缺它 cargo test 与
-        # tauri build 都会失败；--check 也挡住「装进安装包的不是镜像仓那一版」。
+      - name: Check Rust tests and Clippy
+        # check:rust:tests 自己先备产物：bundle.resources 登记的 builtin-plugins
+        # 与 pstack 两项都要在，tauri-build 缺一项就中止。产物备好后再 --check
+        # 一遍，挡住「装进安装包的不是镜像仓那一版」。tag 取 preflight 的解析
+        # 结果，与后面的打包 job 用的是同一份。
         env:
           PSTACK_BUNDLE_TAG: ${{ needs.preflight.outputs.pstack_tag }}
-        run: |
-          node scripts/prepare-pstack-bundle.mjs
-          node scripts/prepare-pstack-bundle.mjs --check
-
-      - name: Check Rust tests and Clippy
         run: npm run check:rust:tests
 
   # Preserve the existing required-check name. A failed/cancelled/skipped
