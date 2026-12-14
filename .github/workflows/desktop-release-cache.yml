@@ -33,14 +33,14 @@ jobs:
 
       - name: Cache Rust release dependencies
         id: rust-cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           shared-key: release-${{ runner.os }}-${{ runner.arch }}
           cache-workspace-crates: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: steps.rust-cache.outputs.cache-hit != 'true'
         with:
           dest: ${{ runner.temp }}/setup-pnpm
