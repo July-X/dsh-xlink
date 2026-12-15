@@ -43,6 +43,7 @@
     "test:smoke": "node scripts/smoke-pullstring.mjs",
     "test:ui": "node --test ui/test/*.test.js",
     "build:mac-intel": "npm run prep:builtin && npm run prep:pstack && tauri build --target x86_64-apple-darwin",
+    "build:mac-arm64": "npm run prep:builtin && npm run prep:pstack && tauri build --target aarch64-apple-darwin",
     "build:win": "npm run prep:builtin && npm run prep:pstack && tauri build --target x86_64-pc-windows-msvc",
     "check:signing-keys": "node scripts/check-signing-keys.mjs",
     "check:ui-bindings": "node scripts/check-ui-bindings.mjs",

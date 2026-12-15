@@ -21,6 +21,9 @@ function withArtifacts(callback) {
     writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_x64.dmg'), 'dmg');
     writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_x64.app.tar.gz'), 'tar');
     writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_x64.app.tar.gz.sig'), 'mac-signature\n');
+    writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.dmg'), 'dmg');
+    writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz'), 'tar');
+    writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz.sig'), 'mac-arm-signature\n');
     writeFileSync(join(windows, 'dsh-xlink_0.1.2-rc.5_x64-setup.exe.sig'), 'win-signature\n');
     // 清单只需要安装包文件名；测试无需落盘一个内容无效的可执行文件。
     const installer = join(windows, 'dsh-xlink_0.1.2-rc.5_x64-setup.exe');
@@ -36,6 +39,8 @@ test('release notes keep the standing old-version upgrade warnings', () => {
   assert.match(notes, /≤0\.1\.2/);
   assert.match(notes, /共享存储/);
   assert.match(notes, /端口被占用/);
+  assert.match(notes, /Apple Silicon macOS/);
+  assert.match(notes, /尚未在 M 系列实机验收/);
 });
 
 test('selects updater assets by name and emits the expected platform keys', () => {
@@ -52,6 +57,8 @@ test('selects updater assets by name and emits the expected platform keys', () =
     assert.deepEqual(Object.keys(metadata.platforms), [
       'darwin-x86_64',
       'darwin-x86_64-app',
+      'darwin-aarch64',
+      'darwin-aarch64-app',
       'windows-x86_64',
       'windows-x86_64-nsis',
     ]);
@@ -59,6 +66,11 @@ test('selects updater assets by name and emits the expected platform keys', () =
     assert.equal(
       metadata.platforms['darwin-x86_64-app'].url,
       metadata.platforms['darwin-x86_64'].url,
+    );
+    assert.equal(metadata.platforms['darwin-aarch64'].signature, 'mac-arm-signature');
+    assert.equal(
+      metadata.platforms['darwin-aarch64-app'].url,
+      metadata.platforms['darwin-aarch64'].url,
     );
     assert.equal(metadata.platforms['windows-x86_64'].signature, 'win-signature');
     assert.equal(
@@ -68,6 +80,10 @@ test('selects updater assets by name and emits the expected platform keys', () =
     assert.match(
       metadata.platforms['darwin-x86_64'].url,
       /releases\/download\/desktop-v0\.1\.2-rc\.5\/dsh-xlink_0\.1\.2-rc\.5_x64\.app\.tar\.gz$/,
+    );
+    assert.match(
+      metadata.platforms['darwin-aarch64'].url,
+      /releases\/download\/desktop-v0\.1\.2-rc\.5\/dsh-xlink_0\.1\.2-rc\.5_aarch64\.app\.tar\.gz$/,
     );
     assert.match(
       metadata.platforms['windows-x86_64'].url,
@@ -80,6 +96,9 @@ test('walks nested files without treating directories as assets or creating exec
   withArtifacts((root) => {
     mkdirSync(join(root, 'ignored.dmg'));
     assert.deepEqual(walkFiles(root).map((path) => basename(path)).sort(), [
+      'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz',
+      'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz.sig',
+      'dsh-xlink_0.1.2-rc.5_aarch64.dmg',
       'dsh-xlink_0.1.2-rc.5_x64-setup.exe.sig',
       'dsh-xlink_0.1.2-rc.5_x64.app.tar.gz',
       'dsh-xlink_0.1.2-rc.5_x64.app.tar.gz.sig',
@@ -94,10 +113,10 @@ test('walks nested files without treating directories as assets or creating exec
 
 test('rejects duplicate release assets instead of publishing an ambiguous manifest', () => {
   withArtifacts((root) => {
-    writeFileSync(join(root, 'macos', 'second-0.1.2-rc.5.dmg'), 'dmg');
+    writeFileSync(join(root, 'macos', 'second-0.1.2-rc.5_x64.dmg'), 'dmg');
     assert.throws(
       () => collectReleaseAssets(root, '0.1.2-rc.5'),
-      /macOS DMG must contain exactly one file, found 2/,
+      /macOS x86_64 DMG must contain exactly one file, found 2/,
     );
   });
 });
@@ -113,8 +132,21 @@ test('rejects duplicate installers and missing signatures using in-memory paths'
       /Windows installer signature must contain exactly one file, found 0/,
     );
     assert.throws(
+      () => selectReleaseAssets(files.filter((path) => !path.endsWith('_aarch64.app.tar.gz.sig')), '0.1.2-rc.5'),
+      /macOS aarch64 updater signature must contain exactly one file, found 0/,
+    );
+    assert.throws(
       () => selectReleaseAssets(files, '0.1.2-rc.6'),
       /release asset does not contain version 0\.1\.2-rc\.6/,
+    );
+  });
+});
+
+test('rejects macOS assets outside the two supported architectures', () => {
+  withArtifacts((root, files) => {
+    assert.throws(
+      () => selectReleaseAssets([...files, join(root, 'macos', 'dsh-xlink_0.1.2-rc.5_arm64.dmg')], '0.1.2-rc.5'),
+      /unexpected macOS release asset: dsh-xlink_0\.1\.2-rc\.5_arm64\.dmg/,
     );
   });
 });

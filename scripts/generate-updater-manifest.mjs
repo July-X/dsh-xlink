@@ -14,7 +14,10 @@ export function releaseNotes(version) {
 
 支持平台：
 - Intel macOS（.dmg）
+- Apple Silicon macOS（.dmg；尚未在 M 系列实机验收，欢迎社区验证）
 - Windows x86_64（NSIS 安装包 .exe）
+
+Apple Silicon 包由 GitHub Actions 的 macOS arm64 runner 构建并沿用 updater 签名，但还没有 M 系列实机安装 / 启动验收；遇到问题请附系统版本到 GitHub Issues 反馈。
 
 使用方式：安装后在「内核版本」页安装并切换 DeepSeek Harness 内核版本即可使用。
 
@@ -56,19 +59,40 @@ export function collectReleaseAssets(artifactsDir, version) {
   return selectReleaseAssets(walkFiles(resolve(artifactsDir)), version);
 }
 
+const MAC_ARCHES = [
+  { token: 'x64', label: 'x86_64' },
+  { token: 'aarch64', label: 'aarch64' },
+];
+
 export function selectReleaseAssets(files, version) {
+  const darwin = {};
+  for (const { token, label } of MAC_ARCHES) {
+    darwin[token] = {
+      dmg: exactlyOne(files, (name) => name.endsWith(`_${token}.dmg`), `macOS ${label} DMG`),
+      updater: exactlyOne(
+        files,
+        (name) => name.endsWith(`_${token}.app.tar.gz`),
+        `macOS ${label} updater archive`,
+      ),
+      signature: exactlyOne(
+        files,
+        (name) => name.endsWith(`_${token}.app.tar.gz.sig`),
+        `macOS ${label} updater signature`,
+      ),
+    };
+  }
+  const knownMac = new Set(
+    Object.values(darwin).flatMap((entry) =>
+      [entry.dmg, entry.updater, entry.signature].map((path) => basename(path)),
+    ),
+  );
+  for (const path of files) {
+    if (/\.(?:dmg|app\.tar\.gz(?:\.sig)?)$/.test(basename(path)) && !knownMac.has(basename(path))) {
+      throw new Error(`unexpected macOS release asset: ${basename(path)}`);
+    }
+  }
   const assets = {
-    darwinDmg: exactlyOne(files, (name) => name.endsWith('.dmg'), 'macOS DMG'),
-    darwinUpdater: exactlyOne(
-      files,
-      (name) => name.endsWith('.app.tar.gz'),
-      'macOS updater archive',
-    ),
-    darwinSignature: exactlyOne(
-      files,
-      (name) => name.endsWith('.app.tar.gz.sig'),
-      'macOS updater signature',
-    ),
+    darwin,
     windowsInstaller: exactlyOne(
       files,
       (name) => name.endsWith('-setup.exe'),
@@ -81,7 +105,11 @@ export function selectReleaseAssets(files, version) {
     ),
   };
 
-  for (const path of Object.values(assets)) {
+  for (const path of [
+    ...Object.values(darwin).flatMap((entry) => [entry.dmg, entry.updater, entry.signature]),
+    assets.windowsInstaller,
+    assets.windowsSignature,
+  ]) {
     if (!basename(path).includes(version)) {
       throw new Error(`release asset does not contain version ${version}: ${basename(path)}`);
     }
@@ -110,10 +138,15 @@ export function buildReleaseMetadata({
   assets,
   pubDate = new Date().toISOString(),
 }) {
-  const darwin = {
-    signature: signature(assets.darwinSignature),
-    url: downloadUrl(repository, tag, assets.darwinUpdater),
+  const darwinFor = (token) => {
+    const entry = assets.darwin[token];
+    return {
+      signature: signature(entry.signature),
+      url: downloadUrl(repository, tag, entry.updater),
+    };
   };
+  const darwinX64 = darwinFor('x64');
+  const darwinArm64 = darwinFor('aarch64');
   const windows = {
     signature: signature(assets.windowsSignature),
     url: downloadUrl(repository, tag, assets.windowsInstaller),
@@ -125,8 +158,10 @@ export function buildReleaseMetadata({
     platforms: {
       // Tauri emits both the generic architecture key and the bundle-specific
       // key. Keep both aliases so updater clients can match the same artifact.
-      'darwin-x86_64': darwin,
-      'darwin-x86_64-app': darwin,
+      'darwin-x86_64': darwinX64,
+      'darwin-x86_64-app': darwinX64,
+      'darwin-aarch64': darwinArm64,
+      'darwin-aarch64-app': darwinArm64,
       'windows-x86_64': windows,
       'windows-x86_64-nsis': windows,
     },

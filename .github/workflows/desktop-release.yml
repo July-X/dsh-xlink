@@ -293,13 +293,18 @@ jobs:
     needs: preflight
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
         include:
           - name: macos-intel
             platform: macos-15-intel
+            macos: true
+          - name: macos-arm64
+            platform: macos-15
+            macos: true
           - name: windows-x86_64
             platform: windows-latest
+            macos: false
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -363,7 +368,7 @@ jobs:
           pnpm exec node scripts/check-signing-keys.mjs
 
       - name: Reclaim space and clear stale disk images (macOS)
-        if: matrix.name == 'macos-intel'
+        if: matrix.macos
         # DMG 封装是这条流水线里唯一已知会偶发失败的一步：desktop-v0.3.4 的
         # 首次发布就挂在这里（`failed to run bundle_dmg.sh`），重跑才过。
         # 原因几乎都在环境而不在代码，依次是：
@@ -406,7 +411,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          IS_MACOS: ${{ matrix.name == 'macos-intel' }}
+          IS_MACOS: ${{ matrix.macos }}
         # `-- --locked` 是给 tauri 的 runner（cargo）透传参数，作用在真正
         # 打进安装包的那次编译上：没有它，release 用的依赖集可能与仓库里
         # 被 review 过的 Cargo.lock 不同，且没有任何门禁会发现（H3）。
@@ -461,7 +466,7 @@ jobs:
         run: node scripts/check-webdriver-gating.mjs --profile release
 
       - name: Normalize macOS updater asset names
-        if: matrix.name == 'macos-intel'
+        if: matrix.macos
         env:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
@@ -470,7 +475,7 @@ jobs:
             --version "$RELEASE_VERSION"
 
       - name: Upload macOS release assets
-        if: matrix.name == 'macos-intel'
+        if: matrix.macos
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: desktop-${{ matrix.name }}-${{ needs.preflight.outputs.version }}
@@ -613,8 +618,8 @@ jobs:
             -name '*-setup.exe.sig' \
           \) -print)
           assets+=(latest.json)
-          if [[ "${#assets[@]}" -ne 6 ]]; then
-            echo "expected five platform assets plus latest.json, found ${#assets[@]}" >&2
+          if [[ "${#assets[@]}" -ne 9 ]]; then
+            echo "expected eight platform assets plus latest.json, found ${#assets[@]}" >&2
             exit 1
           fi
           for path in "${assets[@]}"; do
@@ -650,7 +655,7 @@ jobs:
           # 资产，一旦后续任何一步失败，就已经对外可见的 Release 被就地改动，
           # 而且重跑会被"already published"与版本单调性门拦住——只能人工上
           # Release 页面收拾。草稿态下同样的操作是安全且可重入的。
-          # 1) 正式 Release 的资产必须恰好 6 个。上传前只按**文件名**删同名资产、
+          # 1) 正式 Release 的资产必须恰好 9 个。上传前只按**文件名**删同名资产、
           #    从没读回过 Release 的实际列表；复用人工建过的 draft 时可能留下命名
           #    不同的旧资产，而资产计数只数本地目录，发现不了。
           #
@@ -721,11 +726,11 @@ jobs:
           done < <(gh api \
             "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
             --paginate --jq '.[].name')
-          if [[ "${#names[@]}" -ne 6 ]]; then
+          if [[ "${#names[@]}" -ne 9 ]]; then
             # `${names[*]:-}` 而不是 `${names[*]}`：macOS runner 的 bash 3.2 在
             # `set -u` 下展开空数组会直接报 unbound variable，把"资产少了"的
             # 诊断变成一句与实情无关的 shell 错误。
-            echo "published release has ${#names[@]} assets, expected exactly 6: ${names[*]:-}" >&2
+            echo "published release has ${#names[@]} assets, expected exactly 9: ${names[*]:-}" >&2
             exit 1
           fi
           # 删掉计划外资产之后，集合还必须与本次产出**逐个吻合**：数量对得上
@@ -767,7 +772,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 资产集合的整理（删计划外资产 + 恰好 6 个 + 逐名比对）已经在
+          # 资产集合的整理（删计划外资产 + 恰好 9 个 + 逐名比对）已经在
           # 「Normalize draft assets before publishing」里、转正之前完成（P2-13）。
           # 这里只做转正之后才成立的检查：更新端点指向刚发布的版本，且每个平台
           # 资产真的可下载。

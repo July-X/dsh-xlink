@@ -61,7 +61,7 @@
 ### 技术成熟度
 
 - Node LTS 线 + 官方 dist 二进制分发，多年稳定；`nodejs.org/dist` 目录即分发标准。
-- 本产品只发布 macOS Intel + Windows，恰好只需要两个平台单文件，不用引入
+- 本产品只发布 macOS（Intel / Apple Silicon）+ Windows，恰好只需要对应平台的单文件，不用引入
   node-installer 类第三方打包件。
 
 ### 能力上限（不做额外开发时）
@@ -74,7 +74,7 @@
 
 ### 必需工具链
 
-- 构建期一次性下载 + SHA-256 校验 + 解包（本项目 CI runner 是 macos-15-intel /
+- 构建期一次性下载 + SHA-256 校验 + 解包（本项目 CI runner 是 macos-15-intel / macos-15 /
   windows-latest，各自取本平台产物，天然一一对应）；无新增运行时依赖。
 - 中国大陆下载加速可考虑 npmmirror（`registry.npmmirror.com/-/binary/node/`）——
   这是信任决策：node 二进制供应链与本项目「只信任 deepseek-ai 官方」的信任边界是

@@ -47,7 +47,7 @@ test('CI and release keep complete parallel quality gates and trusted cache name
     assert.doesNotMatch(source, /^\s+paths(?:-ignore)?:/m, 'Do not silently skip required checks');
     return jobs(source);
   });
-  for (const workflow of workflows) {
+  for (const [workflowIndex, workflow] of workflows.entries()) {
     const aggregate = workflow.get('quality');
     assert.match(aggregate, /name: Quality gates\n/);
     assert.match(aggregate, /if: \$\{\{ always\(\) \}\}/);
@@ -64,9 +64,15 @@ test('CI and release keep complete parallel quality gates and trusted cache name
     assert.match(rust, /run: npm run check:rust:tests/);
     assert.ok(rust.indexOf('run: npm run check:rust:fmt') < rust.indexOf('uses: Swatinem/rust-cache@'));
     assert.match(rust, /shared-key: ci-\$\{\{ runner.os \}\}-\$\{\{ runner.arch \}\}/);
+    assert.match(js, /runs-on: macos-15-intel/);
     for (const block of [js, rust]) {
-      assert.match(block, /runs-on: macos-15-intel/);
       assert.match(block, /save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
+    }
+    if (workflowIndex === 0) {
+      assert.match(rust, /platform: \[macos-15-intel, macos-15\]/);
+      assert.match(rust, /runs-on: \$\{\{ matrix\.platform \}\}/);
+    } else {
+      assert.match(rust, /runs-on: macos-15-intel/);
     }
     assert.match(js, /shared-key: protocol-fixture-/);
   }
@@ -78,7 +84,7 @@ test('CI and release keep complete parallel quality gates and trusted cache name
   assert.match(workflows[1].get('publish'), /needs:.*quality/);
 });
 
-test('Intel release cache warmup is main-only and matches the signed build cache', () => {
+test('macOS release cache warmup covers both signed runners and matches the signed build cache', () => {
   const readWorkflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
   const warmup = readWorkflow('desktop-release-cache.yml');
   const warmBuild = jobs(warmup).get('warm-macos');
@@ -87,9 +93,12 @@ test('Intel release cache warmup is main-only and matches the signed build cache
   assert.match(warmup, /^on:\n  push:\n    branches: \[main\]/m);
   assert.doesNotMatch(warmup, /^  pull_request(?:_target)?:/m);
   assert.match(warmBuild, /if: github.ref == 'refs\/heads\/main'/);
-  const signedRunner = signedBuild.match(/- name: macos-intel\n +platform: (\S+)/)?.[1];
-  assert.ok(signedRunner);
-  assert.ok(warmBuild.includes(`runs-on: ${signedRunner}\n`));
+  const signedRunners = [...signedBuild.matchAll(/- name: macos-(?:intel|arm64)\n +platform: (\S+)/g)].map((match) => match[1]);
+  assert.deepEqual(signedRunners, ['macos-15-intel', 'macos-15']);
+  for (const runner of signedRunners) {
+    assert.ok(warmBuild.includes(`platform: ${runner}\n`), `warmup is missing ${runner}`);
+  }
+  assert.match(warmBuild, /runs-on: \$\{\{ matrix\.platform \}\}/);
   assert.doesNotMatch(warmup, /secrets\.|uses: actions\/upload-artifact|contents: write/);
 
   const cacheStep = (job) => job.match(/      - name: Cache Rust release dependencies\n([\s\S]*?)(?=\n      - |$)/)?.[1];

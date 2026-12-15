@@ -13,7 +13,7 @@ python3 -m http.server 8080 --directory website
 - 定位一句话：**DSH 折腾党的版本管理器与插件急救箱**。首屏的标题、导语和三点差异（内核多版本、插件急救、用量账本）与根 README、GitHub About 说同一句。
 - 首屏保留真实界面截图和明暗切换。下方四个「能核对的数」改为用户价值：⌈log₂ n⌉ 轮二分定位、90 天本地账本、0 行官方内核代码改动、2 套 dev / release 环境；每个都链到仓库里能核对的地方。
 - 第二屏八步对照先讲版本、插件和账本，再讲起进程 / 端口 / Node 这些通用桌面壳能力。
-- 下载区只挂**最新稳定版**（当前 v0.8.5，Windows x86_64 与 Intel macOS），并写明平台范围与未签名；`releases/latest` 只作为「测试版与全部 Release」的小链接。首页不再跟随 `package.json` 的预发布版本号。
+- 下载区只挂**最新稳定版**（当前 v0.8.5，Windows x86_64 与 Intel macOS），并写明当前包范围、Apple Silicon 构建进度与未签名；`releases/latest` 只作为「测试版与全部 Release」的小链接。首页不再跟随 `package.json` 的预发布版本号。
 - 首页自带内联样式，不引用 `style.css`、`site.js`、`demo.js`；`features.html` 仍用这三个文件。
 - 2026-12-08 第一版首页的四数字（安装包体积、提交次数、环境组合数、账本天数）与旧文案已被这版替换；旧截图与改动记录在 `docs/website-preview/`。
 
@@ -33,7 +33,7 @@ python3 -m http.server 8080 --directory website
 
 下载区只挂最新稳定版：当前指向 `desktop-v0.8.5` 的 Release 资产（Windows 安装包与 Intel macOS 磁盘映像），另有一个小链接指向 `releases/latest` 列测试版与全部资产。发新稳定版时更新 `index.html` 的版本号、资产链接、首页体积和 `site.test.mjs` 的 `RELEASE_FACTS`。
 
-`site.test.mjs` 从 `RELEASE_FACTS` 里取最高的无预发布后缀版本作为站点版本，所以预发布不会改变首页下载入口。首页只写安装包体积，不写字节数与校验值；登记事实用 Release 资产摘要里的实际字节数（当前为 11552108 与 15040379，显示为 11.0 MB 与 14.3 MB）。
+`site.test.mjs` 从 `RELEASE_FACTS` 里取最高的无预发布后缀版本作为站点版本，所以预发布不会改变首页下载入口。首页只写安装包体积，不写字节数与校验值；登记事实用 Release 资产摘要里的实际字节数（当前为 11552108 与 15040379，显示为 11.0 MB 与 14.3 MB）。Apple Silicon 构建已接入发布流程，下一次稳定版起会有 `aarch64` DMG 与 updater 包；尚未在 M 系列实机验收。
 
 ## 检查
 

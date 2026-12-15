@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import test from 'node:test';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { normalizeMacOSUpdaterAssets } from './normalize-release-assets.mjs';
 
@@ -29,7 +29,7 @@ function withBundle(callback) {
 
 test('renames generic macOS updater assets from the DMG version', () => {
   withBundle((root, directories) => {
-    const result = normalizeMacOSUpdaterAssets(root, '0.1.2-rc.6');
+    const [result] = normalizeMacOSUpdaterAssets(root, '0.1.2-rc.6');
 
     assert.deepEqual(readdirSync(directories.macos).sort(), [
       'dsh-xlink_0.1.2-rc.6_x64.app.tar.gz',
@@ -59,7 +59,7 @@ test('leaves already versioned macOS updater assets unchanged', () => {
     rmSync(join(directories.macos, 'dsh-xlink.app.tar.gz'));
     rmSync(join(directories.macos, 'dsh-xlink.app.tar.gz.sig'));
 
-    const result = normalizeMacOSUpdaterAssets(root, '0.1.2-rc.6');
+    const [result] = normalizeMacOSUpdaterAssets(root, '0.1.2-rc.6');
 
     assert.match(result.archive, /dsh-xlink_0\.1\.2-rc\.6_x64\.app\.tar\.gz$/);
     assert.match(result.signature, /dsh-xlink_0\.1\.2-rc\.6_x64\.app\.tar\.gz\.sig$/);
@@ -71,6 +71,50 @@ test('rejects a macOS DMG without the requested version', () => {
     assert.throws(
       () => normalizeMacOSUpdaterAssets(root, '0.1.2-rc.7'),
       /macOS DMG does not contain release version 0\.1\.2-rc\.7/,
+    );
+  });
+});
+
+test('normalizes both macOS architectures together in the merged publish directory', () => {
+  withBundle((root, directories) => {
+    rmSync(join(directories.macos, 'dsh-xlink.app.tar.gz'));
+    rmSync(join(directories.macos, 'dsh-xlink.app.tar.gz.sig'));
+    writeFileSync(join(directories.dmg, 'dsh-xlink_0.1.2-rc.6_aarch64.dmg'), 'dmg');
+    for (const arch of ['x64', 'aarch64']) {
+      writeFileSync(
+        join(directories.macos, `dsh-xlink_0.1.2-rc.6_${arch}.app.tar.gz`),
+        'tar',
+      );
+      writeFileSync(
+        join(directories.macos, `dsh-xlink_0.1.2-rc.6_${arch}.app.tar.gz.sig`),
+        'signature',
+      );
+    }
+
+    const results = normalizeMacOSUpdaterAssets(root, '0.1.2-rc.6');
+
+    assert.deepEqual(
+      results.map((entry) => basename(entry.archive)).sort(),
+      [
+        'dsh-xlink_0.1.2-rc.6_aarch64.app.tar.gz',
+        'dsh-xlink_0.1.2-rc.6_x64.app.tar.gz',
+      ],
+    );
+    assert.deepEqual(readdirSync(directories.macos).sort(), [
+      'dsh-xlink_0.1.2-rc.6_aarch64.app.tar.gz',
+      'dsh-xlink_0.1.2-rc.6_aarch64.app.tar.gz.sig',
+      'dsh-xlink_0.1.2-rc.6_x64.app.tar.gz',
+      'dsh-xlink_0.1.2-rc.6_x64.app.tar.gz.sig',
+    ]);
+  });
+});
+
+test('rejects two macOS DMGs while the updater archive is still unversioned', () => {
+  withBundle((root, directories) => {
+    writeFileSync(join(directories.dmg, 'dsh-xlink_0.1.2-rc.6_aarch64.dmg'), 'dmg');
+    assert.throws(
+      () => normalizeMacOSUpdaterAssets(root, '0.1.2-rc.6'),
+      /macOS updater archive does not match DMG/,
     );
   });
 });

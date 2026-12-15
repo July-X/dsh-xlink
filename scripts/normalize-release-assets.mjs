@@ -1,4 +1,5 @@
 import {
+  existsSync,
   readdirSync,
   renameSync,
 } from 'node:fs';
@@ -29,35 +30,72 @@ export function normalizeMacOSUpdaterAssets(bundleDir, version) {
   }
 
   const root = resolve(bundleDir);
-  const dmg = exactlyOne(join(root, 'dmg'), '.dmg', 'macOS DMG');
   const macosDir = join(root, 'macos');
-  const archive = exactlyOne(macosDir, '.app.tar.gz', 'macOS updater archive');
-  const signature = exactlyOne(
-    macosDir,
-    '.app.tar.gz.sig',
-    'macOS updater signature',
+  const dmgs = matchingFiles(join(root, 'dmg'), '.dmg').sort();
+  if (dmgs.length === 0) {
+    throw new Error('macOS DMG must contain at least one file, found 0');
+  }
+
+  const normalized = [];
+  for (const dmg of dmgs) {
+    const stem = basename(dmg, '.dmg');
+    if (!stem.includes(version)) {
+      throw new Error(
+        `macOS DMG does not contain release version ${version}: ${basename(dmg)}`,
+      );
+    }
+
+    const versionedArchive = join(macosDir, `${stem}.app.tar.gz`);
+    const versionedSignature = `${versionedArchive}.sig`;
+    let archive = versionedArchive;
+    let signaturePath = versionedSignature;
+
+    if (!existsSync(versionedArchive)) {
+      if (dmgs.length !== 1) {
+        throw new Error(
+          `macOS updater archive does not match DMG ${basename(dmg)}: expected ${basename(versionedArchive)}`,
+        );
+      }
+      archive = exactlyOne(macosDir, '.app.tar.gz', 'macOS updater archive');
+    }
+    if (!existsSync(signaturePath)) {
+      if (dmgs.length !== 1) {
+        throw new Error(
+          `macOS updater signature does not match DMG ${basename(dmg)}: expected ${basename(versionedSignature)}`,
+        );
+      }
+      signaturePath = exactlyOne(
+        macosDir,
+        '.app.tar.gz.sig',
+        'macOS updater signature',
+      );
+    }
+
+    if (archive !== versionedArchive) {
+      renameSync(archive, versionedArchive);
+    }
+    if (signaturePath !== versionedSignature) {
+      renameSync(signaturePath, versionedSignature);
+    }
+    normalized.push({ archive: versionedArchive, signature: versionedSignature });
+  }
+
+  const expectedArchives = new Set(normalized.map((entry) => basename(entry.archive)));
+  for (const archive of matchingFiles(macosDir, '.app.tar.gz')) {
+    if (!expectedArchives.has(basename(archive))) {
+      throw new Error(`unexpected macOS updater archive: ${basename(archive)}`);
+    }
+  }
+  const expectedSignatures = new Set(
+    normalized.map((entry) => basename(entry.signature)),
   );
-  const stem = basename(dmg, '.dmg');
-
-  if (!stem.includes(version)) {
-    throw new Error(
-      `macOS DMG does not contain release version ${version}: ${basename(dmg)}`,
-    );
+  for (const signaturePath of matchingFiles(macosDir, '.app.tar.gz.sig')) {
+    if (!expectedSignatures.has(basename(signaturePath))) {
+      throw new Error(`unexpected macOS updater signature: ${basename(signaturePath)}`);
+    }
   }
 
-  const versionedArchive = join(macosDir, `${stem}.app.tar.gz`);
-  const versionedSignature = `${versionedArchive}.sig`;
-  if (archive !== versionedArchive) {
-    renameSync(archive, versionedArchive);
-  }
-  if (signature !== versionedSignature) {
-    renameSync(signature, versionedSignature);
-  }
-
-  return {
-    archive: versionedArchive,
-    signature: versionedSignature,
-  };
+  return normalized;
 }
 
 function required(options, name) {
@@ -92,7 +130,7 @@ function main() {
   const version = required(options, 'version');
   const assets = normalizeMacOSUpdaterAssets(bundleDir, version);
   console.log(
-    `normalized ${basename(assets.archive)} and ${basename(assets.signature)}`,
+    `normalized ${assets.map((entry) => basename(entry.archive)).join(', ')}`,
   );
 }
 

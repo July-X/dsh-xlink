@@ -26,7 +26,7 @@ DeepSeek Harness（DSH）的桌面管理器：内核随便装、切、回滚；�
 
 [最新稳定版 v0.8.5](https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.5) · [Windows x64 安装包](https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.5/dsh-xlink_0.8.5_x64-setup.exe) · [Intel macOS DMG](https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.5/dsh-xlink_0.8.5_x64.dmg)
 
-- 只发布 **Windows x86_64 与 Intel macOS** 构建；Apple Silicon 原生版还没做。
+- 当前稳定版 v0.8.5 仍是 Windows x64 / Intel macOS 包。**Apple Silicon 原生构建已接入发布流程**：从下一个版本起随 Release 提供，由 CI 在 macOS arm64 runner 上打包并沿用 updater 签名；**尚未在 M 系列实机验收**，欢迎社区验证。
 - 安装包**未做系统代码签名**：Windows SmartScreen 或 macOS Gatekeeper 可能提示来源未受信任，请先核对来源；被拦截时看[排查记录](docs/operations/troubleshooting.md#安全软件告警与文件访问失败)。
 - 想尝鲜：[Releases](https://github.com/July-X/dsh-xlink/releases)；应用里「设置 → 更新与提醒」可切稳定版 / 测试版。
 
@@ -62,13 +62,13 @@ npm run check
 
 ## 已知限制
 
-- 只有 Windows x64 / Intel macOS 构建，未签名。
+- 发布 Windows x64、Intel macOS、Apple Silicon macOS 构建；Apple Silicon 尚未在 M 系列实机验收，安装包均未做系统代码签名。
 - 内核安装需要 Node.js 与 pnpm；pnpm 未装时按提示手动安装，或在设置里指定路径。
 - 插件和技能是第三方任意代码，安装前请确认来源；外壳只对 `@deepseek-ai` 命名空间的内核与托管 Node 有来源限制。
 - 更多边界与验收状态见[文档索引](docs/README.md)。
 
 ## English
 
-dsh-xlink is a desktop manager for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): install, switch and roll back DSH kernels, sandbox-test and bisect plugins, and keep a 90-day local usage ledger. Windows x64 and Intel macOS only; builds are unsigned. This is a community project, not affiliated with DeepSeek.
+dsh-xlink is a desktop manager for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): install, switch and roll back DSH kernels, sandbox-test and bisect plugins, and keep a 90-day local usage ledger. Windows x64 plus Intel and Apple Silicon macOS; Apple Silicon builds have not yet been verified on M-series hardware, and all builds are unsigned. This is a community project, not affiliated with DeepSeek.
 
 [MIT](LICENSE)

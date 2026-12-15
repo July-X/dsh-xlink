@@ -30,7 +30,7 @@ test('dev.mjs 在 spawn tauri 之前先执行内嵌插件资源生成', () => {
 
 test('package.json 的每条 tauri build 入口都先跑 prep:builtin', () => {
   const pkg = JSON.parse(read('../package.json'));
-  for (const script of ['build', 'build:win', 'build:mac-intel']) {
+  for (const script of ['build', 'build:win', 'build:mac-intel', 'build:mac-arm64']) {
     assert.match(
       pkg.scripts[script] ?? '',
       /prep:builtin/,

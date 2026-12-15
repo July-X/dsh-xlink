@@ -1,6 +1,6 @@
 # Precompile dependencies on trusted main before a release tag is pushed.
 # No signing keys, bundles, or release assets belong in this workflow.
-name: Warm Intel macOS release cache
+name: Warm macOS release cache
 
 on:
   push:
@@ -23,9 +23,17 @@ concurrency:
 
 jobs:
   warm-macos:
-    name: Warm Intel macOS Rust release dependencies
+    name: Warm ${{ matrix.name }} Rust release dependencies
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Intel macOS
+            platform: macos-15-intel
+          - name: Apple Silicon macOS
+            platform: macos-15
+    runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

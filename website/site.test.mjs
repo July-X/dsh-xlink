@@ -193,7 +193,8 @@ test('download entries follow the latest stable release', () => {
   }
   assert.match(home, /releases[/]latest/);
   assert.ok(home.includes('v' + SITE_VERSION), '首页没有写当前稳定版版本号');
-  assert.ok(home.includes('仅支持 Windows x86_64 与 Intel macOS'), '下载区没写平台限制');
+  assert.ok(home.includes('Apple Silicon 原生构建从下一版起提供'), '下载区没写 Apple Silicon 构建进度');
+  assert.ok(home.includes('尚未在 M 系列实机验收'), '下载区没写 Apple Silicon 实机验收边界');
 });
 
 test('首页首屏写出定位与三个差异点', () => {
@@ -214,7 +215,7 @@ test('首页写的安装包体积与真实 Release 一致', () => {
 test('首页下载区只有两个平台入口和一行体积', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const assets = [...home.matchAll(/href="[^"]*releases\/download\/[^"]+"/g)];
-  assert.equal(assets.length, 2, '首页应只有 Windows 与 macOS 两个平台安装包入口');
+  assert.equal(assets.length, 2, '当前稳定版首页应只有 Windows 与 Intel macOS 两个安装包入口');
   assert.equal((home.match(/href="[^"]*releases\/latest[^"]*"/g) || []).length, 1, '首页应只有一个全部 Release 资产入口');
   assert.equal((home.match(/安装包：Windows [\d.]+ MB · macOS [\d.]+ MB/g) || []).length, 1, '首页体积应只写一行');
 });

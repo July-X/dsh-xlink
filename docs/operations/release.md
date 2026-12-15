@@ -1,6 +1,6 @@
 # 发布流水线
 
-`.github/workflows/desktop-release.yml` 负责生成并发布 Intel macOS 与 Windows x86_64 安装包。只发布这两个平台，不增加 Linux / Ubuntu runner、制品或文案。发布只接受已推送且位于 `main` 上的 `desktop-v<version>` tag；手动 dispatch 也必须从 `main` 发起，并已有指向该 commit 的正确 tag。
+`.github/workflows/desktop-release.yml` 负责生成并发布 macOS（Intel 与 Apple Silicon）与 Windows x86_64 安装包。不增加 Linux / Ubuntu runner、制品或文案。发布只接受已推送且位于 `main` 上的 `desktop-v<version>` tag；手动 dispatch 也必须从 `main` 发起，并已有指向该 commit 的正确 tag。
 
 ## 发布操作
 
@@ -19,7 +19,7 @@
 
 创建或更新 tag 后不再手动 dispatch 同一版本。手动 dispatch 只用于已有正确 tag、没有同版本 Run 正在执行的情况；不要借它创建缺失 tag。
 
- 若刚改了 Rust 依赖或工具链，可以先把准备工作合入 `main`，待 Intel macOS 缓存预热完成再切版本打 tag；这不是发布门禁，也不替代本地检查。
+ 若刚改了 Rust 依赖或工具链，可以先把准备工作合入 `main`，待 macOS（Intel / Apple Silicon）缓存预热完成再切版本打 tag；这不是发布门禁，也不替代本地检查。
 
 ### 同版本失败重试
 
@@ -41,17 +41,19 @@
 ## 时序
 
 1. `preflight` 在 Intel macOS runner 上校验来源 commit、tag 格式，以及**三处**版本一致性：`package.json`、`src-tauri/tauri.conf.json`、**`src-tauri/Cargo.toml`**。第三处不能漏：Cargo 的 `version` 是 `CARGO_PKG_VERSION` 的来源，而 `releases.rs` 把它当对外 User-Agent（`dsh-xlink/<版本>`），漏同步会让外壳向 npm registry / GitHub 自称另一个版本。
-2. `quality-js`、`quality-rust` 与两个平台的 `build` 在预检通过后并行启动。前两者分别执行 JavaScript / 轻量协议夹具 / UI 门禁与 macOS Rust 格式 / 测试 / Clippy，`quality` 保留 `Quality gates` 名称并要求两者都成功，失败、取消或跳过不会变成绿色。构建矩阵只包含 `macos-15-intel` 与 `windows-latest`，`max-parallel: 2`。
-3. 平台 `build` 只执行签名构建并上传 Actions artifact，不创建或修改 GitHub Release。这样质量检查不会留下半成品，两个平台也不再争用同一份 `latest.json`。
-4. `publish` 只在预检、质量门禁和两个平台构建全部成功后运行。它下载两个 artifact，校验五个安装/更新文件各有且只有一份，由 `scripts/generate-updater-manifest.mjs` 生成 `latest.json`，再一次性上传全部资产。
+2. `quality-js`、`quality-rust` 与三个平台的 `build` 在预检通过后并行启动。前两者分别执行 JavaScript / 轻量协议夹具 / UI 门禁与 macOS Rust 格式 / 测试 / Clippy，`quality` 保留 `Quality gates` 名称并要求两者都成功，失败、取消或跳过不会变成绿色。构建矩阵包含 `macos-15-intel`、`macos-15`（Apple Silicon arm64）与 `windows-latest`，`max-parallel: 3`。`desktop-ci.yml` 的 `quality-rust` 也在两个 macOS runner 上跑同一套测试与 Clippy。
+3. 平台 `build` 只执行签名构建并上传 Actions artifact，不创建或修改 GitHub Release。这样质量检查不会留下半成品，各平台也不再争用同一份 `latest.json`。
+4. `publish` 只在预检、质量门禁和三个平台构建全部成功后运行。它下载三个 artifact，校验八个安装/更新文件各有且只有一份（Intel 与 Apple Silicon 各一份 DMG、updater 包及签名，Windows 安装包及签名），由 `scripts/generate-updater-manifest.mjs` 生成 `latest.json`，再一次性上传全部资产。
+
+   Apple Silicon 构建由 `macos-15` 的 arm64 runner 产出，尚无 M 系列实机安装 / 启动验证；这条边界由 `releaseNotes()` 写进固定 Release 正文与 `latest.json` 的 `notes`，不能把构建成功当作实机通过。
 5. 新 Release 先以 draft 形式接收完整资产，上传结束后才转换为正式 release；最终 `draft=false`、`prerelease=false`，因此 `releases/latest/download/latest.json` 在发布完成时才对用户可见。
-6. 端到端校验分两段：**draft 阶段**（`Normalize draft assets before publishing`，在转正之前）读回 Release 的真实资产 id 与 name，删除计划外资产并断言恰好 6 个且逐名吻合；**转正之后**（`Verify published release`）再拉取更新端点，断言它报告的版本就是本次发布的版本、且每个平台资产都能以 HTTP 200 下载。后者才是「用户到底能不能收到更新」的唯一端到端检查——资产数量断言放在转正前，是为了在 Release 还是 draft 时就能发现上传漏项而不必先把它公开。
+6. 端到端校验分两段：**draft 阶段**（`Normalize draft assets before publishing`，在转正之前）读回 Release 的真实资产 id 与 name，删除计划外资产并断言恰好 9 个且逐名吻合；**转正之后**（`Verify published release`）再拉取更新端点，断言它报告的版本就是本次发布的版本、且每个平台资产都能以 HTTP 200 下载。后者才是「用户到底能不能收到更新」的唯一端到端检查——资产数量断言放在转正前，是为了在 Release 还是 draft 时就能发现上传漏项而不必先把它公开。
 
 `publish` 要求 tag 已存在且与发布 commit 一致，仅复用对应的 draft Release，正式 Release 会直接拒绝覆盖。版本文件未同步、tag 缺失 / 不匹配 / 不在 `main`，或任一构建产物缺失都会在发布前失败。构建用 `TAURI_SIGNING_PRIVATE_KEY` 给更新制品签名。
 
 ## 并发与版本单调性
 
-- **发布串行化**：workflow 使用固定的 `concurrency` 组（`group: desktop-release`），因此 tag push 与手动 dispatch 不会并行跑两条流水线。以 `github.ref` 分组时二者属于不同组，同一版本可以并发构建，后启动的那条会在 `Create or reuse release` 步骤上撞车失败——白烧一次双平台构建。
+- **发布串行化**：workflow 使用固定的 `concurrency` 组（`group: desktop-release`），因此 tag push 与手动 dispatch 不会并行跑两条流水线。以 `github.ref` 分组时二者属于不同组，同一版本可以并发构建，后启动的那条会在 `Create or reuse release` 步骤上撞车失败——白烧一次整轮构建。
 - **版本单调性守卫**：`preflight` 会拉取线上 `releases/latest/download/latest.json`，断言待发布版本**严格大于**它报告的版本，否则直接失败。原因是 GitHub 的 `releases/latest` 取「最近创建的非 draft 非 prerelease release」，而不是 semver 最大值：给旧线发一个 hotfix 会让端点后退，而 Tauri 只在 `release.version > current_version` 时提示更新，已经装上新版本的用户从此静默收不到任何更新。新旧版本由共享脚本 `scripts/check-release-version.mjs` 按严格 SemVer 校验并比较；字段必须为字符串，不接受前导 `v`、空白、非法前导零或缺失的版本段。数字标识精确比较，数字预发布标识低于文本标识，build 元数据不构成版本升级。首次发布也先校验待发版本格式；只有更新清单和最新正式 Release 均返回 404 才跳过线上版本比较，已有正式 Release 缺少清单、版本损坏或查询失败时拒绝发布。
   首次发布确认由 `scripts/confirm-first-release.mjs` 完成。脚本使用 `GITHUB_TOKEN` 访问 GitHub API（应用程序接口），避免耗尽持续集成 runner 共用出口 IP 的未认证配额。收到 403 时会提示检查限流或令牌权限，只有收到 404 才确认没有正式 Release。
 - **供应链**：workflow 中所有 `uses:` 都固定到 40 位 commit SHA（后缀注释是对应版本，由 Dependabot 负责升级）。build job 会把更新签名私钥放进构建步骤的环境，一个被投毒或被重指 tag 的第三方 action 足以读走私钥，从而为任意载荷签名。升级路径写在 `.github/dependabot.yml`（github-actions / npm / cargo 三处，次要与补丁版本合并成 PR，主版本单独成 PR）；固定的 SHA 不会被任何东西自动推进，因此 `scripts/check-invariants.mjs` 会同时校验「全部 `uses:` 固定到 SHA」与「`.github/dependabot.yml` 存在且覆盖 github-actions」——少了后者，这条策略就只是文字。
@@ -60,7 +62,7 @@
 
 - `setup-node` 为 pnpm store 建立缓存，依赖使用 `pnpm install --frozen-lockfile --prefer-offline`。
 - `Swatinem/rust-cache@v2` 的未签名 macOS Rust 质量检查统一使用 `ci-${runner.os}-${runner.arch}`，让日常 CI 在可信 `main` 保存的缓存可供发布质量检查恢复。轻量协议夹具使用独立 `protocol-fixture-*` key，只缓存其独立依赖图；签名构建保持原有 `release-*` key，不与质量检查共享编译缓存。工具链、清单、锁文件和相关环境仍由 action 纳入缓存键。
-- [Intel macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 在 `main` 相关构建输入变更时触发。它用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
+- [macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 在 `main` 相关构建输入变更时触发。它在 `macos-15-intel` 与 `macos-15`（Apple Silicon）两个 runner 上各跑一份，用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
 - Rust 缓存仍只在 `main` 分支保存。PR 可以恢复允许的主分支缓存，但不保存；tag 可恢复默认分支上的匹配缓存，不保存只对本 tag 可见的新缓存。没有匹配键时正常冷构建，不把精确命中和前缀回退命中混为一谈。
 - `src-tauri/Cargo.toml` 使用 `lto = "thin"` 与 `codegen-units = 16`。这比完整 LTO 与单 codegen unit 更适合 CI 冷构建，同时保留 release 优化。
 - artifact 使用零压缩上传。DMG、tar.gz 和安装包本身已经压缩，减少 runner 上的重复压缩时间。
@@ -70,7 +72,7 @@
 
 ## updater 文件
 
-以[清单生成器](../../scripts/generate-updater-manifest.mjs)和[资产规范化脚本](../../scripts/normalize-release-assets.mjs)为准。Tauri 的两个平台键是同一制品的兼容别名。排查清单失败时，先对照脚本报错和实际上传的文件名；不要手工改清单掩盖制品问题。
+以[清单生成器](../../scripts/generate-updater-manifest.mjs)和[资产规范化脚本](../../scripts/normalize-release-assets.mjs)为准。每个 macOS 架构的 generic / `-app` 两个平台键（`darwin-x86_64*` 与 `darwin-aarch64*`）是同一制品的兼容别名，Windows 也有 generic / `-nsis` 两键。排查清单失败时，先对照脚本报错和实际上传的文件名；不要手工改清单掩盖制品问题。
 
 ## 更新通道
 
@@ -101,14 +103,14 @@
 | 目标 | 需要的资源 | 当前状态 |
 | --- | --- | --- |
 | Windows x64 应用与 NSIS 安装包 | Authenticode 代码签名证书及私钥（或 Azure Trusted Signing 的账户 / 证书配置）；证书主体、指纹、有效期与续期负责人 | 未提供；`tauri.conf.json` 没有 `certificateThumbprint`，workflow 没有 `signtool` 步骤 |
-| Intel macOS `.app` 与 `.dmg` | Apple Developer Program 的 Developer ID Application 证书与私钥、Team ID；notarization 凭据（App Store Connect API key 或 Apple ID + app-specific password） | 本机 keychain **0 valid identities**；CI secrets 只有 updater 两项；workflow 没有 `codesign` / `notarytool` / `stapler` 步骤 |
-| CI 注入与责任人 | 凭据作为受控 secrets 注入（不入库、不进入构建日志）；构建 runner 已有 `macos-15-intel` 与 `windows-latest` | 仓库 Actions secrets 当前只有 `GITHUB_TOKEN`、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；证书归属、续期负责人与首次启用日期未登记 |
+| macOS（Intel 与 Apple Silicon）`.app` 与 `.dmg` | Apple Developer Program 的 Developer ID Application 证书与私钥、Team ID；notarization 凭据（App Store Connect API key 或 Apple ID + app-specific password） | 本机 keychain **0 valid identities**；CI secrets 只有 updater 两项；workflow 没有 `codesign` / `notarytool` / `stapler` 步骤 |
+| CI 注入与责任人 | 凭据作为受控 secrets 注入（不入库、不进入构建日志）；构建 runner 已有 `macos-15-intel`、`macos-15`（Apple Silicon）与 `windows-latest` | 仓库 Actions secrets 当前只有 `GITHUB_TOKEN`、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；证书归属、续期负责人与首次启用日期未登记 |
 
 将来接入时的顺序：先签应用与安装包 → macOS notarize 与 staple → 生成最终分发归档 → 再生成 updater 签名与 `latest.json`；被签名 / 摘要覆盖的字节此后不得修改。最终候选产物需要跑 `codesign --verify --deep --strict`、`spctl --assess`、`xcrun notarytool` / `stapler validate`，以及 Windows 的 `signtool verify /pa /all`（或 `Get-AuthenticodeSignature`），并核对 updater `.sig`、`latest.json` 与同一批字节。首次建立或更换签名身份的兼容影响（已安装用户、SmartScreen / Gatekeeper 信誉）必须单独记录，不能宣称签名会立刻消除所有提示。
 
 ## 资产维护
 
-最终资产共 6 个：Windows 安装包及签名、Intel macOS DMG、macOS updater 包及签名、`latest.json`。先有正确 tag 再创建 Release，避免 `untagged-*`。
+最终资产共 9 个：Windows 安装包及签名；Intel 与 Apple Silicon 各一份 macOS DMG、updater 包及签名；`latest.json`。先有正确 tag 再创建 Release，避免 `untagged-*`。
 
 操作草稿资产使用 Release ID，不依赖 tag 查找或上传。API 路径：
 
@@ -130,8 +132,8 @@ gh run view <run-id> --job <job-id> --log-failed
 
 - 质量 job 失败时，构建 job 可能已经完成，但 `publish` 会保持跳过，不会创建正式 Release。
 - 如果构建变慢，查看 `Cache Rust release dependencies`、`Install JavaScript dependencies` 和 Cargo 的 `Finished release profile` 耗时，区分冷启动、编译和 runner 排队。当前缓存 action 会排除工作区包的版本号；Rust 依赖变化时，若环境前缀不变，仍可复用旧缓存里的兼容依赖。缓存被淘汰或 runner 自带工具链更新导致环境键变化时，可在打 tag 前运行 `gh workflow run desktop-release-cache.yml --ref main`。待预热步骤完成且日志显示缓存保存成功或已有精确命中后再发版。
-- 如果 `latest.json` 生成失败，先检查 artifact 中是否只有一份 `.dmg`、`.app.tar.gz`、`.app.tar.gz.sig`、`*-setup.exe` 与 `*-setup.exe.sig`，以及各文件名是否带当前版本。
-- 如果 updater 返回 404，确认最终 Release 是正式 release，且 `latest.json` 已与五个资产一起上传；不要把 `draft` 或 `prerelease` 留为 true。
+- 如果 `latest.json` 生成失败，先检查 artifact 中每个架构是否各有一份 `_x64` / `_aarch64` 的 `.dmg`、`.app.tar.gz`、`.app.tar.gz.sig`，以及 `*-setup.exe` 与 `*-setup.exe.sig`，且文件名都带当前版本。
+- 如果 updater 返回 404，确认最终 Release 是正式 release，且 `latest.json` 已与九个资产一起上传；不要把 `draft` 或 `prerelease` 留为 true。
 
 完成后核对 Release、tag 和 updater 端点，确认版本与资产一致：
 

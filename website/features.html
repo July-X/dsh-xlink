@@ -97,7 +97,7 @@
         <div class="detail-content"><div><h2>Gemini 也在，<br>走你自己的账号。</h2><p class="detail-lead">开启实验预设后，本机安装的 Google Antigravity CLI 会把 Gemini 模型接进 DSH 工作台的模型菜单。模型访问、登录和额度都归你的 Antigravity 账号，壳不读取也不保存凭据。</p><p>入口在「设置 → Gemini · Antigravity」，默认关闭。角色跟随当前 DSH Agent 预设，记忆与只读工具固定开启；工具审批和权限模式用工作台原生入口显示。关闭后模型菜单不再显示 Gemini，运行中的工作台重启后回到默认模型；已保存配置保留。</p><a class="detail-source" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/gemini-acp/design.md">查看 Gemini 接入范围与验收状态 ↗</a></div>
           <div class="detail-list"><div><b>默认关闭</b><span>开启后才把 Gemini 接线到工作台</span></div><div><b>官方 CLI</b><span>只启动你确认过的本机 Antigravity CLI</span></div><div><b>DSH ≥ 0.2.3-alpha.3</b><span>旧内核会提示升级或切换兼容版本</span></div><div><b>本地凭据</b><span>登录由官方 CLI 管理，壳不读取或保存</span></div></div>
         </div>
-        <p class="detail-note">实验功能。真实账号、模型与写入边界仍在验收；Windows x64 与 Intel macOS 分别验收。CLI 由 Google 官方分发与登录，壳不打包、不代管额度，也不保证账号不受限。Gemini 只在 DSH 工作台可用，MiniMax 内核不支持。</p>
+        <p class="detail-note">实验功能。真实账号、模型与写入边界仍在验收；Windows x64 与 Intel macOS 分别验收，Apple Silicon 未验收。CLI 由 Google 官方分发与登录，壳不打包、不代管额度，也不保证账号不受限。Gemini 只在 DSH 工作台可用，MiniMax 内核不支持。</p>
       </div>
     </section>
 
@@ -113,7 +113,7 @@
       </div>
     </section>
 
-    <section class="closing wrap"><div><p class="eyebrow">GET STARTED</p><h2>准备好了，就开始。</h2><p>下载 Windows 或 Intel macOS 版本，然后安装 dsh 内核、配置模型。安装包未做系统代码签名，系统可能提示来源未受信任。</p></div><div class="closing-actions"><a class="button button-light" href="index.html#download">查看下载与更新 <span aria-hidden="true">↗</span></a><a class="closing-link" href="https://github.com/July-X/dsh-xlink#快速上手">阅读快速上手 <span aria-hidden="true">→</span></a></div></section>
+    <section class="closing wrap"><div><p class="eyebrow">GET STARTED</p><h2>准备好了，就开始。</h2><p>下载 Windows 或 macOS 版本，然后安装 dsh 内核、配置模型。Apple Silicon 原生构建从下一版起提供，尚未在 M 系列实机验收。安装包未做系统代码签名，系统可能提示来源未受信任。</p></div><div class="closing-actions"><a class="button button-light" href="index.html#download">查看下载与更新 <span aria-hidden="true">↗</span></a><a class="closing-link" href="https://github.com/July-X/dsh-xlink#快速上手">阅读快速上手 <span aria-hidden="true">→</span></a></div></section>
   </main>
   <footer class="site-footer wrap"><a class="footer-brand" href="index.html">dsh-xlink <span>·</span> DESKTOP FOR DSH</a><span>基于 DeepSeek Harness 构建的独立桌面项目</span><a href="https://github.com/July-X/dsh-xlink">GitHub ↗</a></footer>
   <dialog id="image-viewer" class="image-viewer" aria-labelledby="image-viewer-caption">
