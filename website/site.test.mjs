@@ -196,6 +196,10 @@ const RELEASE_FACTS = {
     windowsBytes: 10984840,
     dmgBytes: 14261608,
   },
+  '0.8.6-rc.1': {
+    windowsBytes: 11561007,
+    dmgBytes: 15087561,
+  },
 };
 
 test('首页写的安装包体积与真实 Release 一致', () => {
