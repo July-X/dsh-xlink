@@ -55,19 +55,6 @@ const versionCount = computed(() => {
 });
 const KERNEL_RELEASES_URL = 'https://github.com/deepseek-ai/deepseek-harness/releases';
 const kernel = computed(() => store.view && store.view.kernel);
-// 后端 `KernelStatus.other_shell_workbench`（该结构体是 snake_case 序列化，
-// 与 settings_warning 同一个约定）。`notice` 是后端生成的完整文案——横幅只
-// 渲染它，不再自己拼：这份文案的真相源在 `instance::other_shell_workbench_notice`，
-// 措辞契约由 Rust 侧测试钉住。旧版后端没有这个字段时横幅整体隐藏（空串），
-// 而不是渲染一个空框。
-const otherShellWorkbench = computed(
-  () => (kernel.value && kernel.value.other_shell_workbench) || null
-);
-const otherShellWorkbenchText = computed(() => {
-  const other = otherShellWorkbench.value;
-  return (other && other.notice) || '';
-});
-
 function openKernelReleases() {
   return withLoading('openKernelReleases', () => openExternalLink(KERNEL_RELEASES_URL, '内核发布页'));
 }
@@ -310,18 +297,6 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
 
       <el-alert v-if="store.settingsWarning" :title="store.settingsWarning" type="warning" :closable="false" show-icon />
 
-      <!-- 另一个壳的工作台在跑：**不拦**装 / 删内核（双壳并行是壳存在的理由），
-           但后果必须在点之前说清楚。文案真相源在 Rust（other_shell_workbench_notice，
-           措辞契约有测试钉住），这里只渲染 `notice`；旧版后端没有该字段时整条
-           隐藏（空串），不渲染空框。这是 DSH 内核安装路径上的提示，MiniMax 侧不适用。 -->
-      <el-alert
-        v-if="!isMcode && otherShellWorkbenchText"
-        :title="otherShellWorkbenchText"
-        type="warning"
-        :closable="false"
-        show-icon
-      />
-
       <el-alert v-if="!isMcode && releases.warning" :title="releases.warning" type="warning" :closable="false" show-icon />
 
       <div class="updates-lists">
@@ -394,23 +369,6 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
             <el-empty v-if="!kernel || kernel.installed.length === 0" description="尚未安装任何内核。" :image-size="64" />
             <div v-for="v in kernel ? kernel.installed : []" :key="v.version" class="installed-row">
               <span class="release-ver">{{ v.version }}</span>
-              <!-- 旧版硬链接安装的树（文件仍与其他目录共享存储）：删除 / 重装它会
-                   短暂惊动对面正在用的工作台（会自愈）。卸载后重装一次即隔离，
-                   标记随之消失。旧后端没有该字段时标记隐藏。 -->
-              <el-tooltip
-                v-if="v.shared_storage"
-                content="旧版安装与其他实例共用部分文件，删除或重装时可能导致运行中的其他工作台短暂中断（会自动恢复）。卸载后重新安装即可独立存储。"
-                placement="top"
-              >
-                <el-tag
-                  size="small"
-                  type="warning"
-                  effect="plain"
-                  style="margin-left: 8px"
-                >
-                  共享存储
-                </el-tag>
-              </el-tooltip>
               <span class="release-actions">
                 <el-tag v-if="v.active" type="success" size="small" effect="dark">当前使用</el-tag>
                 <template v-else>

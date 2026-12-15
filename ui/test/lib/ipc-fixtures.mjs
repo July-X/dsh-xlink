@@ -43,7 +43,7 @@ export function statusView(overrides = {}) {
   if (Array.isArray(view.kernel?.installed)) {
     view.kernel.installed = view.kernel.installed.map((item) =>
       typeof item === 'string'
-        ? { version: item, active: false, size_bytes: 0, shared_storage: false }
+        ? { version: item, active: false, size_bytes: 0 }
         : item
     );
   }

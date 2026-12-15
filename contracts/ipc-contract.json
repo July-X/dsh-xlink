@@ -109,13 +109,6 @@
               "settings_warning": {
                 "type": "string",
                 "optional": true
-              },
-              "other_shell_workbench": {
-                "type": [
-                  "object",
-                  "null"
-                ],
-                "optional": true
               }
             }
           },

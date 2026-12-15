@@ -128,22 +128,7 @@ fn is_supported_shell_executable(path: &Path) -> bool {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    let file_name = file_name.to_ascii_lowercase();
-    matches!(
-        file_name.as_str(),
-        "dsh-desktop.exe" | "dsh-xlink.exe" | "dsh_desktop.exe" | "dsh_xlink.exe"
-    )
-}
-
-#[cfg(any(test, all(windows, not(debug_assertions))))]
-fn legacy_shortcut_names(old_name: &str) -> &'static [&'static str] {
-    match old_name {
-        "dsh-desktop.exe" => &["dsh-desktop.lnk"],
-        "dsh-xlink.exe" => &["dsh-xlink.lnk"],
-        "dsh_desktop.exe" => &["dsh_desktop.lnk", "dsh-desktop.lnk"],
-        "dsh_xlink.exe" => &["dsh_xlink.lnk", "dsh-xlink.lnk"],
-        _ => &[],
-    }
+    file_name.eq_ignore_ascii_case("dsh-xlink.exe")
 }
 
 /// 返回需要由旧 NSIS 卸载器处理的安装目录；同目录覆盖安装不能再次
@@ -183,16 +168,12 @@ fn previous_install_dir_for_cleanup(
 }
 
 /// tauri-plugin-updater 2.x 在 Windows 临时目录下使用
-/// `<app>-<version>-updater-*` 命名。只接受本项目当前和历史产品名，避免
-/// 清理用户的其它临时目录。
+/// `<app>-<version>-updater-*` 命名。只接受本项目当前产品名，避免清理用户
+/// 的其它临时目录。
 #[cfg(any(test, all(windows, not(debug_assertions))))]
 fn is_owned_updater_temp_dir(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    (name.starts_with("dsh-xlink-")
-        || name.starts_with("dsh-desktop-")
-        || name.starts_with("dsh_xlink-")
-        || name.starts_with("dsh_desktop-"))
-        && name.contains("-updater-")
+    name.starts_with("dsh-xlink-") && name.contains("-updater-")
 }
 
 /// 将 tauri-plugin-updater 的错误翻译为面向用户的中文消息，说明实际出了
@@ -566,25 +547,8 @@ fn cleanup_after_ready(app: &AppHandle, data_dir: &Path) -> Result<(), String> {
     let pending = load_pending_update(data_dir)?;
 
     let Some(pending) = pending else {
-        // 旧版 dsh-desktop 可能是用户通过安装器直接迁移过来的，没有机会
-        // 写入标记。只探测 NSIS 的默认 current-user 目录，避免碰用户自定义
-        // 的其它安装位置。
-        let mut failures = Vec::new();
-        if let Err(error) =
-            cleanup_legacy_default_install(&current_executable, &start_menu_dir, &desktop_dir)
-        {
-            failures.push(error);
-        }
-        // 标记机制启用前的版本也可能已经在 TEMP 留下 updater 目录，
-        // 因此无标记路径同样执行一次受限的历史目录清理。
-        if let Err(error) = cleanup_updater_temp_dirs() {
-            failures.push(error);
-        }
-        return if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("；"))
-        };
+        // 没有待清理标记时只回收 updater 临时目录，不触碰安装目录。
+        return cleanup_updater_temp_dirs();
     };
 
     // 更新失败后旧版本可能再次启动；此时必须保留旧安装和标记，等待真正
@@ -635,36 +599,6 @@ fn load_pending_update(data_dir: &Path) -> Result<Option<PendingShellUpdate>, St
 }
 
 #[cfg(all(windows, not(debug_assertions)))]
-fn cleanup_legacy_default_install(
-    current_executable: &Path,
-    start_menu_dir: &Path,
-    desktop_dir: &Path,
-) -> Result<(), String> {
-    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
-        return Ok(());
-    };
-    let legacy_dir = PathBuf::from(local_app_data).join("dsh-desktop");
-    let Some(current_dir) = current_executable.parent() else {
-        return Err(format!(
-            "无法解析当前版本安装目录：{}",
-            current_executable.display()
-        ));
-    };
-    if same_path(&legacy_dir, current_dir) {
-        return cleanup_same_install_dir(
-            &legacy_dir.join("dsh-desktop.exe"),
-            current_executable,
-            start_menu_dir,
-            desktop_dir,
-        );
-    }
-    if !legacy_dir.exists() {
-        return Ok(());
-    }
-    uninstall_install_dir(&legacy_dir)
-}
-
-#[cfg(all(windows, not(debug_assertions)))]
 fn cleanup_same_install_dir(
     previous_executable: &Path,
     current_executable: &Path,
@@ -676,37 +610,19 @@ fn cleanup_same_install_dir(
     }
 
     // 同目录升级时不能调用旧卸载器：它可能删除刚安装的新版本资源。
-    // 只处理本项目历史产品名对应的旧 exe 和 NSIS 默认生成的两个快捷方式。
+    // 只处理旧 exe 和 NSIS 默认生成的两个快捷方式。
     remove_file_if_present(previous_executable, "旧版本可执行文件")?;
 
-    let Some(old_name) = previous_executable
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(str::to_ascii_lowercase)
-    else {
-        return Err(format!(
-            "无法解析旧版本可执行文件名称：{}",
-            previous_executable.display()
-        ));
-    };
-    let shortcut_names = legacy_shortcut_names(&old_name);
-    if shortcut_names.is_empty() {
-        return Ok(());
-    }
-
+    const SHORTCUT_NAME: &str = "dsh-xlink.lnk";
     let mut failures = Vec::new();
-    for name in shortcut_names {
-        if let Err(error) =
-            remove_file_if_present(&start_menu_dir.join(name), "旧版开始菜单快捷方式")
-        {
-            failures.push(error);
-        }
+    if let Err(error) =
+        remove_file_if_present(&start_menu_dir.join(SHORTCUT_NAME), "旧版开始菜单快捷方式")
+    {
+        failures.push(error);
     }
-    for name in shortcut_names {
-        if let Err(error) = remove_file_if_present(&desktop_dir.join(name), "旧版桌面快捷方式")
-        {
-            failures.push(error);
-        }
+    if let Err(error) = remove_file_if_present(&desktop_dir.join(SHORTCUT_NAME), "旧版桌面快捷方式")
+    {
+        failures.push(error);
     }
     if failures.is_empty() {
         Ok(())
@@ -729,13 +645,7 @@ fn remove_file_if_present(path: &Path, description: &str) -> Result<(), String> 
 
 #[cfg(all(windows, not(debug_assertions)))]
 fn uninstall_install_dir(install_dir: &Path) -> Result<(), String> {
-    const SHELL_INSTALLER_FILES: [&str; 5] = [
-        "dsh-desktop.exe",
-        "dsh-xlink.exe",
-        "dsh_desktop.exe",
-        "dsh_xlink.exe",
-        "uninstall.exe",
-    ];
+    const SHELL_INSTALLER_FILES: [&str; 2] = ["dsh-xlink.exe", "uninstall.exe"];
 
     let uninstaller = install_dir.join("uninstall.exe");
     if !uninstaller.is_file() {
@@ -1030,7 +940,7 @@ mod tests {
     fn pending_update_is_ready_only_for_its_target_version() {
         let pending = PendingShellUpdate {
             schema_version: PENDING_UPDATE_SCHEMA_VERSION,
-            previous_executable: String::from("/old/dsh-desktop.exe"),
+            previous_executable: String::from("/old/dsh-xlink.exe"),
             previous_version: String::from("0.1.2-rc.13"),
             target_version: String::from("0.1.2-rc.14"),
         };
@@ -1052,16 +962,19 @@ mod tests {
     fn cleanup_rejects_unsupported_or_relative_previous_executables() {
         let current = rooted("new/dsh-xlink/dsh-xlink.exe");
 
-        let relative = std::path::Path::new("old/dsh-desktop.exe");
+        let relative = std::path::Path::new("old/dsh-xlink.exe");
         assert!(previous_install_dir_for_cleanup(relative, &current).is_err());
 
         let unrelated = rooted("old/not-our-app.exe");
         assert!(previous_install_dir_for_cleanup(&unrelated, &current).is_err());
+
+        let legacy = rooted("old/dsh-desktop.exe");
+        assert!(previous_install_dir_for_cleanup(&legacy, &current).is_err());
     }
 
     #[test]
     fn cleanup_skips_uninstaller_when_previous_and_current_share_directory() {
-        let previous = rooted("install/dsh-desktop.exe");
+        let previous = rooted("install/dsh-xlink.exe");
         let current = rooted("install/dsh-xlink.exe");
 
         assert_eq!(
@@ -1071,11 +984,11 @@ mod tests {
     }
 
     #[test]
-    fn updater_temp_name_matches_only_known_shell_prefixes() {
+    fn updater_temp_name_matches_only_current_shell_prefix() {
         assert!(is_owned_updater_temp_dir(
             "dsh-xlink-0.1.2-rc.14-updater-a1b2"
         ));
-        assert!(is_owned_updater_temp_dir(
+        assert!(!is_owned_updater_temp_dir(
             "dsh-desktop-0.1.2-rc.13-updater-c3d4"
         ));
         assert!(!is_owned_updater_temp_dir("tauri-0.1.2-updater-a1b2"));
@@ -1083,17 +996,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_executable_names_map_to_their_installer_shortcuts() {
-        assert_eq!(
-            legacy_shortcut_names("dsh-desktop.exe"),
-            &["dsh-desktop.lnk"]
-        );
-        assert_eq!(legacy_shortcut_names("dsh-xlink.exe"), &["dsh-xlink.lnk"]);
-        assert_eq!(
-            legacy_shortcut_names("dsh_desktop.exe"),
-            &["dsh_desktop.lnk", "dsh-desktop.lnk"]
-        );
-        assert!(legacy_shortcut_names("other.exe").is_empty());
+    fn only_current_shell_executable_name_is_supported() {
+        assert!(is_supported_shell_executable(&rooted("new/dsh-xlink.exe")));
+        for legacy in [
+            "dsh-desktop.exe",
+            "dsh_desktop.exe",
+            "dsh_xlink.exe",
+            "other.exe",
+        ] {
+            assert!(
+                !is_supported_shell_executable(&rooted(legacy)),
+                "{legacy} should no longer be supported"
+            );
+        }
     }
 
     /// 稳定通道指向滚动清单；测试通道沿用配置里的“最新发布” endpoint。

@@ -35,14 +35,12 @@ function withArtifacts(callback) {
   }
 }
 
-test('release notes keep the standing old-version upgrade warnings', () => {
+test('release notes cover platforms and the Apple Silicon boundary, without legacy upgrade warnings', () => {
   const notes = releaseNotes('0.7.1');
   assert.match(notes, /^## dsh-xlink v0\.7\.1$/m);
-  assert.match(notes, /≤0\.1\.2/);
-  assert.match(notes, /共享存储/);
-  assert.match(notes, /端口被占用/);
   assert.match(notes, /Apple Silicon macOS/);
   assert.match(notes, /尚未在 M 系列实机验收/);
+  assert.doesNotMatch(notes, /从旧版本升级|共享存储|≤0\.1\.2|端口被占用/);
 });
 
 test('selects updater assets by name and emits the expected platform keys', () => {

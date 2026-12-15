@@ -112,7 +112,6 @@ mod tests {
                     version: "0.1.0".into(),
                     active: true,
                     size_bytes: 1,
-                    shared_storage: false,
                 }],
                 active: Some("0.1.0".into()),
                 active_installed: true,
@@ -121,7 +120,6 @@ mod tests {
                 data_dir: "~/.dsh-xlink/dsh/desktop-dev".into(),
                 xlink_home: "~/.dsh-xlink".into(),
                 settings_warning: None,
-                other_shell_workbench: None,
             },
             node: NodeInfo {
                 path: "/usr/bin/node".into(),

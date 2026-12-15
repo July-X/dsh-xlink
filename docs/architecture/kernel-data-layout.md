@@ -168,7 +168,7 @@ UI 点启动
 
 | 数据 | 真实占用 | 原因 |
 | --- | --- | --- |
-| `<data_dir>/kernels/<version>/` | **每版本 ~478 MiB，独占** | 安装固定 `--config.package-import-method=copy`，新树不与 pnpm store 共享 inode（`install_isolation.rs`）。这是 2026-09-30 黑屏事故（store 硬链接的 inode 侧信道 → NTFS ChangeTime → 内核 HMR 误判 bundle 重建）的根治手段 |
+| `<data_dir>/kernels/<version>/` | **每版本 ~478 MiB，独占** | 安装固定 `--config.package-import-method=copy`，新树不与 pnpm store 共享 inode。这是 2026-09-30 黑屏事故（store 硬链接的 inode 侧信道 → NTFS ChangeTime → 内核 HMR 误判 bundle 重建）的根治手段 |
 | 实例 `home/profiles/<name>/node_modules/` | **≈0 新增字节** | 其中 ≥1 MB 的文件全部是指向 `%LOCALAPPDATA%\pnpm\store\v11\files\…` 的硬链接（`fsutil hardlink list` 实测）。逻辑上有 383.7 MiB，实际是链接条目 |
 | `plugins/<family>[-dev]/` | 视插件而定 | 中央库存源码 + 插件自己的 node_modules；同样可能大量命中 store |
 | `~/.dsh-xlink` 之外的 pnpm store | 全机器共享 | 本机 5.2 GiB；`pnpm store prune` 回收无引用内容 |
@@ -179,9 +179,9 @@ UI 点启动
 
 开发机上同一版本会被装两遍（实测：两棵树各持 `0.2.1-alpha.1` + `0.2.1-alpha.2`，合计 ~1.9 GiB，内容逐字节相同、inode 各自独立）。这是**刻意的**，三种「共用」里只有第三种在理论上成立：
 
-1. **合并成一棵目录**——不安全。`uninstall` 是整目录 `remove_dir_all`（`lifecycle.rs::remove_kernel_dir`），而守卫 `ensure_own_shell_stopped` 只停**本壳**内核；跨壳那一侧按设计只提示不阻断（`warn_other_shell_workbench` 返回 `()`）。共用一棵树时，dev 卸载版本会删掉 release 正在跑的树。另外 `kernel_deps.rs` 会在上游缺包时往 stub 写 `overrides` 降级钉版——**目录名是版本号、不是内容摘要**，一棵树被两个壳共写后「0.2.1-alpha.2 到底是哪份 closure」无人能说清。
-2. **硬链接去重 inode**——不安全，而且**正是 2026-09-30 黑屏事故的成因**：NTFS 上增删硬链接会更新 inode 的 ChangeTime，内核 `dsh-client-hmr` 每 500 ms stat 轮询客户端 bundle，把这种噪声当成「bundle 重建」推给活页面，页面换模块即崩。`--config.package-import-method=copy` 就是为消灭这条侧信道而加的（`install_isolation.rs` 采样硬链接数把这种状态标成「共享存储」）。**跨壳共享 inode = 把一个已修好的 bug 装回去。**
-3. **只读共享（junction / 软链指向一份内容寻址的只读树）**——理论上可行：junction 是 reparse point，不产生硬链接数变化，装新版本写新 inode，也就没有第 2 条的 ctime 噪声。但它要新建一套跨进程协调（共享树上的装/卸必须**两个壳都停**，现在只停本壳），并要先删掉/改掉 `warn_other_shell_workbench` 的"只提示"语义；而收益只落在开发机（打包用户只有 release 壳），上限就是这里的两份重复。
+1. **合并成一棵目录**——不安全。`uninstall` 是整目录 `remove_dir_all`（`lifecycle.rs::remove_kernel_dir`），而守卫 `ensure_own_shell_stopped` 只停**本壳**内核。共用一棵树时，dev 卸载版本会删掉 release 正在跑的树。另外 `kernel_deps.rs` 会在上游缺包时往 stub 写 `overrides` 降级钉版——**目录名是版本号、不是内容摘要**，一棵树被两个壳共写后「0.2.1-alpha.2 到底是哪份 closure」无人能说清。
+2. **硬链接去重 inode**——不安全，而且**正是 2026-09-30 黑屏事故的成因**：NTFS 上增删硬链接会更新 inode 的 ChangeTime，内核 `dsh-client-hmr` 每 500 ms stat 轮询客户端 bundle，把这种噪声当成「bundle 重建」推给活页面，页面换模块即崩。`--config.package-import-method=copy` 就是为消灭这条侧信道而加的。**跨壳共享 inode = 把一个已修好的 bug 装回去。**
+3. **只读共享（junction / 软链指向一份内容寻址的只读树）**——理论上可行：junction 是 reparse point，不产生硬链接数变化，装新版本写新 inode，也就没有第 2 条的 ctime 噪声。但它要新建一套跨进程协调（共享树上的装/卸必须**两个壳都停**，现在只停本壳）；而收益只落在开发机（打包用户只有 release 壳），上限就是这里的两份重复。
 
 **不要用 `DSH_DESKTOP_DATA_DIR` 把 dev 壳指到 release 的目录**：那不仅共用内核树，还共用 `active.txt` / `kernel.pid` / `quarantine.json` / `webview-official-chat/`。前三个直接破坏"版本与进程归属"的判定（dev 切版本会改掉 release 下次启动用的版本），最后一个的共享约束在代码里只按"同一进程内的多个环境"验证过（见 `commands.rs::open_official_chat` 的注释），跨进程共写同一个 user-data 目录没有设计保证。
 

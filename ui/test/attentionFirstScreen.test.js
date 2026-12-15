@@ -37,12 +37,11 @@ test('优先级是显式的 rank，不是 push 的顺序', () => {
   assert.ok(rankOf('incident') < rankOf('node'), '工作台没起来 > 缺 Node');
   assert.ok(rankOf('node') < rankOf('precheck'), '缺 Node > 预检没验过');
   assert.ok(rankOf('precheck') < rankOf('settings'), '预检没验过 > 设置回退默认值');
-  assert.ok(rankOf('settings') < rankOf('other-shell'), '设置告警 > 只是提醒的另一壳');
 });
 
 test('每一条关注项都带 rank，没有默认值漏网', () => {
   const keys = [...SOURCE.matchAll(/key: '([a-z-]+)',\s*\n\s*rank: \d+/g)].map((m) => m[1]);
-  assert.ok(keys.length >= 5, `只认到 ${keys.length} 条带 rank 的关注项`);
+  assert.ok(keys.length >= 4, `只认到 ${keys.length} 条带 rank 的关注项`);
   // 反向查：源码里出现过的关注项 key 都要出现在带 rank 的那一组里。
   const allKeys = [...SOURCE.matchAll(/key: '([a-z-]+)'/g)].map((m) => m[1]);
   const missing = [...new Set(allKeys)].filter((k) => !keys.includes(k));

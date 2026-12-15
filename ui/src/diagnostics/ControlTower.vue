@@ -128,16 +128,6 @@ const attentionAll = computed(() => {
       action: 'settings',
     });
   }
-  if (kernel.value.other_shell_workbench) {
-    list.push({
-      key: 'other-shell',
-      rank: 5,
-      label: '另一个桌面端的工作台正在运行',
-      detail: '装 / 删内核与切换端口会影响它。',
-      tone: 'warn',
-      action: 'other-shell',
-    });
-  }
   // rank 相同不可能（同 key 只会进一次），但 tie-break 写清楚：顺序不依赖
   // 「sort 稳定」这个实现细节。
   return list.sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key));

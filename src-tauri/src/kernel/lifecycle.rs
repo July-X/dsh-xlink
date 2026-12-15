@@ -67,32 +67,6 @@ pub struct InstalledVersion {
     /// 仅内核入口文件（`KERNEL_BIN_REL`）的大小——一种廉价的完整性信号，
     /// 而非整个安装的占用体积。
     pub size_bytes: u64,
-    /// 该版本的树是否仍与其他目录共享 inode（旧版硬链接安装，
-    /// [`crate::kernel::install_isolation`] 的采样判定）。`true` ⇒ 删除 / 重装它会
-    /// 短暂惊动对面正在用的工作台（自愈兜底）；卸载后重装一次即隔离。
-    pub shared_storage: bool,
-}
-
-/// 另一个壳正在服务的工作台。
-///
-/// **只报不拦**：它的存在只是让版本页在用户点之前就把后果说清楚（见
-/// [`warn_other_shell_workbench`]）。判据在
-/// [`crate::shell::instance::workbench_running_in_other_shell`]。
-///
-/// `notice` 是**给版本页横幅的完整文案**，由 [`crate::shell::instance::other_shell_workbench_notice`]
-/// 生成。文案只住在这一处（有测试钉住措辞契约），前端只渲染不再自己拼——
-/// 2026-09-30 下午的教训：机制定案后 Rust 侧的文案改对了，VersionsPanel.vue
-/// 里还留着一份自己拼的旧文案，两处各写一份必然漂移（与「数据目录不许在
-/// 前端写死」是同一类病，症状也一样：前端那份不参与编译，错了没人报）。
-#[derive(Debug, Clone, Serialize)]
-pub struct OtherShellWorkbench {
-    /// 占用方的壳模式（`release` / `dev`）。
-    pub shell: String,
-    pub instance: String,
-    pub pid: u32,
-    pub port: Option<u16>,
-    /// 版本页横幅的完整文案（含占用方信息、真实机制与恢复出路）。
-    pub notice: String,
 }
 
 /// UI 在每次状态刷新时渲染的快照。
@@ -119,10 +93,6 @@ pub struct KernelStatus {
     /// 无声回退到默认值，不提示的话用户只会看到"工作台跑到别的端口去了"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_warning: Option<String>,
-    /// 另一个壳的工作台。非空时 UI 必须显示它：装 / 删内核不因此被拒，但后果
-    /// 要在点之前就说清楚——对面可能卡住或黑屏，而恢复只要点一下「刷新工作台」。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub other_shell_workbench: Option<OtherShellWorkbench>,
 }
 
 /// 壳的元数据根目录，按以下优先级解析：
@@ -366,11 +336,10 @@ pub fn release_overview(data_dir: &Path) -> Result<crate::pkg::releases::Release
 
 fn list_installed_with_perf(
     data_dir: &Path,
-    perf: &mut crate::diagnostics::perf::PerfSample,
+    _perf: &mut crate::diagnostics::perf::PerfSample,
 ) -> Vec<InstalledVersion> {
     let dir = kernels_dir(data_dir);
     let mut out = Vec::new();
-    let inode_started = perf.start();
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -388,16 +357,9 @@ fn list_installed_with_perf(
                 version: name,
                 active: false,
                 size_bytes: size,
-                // 采样读硬链接数（纯元数据，每版本约 30 次打开）：旧版硬链接
-                // 树 ⇒ true，copy 新树 ⇒ false。版本页据此标「共享存储」、
-                // 横幅据此决定还出不出现。判定只在装 / 卸 / 重装时才会变，
-                // 轮询路径走缓存版；2026-10-09 的 perf 采样显示直采占轮询
-                // 耗时 83–87%，装 / 卸路径的 `invalidate_cache` 负责让它跟上。
-                shared_storage: crate::kernel::install_isolation::cached_tree_shares_inodes(&dir),
             });
         }
     }
-    perf.end("kernel_inode_scan", inode_started);
     out
 }
 
@@ -467,37 +429,9 @@ pub(crate) fn status_with_perf(
         .map(|v| kernel_dir(data_dir, v).join(KERNEL_BIN_REL).is_file())
         .unwrap_or(false);
     perf.end("kernel_active_installed", active_installed_started);
-    // 横幅的出现场景按**实际残余风险**门控（2026-09-30 定案机制的推论）：
-    // 风险 = 删 / 重装本壳某棵共享 inode 的树 × 对面正在服务的树也共享
-    // （两侧任一独立，任何装 / 删都物理碰不到对方）。本壳全部版本都重装成
-    // copy 之后横幅消失——它不再无条件常驻吓唬已经完成隔离的用户。
-    let cross_shell_risk = installed.iter().any(|v| v.shared_storage);
     let running_started = perf.start();
     let running = workbench_running(data_dir, settings);
     perf.end("kernel_workbench_running", running_started);
-    let other_shell_started = perf.start();
-    // 跨壳探测**只有在本壳确实还有共享 inode 的版本时才可能改变结果**，而
-    // `Option::filter` 的接收者是无条件求值的：此前即便 `cross_shell_risk` 为
-    // false（全部版本都已重装成 copy 隔离），每 2.5 秒一次的跨壳 pid + 端口
-    // 探测照跑不误，结果随后就被 filter 丢掉。2026-10-01 的 perf 采样实测这段
-    // 约 165ms，而且因为计时挂在 `.inspect()` 上（只在横幅真出现时才记），
-    // 在日志里**完全不可见**——`kernel_total` 与各子段之和对不上就是这个洞。
-    let other_shell_workbench = if cross_shell_risk {
-        shell::instance::workbench_running_in_other_shell()
-            .filter(|(mode, _, _)| other_shell_tree_shared(*mode))
-            .map(|(mode, id, record)| OtherShellWorkbench {
-                shell: mode.to_string(),
-                instance: id.clone(),
-                pid: record.pid,
-                port: record.port,
-                // 横幅文案与进度面板 / 日志用的是**同一条**来源：机制定案改文案时
-                // 只改 instance.rs 一处，版本页跟着变（前端不再自己拼）。
-                notice: shell::instance::other_shell_workbench_notice(mode, &id, &record),
-            })
-    } else {
-        None
-    };
-    perf.end("kernel_other_shell", other_shell_started);
     let status = KernelStatus {
         installed,
         active,
@@ -507,7 +441,6 @@ pub(crate) fn status_with_perf(
         data_dir: display_short(data_dir),
         xlink_home: display_xlink_home(),
         settings_warning,
-        other_shell_workbench,
     };
     perf.end("kernel_total", total_started);
     status
@@ -533,56 +466,9 @@ pub(crate) fn ensure_own_shell_stopped(data_dir: &Path, action: &str) -> Result<
     Ok(())
 }
 
-/// 在 [`ensure_own_shell_stopped`] 之上加一道**不阻断**的跨壳提示。
-///
-/// 另一个壳的工作台在跑时装 / 删内核**照做**，只把后果与出路报一遍（进度面板 +
-/// 「查看日志」）。跨壳惊动的机制已实证（见 [`crate::shell::instance::other_shell_workbench_notice`]
-/// 的文档注释：pnpm store 的 inode 共享 + NTFS ChangeTime + 内核 `client-hmr` 的
-/// stat 轮询，不是「资源争用」）。**调用方必须先确认本次动作真有跨壳风险**——
-/// 删 / 重装一棵共享 inode 的树（[`crate::kernel::install_isolation::tree_shares_inodes`]）；
-/// 全新安装（copy 落盘）与删除已隔离的树都不再提示，安静就是「没有风险」的
-/// 正确表达。为一次可自愈的惊动废掉双壳并行，比例不对——降优先级
-/// （`child_priority.rs`）与 inode 隔离才是对症的另一半。
-///
-/// 写日志而不是只提示：这条提示**发生在一次两万个文件的写盘里**，用户那时
-/// 正在看进度面板；不出现在日志里就等于没说（AGENTS.md「用户看得见后果的后台
-/// 动作必须落盘」）。
-///
-/// **返回 `()` 是刻意的**：`Result` / `Option` 都能被调用方接成一次拒绝，而这条
-/// 策略的正确形态是「没有 `?` 可接」——跨壳判据一旦能变成阻断，代价就是废掉双壳
-/// 并行。要新增跨壳检查点，只能新增 `workbench_running_in_other_shell` 的调用点，
-/// 那由 `scripts/check-invariants.mjs` 第 12 项挡住。
-pub(crate) fn warn_other_shell_workbench(on_notice: &mut dyn FnMut(&str)) {
-    let Some((mode, id, record)) = shell::instance::workbench_running_in_other_shell() else {
-        return;
-    };
-    let notice = shell::instance::other_shell_workbench_notice(mode, &id, &record);
-    on_notice(&notice);
-    crate::shell::shell_events::record("kernel-other-shell", &notice);
-}
-
-/// 对面壳**正在服务**的那棵内核树是否仍共享 inode。
-///
-/// 工作台运行期间 `set_active` 被本壳守卫挡住，所以对面的 `active.txt` 指向的
-/// 就是它正在服务的那棵树。读不到对面的激活版本（对面从没启动过 / 目录被移走）
-/// 按 `true` 处理：横幅的误判方向是「多提示一次」，不是「漏一次惊动」。
-fn other_shell_tree_shared(mode: crate::shell::paths::ShellMode) -> bool {
-    let family = shell::instance::default_family();
-    let other_dir = crate::shell::paths::family_runtime_dir(&family, mode);
-    match read_active(&other_dir) {
-        Some(version) => {
-            crate::kernel::install_isolation::tree_shares_inodes(&kernel_dir(&other_dir, &version))
-        }
-        None => true,
-    }
-}
-
 /// 切换 `start` 将运行的已安装版本。只有工作台已停止时才能切换，避免
 /// 运行中的服务与 `active.txt` 指向不同版本。
 pub fn set_active(data_dir: &Path, version: &str) -> Result<(), AppError> {
-    // 只过本壳那条，不走跨壳判据：两个壳的安装树物理不相交，切版本写的是本壳
-    // 树里的 `active.txt` 一个文件，另一个壳的工作台够不着它。理由与事故见
-    // `ensure_workbench_stopped` 的文档注释。
     ensure_own_shell_stopped(data_dir, "切换内核")?;
     if !kernel_dir(data_dir, version).join(KERNEL_BIN_REL).is_file() {
         return Err(AppError::Kernel(format!(
@@ -596,10 +482,8 @@ pub fn set_active(data_dir: &Path, version: &str) -> Result<(), AppError> {
 ///
 /// **本壳工作台运行期间一律拒绝**，与 [`set_active`] 同一条纪律。删一个「不用」的
 /// 版本看着与运行中的内核无关，实则被删的目录就在运行中内核的安装根底下：那是
-/// 一个 450 MB、几万个文件的 `remove_dir_all`。两个壳指向同一实例时更是可能删到
-/// **另一个壳正在服务**的那一份——所以守卫放在这里而不是命令层，任何 caller 都
-/// 绕不过去。**另一个壳的工作台不阻断**（只提示后果与出路，见
-/// [`warn_other_shell_workbench`]）。
+/// 一个 450 MB、几万个文件的 `remove_dir_all`。所以守卫放在这里而不是命令层，
+/// 任何 caller 都绕不过去。
 pub fn uninstall(data_dir: &Path, version: &str) -> Result<(), AppError> {
     if read_active(data_dir).as_deref() == Some(version) {
         return Err(AppError::Kernel(format!(
@@ -607,13 +491,6 @@ pub fn uninstall(data_dir: &Path, version: &str) -> Result<(), AppError> {
         )));
     }
     ensure_own_shell_stopped(data_dir, "删除内核版本")?;
-    // 只有仍共享 inode 的旧树才提示（隔离树的删除物理上碰不到对面）。
-    // 删除没有进度通道（签名早于进度面板），提示因此只落日志；点之前的那一份
-    // 由版本页的告警承担（`KernelStatus.other_shell_workbench`）。
-    if crate::kernel::install_isolation::tree_shares_inodes(&kernel_dir(data_dir, version)) {
-        let mut to_log_only = |_: &str| {};
-        warn_other_shell_workbench(&mut to_log_only);
-    }
     // 几十秒的 remove_dir_all：打信标，让对面壳的恢复动作（页面自愈刷新 /
     // 壳重建窗口）知道「风还没停」，别把刷新落进风暴里（2026-09-30 实测：落在
     // 风暴中的自愈刷新与自动重建都在几秒内又死一次）。看门狗的阈值放宽也走
@@ -621,8 +498,6 @@ pub fn uninstall(data_dir: &Path, version: &str) -> Result<(), AppError> {
     crate::kernel::package_activity::begin("删除内核版本");
     let removed = remove_kernel_dir(data_dir, version);
     crate::kernel::package_activity::end();
-    // 树没了（或删除失败留下残骸）：轮询缓存的共享判定作废，下一拍重采。
-    crate::kernel::install_isolation::invalidate_cache();
     removed
 }
 
@@ -711,8 +586,7 @@ fn rotate_install_logs(logs: &Path, keep: &Path) {
 /// `scope 'session-maybe' rendered without an installed adapter` 死掉。
 /// 所以「装一个新内核」和「删一个旧内核」是同一个 bug 的两个入口，必须一起堵：
 /// 安装用 `package-import-method=copy` 让新树不与任何路径共享 inode（见
-/// [`install_version_into`] 的参数注释）。**旧版硬链接装的树仍会互相惊动**——
-/// 卸载它时对面的页面可能黑一次（自愈会等风停后恢复），重装一次该版本即彻底隔离。
+/// [`install_version_into`] 的参数注释）。旧版硬链接树的检测与提示已随兼容清理删除。
 pub fn install_version(
     family: &str,
     data_dir: &Path,
@@ -724,12 +598,6 @@ pub fn install_version(
     ensure_own_shell_stopped(data_dir, "安装内核版本")?;
     let mut on_progress = on_progress;
     let dir = kernel_dir(data_dir, version);
-    // 跨壳提示只在**真有风险**时说：全新安装（copy 落盘）碰不到对面的任何
-    // 文件，安静即正确；只有「覆盖一棵仍共享 inode 的旧树」的重装会惊动对面
-    // ——pnpm 重排那棵树时硬链接数会变。
-    if dir.exists() && crate::kernel::install_isolation::tree_shares_inodes(&dir) {
-        warn_other_shell_workbench(&mut on_progress);
-    }
     // 全新安装失败时把目录整个删掉。
     //
     // 半成品目录（pnpm 跑到一半、原生模块没编译出来、smoke 探针失败）会被
@@ -789,9 +657,6 @@ pub fn install_version(
         on_progress,
     );
     crate::kernel::package_activity::end();
-    // 安装中途的轮询可能把半成品树的判定采进缓存；无论成败都要清——失败会
-    // 留残骸（existed_before 时保留），成功则是全新 inode 的树。
-    crate::kernel::install_isolation::invalidate_cache();
     if outcome.is_err() && !existed_before {
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2953,54 +2818,6 @@ mod tests {
         drop(listener);
     }
 
-    /// 状态采样必须**无条件**记录跨壳探测这一段。
-    ///
-    /// 2026-10-01 之前计时挂在 `Option::inspect` 上，只有横幅真出现时才记。
-    /// 于是这一段在日志里完全不可见：`kernel_total` 与各子段之和**对不上**，
-    /// 多出来的约 165ms 没人知道花在哪——而它恰恰是每 2.5 秒对着另一个壳的
-    /// 每个实例各做一遍 pid + 端口探测。看不见的开销不会被优化。
-    #[test]
-    fn status_perf_always_records_the_cross_shell_segment() {
-        let root = workbench_test_dir("perf-other-shell");
-        let _xlink_home = scoped_xlink_home(&root);
-        let mut perf = crate::diagnostics::perf::PerfSample::new("get_status", Some("poll"));
-        if perf.start().is_none() {
-            eprintln!("跳过：本构建默认关闭 perf 采样（v0.5.0 起）");
-            let _ = fs::remove_dir_all(&root);
-            return;
-        }
-        // 空 data dir ⇒ `cross_shell_risk` 为 false ⇒ 短路后根本不探测，
-        // 但这一段**仍然必须被计时**。
-        let settings = Settings {
-            port: 0,
-            ..Settings::default()
-        };
-        let status = status_with_perf(&root, &settings, None, &mut perf);
-        perf.finish();
-        assert!(
-            status.other_shell_workbench.is_none(),
-            "没有共享存储时不该出现跨壳横幅"
-        );
-
-        let logs = crate::shell::paths::shell_logs_dir(shell::settings::current_mode());
-        let line = fs::read_dir(&logs)
-            .expect("perf 日志目录应已创建")
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains("perf-status") && n.ends_with(".log"))
-            })
-            .map(|path| fs::read_to_string(path).expect("读回 perf 日志"))
-            .expect("状态采样必须留下 perf-status 日志");
-        assert!(
-            line.contains("kernel_other_shell_us="),
-            "跨壳探测段没有被计时（此前只在横幅出现时才记）：{line}"
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
-
     #[test]
     fn kernel_command_identity_accepts_real_forms_and_rejects_near_misses() {
         // `port_listener_identity` 只有在这条判据成立时才敢说"监听者是内核"。
@@ -3075,57 +2892,6 @@ mod tests {
         let _ = placeholder.wait();
         clear_pid(&root);
         fs::remove_dir_all(&root).expect("remove test data");
-    }
-
-    /// `KernelStatus` 里跨壳那一项的**序列化字段名**是前端读的那个键。
-    ///
-    /// 这条值得单独钉：`VersionsPanel.vue` 读的是 `kernel.other_shell_workbench`
-    ///（snake_case，与同一结构体的 `settings_warning` 同一约定），而 Rust 侧
-    /// `#[derive(Serialize)]` 不带 `rename_all` —— 两边各写一遍，谁改了另一边都
-    /// 不会报错，症状是**告警静默不出现**（读到 `undefined`，`v-if` 直接跳过）。
-    /// `check-invariants` 第 9 项只覆盖 `rename_all = "camelCase"` 的那批结构体，
-    /// 盖不到这里，所以在这儿钉。
-    ///
-    /// `notice` 额外钉一层：它是**横幅文案的唯一真相源**（前端只渲染、不再自己
-    /// 拼）。2026-09-30 下午实测过漂移的代价——机制定案后 Rust 文案改对了，
-    /// Vue 里那份自己拼的旧文案还挂在用户脸上。
-    #[test]
-    fn other_shell_workbench_field_name_matches_what_the_panel_reads() {
-        let status = KernelStatus {
-            installed: Vec::new(),
-            active: None,
-            active_installed: false,
-            running: false,
-            port: 3091,
-            data_dir: "~/.dsh-xlink/dsh/desktop-dev".into(),
-            xlink_home: "~/.dsh-xlink/".into(),
-            settings_warning: None,
-            other_shell_workbench: Some(OtherShellWorkbench {
-                shell: "release".into(),
-                instance: "default".into(),
-                pid: 37652,
-                port: Some(3090),
-                notice: "测试文案".into(),
-            }),
-        };
-        let json = serde_json::to_value(&status).expect("KernelStatus should serialize");
-        let other = json
-            .get("other_shell_workbench")
-            .unwrap_or_else(|| panic!("前端读的是 other_shell_workbench，实际：{json}"));
-        assert_eq!(other["shell"], "release");
-        assert_eq!(other["instance"], "default");
-        assert_eq!(other["pid"], 37652);
-        assert_eq!(other["port"], 3090);
-        assert_eq!(
-            other["notice"], "测试文案",
-            "前端横幅渲染的就是这个键，改名 = 告警静默消失：{json}"
-        );
-        // 反向：camelCase 那个键**不该**存在。哪天给这个结构体加了 rename_all
-        // 而前端没跟着改，症状正是上面那句「告警静默不出现」——那正是要拦的方向。
-        assert!(
-            json.get("otherShellWorkbench").is_none(),
-            "字段名变成 camelCase 了，VersionsPanel.vue 读的还是 snake_case：{json}"
-        );
     }
 
     /// 反向断言：端口上的**无关**监听者不再被当作"工作台在运行"，因此

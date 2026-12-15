@@ -1011,9 +1011,8 @@ pub fn instance_kernel_running(family: &str, id: &str) -> Option<PidRecord> {
     };
     let port = record.port.or(record_port)?;
     // 只查身份与命令行里的 `--port`，不反查端口活体：这条判据每 2.5 秒随状态
-    // 轮询跑一次（跨壳那一份更是在 `workbench_running_in_other_shell` 里对着
-    // 另一个壳的每个实例各跑一遍），而少一条判据只会让它更倾向于"还在跑"，
-    // 守卫的误判方向因此始终是"多挡一次用户操作"。理由见
+    // 轮询跑一次，而少一条判据只会让它更倾向于"还在跑"，守卫的误判方向因此
+    // 始终是"多挡一次用户操作"。理由见
     // `crate::kernel::lifecycle::pid_is_kernel_identity`。
     crate::kernel::lifecycle::pid_is_kernel_identity(record.pid, Some(port)).then_some(PidRecord {
         port: Some(port),
@@ -1049,87 +1048,6 @@ pub fn instance_kernel_running_message(record: &PidRecord, id: &str, action: &st
             record.pid,
         ),
     }
-}
-
-/// **另一个壳**（不是本壳）还有哪个工作台在跑。装 / 删内核前把后果说清楚。
-///
-/// **它现在只提示、不阻断**（[`crate::kernel::lifecycle::warn_other_shell_workbench`] 是唯一
-/// 生产调用方，另一个是 `status` 让 UI 在点之前显示）。曾经它是硬拦，理由写的是
-/// 「装包是两万个文件的事件风暴，内核的文件监视器会把它当成模块图变更」——**那个
-/// 机制查不实**，实测见 [`other_shell_workbench_notice`] 的文档注释。
-///
-/// **为什么还要问**：两棵安装树物理不相交、插件中央库也按壳分家了，但**pnpm 的
-/// 内容寻址 store 是共享的**——两个壳的树与 store 里内容相同的文件是同一个
-/// inode。2026-09-30 定案（当天五次装 / 删全部命中）：对面的树在被链接 / 取消
-/// 链接时，正在服务的那边会在 4~6 秒内被内核 `dsh-client-hmr` 的 stat 轮询
-/// 误判「bundle 重建」打死活页面（机制全文见
-/// [`other_shell_workbench_notice`] 的文档注释）。装新版本已用 copy 隔离 inode，
-/// 删旧版硬链接树仍可能惊动对面一次（自愈兜底）。
-///
-/// 候选 = 另一个壳注册表里的全部实例 **加上**它的默认实例。默认实例必须无条件
-/// 补上：另一个壳可能从没在这台机器上启动过（注册表文件还不存在），而那台机器
-/// 上最可能正在跑的恰恰是它的默认实例。判据复用 [`instance_kernel_running`]
-/// （pid 文件 + 端口活体验证），读不出就当没有——**提示**误报的代价是用户以为对面
-/// 在跑（多一句警告），**阻断**误报的代价是把用户挡在自己机器上（双壳并行直接
-/// 没了），这也是它只提示的一个理由。
-pub fn workbench_running_in_other_shell() -> Option<(ShellMode, String, PidRecord)> {
-    let mine = crate::shell::settings::current_mode();
-    for mode in [ShellMode::Release, ShellMode::Dev] {
-        if mode == mine {
-            continue;
-        }
-        for (family, id) in other_shell_candidates(mode) {
-            if let Some(record) = instance_kernel_running(&family, &id) {
-                return Some((mode, id, record));
-            }
-        }
-    }
-    None
-}
-
-/// 另一个壳可能正在服务的实例候选（判据见 [`workbench_running_in_other_shell`]）。
-fn other_shell_candidates(mode: ShellMode) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    if let Ok(registry) = load_registry_for(mode) {
-        for record in &registry.instances {
-            let pair = (record.kernel_family.clone(), record.id.clone());
-            if !out.contains(&pair) {
-                out.push(pair);
-            }
-        }
-    }
-    let fallback = (
-        KERNEL_FAMILY_DSH.to_string(),
-        default_instance_id_for(mode).to_string(),
-    );
-    if !out.contains(&fallback) {
-        out.push(fallback);
-    }
-    out
-}
-
-/// 另一个壳的工作台在跑时装 / 删内核**要告诉用户什么**——**不再阻断**。
-///
-/// 2026-09-30 之前这里是硬拦；当天机制定案（pnpm store 的 inode 共享 + NTFS
-/// ChangeTime + 内核 `client-hmr` 的 stat 轮询，全文见模块文档与 AGENTS.md）后，
-/// 安装改 `package-import-method=copy` 根治了**装**的路径。这条文案因此只在
-/// **真有残余风险**时出现（调用侧已按 [`crate::kernel::install_isolation`] 的采样门控）：
-/// 本壳还挂着共享 inode 的旧树、且对面正在服务的那棵树也是共享的。两侧任一
-/// 独立，任何装 / 删都物理碰不到对方——那时安静就是正确表达。
-pub fn other_shell_workbench_notice(mode: ShellMode, id: &str, record: &PidRecord) -> String {
-    let port_hint = record
-        .port
-        .map(|port| format!("、端口 {port}"))
-        .unwrap_or_default();
-    format!(
-        "另一个 dsh-xlink（{mode} 壳）的工作台正在运行（实例 {id}，进程 {}{port_hint}）。\
-         本壳还装有旧版方式安装的内核（文件仍与其他目录共享存储，版本页里带\
-         「共享存储」标记的就是）：删除或重装那种版本会短暂惊动对面的页面\
-         （它会等风停后自己恢复）。把带标记的版本卸载后重装一次即彻底隔离，\
-         这条提示随之消失；期间对面没恢复的话，在那个壳里关掉工作台窗口再重新\
-         打开即可。",
-        record.pid,
-    )
 }
 
 /// 单独写入端口文件（用于 runtime 期间的 hot patch）。
@@ -1469,56 +1387,6 @@ mod tests {
         assert!(ensure_instance_mutable(KERNEL_FAMILY_DSH, "default", "测试").is_ok());
 
         std::fs::remove_dir_all(&home).ok();
-    }
-
-    /// 跨壳提示的文案**不得**变回阻断措辞，而且必须带恢复出路。
-    ///
-    /// 钉的是「提示不拦」这条策略在**用户看得见的那句话**里的形态。文案是最容易
-    /// 漂回去的地方：代码改对了、把 `warn` 又接成一次拒绝之前，往往先有人把
-    /// 「不能装 / 请先去关掉」写回文案——那时读代码的人会觉得拦得对。
-    #[test]
-    fn other_shell_notice_warns_without_blocking_and_says_how_to_recover() {
-        let record = PidRecord {
-            pid: 37652,
-            port: Some(3090),
-            shell: Some("release"),
-        };
-        let notice = other_shell_workbench_notice(ShellMode::Release, "default", &record);
-
-        // 要素齐全：谁占着、哪个壳、实例、进程、端口，以及**指路的标记**
-        // （「共享存储」是版本页行上真实存在的标记，文案必须指向它，
-        // 用户才知道重装哪一个）。
-        for needle in [
-            "另一个 dsh-xlink",
-            "release 壳",
-            "实例 default",
-            "进程 37652",
-            "端口 3090",
-            "共享存储",
-            "卸载后重装",
-        ] {
-            assert!(notice.contains(needle), "提示缺少要素：{needle}｜{notice}");
-        }
-        // 出路必须写出来——否则用户看到「可能惊动」却不知道怎么办。
-        //
-        // 2026-10-15：概览页那枚「刷新工作台」按钮被用户要求隐藏，文案跟着改成
-        // 「关掉工作台窗口再重新打开」——那两步走的是完整建窗路径，同样换掉渲染
-        // 进程。**判据跟着改**：它要拦的是「出路没写」，不是「出路必须长某样」，
-        // 所以钉的是两个动作词，而不是某个按钮的文案。
-        for needle in ["关掉工作台窗口", "重新打开"] {
-            assert!(
-                notice.contains(needle),
-                "提示没告诉用户怎么恢复（缺「{needle}」）：{notice}"
-            );
-        }
-
-        // 阻断措辞一律不许回来。「不能」与「请先…再重试」是硬拦那版的原话。
-        for banned in ["不能", "请先在那个壳", "再回来重试", "无法"] {
-            assert!(
-                !notice.contains(banned),
-                "跨壳提示里出现了阻断措辞「{banned}」——它现在是提示不是拦截：{notice}"
-            );
-        }
     }
 
     /// 阻断类错误必须说清"谁占着、怎么解"——用户照着做就能继续，

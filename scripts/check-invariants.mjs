@@ -1171,27 +1171,9 @@ function rustFunctionBody(source, name) {
     note('共享的 default_instance_id 无人读作决策依据');
   }
 
-  // ④ 内核树的三条变更动作：**只有本壳守卫能阻断**，跨壳一律「提示不拦」。
-  //
-  // 2026-09-30 这条走过一次弯路，值得把过程记在这里。三条动作一度共用一条
-  // `ensure_workbench_stopped`，它对**另一个壳**的工作台也硬拦，理由是「内核的
-  // 文件监视器会把事件风暴当成模块图变更，即使变化发生在它根本不服务的目录里」。
-  // **那个机制查不实**：装了 0.2.0-rc.2 的内核全树只有四处 chokidar（凭据文件、
-  // `fs.watch` 点名的 target 且 depth 0、profile 的 patch 文件、技能根），没有一处
-  // 盯内核安装树，`bootRev` 零命中。对得上的是**机器资源争用**：pnpm 硬链接 + node-gyp
-  // 打满 CPU 与磁盘 → 对方页面加载被拖过看门狗阈值 → 自动重载 → 撞上启动顺序竞态
-  // （release 内核那 10 秒一行输出都没有，它没被惊动，出事的是客户端）。
-  //
-  // 概率性的资源争用配一条硬拦，代价是**废掉双壳并行**——而双壳并行正是 dev 壳
-  // 存在的理由。降优先级（`child_priority.rs`）才是对症的那一半。跨壳因此降级为
-  // `warn_other_shell_workbench`：照做，但把后果与出路说清楚。
-  //
-  // **本壳那条守卫必须留着**：装 / 删改的是自己脚下那棵树，运行中的内核就在里面。
-  // 写这条检查是因为「谁走哪条」钉不住：`instance_kernel_running` 的正向判据要求
-  // 真有一个 dsh 内核在跑（pid 活体 + `command_is_kernel` 身份校验），单测造不出来。
+  // ④ 三条内核树变更动作都必须过本壳工作台守卫：装 / 删改的是自己脚下那棵树，
+  // 运行中的内核就在里面。跨壳共享 inode 的旧版兼容已删除，不再保留跨壳提示。
   const kernelSrc = productionRust(shellSource('lifecycle.rs'));
-  // 文案里点名文件时用解析出来的真实路径，别写死 `kernel.rs`——模块搬进
-  // kernel/ 之后，那三个字已经指不到任何文件，报错会让人去翻一个不存在的地方。
   const kernelFile = shellSourceLabel('lifecycle.rs');
   const fnBody = (name) => {
     const lines = kernelSrc.split('\n');
@@ -1203,7 +1185,6 @@ function rustFunctionBody(source, name) {
     return null;
   };
   const guardMisses = [];
-  // ① 三条动作都必须过本壳守卫。
   for (const action of ['set_active', 'install_version', 'uninstall']) {
     const body = fnBody(action);
     if (body === null) {
@@ -1214,64 +1195,19 @@ function rustFunctionBody(source, name) {
       guardMisses.push(`${kernelFile} 的 ${action} 没有调用 ensure_own_shell_stopped —— 本壳工作台运行期间必须拦住`);
     }
   }
-  // ② 旧的跨壳硬拦入口不得复活（名字一旦回来，就有人会再挂一个 Err 上去）。
-  //    只查 kernel.rs：补丁子系统已整体删除（2026-10-11），这里曾要排除
-  //    `patches::ensure_workbench_stopped`（补丁应用 / 撤销的停机守卫）。
   if (kernelSrc.includes('ensure_workbench_stopped(')) {
-    guardMisses.push(`${kernelFile} 又出现了 ensure_workbench_stopped —— 跨壳判据已降级为提示，硬拦入口不该复活`);
-  }
-  // ③ 跨壳判据的调用点只允许在 kernel.rs 的提示与状态两处，且**不得**出现在
-  //    任何会 return Err 的路径上——这正是「提示不拦」的可查形式。定义行本身
-  //    （`pub fn workbench_running_in_other_shell(`）不算调用点。
-  const otherShellCallSites = [];
-  for (const file of rustFiles) {
-    const lines = productionRust(readFileSync(join(srcDir, file), 'utf8')).split('\n');
-    lines.forEach((line, index) => {
-      if (!line.includes('workbench_running_in_other_shell(')) return;
-      if (/^\s*(pub(\(crate\))?\s+)?fn\s+workbench_running_in_other_shell\b/.test(line)) return;
-      otherShellCallSites.push(`${file}:${index + 1}`);
-    });
-  }
-  const unexpected = otherShellCallSites.filter((where) => !inFile(where, 'lifecycle.rs'));
-  if (unexpected.length > 0) {
-    guardMisses.push(
-      `${unexpected.join('、')} 调用了 workbench_running_in_other_shell —— 跨壳判据只该出现在 ` +
-        `${kernelFile} 的 warn_other_shell_workbench（提示）与 status（让 UI 在点之前看见）两处`,
-    );
-  }
-  if (otherShellCallSites.length !== 2) {
-    guardMisses.push(
-      `workbench_running_in_other_shell 在生产代码里出现了 ${otherShellCallSites.length} 个调用点` +
-        '（期望 2：warn_other_shell_workbench 与 status）—— 多出来的那个八成是在某个 ' +
-        'Result 路径上把它接成了阻断，那正是要挡回来的改法',
-    );
-  }
-  // ④ 跨壳提示的**返回类型必须是无**。这是唯一挡得住「把提示接成一次拒绝」的
-  //    形式：签名返回 `()`，调用方就没有 `?` 可接；要新增跨壳检查点只能新增调用
-  //    点，而那由 ③ 计数。**只按名字查是不够的**——第一版检查就栽在这里：它只禁
-  //    `ensure_workbench_stopped` 这个名字，于是「把 warn 的返回值接成 Err」一路
-  //    畅通，检查始终绿着。
-  const warnSignature = /fn\s+warn_other_shell_workbench[\s\S]*?\{/.exec(kernelSrc);
-  if (warnSignature === null) {
-    guardMisses.push(`${kernelFile} 里找不到 warn_other_shell_workbench —— 跨壳提示的落点没了`);
-  } else if (warnSignature[0].includes('->')) {
-    guardMisses.push(
-      `warn_other_shell_workbench 的返回类型变成了 ${warnSignature[0].split('->')[1].split('{')[0].trim()}` +
-        ' —— 跨壳判据降级为提示后就该返回无，返回一个值等于把「接成阻断」的路重新打开',
-    );
+    guardMisses.push(`${kernelFile} 又出现了过时的跨壳硬拦入口 ensure_workbench_stopped`);
   }
   if (guardMisses.length > 0) {
     for (const message of guardMisses) {
       fail(
         'kernel-stop-guard-scope',
         `${message}。本壳守卫（ensure_own_shell_stopped）三条动作都要过——装 / 删改的是` +
-          '自己脚下那棵树，运行中的内核就在里面。跨壳判据只负责**提示**：另一个壳可能因' +
-          '机器资源争用而卡住或黑屏，但两个壳的安装树物理不相交、不碰数据，恢复只要在' +
-          '那个壳关掉工作台窗口再重新打开——为它硬拦住整个动作，等于废掉双壳并行。',
+          '自己脚下那棵树，运行中的内核就在里面。',
       );
     }
   } else {
-    note('内核树只有本壳守卫能阻断，跨壳判据只提示不拦（双壳并行）');
+    note('三条内核树动作都过本壳工作台守卫');
   }
 
   // ⑤ 工作台自愈链必须**接到底**：黑屏之后壳要自己换窗口，而不是弹个面板就停着。
@@ -1808,75 +1744,6 @@ function rustFunctionBody(source, name) {
         note('内核安装用 copy 落盘：树与 pnpm store 不共享 inode');
       }
 
-      // ③之又半：跨壳横幅必须**按实际残余风险门控**（2026-09-30 傍晚）。
-      //    机制定案的推论：风险 = 本壳有共享 inode 的旧树 × 对面正在服务的树
-      //    也共享；两侧任一独立，任何装 / 删都物理碰不到对方。此前横幅无条件
-      //    常驻——用户把版本全部重装隔离之后它还挂在脸上，等于警告在撒谎。
-      //    门控的形状：status 的映射必须**以 `.filter(` 接在判据后面**，且判据
-      //    里引用 install_isolation 的采样。退回无条件 `.map(` 编译不报、测试
-      //    不红，只有这条会响。
-      // 同样按 basename 认 `instance::`：分目录后实际调用是
-      // `shell::instance::workbench_running_in_other_shell()`，写死少一级
-      // 就会让这条判据对着改过的代码报「没有 .filter( 门控」——红的原因与
-      // 要检查的东西无关。
-      // 2026-10-01 起接受两种形状：旧的内联 `other_shell_workbench:` 字段初始化，
-      // 与新的 `let other_shell_workbench = if cross_shell_risk { … }` 短路——后者
-      // 是 perf 采样逼出来的加强（无共享版本时连探测都不做，省掉每 2.5s 一轮的
-      // 跨壳 pid + 端口探测）。**两种形状都必须保留 `.filter(`**；去掉
-      // `if cross_shell_risk` 短路（探测照跑、结果被 filter 丢掉）同样不匹配——
-      // 那是白烧 CPU 的回归，也要拦。
-      if (
-        !/(?:other_shell_workbench:|let other_shell_workbench = if cross_shell_risk \{)\s*[\w:]*instance::workbench_running_in_other_shell\(\)\s*\.filter\(/.test(
-          kernelInstallSrc,
-        )
-      ) {
-        fail(
-          'cross-shell-notice-single-source',
-          `${kernelFile} 的跨壳横幅映射没有先 .filter( 门控——它会在两侧树都隔离后` +
-            '仍然常驻，警告比没有更坏（用户已完成隔离却还被吓唬）。映射必须先按' +
-            '「本壳有共享 inode 的版本 && 对面正在服务的树也共享」过滤（install_isolation）。',
-        );
-      } else {
-        note('跨壳横幅按实际残余风险门控（两侧任一独立即消失）');
-      }
-
-      // ③之半：跨壳横幅文案**单源**。真相源是 instance.rs 的
-      //    other_shell_workbench_notice（措辞契约有测试钉住）；状态映射必须从它
-      //    取文案，VersionsPanel.vue 只许渲染 `notice`、不许再自己拼。2026-09-30
-      //    下午用户截图里的横幅就是这么漂出来的：机制定案后 Rust 文案改对了，
-      //    Vue 里那份自己拼的旧文案（「机器最忙…甚至黑屏」）还挂在用户脸上——
-      //    与「数据目录不许在前端写死」同一类病：前端那份不参与编译，错了没人报。
-      const vueSrc = readFileSync(
-        join(root, 'ui', 'src', 'kernel', 'VersionsPanel.vue'),
-        'utf8',
-      );
-      const singleSourceMisses = [];
-      if (!kernelInstallSrc.includes('other_shell_workbench_notice(')) {
-        singleSourceMisses.push(
-          `${kernelFile} 里没有 other_shell_workbench_notice( 调用——横幅文案的真相源断了，` +
-            '状态映射退回自己拼字符串就会再漂移出一份旧机制的说法',
-        );
-      }
-      if (!vueSrc.includes('other.notice')) {
-        singleSourceMisses.push(
-          'VersionsPanel.vue 没有渲染 other.notice——横幅要么没接上后端文案，' +
-            '要么又在本地拼了一份（必然漂移）',
-        );
-      }
-      for (const stale of ['仍可继续', '两万个文件并编译原生模块']) {
-        if (vueSrc.includes(stale)) {
-          singleSourceMisses.push(
-            `VersionsPanel.vue 又出现了自拼文案（「${stale}」）——横幅只许渲染 other.notice`,
-          );
-        }
-      }
-      if (singleSourceMisses.length > 0) {
-        for (const message of singleSourceMisses) {
-          fail('cross-shell-notice-single-source', message);
-        }
-      } else {
-        note('跨壳横幅文案单源：Rust 生成，前端只渲染 notice');
-      }
     }
   }
 }
