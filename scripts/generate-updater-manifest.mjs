@@ -232,7 +232,12 @@ function main() {
     manifestPath,
     notesPath,
   });
-  console.log(`prepared ${Object.values(assets).map((path) => basename(path)).join(', ')}`);
+  const paths = [
+    ...Object.values(assets.darwin).flatMap((entry) => [entry.dmg, entry.updater, entry.signature]),
+    assets.windowsInstaller,
+    assets.windowsSignature,
+  ];
+  console.log(`prepared ${paths.map((path) => basename(path)).join(', ')}`);
 }
 
 const invokedPath = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href;

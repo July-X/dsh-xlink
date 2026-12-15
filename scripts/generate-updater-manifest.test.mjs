@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   buildReleaseMetadata,
@@ -148,5 +150,35 @@ test('rejects macOS assets outside the two supported architectures', () => {
       () => selectReleaseAssets([...files, join(root, 'macos', 'dsh-xlink_0.1.2-rc.5_arm64.dmg')], '0.1.2-rc.5'),
       /unexpected macOS release asset: dsh-xlink_0\.1\.2-rc\.5_arm64\.dmg/,
     );
+  });
+});
+
+test('CLI writes and reports both macOS architectures', () => {
+  withArtifacts((root) => {
+    writeFileSync(join(root, 'windows', 'dsh-xlink_0.1.2-rc.5_x64-setup.exe'), 'installer');
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./generate-updater-manifest.mjs', import.meta.url)),
+        '--artifacts-dir',
+        root,
+        '--version',
+        '0.1.2-rc.5',
+        '--tag',
+        'desktop-v0.1.2-rc.5',
+        '--repository',
+        'July-X/dsh-xlink',
+        '--manifest',
+        join(root, 'latest.json'),
+        '--notes',
+        join(root, 'release-notes.md'),
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /dsh-xlink_0\.1\.2-rc\.5_aarch64\.dmg/);
+    assert.match(result.stdout, /dsh-xlink_0\.1\.2-rc\.5_x64\.dmg/);
+    const manifest = JSON.parse(readFileSync(join(root, 'latest.json'), 'utf8'));
+    assert.match(manifest.platforms['darwin-aarch64'].url, /_aarch64\.app\.tar\.gz$/);
   });
 });
