@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dsh-xlink · DeepSeek Harness 的桌面外壳</title>
-<meta name="description" content="dsh-xlink 是 DeepSeek Harness 的桌面外壳：起进程、记端口、装内核、装插件、看用量，一个窗口接手。提供 Windows x86_64 与 Intel macOS 版本。">
+<title>dsh-xlink · DSH 折腾党的版本管理器与插件急救箱</title>
+<meta name="description" content="dsh-xlink 是给 DeepSeek Harness（DSH）折腾党的桌面管理器：多版本内核装、切、回滚，插件沙盒预检与故障定位，本地 90 天用量账本。仅支持 Windows x86_64 与 Intel macOS。">
 <meta name="theme-color" content="#0a0c0f">
 <link rel="canonical" href="https://dsh-xlink.pages.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="dsh-xlink">
 <meta property="og:locale" content="zh_CN">
-<meta property="og:title" content="dsh-xlink · DeepSeek Harness 的桌面外壳">
-<meta property="og:description" content="dsh-xlink 是 DeepSeek Harness 的桌面外壳：起进程、记端口、装内核、装插件、看用量，一个窗口接手。">
+<meta property="og:title" content="dsh-xlink · DSH 折腾党的版本管理器与插件急救箱">
+<meta property="og:description" content="给 DSH 折腾党的版本管理器与插件急救箱：内核多版本装、切、回滚，插件沙盒预检与故障二分，本地 90 天用量账本。">
 <meta property="og:url" content="https://dsh-xlink.pages.dev/">
 <meta property="og:image" content="https://dsh-xlink.pages.dev/assets/og-cover.webp">
 <meta property="og:image:width" content="1200">
@@ -21,7 +21,7 @@
 <meta name="twitter:image" content="https://dsh-xlink.pages.dev/assets/og-cover.webp">
 <link rel="icon" href="assets/whale-icon.svg" type="image/svg+xml">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"dsh-xlink","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, macOS","description":"面向 DeepSeek Harness 的桌面外壳，负责起进程、记端口、装换内核、装插件与查用量。","url":"https://dsh-xlink.pages.dev/","downloadUrl":"https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.6-rc.1","license":"https://opensource.org/license/mit","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"dsh-xlink","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, macOS","description":"给 DeepSeek Harness（DSH）折腾党的版本管理器与插件急救箱：多版本内核装、切、回滚，插件沙盒预检与故障定位，本地 90 天用量账本。","url":"https://dsh-xlink.pages.dev/","downloadUrl":"https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.5","softwareVersion":"0.8.5","license":"https://opensource.org/license/mit","offers":{"@type":"Offer","price":"0","priceCurrency":"CNY"}}
 </script>
 <style>
 :root {
@@ -97,8 +97,12 @@ body::before {
 .eyebrow-rule { width: 22px; height: 1px; background: var(--line-2); }
 .hero h1 { margin-bottom: 22px; font-size: clamp(32px, 4.2vw, 54px); line-height: 1.18; }
 .hero h1 em { font-style: normal; color: var(--muted); }
-.hero-lead { max-width: 520px; margin-bottom: 28px; color: var(--muted); font-size: 16px; line-height: 1.9; }
+.hero-lead { max-width: 520px; margin-bottom: 16px; color: var(--muted); font-size: 16px; line-height: 1.9; }
 .hero-lead b { color: var(--ink); font-weight: 600; }
+.hero-points { max-width: 560px; margin: 0 0 28px; padding: 0; list-style: none; color: var(--muted); font-size: 13.5px; line-height: 1.8; }
+.hero-points li { position: relative; padding-left: 16px; }
+.hero-points li::before { content: "▸"; position: absolute; left: 0; color: var(--accent); }
+.hero-points strong { margin-right: 8px; color: var(--ink); font-weight: 600; }
 .hero-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px 24px; }
 .button { min-height: 46px; display: inline-flex; align-items: center; gap: 12px; padding: 0 18px; border: 1px solid transparent; font-size: 13px; font-weight: 700; transition: background .2s, color .2s, border-color .2s; }
 .button-dark { background: var(--accent); color: #0a0c0f; }
@@ -155,6 +159,7 @@ a.fact:hover .fact__src { color: var(--accent); }
 .download__more a { color: var(--muted); border-bottom: 1px solid var(--line-2); }
 .download__more a:hover { color: var(--accent); border-color: var(--accent); }
 .download__size { margin: 0; color: var(--muted); font: 12.5px/1.8 var(--mono); }
+.download__note { margin: 6px 0 0; color: var(--dim); font: 11.5px/1.8 var(--mono); }
 
 /* ── 页脚 ─────────────────────────────────────────────────── */
 footer { border-top: 1px solid var(--line); padding-block: 26px 40px; color: var(--dim); font: 11px/1.9 var(--mono); }
@@ -171,6 +176,7 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
   .hero { grid-template-columns: minmax(0, 1fr); gap: 34px; padding-block: 40px 44px; }
   .hero h1 { font-size: 31px; }
   .hero-lead { font-size: 15px; line-height: 1.85; }
+  .hero-points { font-size: 13px; }
   .hero-actions { gap: 12px; }
   .button { flex: 1 1 auto; justify-content: center; }
   .facts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -208,7 +214,7 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
   <div class="wrap header-inner">
     <a class="brand" href="#top">
       <img src="assets/whale-icon.svg" width="32" height="32" alt="">
-      <span><strong>dsh-xlink</strong><small>DEEPSEEK HARNESS DESKTOP</small></span>
+      <span><strong>dsh-xlink</strong><small>DSH · VERSION &amp; PLUGIN MANAGER</small></span>
     </a>
     <nav class="nav">
       <a href="#compare">和裸装差在哪</a>
@@ -224,13 +230,18 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
     <div>
       <p class="eyebrow"><span class="eyebrow-rule"></span>MIT 开源 · Windows x86_64 / Intel macOS</p>
       <h1>
-        <span class="title__line">DeepSeek Harness 的桌面外壳</span>
-        <span class="title__line"><em>起进程、记端口，这些事它替你做</em></span>
+        <span class="title__line">DSH 折腾党的</span>
+        <span class="title__line"><em>版本管理器与插件急救箱</em></span>
       </h1>
-      <p class="hero-lead">内核跑起来之后，<b>剩下的事都在这个窗口里。</b></p>
+      <p class="hero-lead">内核随便装、切、回滚；插件坏了能定位；<b>用量 90 天一本账。</b></p>
+      <ul class="hero-points">
+        <li><strong>内核多版本</strong>rc / alpha 一键装，切坏了退回上一套能跑的</li>
+        <li><strong>插件急救</strong>沙盒预检 → 快照回滚 → 二分定位</li>
+        <li><strong>用量账本</strong>本地 token × 模型，套餐余额并排看</li>
+      </ul>
       <div class="hero-actions">
-        <a class="button button-dark" href="#download">下载 dsh-xlink <span aria-hidden="true">↗</span></a>
-        <a class="button button-line" href="#compare">八步对照</a>
+        <a class="button button-dark" href="#download">下载稳定版 v0.8.5 <span aria-hidden="true">↗</span></a>
+        <a class="button button-line" href="#compare">看它替你做哪八步</a>
       </div>
     </div>
     <figure class="shot corner" style="margin:0">
@@ -247,25 +258,25 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
   <section class="facts" aria-label="可核对的硬数字">
     <div class="tbar"><span class="tbar__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="tbar__title">四个能核对的数</span><span class="tbar__tag">点开看出处</span></div>
     <div class="wrap facts-grid">
-      <div class="fact reveal">
-        <span class="fact__n"><span class="count" data-count="10.5" data-dec="1">10.5</span> <small>MB</small></span>
-        <span class="fact__t">Windows 安装包多大</span>
-        <span class="fact__src">Release 资产摘要</span>
-      </div>
-      <a class="fact reveal" href="https://github.com/July-X/dsh-xlink/commits/main" target="_blank" rel="noopener">
-        <span class="fact__n"><span class="count" data-count="2360">2360</span></span>
-        <span class="fact__t">次提交</span>
-        <span class="fact__src">提交历史 ↗</span>
-      </a>
-      <a class="fact reveal" href="https://github.com/July-X/dsh-xlink/blob/main/scripts/check-cfg-gates.mjs" target="_blank" rel="noopener">
-        <span class="fact__n"><span class="count" data-count="80">80</span></span>
-        <span class="fact__t">个环境组合都要编过</span>
-        <span class="fact__src">判据源码 ↗</span>
+      <a class="fact reveal" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/diagnostics/safety-net-design.md" target="_blank" rel="noopener">
+        <span class="fact__n">⌈log₂ n⌉ <small>轮</small></span>
+        <span class="fact__t">把可疑插件缩到最小集合</span>
+        <span class="fact__src">安全网设计 ↗</span>
       </a>
       <a class="fact reveal" href="https://github.com/July-X/dsh-xlink/blob/main/docs/features/subscription/local-usage-sources.md" target="_blank" rel="noopener">
         <span class="fact__n"><span class="count" data-count="90">90</span> <small>天</small></span>
         <span class="fact__t">本地 token 账目，不上云</span>
         <span class="fact__src">用量口径 ↗</span>
+      </a>
+      <a class="fact reveal" href="https://github.com/July-X/dsh-xlink/blob/main/docs/architecture/runtime-boundaries.md" target="_blank" rel="noopener">
+        <span class="fact__n">0 <small>行</small></span>
+        <span class="fact__t">官方内核代码被改动</span>
+        <span class="fact__src">运行时边界 ↗</span>
+      </a>
+      <a class="fact reveal" href="https://github.com/July-X/dsh-xlink/blob/main/docs/architecture/kernel-data-layout.md" target="_blank" rel="noopener">
+        <span class="fact__n">2 <small>套</small></span>
+        <span class="fact__t">dev / release 环境可同时跑</span>
+        <span class="fact__src">隔离布局 ↗</span>
       </a>
     </div>
   </section>
@@ -274,8 +285,8 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
   <section class="section" id="compare">
     <div class="wrap">
       <div class="section-head reveal">
-        <h2>裸装 DSH 和用 dsh-xlink，<br>差在这八步。</h2>
-        <p>裸装 Harness 一直能用。下面左边是你自己动手的地方，右边是这个窗口接手的活。</p>
+        <h2>折腾 DSH 最费命的八步，<br>它替你接着。</h2>
+        <p>不抢你正在用的工作台，只补版本、插件和账本这三件最费命的事。</p>
       </div>
 
       <div class="cmp corner">
@@ -290,44 +301,44 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
           </thead>
           <tbody>
             <tr>
-              <th scope="row"><span class="cmp__idx">01</span>装 Node.js</th>
+              <th scope="row"><span class="cmp__idx">01</span>切内核版本</th>
+              <td>翻 npm / Release 找 tag，再重装</td>
+              <td class="wins">rc / alpha 一键装、切、删</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">02</span>切坏了</th>
+              <td>重装、从头配</td>
+              <td class="wins">一键退回上次能用的环境</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">03</span>装插件前</th>
+              <td>装上去才知道起不起得来</td>
+              <td class="wins">先跑一次沙盒预检</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">04</span>插件导致白屏</th>
+              <td>一个个停用试</td>
+              <td class="wins">按嫌疑度二分到最小集合</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">05</span>环境被插件改坏</th>
+              <td>手动修配置</td>
+              <td class="wins">按快照恢复受管状态</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">06</span>查用量</th>
+              <td>自己翻会话文件</td>
+              <td class="wins">90 天本地账本 + 余额</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">07</span>起进程 / 记端口</th>
+              <td>自己开终端、自己记</td>
+              <td class="wins">概览点启动，设置页改端口</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="cmp__idx">08</span>装 Node.js</th>
               <td>自己装</td>
               <td class="wins">会问你装不装</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">02</span>起进程</th>
-              <td>自己开终端敲命令</td>
-              <td class="wins">概览页点「启动工作台」</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">03</span>记端口</th>
-              <td>自己查、自己记</td>
-              <td class="wins">端口在设置页里改</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">04</span>装 / 切内核版本</th>
-              <td>手动装、记版本号</td>
-              <td class="wins">在版本页装、换、删</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">05</span>装插件前先试</th>
-              <td>装上去才知道起不行</td>
-              <td class="wins">先在沙盒里试一遍再装</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">06</span>插件出事定位</th>
-              <td>一个个停用试</td>
-              <td class="wins">自动试出可疑的那几个</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">07</span>出事后的退路</th>
-              <td>自己想办法回退</td>
-              <td class="wins">退回上次能用的配置</td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="cmp__idx">08</span>查用量</th>
-              <td>自己翻会话文件</td>
-              <td class="wins">90 天账目，只读本机</td>
             </tr>
           </tbody>
         </table>
@@ -336,19 +347,19 @@ footer a:hover { color: var(--accent); border-color: var(--accent); }
       <!-- ── 下载区：全页唯一一处下载入口 ─────────────────── -->
       <div class="download corner reveal" id="download">
         <div class="download-inner">
-          <h3>下载 dsh-xlink</h3>
-          <p class="download__ver">v0.8.6-rc.1 · Windows x86_64 / Intel macOS · MIT 开源</p>
+          <h3>下载稳定版 dsh-xlink</h3>
+          <p class="download__ver">v0.8.5 · Windows x86_64 / Intel macOS · MIT 开源</p>
           <div class="download__row">
-            <a class="button button-dark" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.6-rc.1/dsh-xlink_0.8.6-rc.1_x64-setup.exe">Windows 安装包 <span aria-hidden="true">↗</span></a>
-            <a class="button button-line" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.6-rc.1/dsh-xlink_0.8.6-rc.1_x64.dmg">Intel macOS 磁盘映像 <span aria-hidden="true">↗</span></a>
+            <a class="button button-dark" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.5/dsh-xlink_0.8.5_x64-setup.exe">Windows 安装包 <span aria-hidden="true">↗</span></a>
+            <a class="button button-line" href="https://github.com/July-X/dsh-xlink/releases/download/desktop-v0.8.5/dsh-xlink_0.8.5_x64.dmg">Intel macOS 磁盘映像 <span aria-hidden="true">↗</span></a>
           </div>
-          <p class="download__more"><a href="https://github.com/July-X/dsh-xlink/releases/latest">全部 Release 资产 ↗</a></p>
-          <p class="download__size">安装包：Windows 11.0 MB · macOS 14.4 MB</p>
+          <p class="download__more"><a href="https://github.com/July-X/dsh-xlink/releases/latest">测试版与全部 Release 资产 ↗</a></p>
+          <p class="download__size">安装包：Windows 11.0 MB · macOS 14.3 MB</p>
+          <p class="download__note">仅支持 Windows x86_64 与 Intel macOS；未做系统代码签名，安装时系统可能提示来源未受信任。</p>
         </div>
       </div>
     </div>
   </section>
-
 </main>
 
 <footer class="wrap">

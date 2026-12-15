@@ -170,47 +170,47 @@ test('every referenced local asset exists', () => {
   }
 });
 
-test('download entries follow the current release version', () => {
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+// 发布事实：每次发稳定版时在这里登记安装包体积，首页没跟上就会红。
+const RELEASE_FACTS = {
+  '0.8.5': {
+    windowsBytes: 11552108,
+    dmgBytes: 15040379,
+  },
+};
+const SITE_VERSION = Object.keys(RELEASE_FACTS)
+  .filter((version) => !version.includes('-'))
+  .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
+  .at(-1);
+
+test('download entries follow the latest stable release', () => {
+  assert.ok(SITE_VERSION && !SITE_VERSION.includes('-'), '首页下载必须指向稳定版');
   const dot = (text) => text.split('.').join('[.]');
-  const tag = 'desktop-v' + dot(version);
-  const asset = 'dsh-xlink_' + dot(version) + '_x64';
+  const tag = 'desktop-v' + dot(SITE_VERSION);
+  const asset = 'dsh-xlink_' + dot(SITE_VERSION) + '_x64';
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   for (const name of [asset + '-setup[.]exe', asset + '[.]dmg']) {
     assert.match(home, new RegExp('releases/download/' + tag + '/' + name));
   }
   assert.match(home, /releases[/]latest/);
-  assert.ok(home.includes('v' + version), '首页没有写当前版本号');
+  assert.ok(home.includes('v' + SITE_VERSION), '首页没有写当前稳定版版本号');
+  assert.ok(home.includes('仅支持 Windows x86_64 与 Intel macOS'), '下载区没写平台限制');
 });
 
-test('首页提交历史卡只显示一个总数', () => {
+test('首页首屏写出定位与三个差异点', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  const card = home.match(/<a[^>]+href="https:\/\/github\.com\/July-X\/dsh-xlink\/commits\/main"[^>]*>([\s\S]*?)<\/a>/);
-  assert.ok(card, '找不到提交历史卡');
-  assert.equal([...card[1].matchAll(/data-count=/g)].length, 1);
+  assert.ok(home.includes('版本管理器与插件急救箱'), '首屏缺少定位');
+  for (const text of ['内核多版本', '插件急救', '用量账本']) {
+    assert.ok(home.includes(text), '首屏缺少差异点：' + text);
+  }
 });
-
-// 发布事实：换版本时先在这里登记安装包体积，首页没同步就会红。
-const RELEASE_FACTS = {
-  '0.8.4-rc.3': {
-    windowsBytes: 10984840,
-    dmgBytes: 14261608,
-  },
-  '0.8.6-rc.1': {
-    windowsBytes: 11561007,
-    dmgBytes: 15087561,
-  },
-};
 
 test('首页写的安装包体积与真实 Release 一致', () => {
-  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const facts = RELEASE_FACTS[version];
-  assert.ok(facts, `发布 ${version} 前先在 site.test.mjs 的 RELEASE_FACTS 登记安装包体积`);
+  const facts = RELEASE_FACTS[SITE_VERSION];
+  assert.ok(facts, '发布稳定版前先在 site.test.mjs 的 RELEASE_FACTS 登记安装包体积');
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.ok(home.includes(`${(facts.windowsBytes / 1048576).toFixed(1)} MB`), '首页的 Windows 安装包体积与发布事实不一致');
   assert.ok(home.includes(`${(facts.dmgBytes / 1048576).toFixed(1)} MB`), '首页的 macOS 磁盘映像体积与发布事实不一致');
 });
-
 test('首页下载区只有两个平台入口和一行体积', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const assets = [...home.matchAll(/href="[^"]*releases\/download\/[^"]+"/g)];
@@ -222,7 +222,8 @@ test('首页下载区只有两个平台入口和一行体积', () => {
 test('README 记着首页的主标题', () => {
   const home = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   const readme = readFileSync(new URL('./README.md', import.meta.url), 'utf8');
-  const title = home.match(/<h1>[\s\S]*?<span class="title__line">([^<]+)<\/span>/);
-  assert.ok(title, '首页找不到主标题');
-  assert.ok(readme.includes(title[1].trim()), 'website/README.md 里记的主标题与首页不一致');
+  const heading = home.match(/<h1>([\s\S]*?)<\/h1>/);
+  assert.ok(heading, '首页找不到主标题');
+  const title = heading[1].replace(/<[^>]+>/g, '').replace(/\s+/g, '');
+  assert.ok(readme.replace(/\s+/g, '').includes(title), 'website/README.md 里记的主标题与首页不一致');
 });
