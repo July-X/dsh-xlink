@@ -837,10 +837,6 @@ test('模板读的每个外部字段，后端结构体里都得真有', () => {
   const model = rustFields('ExternalModelUsage');
   const day = rustFields('ExternalDayUsage');
   assert.ok(tool.has('coverage'), '后端 ExternalToolUsage 缺覆盖条字段 coverage');
-  assert.ok(
-    tool.has('excluded_sessions'),
-    '后端 ExternalToolUsage 缺归因排除计数 excluded_sessions'
-  );
 
   // 父模板把当前来源交给统计组件时读的字段（`activeExternal.X`）。
   const secStart = template.search(/<section[^>]*class="usage-external-section"/);

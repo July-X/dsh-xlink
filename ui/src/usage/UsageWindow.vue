@@ -54,8 +54,8 @@ const WORKBENCH_TIP =
   `按所选范围统计工作台用量，最多保留最近 ${RETENTION_DAYS} 天。` +
   '本地仅保存每日各模型汇总数据，不存储对话内容。';
 
-// 三方工具口径说明（挂在「三方工具」标题旁 ⓘ）。页签单选：只读当前来源，
-// ChatGPT 额外只读 Orca Codex 会话索引以排除 Orca 启动的会话；只读不写凭据。
+// 三方工具口径说明（挂在「三方工具」标题旁 ⓘ）。页签单选：只读当前来源；
+// ChatGPT 与 Orca 共用 Codex 会话账，按 session_meta.originator 归因；只读不写凭据。
 const EXTERNAL_TIP =
   '按启动入口统计，每条会话只计一次，各来源独立展示、互不相加。' +
   'ChatGPT 排除 Orca 启动的 Codex 会话；Orca 合并 OpenCode 与自启 Codex；' +

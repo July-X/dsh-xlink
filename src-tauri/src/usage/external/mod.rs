@@ -24,28 +24,29 @@
 //! | --- | --- | --- |
 //! | ChatGPT → Codex | `$CODEX_HOME`（默认 `~/.codex`）的 `sessions/**/*.jsonl.zst` 与 `archived_sessions/*.jsonl.zst` | zstd 压的 JSONL，每行一个 JSON |
 //! | MiniMax | `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_token_usage` 表；老版本另有 `~/.minimax/sqlite.db` 的 `token_usage` 表。桌面端与 mcode CLI 共用，本壳单独启动的 MiniMax 工作台实例另有实例目录，不在这一份里 | SQLite |
-//! | Orca | Orca 的 userData 目录（Windows `%APPDATA%\orca`、macOS `~/Library/Application Support/orca`、Linux `$XDG_CONFIG_HOME/orca`）下的 `orca-opencode-usage.json` 与 `orca-codex-usage.json` | Orca 自己聚合好的 JSON（OpenCode `schemaVersion` 7 / 8、Codex `schemaVersion` 7） |
+//! | Orca | Orca 的 userData 目录（Windows `%APPDATA%\orca`、macOS `~/Library/Application Support/orca`、Linux `$XDG_CONFIG_HOME/orca`）下的 `orca-opencode-usage.json`；Codex 部分复用 ChatGPT 直扫的 Codex 会话 | Orca 自己聚合好的 JSON（OpenCode `schemaVersion` 7 / 8） |
 //!
 //! 三个来源的**扫描实现各自独立**（`codex.rs` / `minimax.rs` / `orca.rs`）：文件格式、
 //! 增量策略、失败语义都不同，硬塞进一个模块只会互相迁就。
 //!
 //! **按启动入口归因，每条会话只计一次**：
 //!
-//! - Orca 页签收它的 **OpenCode 账**与 **Orca 启动的 Codex 账**（`orca-codex-usage.json`），
+//! - ChatGPT 与 Orca 都从 `~/.codex` 同一份逐文件账按
+//!   `session_meta.payload.originator` 拆分：`orca_desktop` 的会话整条归 Orca 页签，
+//!   其余（Codex Desktop / CLI / exec 等）整条归 ChatGPT 页签。
+//! - Orca 页签收它的 OpenCode 账（`orca-opencode-usage.json`）加自启的 Codex 会话，
 //!   所以页签里会同时出现 OpenCode 与 OpenAI 模型，这是预期。
-//! - ChatGPT 页签仍直扫 `~/.codex/sessions`，但排除 Orca Codex 账 `sessions[].sessionId`
-//!   里出现过的会话。join 键是 rollout 文件名末尾的 uuid（与 Orca 的 `sessionId` 同构）。
-//!   排除集合只影响视图，不改写 Codex 的逐文件缓存；Orca 账变了只重建排除集合。
-//! - 两边 join 不上的部分不猜：Orca 的 `sessions` 列表（带 sessionId）与日聚合合计对不上时，
-//!   在页签提示里如实写明「部分旧会话可能无法排除」。
+//! - **不能拿 `orca-codex-usage.json` 的 `sessions[].sessionId` 当排除清单**：Orca
+//!   那份账实际收录本机所有 Codex 会话（Codex Desktop / codex-tui 也在其中）。
+//!   2026-12-16 实测按它排除把 9 个 Codex Desktop 会话（约 295M）错归 Orca，
+//!   ChatGPT 只剩 112.75M，与 cc-switch 的 410M 差近 4 倍；真实 Orca 启动的
+//!   只有 3 个会话（约 1.43M）。
 //!
 //! **覆盖条**：每个外部页签底部列出本机来源的覆盖状态——精确 / 仅额度 / 无数据 / 未安装。
 //! Gemini 只有 Antigravity 套餐额度（无逐会话 token）、Copilot 无本机用量数据、Claude
 //! 未安装或未接入时都显式写出。合计只覆盖已列来源，不给「看起来完整」的总数。
 //!
-//! 旧的「Orca 不读 `orca-codex-usage.json`」规则来自两个账没有可靠共同键的时代；现在
-//! 选择的是**会话级归因**而不是请求级去重：Orca 启动的会话整条归 Orca，其余 Codex
-//! 会话整条归 ChatGPT，因此不需要 `response_id` 对齐。
+//! 归因只影响建视图，逐文件缓存原样保留；两个页签从同一份缓存各自取自己的会话。
 
 pub(crate) mod codex;
 pub(crate) mod minimax;
@@ -61,7 +62,7 @@ pub(crate) use super::attribution::{
     ATTRIBUTION_VERSION,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -77,11 +78,9 @@ pub const RETENTION_DAYS: u64 = 90;
 
 /// 缓存文档的 schema 版本。结构变了就 +1，旧文档按「整体重扫」处理。
 ///
-/// v3（2026-12-06）：Codex 逐文件账增加会话 uuid，Orca 来源拆成两份账，
-/// 并多出「Orca 启动的 Codex 会话索引」。旧缓存没有这些字段，必须重扫。
-/// v4（2026-12-06 复审）：会话 uuid 允许一个文件名里出现多个（fork 文件），
-/// 旧字段只能存末尾一个，继续用会漏排除 fork 文件。
-const STATE_SCHEMA: u32 = 4;
+/// v5（2026-12-16）：Codex 逐文件账改记启动入口 `orca_launched`，去掉按 Orca
+/// 聚合账 sessionId 排除的错误归因与旧索引。旧缓存没有该字段，必须重扫。
+const STATE_SCHEMA: u32 = 5;
 
 /// 外部来源的**新鲜度窗口**（毫秒）。
 ///
@@ -111,7 +110,7 @@ pub struct ExternalSources {
     /// MiniMax 页签：本机 MiniMax 运行时的用量库（桌面端与 mcode CLI 共用）。
     #[serde(default)]
     pub minimax: bool,
-    /// Orca 页签：Orca 自己汇总的 OpenCode 与 Orca 启动的 Codex 账。
+    /// Orca 页签：Orca 自己汇总的 OpenCode 账 + 由 Orca 启动的 Codex 会话。
     #[serde(default)]
     pub orca: bool,
 }
@@ -191,17 +190,6 @@ pub struct ExternalToolUsage {
     pub cache_write: u64,
     /// 窗口内有用量记录的天数。
     pub active_days: u64,
-    /// 因**启动入口归因**而未计入本页签的会话数。目前只有 ChatGPT 页签会
-    /// 排除 Orca 启动的 Codex 会话（它们整条归 Orca 页签）。0 = 没有排除。
-    #[serde(default)]
-    pub excluded_sessions: u64,
-    /// Orca 账里有、但本机 Codex 会话文件里**找不到**的会话数。这些会话无法
-    /// 排除，界面必须说出来；不能静默当成「已归因」。
-    #[serde(default)]
-    pub unmatched_sessions: u64,
-    /// 文件名里解析不出 uuid 的 Codex 会话文件数。它们无法参与归因排除。
-    #[serde(default)]
-    pub unidentified_files: u64,
     /// 本机来源覆盖状态（精确 / 仅额度 / 无数据 / 未安装）。每个外部页签
     /// 底部都用它显式写出缺口，不让合计看起来像「全都统计到了」。
     #[serde(default)]
@@ -360,14 +348,10 @@ pub struct ExternalFileEntry {
     /// 带响应 ID 的请求在合并所有文件时才去重；分支文件可以单独新增或删除。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub responses: BTreeMap<String, (String, String, ExternalModelDay)>,
-    /// rollout 文件名里的会话 uuid（可能不止一个）。
-    ///
-    /// 例：`rollout-2026-10-18T18-52-59-<uuid>.jsonl.zst`；fork / 继续会话的
-    /// 文件名可能同时带两个 uuid（`<父uuid>_<子uuid>`）。Orca 的 Codex 账用
-    /// `sessionId` 标记它启动的会话，ChatGPT 页签只要在文件名里看到**任意一个**
-    /// 命中就整条排除。旧缓存没有这个字段，`STATE_SCHEMA` 升级后会整体重扫补上。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub session_ids: Vec<String>,
+    /// 启动入口是 Orca（`session_meta.payload.originator == "orca_desktop"`）。
+    /// 整个会话文件归 Orca 页签；其余归 ChatGPT 页签。
+    #[serde(default)]
+    pub orca_launched: bool,
     /// **这一份账没读全**（读失败 / 解压中途坏帧）。
     ///
     /// 标记为真的条目**下一轮一定会重扫**：它带着上一次读到的账（别让用户
@@ -375,46 +359,6 @@ pub struct ExternalFileEntry {
     /// 那正是「读失败一次就永久归零」的成因（2026-10-24 评审发现）。
     #[serde(default)]
     pub stale: bool,
-}
-
-/// Orca 的 Codex 账里出现过的会话索引（ChatGPT 归因排除集合）。
-///
-/// 这是**派生缓存**：整份都能从 `orca-codex-usage.json` 重算。按 `size + mtime`
-/// 复用；读失败时保留上一份排除集合并标 `stale`，下一轮重读——不能把「读不到」
-/// 当成「没有 Orca 会话」，那样会把同一段用量在 ChatGPT 页签再算一遍。
-#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
-pub struct CodexAttribution {
-    /// Orca userData 根目录。变了就整体重读。
-    #[serde(default)]
-    pub root: String,
-    #[serde(default)]
-    pub size: u64,
-    #[serde(default)]
-    pub mtime_ms: u64,
-    /// Orca 的 Codex 账 `sessions[].sessionId`。
-    #[serde(default)]
-    pub session_ids: BTreeSet<String>,
-    /// 会话列表合计（用于和日聚合对账，发现「旧会话不在 sessionId 列表里」）。
-    #[serde(default)]
-    pub sessions_total_tokens: u64,
-    /// 日聚合合计。
-    #[serde(default)]
-    pub daily_total_tokens: u64,
-    /// 上一次读取失败：下一轮必须重读，不能按 `size + mtime` 复用。
-    #[serde(default)]
-    pub stale: bool,
-}
-
-impl CodexAttribution {
-    /// 会话列表与日聚合对不上：说明有日账来自不在 `sessions` 里的旧会话，
-    /// 那些会话无法按 sessionId 从 ChatGPT 页签排除。
-    ///
-    /// **任一非零且不相等**就判定：`sessions` 为空、日聚合非空同样是漏报
-    /// 场景，不能要求 `sessions_total_tokens > 0`。
-    fn has_unattributed_tokens(&self) -> bool {
-        (self.sessions_total_tokens > 0 || self.daily_total_tokens > 0)
-            && self.sessions_total_tokens != self.daily_total_tokens
-    }
 }
 
 /// Codex 侧的缓存：源根目录 + 每个文件的账。
@@ -528,12 +472,6 @@ pub struct ExternalStateDoc {
     /// 来源 id → 该来源的账。
     #[serde(default)]
     pub sources: BTreeMap<String, ExternalSourceState>,
-    /// ChatGPT 归因排除集合：Orca 的 Codex 账里出现过的 sessionId。
-    ///
-    /// 与 `sources["orca"]` 分开：只选了 ChatGPT 页签时不会扫 Orca 的完整账，
-    /// 但仍要读这份很小的会话索引，才能把 Orca 启动的 Codex 会话整条排除。
-    #[serde(default)]
-    pub codex_attribution: CodexAttribution,
 }
 
 fn state_ctx() -> state::StateCtx {
@@ -772,9 +710,6 @@ pub(crate) fn derive_view(
         cache_read: totals.cache_read,
         cache_write: totals.cache_write,
         active_days,
-        excluded_sessions: 0,
-        unmatched_sessions: 0,
-        unidentified_files: 0,
         coverage: Vec::new(),
         models,
         projects: Vec::new(),
@@ -803,9 +738,9 @@ pub(crate) fn local_day_from_iso(timestamp: &str, offset_of: OffsetOf) -> Option
 
 /// 扫描用户选中的来源，返回每个来源一张卡。
 ///
-/// `sources` 里的每一项都会被扫——**没选中的来源不读它的完整账**。唯一例外：
-/// 选了 ChatGPT 页签时会读 Orca **Codex 账的会话索引**（`sessions[].sessionId`），
-/// 否则无法把 Orca 启动的会话从 ChatGPT 页签排除；索引按大小 + mtime 缓存。
+/// ChatGPT 与 Orca 共用 Codex 逐文件账：选中其中之一就会扫描 / 复用 Codex 状态；
+/// 未选中的独立来源（MiniMax / Orca OpenCode）不读它的账。Orca 页签按
+/// `originator` 从 Codex 逐文件账取 `orca_desktop` 会话，不再读 Orca 的 Codex 账。
 ///
 /// ## 新鲜度窗口
 ///
@@ -819,46 +754,41 @@ pub(crate) fn scan(sources: ExternalSources, now_ms: u64, force: bool) -> Vec<Ex
     let mut out = Vec::new();
     let mut dirty = false;
 
-    // ChatGPT 的归因排除集合。只在选了 ChatGPT 时准备；只选 Orca / MiniMax
-    // 时不需要，也就不会读 Orca 的 Codex 账。
-    let (excluded_codex_sessions, attribution_warning, attribution_changed) = if sources.codex {
-        refresh_codex_attribution(&mut doc)
-    } else {
-        (BTreeSet::new(), None, false)
-    };
-    dirty |= attribution_changed;
-
-    if sources.codex {
-        let mut view = match cached_view_excluding(
-            &doc,
-            codex::SOURCE_ID,
-            &cutoff,
-            &today,
-            now_ms,
-            force,
-            &excluded_codex_sessions,
-        ) {
-            Some(view) => view,
-            None => {
-                let scanned = codex::scan(
-                    &cutoff,
-                    &today,
-                    now_ms,
-                    doc.sources.get(codex::SOURCE_ID),
-                    platform_offset,
-                    &excluded_codex_sessions,
-                );
-                doc.sources.insert(
-                    codex::SOURCE_ID.to_string(),
-                    stamp(scanned.state, now_ms, &today, scanned.complete),
-                );
-                dirty = true;
-                scanned.view
+    let codex_needed = sources.codex || sources.orca;
+    let mut codex_view: Option<ExternalToolUsage> = None;
+    if codex_needed {
+        let reuse = !force
+            && doc
+                .sources
+                .get(codex::SOURCE_ID)
+                .is_some_and(|state| state.freshness.is_fresh(now_ms, &today));
+        if reuse {
+            if sources.codex {
+                let state = doc
+                    .sources
+                    .get(codex::SOURCE_ID)
+                    .expect("已有新鲜 Codex 缓存");
+                codex_view = Some(codex::view_from_state(state, &cutoff, &today));
             }
-        };
-        if let Some(warning) = &attribution_warning {
-            append_note(&mut view, warning);
+        } else {
+            let scanned = codex::scan(
+                &cutoff,
+                &today,
+                now_ms,
+                doc.sources.get(codex::SOURCE_ID),
+                platform_offset,
+            );
+            if sources.codex {
+                codex_view = Some(scanned.view);
+            }
+            doc.sources.insert(
+                codex::SOURCE_ID.to_string(),
+                stamp(scanned.state, now_ms, &today, scanned.complete),
+            );
+            dirty = true;
         }
+    }
+    if let Some(view) = codex_view {
         out.push(view);
     }
     if sources.minimax {
@@ -884,7 +814,12 @@ pub(crate) fn scan(sources: ExternalSources, now_ms: u64, force: bool) -> Vec<Ex
         match cached_view(&doc, orca::SOURCE_ID, &cutoff, &today, now_ms, force) {
             Some(view) => out.push(view),
             None => {
-                let scanned = orca::scan(&cutoff, &today, doc.sources.get(orca::SOURCE_ID));
+                let scanned = orca::scan(
+                    &cutoff,
+                    &today,
+                    doc.sources.get(orca::SOURCE_ID),
+                    doc.sources.get(codex::SOURCE_ID),
+                );
                 out.push(scanned.view);
                 doc.sources.insert(
                     orca::SOURCE_ID.to_string(),
@@ -910,129 +845,6 @@ pub(crate) fn scan(sources: ExternalSources, now_ms: u64, force: bool) -> Vec<Ex
     out
 }
 
-/// 把一句话追加到来源提示里（已有提示就空一格接在后面）。
-fn append_note(view: &mut ExternalToolUsage, sentence: &str) {
-    view.note = Some(match view.note.take() {
-        Some(note) if !note.is_empty() => format!("{note} {sentence}"),
-        _ => sentence.to_string(),
-    });
-}
-
-/// 读 Orca 的 Codex 会话索引（按 `size + mtime` 复用）。
-///
-/// 返回 `(排除集合, 提示, 缓存是否变了)`。提示只在两种情况下出现：
-/// 索引读失败（沿用上一轮排除集合）、或会话列表与日聚合对不上（部分旧会话
-/// 无法排除）。两者都**不猜**：不在日志里编数字，也不假装排除完整。
-fn refresh_codex_attribution(
-    doc: &mut ExternalStateDoc,
-) -> (BTreeSet<String>, Option<String>, bool) {
-    let Some(root) = orca::user_data_root() else {
-        // 没有 Orca userData 根 = 本机没有 Orca 账可排除；这不是错误。
-        return (BTreeSet::new(), None, false);
-    };
-    refresh_codex_attribution_at(doc, &root)
-}
-
-/// [`refresh_codex_attribution`] 的可测形态：根目录由调用方给出。
-fn refresh_codex_attribution_at(
-    doc: &mut ExternalStateDoc,
-    root: &std::path::Path,
-) -> (BTreeSet<String>, Option<String>, bool) {
-    let root_text = root.to_string_lossy().into_owned();
-    let path = root.join(orca::CODEX_USAGE_FILE);
-    let reset_if_other_root = |doc: &mut ExternalStateDoc| {
-        if doc.codex_attribution.root != root_text {
-            doc.codex_attribution = CodexAttribution {
-                root: root_text.clone(),
-                ..Default::default()
-            };
-            true
-        } else {
-            false
-        }
-    };
-    let mut changed = reset_if_other_root(doc);
-
-    let meta = match std::fs::metadata(&path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // 文件不存在 = Orca 还没生成 Codex 账，或者用户根本没装 Orca。
-            // 此时**不能**沿用旧排除集合：Orca 页签也没有这份 Codex 账，
-            // 再排除就会让这些会话在两个页签里都消失。
-            if !doc.codex_attribution.session_ids.is_empty()
-                || doc.codex_attribution.size != 0
-                || doc.codex_attribution.stale
-            {
-                doc.codex_attribution = CodexAttribution {
-                    root: root_text,
-                    ..Default::default()
-                };
-                changed = true;
-            }
-            return (BTreeSet::new(), None, changed);
-        }
-        Err(error) => {
-            let ids = doc.codex_attribution.session_ids.clone();
-            let warning = Some(format!(
-                "Orca 的 Codex 会话索引读取失败（{error}）；本轮沿用上次的排除集合。"
-            ));
-            return (ids, warning, changed);
-        }
-    };
-    let size = meta.len();
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|mtime| mtime.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
-    if !doc.codex_attribution.stale
-        && doc.codex_attribution.size == size
-        && doc.codex_attribution.mtime_ms == mtime_ms
-    {
-        let warning = doc
-            .codex_attribution
-            .has_unattributed_tokens()
-            .then(unattributed_warning);
-        return (doc.codex_attribution.session_ids.clone(), warning, changed);
-    }
-
-    match orca::read_codex_session_index(&path) {
-        Ok(index) => {
-            doc.codex_attribution = CodexAttribution {
-                root: root_text,
-                size,
-                mtime_ms,
-                session_ids: index.session_ids,
-                sessions_total_tokens: index.sessions_total_tokens,
-                daily_total_tokens: index.daily_total_tokens,
-                stale: false,
-            };
-            let warning = doc
-                .codex_attribution
-                .has_unattributed_tokens()
-                .then(unattributed_warning);
-            (doc.codex_attribution.session_ids.clone(), warning, true)
-        }
-        Err(reason) => {
-            doc.codex_attribution.size = size;
-            doc.codex_attribution.mtime_ms = mtime_ms;
-            doc.codex_attribution.stale = true;
-            (
-                doc.codex_attribution.session_ids.clone(),
-                Some(format!(
-                    "Orca 的 Codex 会话索引读取失败（{reason}）；本轮沿用上次的排除集合。"
-                )),
-                true,
-            )
-        }
-    }
-}
-
-fn unattributed_warning() -> String {
-    "Orca 的 Codex 会话列表与日聚合合计不一致；部分旧会话无法按 sessionId 排除。".to_string()
-}
-
 /// 这一轮能不能直接用缓存里的账建视图（**不碰磁盘**）。
 ///
 /// `force`（用户点了「刷新」）无视窗口——显式刷新必须真的重扫。
@@ -1048,19 +860,6 @@ fn cached_view(
     now_ms: u64,
     force: bool,
 ) -> Option<ExternalToolUsage> {
-    cached_view_excluding(doc, source, cutoff, today, now_ms, force, &BTreeSet::new())
-}
-
-/// 带 Codex 归因排除集合的 [`cached_view`]。只有 ChatGPT 页签需要排除集合。
-fn cached_view_excluding(
-    doc: &ExternalStateDoc,
-    source: &str,
-    cutoff: &str,
-    today: &str,
-    now_ms: u64,
-    force: bool,
-    excluded_codex_sessions: &BTreeSet<String>,
-) -> Option<ExternalToolUsage> {
     if force {
         return None;
     }
@@ -1069,14 +868,14 @@ fn cached_view_excluding(
         return None;
     }
     match source {
-        codex::SOURCE_ID => Some(codex::view_from_state(
+        codex::SOURCE_ID => Some(codex::view_from_state(state, cutoff, today)),
+        minimax::SOURCE_ID => Some(minimax::view_from_state(state, cutoff, today)),
+        orca::SOURCE_ID => Some(orca::view_from_state(
             state,
             cutoff,
             today,
-            excluded_codex_sessions,
+            doc.sources.get(codex::SOURCE_ID),
         )),
-        minimax::SOURCE_ID => Some(minimax::view_from_state(state, cutoff, today)),
-        orca::SOURCE_ID => Some(orca::view_from_state(state, cutoff, today)),
         _ => None,
     }
 }
@@ -1159,7 +958,7 @@ fn coverage_items_for(probe: CoverageProbe) -> Vec<ExternalCoverage> {
             (
                 "exact",
                 format!(
-                    "检测到 Codex 数据目录：{}；读取本机会话，Orca 启动的会话归 Orca 页签。",
+                    "检测到 Codex 数据目录：{}；读取本机会话，originator=orca_desktop 的会话归 Orca 页签。",
                     codex_path.display()
                 ),
             )
@@ -1222,7 +1021,7 @@ fn coverage_items_for(probe: CoverageProbe) -> Vec<ExternalCoverage> {
         },
         detail: if !orca_files.is_empty() {
             format!(
-                "检测到 Orca 用量账：{}；OpenCode 与 Orca 启动的 Codex。",
+                "检测到 Orca 用量账：{}；统计 OpenCode 账与 Orca 启动（originator=orca_desktop）的 Codex 会话。",
                 orca_files
                     .iter()
                     .map(|path| path.display().to_string())
@@ -1473,7 +1272,6 @@ mod tests {
                     },
                 },
             )]),
-            codex_attribution: Default::default(),
         }
     }
 
@@ -1664,107 +1462,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// Orca Codex 账的 `sessions` 为空、日聚合非空时，ChatGPT 页签也必须
-    /// 把差额说出来；不能因为「会话列表是空的」就放过。
-    #[test]
-    fn codex_attribution_flags_empty_sessions_with_daily_aggregates() {
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-xlink-usage-attribution-empty-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join(orca::CODEX_USAGE_FILE),
-            serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": 7,
-                "sessions": [],
-                "dailyAggregates": [{
-                    "day": "2026-12-05",
-                    "model": "gpt-6.2-sol",
-                    "eventCount": 1,
-                    "totalTokens": 10
-                }]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let mut doc = ExternalStateDoc::default();
-        let (ids, warning, changed) = refresh_codex_attribution_at(&mut doc, &dir);
-        assert!(ids.is_empty());
-        assert!(changed);
-        assert!(doc.codex_attribution.has_unattributed_tokens());
-        assert!(warning
-            .as_deref()
-            .unwrap_or_default()
-            .contains("会话列表与日聚合合计不一致"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Orca Codex 会话索引：按大小 + mtime 缓存；读失败沿用上一轮排除集合；
-    /// 文件消失时清空（Orca 页签也没有这份账了，不能把会话从两边同时抹掉）。
-    #[test]
-    fn codex_attribution_index_caches_excludes_and_survives_read_failures() {
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-xlink-usage-attribution-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(orca::CODEX_USAGE_FILE);
-        let session_id = "01a24429-109e-7900-8d57-b5b34c6ce2d9";
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": 7,
-                "sessions": [{ "sessionId": session_id, "totalTokens": 10 }],
-                "dailyAggregates": [{
-                    "day": "2026-12-05",
-                    "model": "gpt-6.2-sol",
-                    "eventCount": 1,
-                    "totalTokens": 10
-                }]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let mut doc = ExternalStateDoc::default();
-        let (ids, warning, changed) = refresh_codex_attribution_at(&mut doc, &dir);
-        assert!(changed, "第一次读索引要落缓存");
-        assert!(warning.is_none());
-        assert!(ids.contains(session_id));
-
-        let (again, warning, changed) = refresh_codex_attribution_at(&mut doc, &dir);
-        assert_eq!(again, ids);
-        assert!(warning.is_none());
-        assert!(!changed, "大小 + mtime 没变就不该重写缓存");
-
-        std::fs::write(&path, b"{ not json").unwrap();
-        let (kept, warning, changed) = refresh_codex_attribution_at(&mut doc, &dir);
-        assert_eq!(kept, ids, "读失败沿用上一轮排除集合");
-        assert!(changed);
-        assert!(doc.codex_attribution.stale);
-        assert!(warning
-            .as_deref()
-            .unwrap_or_default()
-            .contains("沿用上次的排除集合"));
-
-        std::fs::remove_file(&path).unwrap();
-        let (empty, warning, changed) = refresh_codex_attribution_at(&mut doc, &dir);
-        assert!(empty.is_empty(), "文件消失就不能再排除这些会话");
-        assert!(warning.is_none());
-        assert!(changed);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// 旧版三个勾选框 → 单选页签：第一个为 true 的来源被保留，全 false 时
-    /// 默认 ChatGPT。顺序必须与前端 `EXTERNAL_SOURCE_TABS` 一致。
     #[test]
     fn old_multi_source_preferences_migrate_to_the_first_selected_tab() {
         assert_eq!(
@@ -2051,7 +1748,6 @@ mod tests {
                         )]),
                         ..Default::default()
                     },
-                    ..Default::default()
                 },
                 freshness: SourceFreshness {
                     scanned_at_ms: NOW,
@@ -2181,9 +1877,6 @@ mod tests {
             cache_read: 6,
             cache_write: 7,
             active_days: 8,
-            excluded_sessions: 1,
-            unmatched_sessions: 1,
-            unidentified_files: 1,
             coverage: vec![ExternalCoverage {
                 source: "gemini".into(),
                 label: "Gemini".into(),
@@ -2211,7 +1904,6 @@ mod tests {
                 "cache_write",
                 "coverage",
                 "days",
-                "excluded_sessions",
                 "input",
                 "label",
                 "models",
@@ -2222,8 +1914,6 @@ mod tests {
                 "source_path",
                 "tokens",
                 "tracked_files",
-                "unidentified_files",
-                "unmatched_sessions",
             ],
             "ExternalToolUsage 的字段名是对外契约，改名要连前端一起改"
         );
