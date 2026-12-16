@@ -94,6 +94,7 @@ globalThis.cancelAnimationFrame = () => {};
 
 const { applyPluginChange, pluginStore } = await import('../src/plugins/plugins.js');
 const { store } = await import('../src/store.js');
+const { isLoading } = await import('../src/shell/loading.js');
 
 /** 一份「预检通过」的报告。`applySpec` 是后端给的、能原样装回去的来源。 */
 function passReport(extra = {}) {
@@ -158,10 +159,23 @@ test('成功后存的是后端回传的完整报告，不是 true', async () => 
   assert.equal(store.precheckVisible, true);
 });
 
+test('确认安装开始就收起预检弹窗，让进度与失败详情可见', async () => {
+  reset();
+  const report = passReport();
+  store.precheckReport = report;
+  store.precheckVisible = true;
+  const pending = applyPluginChange(report);
+  assert.equal(isLoading('pluginPrecheckApply'), true, '安装期间确认按钮必须处于 loading');
+  assert.equal(store.precheckVisible, false, '旧的成功弹窗不能盖住进度 / 失败浮层');
+  await pending;
+  assert.equal(isLoading('pluginPrecheckApply'), false);
+});
+
 test('应用失败时不动 store：保留上一份报告，不假装已安装', async () => {
   reset();
   const stale = passReport({ installed: false });
   store.precheckReport = stale;
+  store.precheckVisible = true;
   failNext = true;
   await applyPluginChange(stale);
   // `store` 是 reactive，读回来是代理而不是原对象，所以断字段而不是断引用。

@@ -1826,6 +1826,12 @@ fn materialize_inner(
 
     // 清除旧产物（错误残留：非链接目录、指向别处的链接或旧版本副本）
     remove_materialized_at(target, meta_path);
+    // symlink 要求父目录已存在；否则首次物化会静默降级 copy，预检沙盒与
+    // 真实实例的接线 spec 就会不同，应用时的 manifest 比对必然失败。
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| AppError::Io(format!("无法准备插件目录 {}：{e}", parent.display())))?;
+    }
 
     let mut actual = item.mode.clone();
     if item.mode == "link" && make_dir_link(&resolved_source, target).is_err() {
@@ -1920,6 +1926,9 @@ fn sweep_instance_orphans(family: &str, instance_id: &str, store: &Store) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
+        if name == ".dsh-meta" {
+            continue;
+        }
         if store.items.iter().any(|i| i.id == name) {
             continue;
         }
@@ -1929,7 +1938,10 @@ fn sweep_instance_orphans(family: &str, instance_id: &str, store: &Store) {
             .filter(|m| m.file_type().is_symlink())
             .map(|_| !path.exists()) // exists() 会顺着链接追到目标上
             .unwrap_or(false);
-        let shell_owned = paths::instance_extension_meta_file(family, instance_id, &name).is_file();
+        let shell_owned = paths::instance_extension_meta_file(family, instance_id, &name).is_file()
+            || paths::instance_extension_plugin_dir(family, instance_id, &name)
+                .join(".dsh-meta.json")
+                .is_file();
         if dangling_link || shell_owned {
             remove_materialized_for_instance(family, instance_id, &name);
         }
@@ -4645,6 +4657,39 @@ mod tests {
         assert_eq!(loaded.items.len(), 1);
         assert_eq!(loaded.items[0].id, "test-plugin-1");
         assert!(store_dir(&data_dir).starts_with(home.0.as_path()));
+    }
+
+    #[test]
+    fn materialize_link_creates_missing_extensions_parent() {
+        let (home, _guard) = TestHome::new();
+        let data_dir = home.data_dir();
+        let id = "fresh-link";
+        let source = store_plugin_dir(&data_dir, id);
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("package.json"), "{}").unwrap();
+        let item = StoreItem {
+            id: id.into(),
+            name: "fresh-link".into(),
+            source: "fresh-link".into(),
+            installed_version: "1.0.0".into(),
+            ..Default::default()
+        };
+        let (family, instance_id) = default_instance_key();
+        let target = paths::instance_extension_plugin_dir(&family, &instance_id, id);
+        assert!(
+            !target.parent().unwrap().exists(),
+            "fixture must lack extensions/plugins"
+        );
+        let actual = materialize_one_for_instance(&family, &instance_id, &item, "0.1.1")
+            .expect("materialize");
+        assert_eq!(
+            actual, "link",
+            "missing parent must not cause a copy fallback"
+        );
+        assert!(fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]

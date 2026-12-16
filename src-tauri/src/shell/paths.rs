@@ -442,9 +442,13 @@ pub fn instance_extension_plugin_dir(family: &str, id: &str, plugin_id: &str) ->
     instance_extensions_plugins_dir(family, id).join(plugin_id)
 }
 
-/// 给定实例的插件 metadata 文件：`<...>/extensions/plugins/<plugin-id>/.dsh-meta.json`。
+/// 给定实例的插件 metadata 文件：`<...>/extensions/plugins/.dsh-meta/<plugin-id>.dsh-meta.json`。
+/// 不能放进 `<plugin-id>/`：link 模式的目标是符号链接，写进去会落进中央库并被各实例共用。
 pub fn instance_extension_meta_file(family: &str, id: &str, plugin_id: &str) -> PathBuf {
-    instance_extension_plugin_dir(family, id, plugin_id).join(".dsh-meta.json")
+    validate_id_component(plugin_id).expect("plugin id must be valid for path use");
+    instance_extensions_plugins_dir(family, id)
+        .join(".dsh-meta")
+        .join(format!("{plugin_id}.dsh-meta.json"))
 }
 
 /// 给定实例的快照文档：`<...>/snapshots/state.json`。
@@ -957,7 +961,12 @@ mod tests {
         assert!(b_ext.starts_with(&a_root));
         assert_ne!(a_ext, b_ext, "不同实例的插件目录必须互不重叠");
         assert!(a_ext.ends_with(format!("extensions/plugins/{plugin}")));
-        assert!(instance_extension_meta_file("dsh", "a", plugin).ends_with(".dsh-meta.json"));
+        let a_meta = instance_extension_meta_file("dsh", "a", plugin);
+        assert!(a_meta.ends_with(format!(".dsh-meta/{plugin}.dsh-meta.json")));
+        assert!(
+            !a_meta.starts_with(&a_ext),
+            "metadata must stay outside the link target"
+        );
         assert!(instance_wiring_file("dsh", "a").ends_with("extensions/wiring.json"));
     }
 

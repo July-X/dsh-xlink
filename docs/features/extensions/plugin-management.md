@@ -61,11 +61,10 @@ P4 起插件的一切都以**实例** `(family, instance_id)` 为隔离单位。
     │   └── cordis.patch.yml         # 用户自己的 patch 层，外壳不改写
     └── extensions/plugins/          # 物化目标：内核真正读取插件的目录
         ├── <plugin-id>/             # = 指向中央库的符号链接（link 模式）或真实副本（copy 模式）
-        └── <plugin-id>/.dsh-meta.json   # 物化记录 {mode, version, syncedAt}，随插件同目录
+        └── .dsh-meta/<plugin-id>.dsh-meta.json   # 物化记录 {mode, version, syncedAt}，按实例独立
 ```
 
-注意 `.dsh-meta.json` 落在**插件目录内部**（`<plugin-id>/.dsh-meta.json`），不是旧版的独立
-`.meta/<plugin-id>.json` 目录。插件 id 由包名/仓库名映射：`/` 替换为 `__`
+注意 `.dsh-meta.json` 必须落在**插件目录之外**的 `.dsh-meta/`：link 模式下 `<plugin-id>` 是指向中央库的符号链接，记录若写进目标内部会被所有实例共用，而且删一个实例的 meta 会误伤另一个。插件 id 由包名/仓库名映射：`/` 替换为 `__`
 （如 `@ace-zone/dsh-market` → `@ace-zone__dsh-market`）。
 
 ## 安装流程

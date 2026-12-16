@@ -4,6 +4,7 @@ import { reactive } from 'vue';
 import { invoke } from '../shell/bridge.js';
 import { toast, toastSuccess, toastActionError } from '../shell/notify.js';
 import { withProgress } from '../shell/progress.js';
+import { withLoading } from '../shell/loading.js';
 import { createStatusSource, createUpdateChecker } from '../shell/async.js';
 import { store, refreshAll } from '../store.js';
 
@@ -102,8 +103,10 @@ export function applyPluginChange(precheckReport) {
   // `withProgress` 只 resolve 布尔值，真正的报告从 `onResult` 拿（审查
   // R2-P1-02）。过去把 `true` 当报告存进了 store，诊断页读
   // `report.verdict` / `installed` / `preChangeSnapshotId` 全是 undefined。
+  // 先收起上一份「预检通过」弹窗；它压在进度浮层上，会挡住进度与失败详情。
+  store.precheckVisible = false;
   let applied = null;
-  return withProgress(
+  const apply = () => withProgress(
     {
       cmd: 'plugin_precheck_apply',
       start: '正在安装 ' + raw + ' …',
@@ -136,6 +139,7 @@ export function applyPluginChange(precheckReport) {
     }
     return true;
   });
+  return withLoading('pluginPrecheckApply', apply);
 }
 
 /** 应用后回传的来源与预检报告不一致时，说清是哪一项对不上。 */
