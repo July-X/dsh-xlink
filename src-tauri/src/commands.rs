@@ -1407,7 +1407,7 @@ fn bounded_health_text(
 /// 应返回 2xx。这样既等待当前进程的 token，也保留旧版内核的兼容路径。
 /// 从当天内核日志里取出最后一条 launch-token 入口 URL（不做 HTTP 探针）。
 /// 「窗口已存在」的快路径用它来比对 token 是否变化：这只是一次日志尾读，
-/// 不会像 [`kernel_workbench_url`] 那样最多阻塞 10 秒。
+/// 不会像 [`kernel_workbench_url`] 那样等待日志里的新入口。
 ///
 /// 对 crate 内公开：`notify` 的事件订阅线程要用同一个 token 走一次
 /// `GET /?token=…` 换取认证 cookie，才能以"另一个客户端"的身份连上内核的
@@ -1436,7 +1436,11 @@ pub(crate) fn kernel_workbench_url_from_log(
 
 fn kernel_workbench_url(data_dir: &std::path::Path, port: u16) -> Result<String, String> {
     const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
-    const URL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    // 端口监听只说明 webServer 起来了；`dsh web:` 的带 token 地址要等插件
+    // loader.await() 和启动审计结束，可选插件自身就可能耗 10 秒。10 秒的等待
+    // 会在这段正常启动审计中先超时，留下一个「内核启动中」的加载窗。
+    // shortcut: 60 秒仍覆盖不了正常 loader/审计时，升级为直接等入口 URL 事件。
+    const URL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
     const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
     let (family, instance_id) = shell::instance::resolve_default();
 
@@ -1505,6 +1509,22 @@ fn harness_port_conflict(
 
 #[tauri::command]
 pub async fn open_harness(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    let result = open_harness_blocking(app).await;
+    if result.is_err() {
+        let _ = blocking(move || -> Result<(), String> {
+            let settings = settings::load_for_shell(settings::current_mode());
+            if kernel::lifecycle::port_open(settings.port) {
+                harness_window::close_loading(&handle, "无法打开工作台");
+            }
+            Ok(())
+        })
+        .await;
+    }
+    result
+}
+
+async fn open_harness_blocking(app: AppHandle) -> Result<(), String> {
     let data_dir = app.state::<AppState>().data_dir.clone();
     blocking(move || -> Result<(), String> {
         let started = std::time::Instant::now();
@@ -1513,8 +1533,8 @@ pub async fn open_harness(app: AppHandle) -> Result<(), String> {
         let settings = settings::load_for_shell(settings::current_mode());
         if !kernel::lifecycle::port_open(settings.port) {
             // **这里不收加载态窗口**：内核可能正在启动（用户刚点完「工作台」，
-            // 而通知横幅 / 任务栏图标也会走到这条命令）。加载态窗口的生死由
-            // 启动那条路决定——`start_kernel` 失败时它自己收掉。
+            // 而通知横幅 / 任务栏图标也会走到这条命令）。端口已开却仍打不开
+            // 时才是真正的启动失败，由外层 `open_harness` 收掉加载窗。
             // 内核可能仍在**旧**端口上服务（用户改过端口设置，或 settings.json
             // 被手工改过）。这种情况下让用户反复点「启动工作台」是死路，
             // 直接给出唯一能收敛状态的下一步。
@@ -3662,7 +3682,10 @@ mod workbench_url_tests {
         });
         let log_for_append = log_path.clone();
         let append = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(150));
+            // 真实启动中端口先监听，`dsh web:` 要等插件加载与启动审计
+            // （可选插件超时本身就有 10 秒）后才出现。等过旧上限再写，
+            // 防止把“端口已开但 URL 还没打印”误判成失败。
+            std::thread::sleep(Duration::from_millis(10_500));
             let mut log = fs::OpenOptions::new()
                 .append(true)
                 .open(log_for_append)
