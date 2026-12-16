@@ -201,6 +201,8 @@ test('面板有范围筛选，行里显示来源与验证状态', () => {
   assert.doesNotMatch(row, /emit\('(edit|toggle|remove)'/, '行自己不许再有动作事件');
   assert.match(tpl, /<MemoryRow/, '面板要真的用它');
   assert.ok(tpl.includes('@open="openMemoryDetail"'), '面板没接住 @open');
+  assert.match(row, /:type="row\.kind === 'handoff' \? 'info' : 'danger'"[\s\S]*?'已停用'/, '已停用要用危险色，交接状态保持信息色');
+  assert.match(templateOf(read('../src/memory/MemoryDetail.vue')), /type="danger">已停用<\/el-tag>/, '详情里的已停用也要用危险色');
   // 动作那半改挂在详情弹窗上：接不住就是「弹窗里的按钮点了没反应」。
   for (const handler of ['@edit="editFromDetail"', '@toggle=', '@remove="removeMemory"']) {
     assert.ok(tpl.includes(handler), `面板没接住 ${handler}`);

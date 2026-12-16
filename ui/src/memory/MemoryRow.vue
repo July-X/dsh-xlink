@@ -80,7 +80,12 @@ const scopeTitle = computed(() =>
         >
           疑似重复 {{ similarCount }}
         </el-tag>
-        <el-tag v-if="row.state !== 'accepted'" size="small" effect="plain" type="info">
+        <el-tag
+          v-if="row.state !== 'accepted'"
+          size="small"
+          effect="plain"
+          :type="row.kind === 'handoff' ? 'info' : 'danger'"
+        >
           {{ row.kind === 'handoff' ? row.state === 'active' ? '进行中' : '已归档' : '已停用' }}
         </el-tag>
       </div>

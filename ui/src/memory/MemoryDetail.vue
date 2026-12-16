@@ -70,7 +70,7 @@ const scopeTitle = computed(() =>
           {{ row.scope === 'general' ? '通用偏好' : projectName }}
         </el-tag>
         <el-tag v-if="row.pinned" size="small" effect="plain" type="warning">置顶</el-tag>
-        <el-tag v-if="!accepted" size="small" effect="plain" type="info">已停用</el-tag>
+        <el-tag v-if="!accepted" size="small" effect="plain" type="danger">已停用</el-tag>
       </div>
       <p class="memory-row__body">{{ row.body }}</p>
       <!-- 与列表行同两个数、同一套说法（用户 2026-10-31 要求把「被注入」摆出来）：
