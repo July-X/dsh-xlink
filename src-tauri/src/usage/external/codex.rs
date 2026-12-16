@@ -34,12 +34,18 @@
 //!   是**本次增量**。`payload.info` 可能是 `null`（2026-04 的老版本），要容错。
 //! - `token_usage_record`（顶层类型，2026-09 起的新 CLI）：
 //!   `payload.usage` 是本次增量，`payload.turn_token_usage` /
-//!   `payload.thread_token_usage` 是累计。与上面那条**逐对相等**（同一次请求
-//!   的两份记录），所以**两个形状只取一个**，取两个就是重复计数。
-//!   （2026-10-24 实测本机 4,069 对逐对相等、0 对不等：cc-switch 那条
-//!   「`token_count` 的 `last` 为 0 时用 `token_usage_record` 补记」的规则在
-//!   这批数据上**不会改变总量**——那 4 条 `last` 为 0 的行没有配对的 record。
-//!   所以本仓沿用「两形状只取一个」，不引入补记逻辑。）
+//!   `payload.thread_token_usage` 是累计。同一次请求通常会同时产生
+//!   `token_count` 与 `token_usage_record` 两份记录，不能直接相加。
+//!   **但 compaction 处的 `token_count` 可能是残行**：2026-12-16 本机实测，
+//!   它在 `total_token_usage` 不变的重复行里把 `last_token_usage` 的输入、输出、
+//!   缓存、推理都写成 0，只剩一个 `total_tokens`；按累计去重会整笔丢掉该请求。
+//!   当天 4 个会话因此少 9 次请求 / 2.24M tokens（408.09M / 2976 vs cc-switch
+//!   410.33M / 2985）。`token_usage_record` 的 `payload.usage` 仍有完整分量。
+//!   所以**每个文件扫完后比较两份账的请求数**：`token_usage_record` 的请求数
+//!   更多（覆盖更全）就用 record 账（并保留 `response_id` 跨文件去重）；否则用
+//!   `token_count` 账。2026-12-16 全量 640 个文件核对：两边总是一侧的请求
+//!   多重集是另一侧的子集，没有双向缺口；107 个文件 record 更多、6 个文件
+//!   `token_count` 更多（早于 record 补丁的老请求）、527 个相等。
 //! - `turn_context`：`payload.model` 是这一轮用的模型。
 //! - `session_meta`：`payload.model_provider` 是厂商名（`custom` / `crs` /
 //!   `OpenAI`）。
@@ -639,13 +645,13 @@ struct FileState {
     model: Option<String>,
     /// 上一条 `token_count` 的累计快照（判「重发」用）。
     previous_cum: Option<UsageSnapshot>,
-    /// 见过可用的 `token_count` 行吗？见过就只用那一种形状（两个形状对同一
-    /// 次请求记的是同一份用量，取两个就是重复计数）。
+    /// 见过可用的 `token_count` 行吗？没有它就只能用 record 账。
     saw_token_count: bool,
     /// `token_count` 形状入的账。
     count_days: BTreeMap<String, BTreeMap<String, ExternalModelDay>>,
-    /// `token_usage_record` 形状入的账（只在文件里没有 `token_count` 时才用）。
+    /// 没有 `response_id` 的 `token_usage_record` 入的账。
     record_days: BTreeMap<String, BTreeMap<String, ExternalModelDay>>,
+    /// 带 `response_id` 的 record：合并所有文件时才去重，跨文件共用。
     responses: BTreeMap<String, (String, String, ExternalModelDay)>,
 }
 
@@ -844,21 +850,32 @@ impl FileState {
     /// 这个文件的最终账。
     fn finish(self) -> ExternalFileEntry {
         let orca_launched = self.originator.as_deref() == Some("orca_desktop");
-        if self.saw_token_count {
-            ExternalFileEntry {
-                days: self.count_days,
-                orca_launched,
-                ..Default::default()
-            }
-        } else {
+        let record_requests = request_count(&self.record_days) + self.responses.len() as u64;
+        let count_requests = request_count(&self.count_days);
+        // 老文件可能缺一部分 token_usage_record：只有 record 覆盖更多时才换账。
+        let use_records = record_requests > count_requests || !self.saw_token_count;
+        if use_records {
             ExternalFileEntry {
                 days: self.record_days,
                 responses: self.responses,
                 orca_launched,
                 ..Default::default()
             }
+        } else {
+            ExternalFileEntry {
+                days: self.count_days,
+                orca_launched,
+                ..Default::default()
+            }
         }
     }
+}
+
+fn request_count(days: &BTreeMap<String, BTreeMap<String, ExternalModelDay>>) -> u64 {
+    days.values()
+        .flat_map(|models| models.values())
+        .map(|usage| usage.requests)
+        .sum()
 }
 
 #[cfg(test)]
@@ -934,6 +951,58 @@ mod tests {
                 "info": {
                     "total_token_usage": usage(cum_in, 0),
                     "last_token_usage": usage(last_in, last_out),
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// 一条 `token_usage_record` 行（新 CLI 的逐请求完整用量）。
+    fn token_usage_record(ts: &str, response_id: &str, input: u64, output: u64) -> String {
+        serde_json::json!({
+            "timestamp": ts,
+            "ordinal": 1,
+            "type": "token_usage_record",
+            "payload": {
+                "response_id": response_id,
+                "usage": {
+                    "input_tokens": input,
+                    "output_tokens": output,
+                    "cached_input_tokens": 0,
+                    "cache_write_input_tokens": 0,
+                    "reasoning_output_tokens": 0,
+                    "total_tokens": input + output,
+                }
+            }
+        })
+        .to_string()
+    }
+
+    /// compaction 处的残缺 `token_count`：累计没变，`last` 只剩 total_tokens。
+    fn compaction_token_count(ts: &str, cum_in: u64, last_total_tokens: u64) -> String {
+        serde_json::json!({
+            "timestamp": ts,
+            "ordinal": 1,
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": cum_in,
+                        "output_tokens": 0,
+                        "cached_input_tokens": 0,
+                        "cache_write_input_tokens": 0,
+                        "reasoning_output_tokens": 0,
+                        "total_tokens": cum_in,
+                    },
+                    "last_token_usage": {
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "cached_input_tokens": 0,
+                        "cache_write_input_tokens": 0,
+                        "reasoning_output_tokens": 0,
+                        "total_tokens": last_total_tokens,
+                    }
                 }
             }
         })
@@ -1018,6 +1087,86 @@ mod tests {
             .sum();
         assert_eq!((requests, total), (1, 220), "orca_desktop 文件归 Orca");
     }
+
+    /// compaction 处的 `token_count` 残行不是重复请求：同一时刻的
+    /// `token_usage_record` 有完整 usage，整份按 record 账记才不丢。
+    #[test]
+    fn token_usage_record_recovers_requests_lost_by_compaction_token_count_rows() {
+        let dir = TempDir::new("codex-compaction");
+        let sessions = dir.path().join("sessions/2026/12/05");
+        fs::create_dir_all(&sessions).unwrap();
+        let lines = [
+            META.to_string(),
+            TURN.to_string(),
+            token_usage_record("2026-12-05T10:00:01.000Z", "resp-1", 100, 10),
+            token_count("2026-12-05T10:00:01.100Z", 100, 100, 10),
+            token_usage_record("2026-12-05T10:01:01.000Z", "resp-2", 200, 20),
+            compaction_token_count("2026-12-05T10:01:01.100Z", 100, 34782),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_plain(
+            &sessions
+                .join("rollout-2026-12-05T10-00-00-cccccccc-cccc-cccc-cccc-cccccccccccc.jsonl"),
+            &refs,
+        );
+
+        let files = scan_root(
+            dir.path(),
+            "2026-01-01",
+            "2026-12-31",
+            now_ms(),
+            &BTreeMap::new(),
+            platform_offset,
+        );
+        let view = build_view(dir.path(), &files, "2026-01-01", "2026-12-31");
+        assert_eq!(view.requests, 2, "compaction 那一笔也必须计入");
+        assert_eq!(view.tokens, 330, "总量取 token_usage_record 的完整 usage");
+        let entry = files.values().next().unwrap();
+        assert_eq!(
+            entry.responses.len(),
+            2,
+            "record 账保留 response_id 供跨文件去重"
+        );
+    }
+
+    /// 老文件的 token_usage_record 只覆盖部分请求时不能拿它替换完整的
+    /// token_count 账——否则会丢掉更早的请求。
+    #[test]
+    fn incomplete_token_usage_records_keep_the_complete_token_count_ledger() {
+        let dir = TempDir::new("codex-partial-records");
+        let sessions = dir.path().join("sessions/2026/12/05");
+        fs::create_dir_all(&sessions).unwrap();
+        let lines = [
+            META.to_string(),
+            TURN.to_string(),
+            token_count("2026-12-05T10:00:01.000Z", 100, 100, 10),
+            token_usage_record("2026-12-05T10:00:02.000Z", "resp-2", 200, 20),
+            token_count("2026-12-05T10:00:02.100Z", 300, 200, 20),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        write_plain(
+            &sessions
+                .join("rollout-2026-12-05T10-00-00-dddddddd-dddd-dddd-dddd-dddddddddddd.jsonl"),
+            &refs,
+        );
+
+        let files = scan_root(
+            dir.path(),
+            "2026-01-01",
+            "2026-12-31",
+            now_ms(),
+            &BTreeMap::new(),
+            platform_offset,
+        );
+        let view = build_view(dir.path(), &files, "2026-01-01", "2026-12-31");
+        assert_eq!(
+            view.requests, 2,
+            "缺一条 record 时保留 token_count 的两笔账"
+        );
+        assert_eq!(view.tokens, 330);
+        assert!(files.values().next().unwrap().responses.is_empty());
+    }
+
     #[test]
     fn reemitted_lines_are_not_counted_twice() {
         let dir = TempDir::new("codex-reemit");

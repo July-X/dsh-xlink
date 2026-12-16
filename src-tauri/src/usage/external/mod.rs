@@ -79,8 +79,10 @@ pub const RETENTION_DAYS: u64 = 90;
 /// 缓存文档的 schema 版本。结构变了就 +1，旧文档按「整体重扫」处理。
 ///
 /// v5（2026-12-16）：Codex 逐文件账改记启动入口 `orca_launched`，去掉按 Orca
-/// 聚合账 sessionId 排除的错误归因与旧索引。旧缓存没有该字段，必须重扫。
-const STATE_SCHEMA: u32 = 5;
+/// 聚合账 sessionId 排除的错误归因与旧索引。
+/// v6（2026-12-16）：Codex 逐文件账优先用覆盖更全的 `token_usage_record`，
+/// 修复 compaction 残行被 `token_count` 去重后漏记请求。旧缓存要重扫。
+const STATE_SCHEMA: u32 = 6;
 
 /// 外部来源的**新鲜度窗口**（毫秒）。
 ///

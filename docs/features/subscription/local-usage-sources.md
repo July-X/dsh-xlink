@@ -50,11 +50,12 @@ MiniMax 页签沿用 `~/.minimax/v2/sqlite/runtime-state.sqlite` 的 `local_runt
 
 ### Orca / ChatGPT 归因（2026-12-16 本机核对）
 
-按启动入口归因：**每条 Codex 会话只归一个页签**。判据是会话首行 `session_meta.payload.originator`：`orca_desktop` 整条归 Orca，其余（`Codex Desktop` / `codex-tui` / `codex_exec` 等）整条归 ChatGPT。Orca 自己的 `orca-codex-usage.json` 实际收录本机所有 Codex 会话，不能作为「Orca 启动」清单；2026-12-16 实测按它的 `sessions[].sessionId` 排除会把 9 个 Codex Desktop 会话（约 295M tokens / 2143 次）错归 Orca，ChatGPT 只剩 112.75M / 833 次，与 cc-switch 的约 410M / 2985 次差近 4 倍。按 `originator` 拆分后当天真实 Orca 仅 3 个会话 1.43M / 20 次，ChatGPT 406.66M / 2956 次，两者合计与 Codex 会话原始账一致。逐文件缓存改记 `orca_launched`，视图分别取 `!orca_launched` / `orca_launched`；`STATE_SCHEMA = 5` 会自动丢弃旧缓存并重扫。
+按启动入口归因：**每条 Codex 会话只归一个页签**。判据是会话首行 `session_meta.payload.originator`：`orca_desktop` 整条归 Orca，其余（`Codex Desktop` / `codex-tui` / `codex_exec` 等）整条归 ChatGPT。Orca 自己的 `orca-codex-usage.json` 实际收录本机所有 Codex 会话，不能作为「Orca 启动」清单；2026-12-16 实测按它的 `sessions[].sessionId` 排除会把 9 个 Codex Desktop 会话（约 295M tokens / 2143 次）错归 Orca，ChatGPT 只剩 112.75M / 833 次，与 cc-switch 的约 410M / 2985 次差近 4 倍。按 `originator` 拆分后当天真实 Orca 仅 3 个会话 1.43M / 20 次，ChatGPT 应为 408.90M / 2965 次（与 cc-switch 的 410.33M / 2985 次只差这 3 个 Orca 启动会话）。逐文件缓存改记 `orca_launched`，视图分别取 `!orca_launched` / `orca_launched`；`STATE_SCHEMA = 6` 会自动丢弃旧缓存并重扫。
 
 - **Orca 页签**：读 `orca-opencode-usage.json`（`schemaVersion` 7 / 8，位于 Orca 的 userData 目录：Windows `%APPDATA%\orca`，macOS `~/Library/Application Support/orca`，Linux `$XDG_CONFIG_HOME/orca`）加 Codex 逐文件账中 `orca_desktop` 的会话。OpenCode 的 `dailyAggregates` 已由 Orca 按「日 × 模型 × 项目」聚合，项目名取 `projectLabel`，模型键取 `model`，`estimatedCostUsd` 为 `null` 时保留空值，不由本壳估算；Codex 部分沿用 `codex.rs` 的 `provider/model` 与 `total_tokens` 口径。
 - **ChatGPT 页签**：Codex 逐文件账中除去 `orca_launched` 会话后的全部会话，模型键为 `provider/model`，总量取来源自报 `total_tokens`。
 - **增量与失败**：Codex 按文件大小 + mtime 复用，读失败条目保留上一轮账并标 `stale` 下轮重读；Orca OpenCode 账单份整体重写，同样按大小 + mtime 复用、读失败保留上一份并标 `stale`。`schemaVersion` 是 Orca 内部缓存契约：不匹配时拒绝解析并保留上一份账，本壳接受 OpenCode v7 / v8，更高版本拒绝；Orca 应用代码还定义了 Claude / Muse 用量缓存（`orca-claude-usage.json` / `orca-muse-usage.json`），本机不存在，本次不纳入。
+- **Codex 两种用量形状（2026-12-16 修复）**：新 CLI 对同一请求同时写 `token_count` 与 `token_usage_record`，不能直接相加；但 compaction 处的 `token_count` 残行 `last_token_usage` 除 `total_tokens` 外全为 0、且 `total_token_usage` 与上一行相同，按累计去重会把整笔请求丢掉。当天 4 个文件因此少 9 次 / 2.24M tokens（408.09M / 2976 → 410.33M / 2985，与 cc-switch 一致）。现在每个文件扫完后比较两份账的请求数：`token_usage_record` 覆盖更多时用 record 账（保留 `response_id` 跨文件去重），否则保留 `token_count` 账。全量 640 个文件核对：两边总是一侧的请求多重集为另一侧子集，无双向缺口（107 个 record 更多，6 个 token_count 更多，527 个相等）。
 
 ### 来源覆盖
 
