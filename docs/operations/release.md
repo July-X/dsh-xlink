@@ -41,7 +41,7 @@
 ## 时序
 
 1. `preflight` 在 Intel macOS runner 上校验来源 commit、tag 格式，以及**三处**版本一致性：`package.json`、`src-tauri/tauri.conf.json`、**`src-tauri/Cargo.toml`**。第三处不能漏：Cargo 的 `version` 是 `CARGO_PKG_VERSION` 的来源，而 `releases.rs` 把它当对外 User-Agent（`dsh-xlink/<版本>`），漏同步会让外壳向 npm registry / GitHub 自称另一个版本。
-2. `quality-js`、`quality-rust` 与三个平台的 `build` 在预检通过后并行启动。前两者分别执行 JavaScript / 轻量协议夹具 / UI 门禁与 macOS Rust 格式 / 测试 / Clippy，`quality` 保留 `Quality gates` 名称并要求两者都成功，失败、取消或跳过不会变成绿色。构建矩阵包含 `macos-15-intel`、`macos-15`（Apple Silicon arm64）与 `windows-latest`，`max-parallel: 3`。`desktop-ci.yml` 的 `quality-rust` 也在两个 macOS runner 上跑同一套测试与 Clippy。
+2. `quality-js`、`quality-rust` 与三个平台的 `build` 在预检通过后并行启动。前两者分别执行 JavaScript / 轻量协议夹具 / UI 门禁与 macOS Rust 格式 / 测试 / Clippy，`quality` 保留 `Quality gates` 名称并要求两者都成功，失败、取消或跳过不会变成绿色。构建矩阵的 `macos-intel`（`x86_64-apple-darwin`）与 `macos-arm64`（`aarch64-apple-darwin`）都在 `macos-15`（Apple Silicon arm64）runner 上用 `--target` 构建，Windows 在 `windows-latest` 上构建；发布里的 `quality-rust` 也跑在 `macos-15` 上，`max-parallel: 3`。`desktop-ci.yml` 的 `quality-rust` 也在两个 macOS runner 上跑同一套测试与 Clippy。
 3. 平台 `build` 只执行签名构建并上传 Actions artifact，不创建或修改 GitHub Release。这样质量检查不会留下半成品，各平台也不再争用同一份 `latest.json`。
 4. `publish` 只在预检、质量门禁和三个平台构建全部成功后运行。它下载三个 artifact，校验八个安装/更新文件各有且只有一份（Intel 与 Apple Silicon 各一份 DMG、updater 包及签名，Windows 安装包及签名），由 `scripts/generate-updater-manifest.mjs` 生成 `latest.json`，再一次性上传全部资产。
 
@@ -62,7 +62,8 @@
 
 - `setup-node` 为 pnpm store 建立缓存，依赖使用 `pnpm install --frozen-lockfile --prefer-offline`。
 - `Swatinem/rust-cache@v2` 的未签名 macOS Rust 质量检查统一使用 `ci-${runner.os}-${runner.arch}`，让日常 CI 在可信 `main` 保存的缓存可供发布质量检查恢复。轻量协议夹具使用独立 `protocol-fixture-*` key，只缓存其独立依赖图；签名构建保持原有 `release-*` key，不与质量检查共享编译缓存。工具链、清单、锁文件和相关环境仍由 action 纳入缓存键。
-- [macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 在 `main` 相关构建输入变更时触发。它在 `macos-15-intel` 与 `macos-15`（Apple Silicon）两个 runner 上各跑一份，用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
+- [macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 在 `main` 相关构建输入变更时触发。它在 `macos-15`（Apple Silicon）上为 `x86_64-apple-darwin` 与 `aarch64-apple-darwin` 两个 target 各跑一份（前者为交叉编译），用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
+- 两个 macOS target 共用 arm64 runner，Rust 缓存键用 `release-${{ runner.os }}-${{ matrix.target }}` 按 target 区分。`macos-15-intel` runner 排队更久、同一份壳的 release 编译实测 9～20 分钟，而 arm64 上约 5 分钟。首次启用交叉编译前先让 `main` 上的 `Warm macOS release cache` 跑完（或手动 `gh workflow run desktop-release-cache.yml --ref main`），再打 tag；否则 x86_64 依赖会在发布 job 里现编。
 - Rust 缓存仍只在 `main` 分支保存。PR 可以恢复允许的主分支缓存，但不保存；tag 可恢复默认分支上的匹配缓存，不保存只对本 tag 可见的新缓存。没有匹配键时正常冷构建，不把精确命中和前缀回退命中混为一谈。
 - `src-tauri/Cargo.toml` 使用 `lto = "thin"` 与 `codegen-units = 16`。这比完整 LTO 与单 codegen unit 更适合 CI 冷构建，同时保留 release 优化。
 - artifact 使用零压缩上传。DMG、tar.gz 和安装包本身已经压缩，减少 runner 上的重复压缩时间。

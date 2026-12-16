@@ -72,7 +72,7 @@ test('CI and release keep complete parallel quality gates and trusted cache name
       assert.match(rust, /platform: \[macos-15-intel, macos-15\]/);
       assert.match(rust, /runs-on: \$\{\{ matrix\.platform \}\}/);
     } else {
-      assert.match(rust, /runs-on: macos-15-intel/);
+      assert.match(rust, /^    runs-on: macos-15$/m);
     }
     assert.match(js, /shared-key: protocol-fixture-/);
   }
@@ -80,11 +80,12 @@ test('CI and release keep complete parallel quality gates and trusted cache name
   assert.match(windows, /name: Windows compile \+ tests/);
   assert.match(windows, /run: cargo test --manifest-path src-tauri\/Cargo.toml --locked/);
   const releaseBuild = workflows[1].get('build');
-  assert.match(releaseBuild, /shared-key: release-\$\{\{ runner.os \}\}-\$\{\{ runner.arch \}\}/);
+  assert.match(releaseBuild, /shared-key: release-\$\{\{ runner.os \}\}-\$\{\{ matrix.target \}\}/);
+  assert.doesNotMatch(releaseBuild, /src-tauri\/target\/release\//);
   assert.match(workflows[1].get('publish'), /needs:.*quality/);
 });
 
-test('macOS release cache warmup covers both signed runners and matches the signed build cache', () => {
+test('macOS release cache warmup covers both signed targets on arm64 and matches the signed build cache', () => {
   const readWorkflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
   const warmup = readWorkflow('desktop-release-cache.yml');
   const warmBuild = jobs(warmup).get('warm-macos');
@@ -93,11 +94,19 @@ test('macOS release cache warmup covers both signed runners and matches the sign
   assert.match(warmup, /^on:\n  push:\n    branches: \[main\]/m);
   assert.doesNotMatch(warmup, /^  pull_request(?:_target)?:/m);
   assert.match(warmBuild, /if: github.ref == 'refs\/heads\/main'/);
-  const signedRunners = [...signedBuild.matchAll(/- name: macos-(?:intel|arm64)\n +platform: (\S+)/g)].map((match) => match[1]);
-  assert.deepEqual(signedRunners, ['macos-15-intel', 'macos-15']);
-  for (const runner of signedRunners) {
-    assert.ok(warmBuild.includes(`platform: ${runner}\n`), `warmup is missing ${runner}`);
-  }
+  const signedTargets = [...signedBuild.matchAll(/- name: (macos-(?:intel|arm64))\n +platform: (\S+)\n +target: (\S+)/g)].map((match) => ({
+    runner: match[2],
+    target: match[3],
+  }));
+  assert.deepEqual(signedTargets, [
+    { runner: 'macos-15', target: 'x86_64-apple-darwin' },
+    { runner: 'macos-15', target: 'aarch64-apple-darwin' },
+  ]);
+  const warmTargets = [...warmBuild.matchAll(/- name: [^\n]+\n +platform: (\S+)\n +target: (\S+)/g)].map((match) => ({
+    runner: match[1],
+    target: match[2],
+  }));
+  assert.deepEqual(warmTargets, signedTargets);
   assert.match(warmBuild, /runs-on: \$\{\{ matrix\.platform \}\}/);
   assert.doesNotMatch(warmup, /secrets\.|uses: actions\/upload-artifact|contents: write/);
 
@@ -106,8 +115,12 @@ test('macOS release cache warmup covers both signed runners and matches the sign
   assert.ok(signedCache);
   assert.match(signedCache, /cache-workspace-crates: false/);
   assert.equal(cacheStep(warmBuild)?.replace(/^        id: rust-cache\n/m, ''), signedCache);
+  for (const build of [signedBuild, warmBuild]) {
+    assert.ok(build.includes('rustup target add "${{ matrix.target }}"'));
+  }
   const signedCommand = signedBuild.match(/\bif (pnpm exec tauri build .+); then/)?.[1];
   assert.ok(signedCommand?.endsWith(' -- --locked'));
+  assert.ok(signedCommand?.includes('--target "${{ matrix.target }}"'));
   const warmCommand = warmBuild.match(/if: steps\.rust-cache\.outputs\.cache-hit != 'true'\n        run: (pnpm exec tauri build .+)/)?.[1];
   assert.equal(warmCommand, signedCommand.replace('tauri build ', 'tauri build --no-bundle '));
 });

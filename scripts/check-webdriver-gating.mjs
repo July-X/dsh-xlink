@@ -42,8 +42,8 @@
 //      的 `cargo check --release` 已经在跑）。那属于编译器看得见的事，不该由
 //      一个正则再猜一遍。
 //
-// 2. **产物层**（`--profile <debug|release>`）
-//    直接读 `target/<profile>/dsh-xlink` 这份**将要发出去的二进制**，在 Buffer
+// 2. **产物层**（`--profile <debug|release>`，可加 `--target <triple>`）
+//    直接读 `target/[<triple>/]<profile>/dsh-xlink` 这份**将要发出去的二进制**，在 Buffer
 //    里找插件的标记串。不读 cargo 指纹：指纹分不清 `cargo check` 与
 //    `cargo build`（check 不重链二进制），一次违规构建之后紧跟一次干净的
 //    check 就能骗绿它，而磁盘上仍是带端口的那份。标记串是字面量，扛得住
@@ -163,6 +163,10 @@ if (!featuresBlock) {
 
 const profileArgIndex = process.argv.indexOf('--profile');
 const profile = profileArgIndex === -1 ? null : process.argv[profileArgIndex + 1];
+const targetArgIndex = process.argv.indexOf('--target');
+const target = targetArgIndex === -1 ? null : process.argv[targetArgIndex + 1];
+const targetRoot = join(root, 'src-tauri/target', target ?? '.');
+const targetFlag = target ? ` --target ${target}` : '';
 
 // 两条都在插件源码里，且都只可能由该 crate 带进二进制：
 //   · 运行时日志字面量（server 启动时打印的那句）
@@ -173,15 +177,15 @@ let verified = '';
 if (profile && !['debug', 'release'].includes(profile)) {
   fail(`--profile 只接受 debug / release，收到：${profile}`);
 } else if (profile) {
-  const fingerprintRoot = join(root, 'src-tauri/target', profile, '.fingerprint');
+  const fingerprintRoot = join(targetRoot, profile, '.fingerprint');
   if (!existsSync(fingerprintRoot)) {
     // 静默跳过等于给出一道「通过」的假门禁（AGENTS.md 对预算脚本的同款要求）。
     fail(
       `找不到 ${fingerprintRoot}：产物层判据没有可读的对象，必须 exit 1。\n` +
         `  先跑：${
           profile === 'release'
-            ? 'cargo build --release --manifest-path src-tauri/Cargo.toml'
-            : 'cargo build --manifest-path src-tauri/Cargo.toml --features wdio'
+            ? `cargo build --release${targetFlag} --manifest-path src-tauri/Cargo.toml`
+            : `cargo build${targetFlag} --manifest-path src-tauri/Cargo.toml --features wdio`
         }`
     );
   } else {
@@ -206,16 +210,16 @@ if (profile && !['debug', 'release'].includes(profile)) {
     // 直接用 Buffer 在内存里找字节，不依赖 `strings` 这个外部命令（Windows
     // runner 上不一定有）。
     const binPath = ['dsh-xlink', 'dsh-xlink.exe']
-      .map((n) => join(root, 'src-tauri/target', profile, n))
+      .map((n) => join(targetRoot, profile, n))
       .find((p) => existsSync(p));
 
     if (!binPath) {
       fail(
-        `找不到 src-tauri/target/${profile}/ 下的产物二进制，判据没有可读的对象。\n` +
+        `找不到 ${targetRoot}/${profile}/ 下的产物二进制，判据没有可读的对象。\n` +
           `  先跑：${
             profile === 'release'
-              ? 'cargo build --release --manifest-path src-tauri/Cargo.toml'
-              : 'cargo build --manifest-path src-tauri/Cargo.toml --features wdio'
+              ? `cargo build --release${targetFlag} --manifest-path src-tauri/Cargo.toml`
+              : `cargo build${targetFlag} --manifest-path src-tauri/Cargo.toml --features wdio`
           }`
       );
     } else {

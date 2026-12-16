@@ -244,7 +244,7 @@ jobs:
   quality-rust:
     name: macOS Rust tests + Clippy
     needs: preflight
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -291,19 +291,24 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: preflight
+    # x86_64 的 macOS 包交给 macos-15（Apple Silicon）runner 交叉编译：
+    # macos-15-intel 排队更久，同一份壳的 release 编译实测 9–20 分钟（arm64 约 5 分钟）。
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
         include:
           - name: macos-intel
-            platform: macos-15-intel
+            platform: macos-15
+            target: x86_64-apple-darwin
             macos: true
           - name: macos-arm64
             platform: macos-15
+            target: aarch64-apple-darwin
             macos: true
           - name: windows-x86_64
             platform: windows-latest
+            target: x86_64-pc-windows-msvc
             macos: false
     runs-on: ${{ matrix.platform }}
     steps:
@@ -324,10 +329,13 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
-          shared-key: release-${{ runner.os }}-${{ runner.arch }}
+          shared-key: release-${{ runner.os }}-${{ matrix.target }}
           # Match the Intel warmup on main. Rebuild the app itself for every release.
           cache-workspace-crates: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Add Rust target
+        run: rustup target add "${{ matrix.target }}"
 
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile --prefer-offline
@@ -423,7 +431,7 @@ jobs:
         run: |
           set -uo pipefail
           for attempt in 1 2 3; do
-            if pnpm exec tauri build -- --locked; then
+            if pnpm exec tauri build --target "${{ matrix.target }}" -- --locked; then
               exit 0
             fi
             if [[ "$IS_MACOS" != "true" ]]; then
@@ -443,9 +451,9 @@ jobs:
           echo "--- hdiutil info：找失败时残留的挂载 ---"
           hdiutil info 2>&1 | head -40 || true
           echo "--- bundle/dmg 目录：看 .dmg 与脚本是否留下了半成品 ---"
-          ls -la src-tauri/target/release/bundle/dmg/ 2>&1 || true
+            ls -la src-tauri/target/${{ matrix.target }}/release/bundle/dmg/ 2>&1 || true
           echo "--- 实际执行的 bundle_dmg.sh（问题多半在这里面）---"
-          cat src-tauri/target/release/bundle/dmg/bundle_dmg.sh 2>&1 || true
+            cat src-tauri/target/${{ matrix.target }}/release/bundle/dmg/bundle_dmg.sh 2>&1 || true
           echo "--- 磁盘空间 ---"
           df -h / /System/Volumes/Data 2>&1 || true
           echo "::endgroup::"
@@ -463,7 +471,7 @@ jobs:
         #
         # 判据本体在 scripts/check-webdriver-gating.mjs，workflow 只调它
         # （与 check-ui-bundle-budget 同款纪律：判据不许在 workflow 里内联）。
-        run: node scripts/check-webdriver-gating.mjs --profile release
+        run: node scripts/check-webdriver-gating.mjs --profile release --target ${{ matrix.target }}
 
       - name: Normalize macOS updater asset names
         if: matrix.macos
@@ -471,7 +479,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           node scripts/normalize-release-assets.mjs \
-            --bundle-dir src-tauri/target/release/bundle \
+            --bundle-dir src-tauri/target/${{ matrix.target }}/release/bundle \
             --version "$RELEASE_VERSION"
 
       - name: Upload macOS release assets
@@ -480,9 +488,9 @@ jobs:
         with:
           name: desktop-${{ matrix.name }}-${{ needs.preflight.outputs.version }}
           path: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/macos/*.app.tar.gz
-            src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
           compression-level: 0
 
@@ -492,8 +500,8 @@ jobs:
         with:
           name: desktop-${{ matrix.name }}-${{ needs.preflight.outputs.version }}
           path: |
-            src-tauri/target/release/bundle/nsis/*-setup.exe
-            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe.sig
           if-no-files-found: error
           compression-level: 0
 
