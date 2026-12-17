@@ -51,32 +51,35 @@ window.__ModuleLoader__.load({
     };
 
     const CSS = [
-      ".xok-section{display:grid;gap:12px;width:100%;max-width:100%;min-width:0;box-sizing:border-box;color:var(--dsw-alias-label-primary);font:inherit}",
-      ".xok-head{display:grid;gap:4px}",
-      ".xok-title{margin:0;font-size:18px;line-height:26px;font-weight:600}",
+      ".xok-section{display:flex;flex-direction:column;gap:8px;height:100%;width:100%;max-width:100%;min-width:0;box-sizing:border-box;color:var(--dsw-alias-label-primary);font:inherit}",
+      ".xok-head{display:grid;gap:2px;flex:none}",
+      ".xok-title{margin:0;font-size:18px;line-height:24px;font-weight:600}",
       ".xok-muted{margin:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}",
-      ".xok-error{margin:0;color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;white-space:pre-wrap}",
-      ".xok-card{border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);border-radius:var(--dsw-radius-lg);padding:12px;display:grid;gap:8px;min-width:0;max-width:100%;box-sizing:border-box}",
-      ".xok-cardHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}",
-      ".xok-cardTitle{margin:0;font-size:14px;line-height:22px;font-weight:600}",
-      ".xok-tag{display:inline-block;max-width:100%;height:20px;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:.5px solid var(--dsw-alias-state-business-primary);border-radius:10px;padding:0 8px;font-size:11px;line-height:18px;color:var(--dsw-alias-state-business-primary)}",
+      ".xok-error{margin:0;flex:none;color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;white-space:pre-wrap}",
+      ".xok-card{border:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);border-radius:var(--dsw-radius-lg);padding:10px 12px;display:grid;gap:6px;flex:none;min-width:0;max-width:100%;box-sizing:border-box}",
+      ".xok-cardHead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}",
+      ".xok-cardTitle{margin:0;font-size:14px;line-height:20px;font-weight:600}",
+      ".xok-tag{display:inline-block;flex:none;max-width:100%;height:18px;box-sizing:border-box;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:.5px solid var(--dsw-alias-state-business-primary);border-radius:9px;padding:0 6px;font-size:11px;line-height:16px;color:var(--dsw-alias-state-business-primary)}",
       ".xok-tagMuted{border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}",
       ".xok-ref{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}",
       ".xok-code{font-family:var(--ds-font-family-code);font-size:12px;color:var(--dsw-alias-label-secondary);min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-all;white-space:normal}",
-      ".xok-actions{display:flex;gap:8px;flex-wrap:wrap}",
-      ".xok-button{height:30px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);padding:0 12px;font:inherit;font-size:13px;cursor:pointer}",
+      ".xok-actions{display:flex;gap:6px;flex-wrap:wrap}",
+      ".xok-button{height:28px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:0 0;color:var(--dsw-alias-label-primary);padding:0 10px;font:inherit;font-size:13px;cursor:pointer}",
       ".xok-button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}",
       ".xok-button:disabled{opacity:.45;cursor:default}",
       ".xok-buttonPrimary{border-color:var(--dsw-alias-state-business-primary);background:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-on-color)}",
-      ".xok-org{display:grid;gap:8px;border-top:.5px solid var(--dsw-alias-border-l2);padding-top:10px;min-width:0}",
+      ".xok-org{display:grid;gap:4px;border-top:.5px solid var(--dsw-alias-border-l2);padding-top:8px;min-width:0}",
       ".xok-org:first-child{border-top:none;padding-top:0}",
-      ".xok-orgHead{display:flex;align-items:center;gap:8px;flex-wrap:wrap}",
-      ".xok-usage{display:block;min-width:0;max-width:100%;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-      ".xok-keys{display:grid;gap:4px}",
-      ".xok-key{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);cursor:pointer;min-width:0;max-width:100%;box-sizing:border-box}",
-      ".xok-keyText{display:flex;align-items:center;gap:8px;flex:1;min-width:0;flex-wrap:wrap}",
+      ".xok-orgCard{display:flex;flex-direction:column;flex:0 1 auto;min-height:180px}",
+      ".xok-orgs{display:grid;gap:6px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}",
+      ".xok-orgHead{display:flex;align-items:center;gap:2px 8px;flex-wrap:wrap;min-width:0}",
+      ".xok-orgName{font-size:13px;line-height:20px;font-weight:600}",
+      ".xok-usage{display:block;flex:1 1 280px;min-width:0;max-width:100%;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".xok-keys{display:grid;gap:2px}",
+      ".xok-key{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-bg-module-platform);cursor:pointer;min-width:0;max-width:100%;box-sizing:border-box}",
+      ".xok-keyText{display:flex;align-items:center;gap:6px;flex:1;min-width:0;flex-wrap:wrap}",
       ".xok-keyName{font-size:13px;line-height:19px}",
-      ".xok-radio{accent-color:var(--dsw-alias-state-business-primary)}",
+      ".xok-radio{flex:none;margin:0;accent-color:var(--dsw-alias-state-business-primary)}",
     ].join("\n");
 
     let sequence = 0;
@@ -269,23 +272,24 @@ window.__ModuleLoader__.load({
           ),
         ),
 
-        e("div", { className: "xok-card" },
+        e("div", { className: accounts.length === 0 ? "xok-card" : "xok-card xok-orgCard" },
           e("div", { className: "xok-cardHead" }, e("h3", { className: "xok-cardTitle" }, "组织")),
-          accounts.length === 0 ? e("p", { className: "xok-muted" }, L.empty) : accounts.map((account) => {
+          accounts.length === 0 ? e("p", { className: "xok-muted" }, L.empty) : e("div", { className: "xok-orgs" }, accounts.map((account) => {
             const list = accountKeys(account.id);
             const usage = billing[account.id];
             const updated = usage?.value?.fetchedAt;
+            const usageSummary = usageText(usage);
             return e("div", { className: "xok-org", key: account.id },
               e("div", { className: "xok-orgHead" },
-                e("strong", null, account.label),
+                e("strong", { className: "xok-orgName" }, account.label),
                 activeAccountId === account.id ? e("span", { className: "xok-tag" }, L.active) : null,
+                account.adminKeyConfigured === true
+                  ? e("div", {
+                      className: "xok-usage",
+                      title: [updated && L.usageUpdated + new Date(updated).toLocaleString("zh-CN"), usage?.error?.message, usageSummary].filter(Boolean).join("\n"),
+                    }, usageSummary)
+                  : null,
               ),
-              account.adminKeyConfigured === true
-                ? e("div", {
-                    className: "xok-usage",
-                    title: [updated && L.usageUpdated + new Date(updated).toLocaleString("zh-CN"), usage?.error?.message].filter(Boolean).join("\n") || undefined,
-                  }, usageText(usage))
-                : null,
               list.length === 0
                 ? e("p", { className: "xok-muted" }, L.noKey)
                 : e("div", { className: "xok-keys" },
@@ -307,7 +311,7 @@ window.__ModuleLoader__.load({
                     )),
                   ),
             );
-          }),
+          })),
         ),
       );
     }

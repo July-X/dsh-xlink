@@ -93,6 +93,27 @@ test("workbench section cannot push the settings modal into horizontal scrolling
   assert.match(source, /local_rate_limited/);
 });
 
+test("workbench keeps usage on the organization heading row and key rows compact", () => {
+  assert.match(source, /\.xok-orgHead\{[^}]*display:flex[^}]*flex-wrap:wrap/);
+  assert.match(source, /\.xok-usage\{[^}]*flex:1 1 280px/);
+  assert.match(source, /\.xok-key\{[^}]*padding:4px 8px/);
+  const start = source.indexOf('e("div", { className: "xok-orgHead" }');
+  const end = source.indexOf('list.length === 0', start);
+  assert.ok(start >= 0 && end > start, "organization heading should precede its key list");
+  const heading = source.slice(start, end);
+  assert.match(source, /const usageSummary = usageText\(usage\);/);
+  assert.match(heading, /className: "xok-usage"[\s\S]*usageSummary/);
+  assert.match(heading, /L\.usageUpdated[\s\S]*usageSummary\]/);
+});
+
+test("workbench scrolls a bounded organization list when keys outgrow the panel", () => {
+  assert.match(source, /\.xok-section\{[^}]*display:flex[^}]*height:100%/);
+  assert.match(source, /\.xok-orgCard\{[^}]*min-height:180px/);
+  assert.match(source, /\.xok-orgs\{[^}]*overflow-y:auto[^}]*overscroll-behavior:contain/);
+  assert.match(source, /accounts\.length === 0 \? "xok-card" : "xok-card xok-orgCard"/);
+  assert.match(source, /className: "xok-orgs"[\s\S]*accounts\.map\(/);
+});
+
 test("workbench shows old usage while requests run and keeps it on a rate limit", async () => {
   const started = new Map();
   const registration = loadRegistration(async (_, init) => {
