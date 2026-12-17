@@ -2307,7 +2307,8 @@ fn ensure_store_dependencies(
 
 /// 按中央库对活动内核的 profile 清单进行调和：把每个允许条目对应的依赖
 /// 设置为已物化的目录，维护 bundle 层，活动内核变更时重写 spec。当清单发生
-/// 变更或 profile 的 `node_modules` 缺失时运行 `pnpm install`。被过滤掉的
+/// 变更、profile 的 `node_modules` 缺失，或预检物化留下待重建的 pnpm 元数据时
+/// 运行 `pnpm install`。被过滤掉的
 /// 条目既不会被物化也不会被接线，其遗留的托管依赖与 bundle 层会被清退
 /// —— 这正是内核能在缺少这些插件时启动的原因。
 ///
@@ -2498,6 +2499,9 @@ fn ensure_wiring_filtered_impl(
     // manifest 没变但 node_modules 缺失（上次 pnpm 失败或目录被清）也必须
     // 重装，否则 bundles 里的层解析不了，内核启动即崩。
     let node_modules_missing = !profile_path.join("node_modules").is_dir();
+    // 预检物化留下的 pnpm 元数据还指向沙盒；不能等下一次清单变化才修，
+    // 否则内核启动后官方插件管理器执行的 pnpm remove/add 会直接拒绝。
+    let prepared_store_needs_repair = profile_path.join(".xlink-prepared-store").is_file();
     match wiring {
         ProfileWiring::Prepared(artifact) => {
             if !failures.is_empty() {
@@ -2526,12 +2530,16 @@ fn ensure_wiring_filtered_impl(
         ProfileWiring::Install {
             resolve_pnpm,
             precheck,
-        } if changed || node_modules_missing || precheck => {
+        } if changed || node_modules_missing || precheck || prepared_store_needs_repair => {
             let pnpm_exe = resolve_pnpm(on_progress)?;
             if changed {
                 write_profile_json(&profile_path, &root)?;
             }
-            on_progress("正在同步 profile 依赖（pnpm install）");
+            on_progress(if prepared_store_needs_repair {
+                "正在修复预检依赖的 pnpm 元数据"
+            } else {
+                "正在同步 profile 依赖（pnpm install）"
+            });
             let status = run_profile_install_mode(
                 data_dir,
                 &profile_path,
@@ -5118,7 +5126,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_requests_pnpm_only_when_local_wiring_needs_install() {
+    fn startup_repairs_missing_modules_and_pending_prepared_store() {
         let (home, _guard) = TestHome::new();
         let data_dir = home.data_dir();
         let (family, instance_id) = default_instance_key();
@@ -5150,6 +5158,16 @@ mod tests {
         fs::remove_dir(&modules).unwrap();
         assert!(wire().unwrap_err().to_string().contains("模拟 pnpm 不可用"));
         assert_eq!(calls.get(), 1);
+        assert_eq!(fs::read(profile.join("package.json")).unwrap(), manifest);
+
+        // 预检物化后清单和 node_modules 都在，但 .modules.yaml 仍指向沙盒。
+        // 清单没变也必须在下一次启动接线时重建，不能留给 DSH 的 pnpm remove。
+        fs::create_dir(&modules).unwrap();
+        let marker = profile.join(".xlink-prepared-store");
+        fs::write(&marker, b"4").unwrap();
+        assert!(wire().unwrap_err().to_string().contains("模拟 pnpm 不可用"));
+        assert_eq!(calls.get(), 2);
+        assert!(marker.is_file(), "失败后保留标记，下一次启动继续修复");
         assert_eq!(fs::read(profile.join("package.json")).unwrap(), manifest);
     }
 

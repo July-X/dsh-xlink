@@ -259,7 +259,7 @@ pub(super) fn apply_profile(
         Err(e) if e.kind() == io::ErrorKind::NotFound => remove(&lock)?,
         Err(e) => return Err(e),
     }
-    // 下次普通 pnpm 同步重建内部安装元数据（其中可能含沙盒绝对路径）。
+    // 下次进入接线、尤其启动/切换内核前，必须强制重建含沙盒绝对路径的 pnpm 元数据。
     crate::shell::atomic_write::atomic_write_private(&profile.join(".xlink-prepared-store"), b"4")
 }
 

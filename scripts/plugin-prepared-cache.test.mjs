@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, renameSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { createRequire } from 'node:module';
@@ -28,7 +28,7 @@ function archive(files) {
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
 }
 
-test('precheck profile install builds approved dependencies in its local node_modules', { skip: !pnpm && !pnpmExe, timeout: 90_000 }, async () => {
+test('precheck profile install builds dependencies and force-repairs a relocated virtual store', { skip: !pnpm && !pnpmExe, timeout: 90_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'xlink-prepared-cache-'));
   let requests = 0;
   const manifest = { name: 'fixture-dependency', version: '1.0.0', main: 'generated.cjs', scripts: { postinstall: 'node build.cjs' } };
@@ -59,14 +59,14 @@ test('precheck profile install builds approved dependencies in its local node_mo
   };
   for (const key of ['NODE_OPTIONS', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete env[key];
   mkdirSync(env.HOME); writeFileSync(env.npm_config_userconfig, ''); writeFileSync(env.npm_config_globalconfig, '');
-  async function run(cwd, args) {
+  async function run(cwd, args, expected = 0) {
     let output = '';
     const child = spawn(pnpmExe || process.execPath, pnpmExe ? args : [pnpm, ...args], {
       cwd, env, timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
     });
     child.stdout.on('data', (chunk) => { output += chunk; }); child.stderr.on('data', (chunk) => { output += chunk; });
     const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
-    assert.equal(code, 0, output);
+    assert.equal(code, expected, output);
     return output.trim();
   }
   try {
@@ -83,6 +83,16 @@ test('precheck profile install builds approved dependencies in its local node_mo
       '--config.enable-global-virtual-store=false', `--registry=${registry}`]);
     assert.equal(createRequire(join(profile, 'package.json'))('fixture-plugin'), 42);
     assert.ok(requests > 0, 'precheck must install from the fixture registry');
+    // 模拟预检物化把依赖落到真实实例：清单与文件都在，pnpm 元数据里的虚拟存储路径却仍是沙盒。
+    renameSync(join(root, 'sandbox'), join(root, 'relocated'));
+    const relocated = join(root, 'relocated', 'profile');
+    const stale = await run(relocated, ['remove', 'fixture-plugin'], 1);
+    assert.match(stale, /ERR_PNPM_UNEXPECTED_VIRTUAL_STORE/);
+    // xlink 的修复路径必须是强制重建；只补标记文件或普通 install 都不够。
+    await run(relocated, ['install', '--force', '--reporter=append-only', '--config.strict-dep-builds=false', `--registry=${registry}`]);
+    assert.equal(JSON.parse(readFileSync(join(relocated, 'node_modules', '.modules.yaml'), 'utf8')).virtualStoreDir, join(relocated, 'node_modules', '.pnpm'));
+    await run(relocated, ['remove', 'fixture-plugin']);
+    assert.equal(existsSync(join(relocated, 'node_modules', 'fixture-plugin')), false);
   } finally {
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     rmSync(root, { recursive: true, force: true });
