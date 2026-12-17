@@ -13,8 +13,6 @@ import {
   TopRight,
   Download,
   RefreshLeft,
-  Box,
-  Link,
   InfoFilled,
   WarningFilled,
   Warning,
@@ -256,7 +254,7 @@ const installActionsTip =
       </div>
     </div>
     <div class="card entity-card">
-      <div class="card-head">
+      <div class="card-head plugin-card-head">
         <h2 class="plugin-card-title">
           <span class="card-title-icon" aria-hidden="true"><el-icon><Grid /></el-icon></span>
           <span>插件管理</span>
@@ -265,6 +263,37 @@ const installActionsTip =
             <el-icon class="head-tip-icon"><InfoFilled /></el-icon>
           </el-tooltip>
         </h2>
+        <!-- 安装插件整合在卡头里，不再占列表下方；宽屏与标题、维护动作同一行，
+             窄宽度时整行落到第二行。安装入口只保留输入框与按钮，不再重复标题。 -->
+        <section class="plugin-install-panel">
+          <div class="install-row">
+            <el-input
+              v-model="pluginStore.spec"
+              placeholder="仅支持符合 DSH 规范的 npm 插件 · 例如 @scope/pkg 或 @scope/pkg@版本"
+              spellcheck="false"
+              clearable
+              @keyup.enter="installFromSpec"
+            >
+              <template #suffix>
+                <span
+                  class="muted"
+                  :title="precheckOn ? '按 Enter 先检查兼容性，确认后再安装' : '按 Enter 开始安装'"
+                  >↵</span
+                >
+              </template>
+            </el-input>
+            <!-- 显式按钮与回车走同一个函数：动作不再藏在一次按键里。长任务由
+                 withProgress 表达在途状态，按钮不挂假 loading。 -->
+            <el-button
+              class="btn-action"
+              type="primary"
+              :disabled="globalBusy || !pluginStore.spec.trim()"
+              @click="installFromSpec"
+            >
+              {{ precheckOn ? '检查后安装' : '安装' }}
+            </el-button>
+          </div>
+        </section>
         <!-- 列表标题右侧：兼容性检查与只作用于自装插件的同步 / 检查更新。
              空间不足时整组换行，不挤标题。 -->
         <div class="plugin-head-actions">
@@ -346,7 +375,12 @@ const installActionsTip =
                 <el-icon class="head-tip-icon" :aria-label="builtin.note" tabindex="0"
                   ><InfoFilled /></el-icon>
               </el-tooltip>
-              <span class="plugin-builtin-badge">内置</span>
+              <span
+                class="plugin-seal plugin-seal--builtin"
+                role="img"
+                aria-label="内置插件"
+                title="内置插件"
+              >内置</span>
             </div>
             <div class="plugin-status-cell">
               <el-tooltip placement="top" effect="dark" :content="builtinStateTip(builtin)">
@@ -447,13 +481,12 @@ const installActionsTip =
                 <el-icon class="head-tip-icon" :aria-label="row.description" tabindex="0"
                   ><InfoFilled /></el-icon>
               </el-tooltip>
-              <span class="origin-chip" :class="'origin-chip-' + row.origin">
-                <el-icon class="origin-chip-icon">
-                  <Box v-if="row.origin === 'npm'" />
-                  <Link v-else />
-                </el-icon>
-                <span class="origin-chip-label">{{ originLabel(row.origin) }}</span>
-              </span>
+              <span
+                class="plugin-seal plugin-seal--third"
+                role="img"
+                :aria-label="'第三方插件，来源 ' + originLabel(row.origin)"
+                :title="'第三方插件 · 来源：' + originLabel(row.origin)"
+              >三方</span>
             </div>
             <div class="plugin-status-cell">
               <el-tooltip v-if="row.quarantined" placement="top" effect="dark" :content="quarantineNote(row)">
@@ -558,37 +591,6 @@ const installActionsTip =
         </div>
       </div>
 
-      <!-- 安装插件：只作用于插件库，必须留在列表下方的安装区块里。
-           安装区只保留输入框与按钮，不再重复标题。 -->
-      <section class="plugin-install-panel">
-        <div class="install-row">
-          <el-input
-            v-model="pluginStore.spec"
-            placeholder="仅支持符合 DSH 规范的 npm 插件 · 例如 @scope/pkg 或 @scope/pkg@版本"
-            spellcheck="false"
-            clearable
-            @keyup.enter="installFromSpec"
-          >
-            <template #suffix>
-              <span
-                class="muted"
-                :title="precheckOn ? '按 Enter 先检查兼容性，确认后再安装' : '按 Enter 开始安装'"
-                >↵</span
-              >
-            </template>
-          </el-input>
-          <!-- 显式按钮与回车走同一个函数：动作不再藏在一次按键里。长任务由
-               withProgress 表达在途状态，按钮不挂假 loading。 -->
-          <el-button
-            class="btn-action"
-            type="primary"
-            :disabled="globalBusy || !pluginStore.spec.trim()"
-            @click="installFromSpec"
-          >
-            {{ precheckOn ? '检查后安装' : '安装' }}
-          </el-button>
-        </div>
-      </section>
     </div>
     <OpenaiKeysManager v-model="openaiKeysOpen" />
   </section>
@@ -685,10 +687,9 @@ const installActionsTip =
   font-size: var(--fs-5);
 }
 
-/* 名称被省略号收尾时，后面的 ⓘ / 「内置」徽标 / 来源 chip 仍要保持完整。 */
+/* 名称被省略号收尾时，后面的 ⓘ / 来源火漆印仍要保持完整。 */
 .plugin-name-cell > .head-tip-icon,
-.plugin-name-cell > .plugin-builtin-badge,
-.plugin-name-cell > .origin-chip {
+.plugin-name-cell > .plugin-seal {
   flex: none;
 }
 
@@ -726,18 +727,71 @@ const installActionsTip =
   font-size: var(--fs-4);
 }
 
-/* 「内置」徽标：只给内置项，走 --builtin / --builtin-fill（两套主题各一份），
-   字号 12px 是 Kami 合同的徽标档。自装项不另加「自装」徽标。 */
-.plugin-builtin-badge {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border: 1px solid var(--builtin);
-  border-radius: var(--radius-control);
-  background: var(--builtin-fill);
-  color: var(--builtin);
-  font-size: var(--fs-3);
-  font-weight: 600;
-  line-height: 1.5;
+/* --- 来源火漆印 ------------------------------------------------------------
+   内置行在 v-for="builtinList" 上统一挂绿色「内置」印，自装行统一挂橙色「三方」印；
+   不按插件 id 挑颜色。参考真实火漆印：不规则圆润蜡边、厚实凸起的边缘、凹下的圆形
+   内盘与柔和反光。火漆是实体颜料，不随主题底色反转；两套主题共用同一组色值。文字压
+   在较暗的内盘上（内置奶油白 / 三方深棕，对比度均 ≥4.5:1）。 */
+.plugin-seal {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 34px;
+  border-radius: 44% 56% 48% 52% / 53% 45% 55% 47%;
+  clip-path: path('M18 1.3 C20.4 1.3 23.2 2.2 25.1 3.4 C27.1 4.6 28.2 6.7 29.7 8.4 C31.3 10.1 33.5 11.5 34.4 13.6 C35.3 15.6 35.8 18.5 35.2 20.6 C34.6 22.8 32.6 24.8 30.9 26.4 C29.2 28.1 27.1 29.6 25 30.4 C22.9 31.2 20.3 31.1 18 31.1 C15.7 31.1 13.4 31 11 30.3 C8.7 29.7 5.5 29 4 27.3 C2.5 25.6 2.1 22.6 1.9 20.4 C1.7 18.1 2.2 15.9 2.8 13.8 C3.3 11.7 3.8 9.3 5.1 7.5 C6.5 5.8 8.8 4.5 10.9 3.4 C13.1 2.4 15.6 1.4 18 1.3 Z');
+  filter: drop-shadow(0 2px 2px rgb(45 26 10 / 0.34));
+  background:
+    radial-gradient(ellipse 38% 28% at 29% 18%, rgb(255 255 245 / 0.58) 0, rgb(255 255 245 / 0) 100%),
+    radial-gradient(ellipse 25% 17% at 72% 81%, rgb(255 248 225 / 0.24) 0, rgb(255 248 225 / 0) 100%),
+    linear-gradient(146deg, var(--seal-hi) 0%, var(--seal-mid) 42%, var(--seal-mid) 58%, var(--seal-lo) 100%);
+  box-shadow:
+    inset 0 1px 1px rgb(255 255 240 / 0.48),
+    inset 0 -2px 4px rgb(35 14 0 / 0.44),
+    inset 2px 2px 3px rgb(255 255 240 / 0.16);
+  color: var(--seal-ink);
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: var(--seal-text-shadow);
+  transform: rotate(-5deg);
+  user-select: none;
+}
+
+.plugin-seal::before {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  z-index: -1;
+  border-radius: 50%;
+  background: linear-gradient(146deg, var(--seal-center-hi) 0%, var(--seal-center-lo) 100%);
+  box-shadow:
+    inset 1.5px 2px 3px rgb(0 0 0 / 0.32),
+    inset -1px -1.5px 2px rgb(255 255 255 / 0.22),
+    0 1px 1px rgb(255 255 255 / 0.26);
+  pointer-events: none;
+}
+
+.plugin-seal--builtin {
+  --seal-hi: #7dcea3;
+  --seal-mid: #2c875c;
+  --seal-lo: #124a32;
+  --seal-center-hi: #247353;
+  --seal-center-lo: #1a5a40;
+  --seal-ink: #fff6dd;
+  --seal-text-shadow: 0 1px 0 rgb(35 17 4 / 0.5), 0 -1px 0 rgb(255 255 255 / 0.18);
+}
+
+.plugin-seal--third {
+  --seal-hi: #ffd07f;
+  --seal-mid: #ee8c36;
+  --seal-lo: #b64b0f;
+  --seal-center-hi: #e37f2c;
+  --seal-center-lo: #d36b1e;
+  --seal-ink: #351403;
+  --seal-text-shadow: 0 1px 0 rgb(255 245 214 / 0.42), 0 -1px 0 rgb(72 26 3 / 0.38);
 }
 
 .plugin-target-cell {
@@ -875,25 +929,47 @@ const installActionsTip =
   }
 }
 
-/* --- 安装面板（列表下方）--------------------------------------------------
-   只留输入行；与上方列表之间用一条点线分隔。 */
+/* --- 安装工具条（卡头内）--------------------------------------------------
+   宽屏把安装入口嵌进标题与维护动作之间，不再空耗一行；内容窄于 1040px 时
+   安装区整行落到第二行，避免输入框被压到不可用。 */
+.plugin-card {
+  container-type: inline-size;
+}
+
+.plugin-card-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: 'title install actions';
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.plugin-card-title {
+  grid-area: title;
+  min-width: 0;
+}
+
 .plugin-install-panel {
+  grid-area: install;
   display: flex;
-  flex-direction: column;
-  padding: 14px 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-width: 0;
+  padding: 0;
   border: 0;
-  border-top: 1px dotted var(--border);
-  border-radius: 0;
   background: transparent;
 }
 
-
 .plugin-install-panel .install-row {
+  flex: 1 1 320px;
+  min-width: 0;
   margin-top: 0;
 }
 
 /* 卡头右侧：兼容性检查 + 自装范围的同步 / 检查更新。空间不足时整组换行。 */
 .plugin-head-actions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -905,5 +981,14 @@ const installActionsTip =
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+@container (max-width: 1039px) {
+  .plugin-card-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'title actions'
+      'install install';
+  }
 }
 </style>

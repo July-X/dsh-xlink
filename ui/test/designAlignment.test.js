@@ -1974,8 +1974,8 @@ test('内核版本页卡头叫「已安装 / N 个版本」，不复述页面标
 const pluginsPanel = readFileSync('ui/src/plugins/PluginsPanel.vue', 'utf8');
 const pluginsTpl = templateOf(pluginsPanel);
 
-test('插件页统一列表：内置在前、自装在后同一张表，安装面板在列表下方', () => {
-  // Kami 合同 §7 / §8.4：内置与自装合并成一张列表，安装区仍在列表下方。
+test('插件页统一列表：内置在前、自装在后同一张表，安装面板在卡头内、列表上方', () => {
+  // Kami 合同 §7 / §8.4：内置与自装合并成一张列表；安装入口收进卡头，不再占列表下方。
   assert.doesNotMatch(pluginsTpl, /插件中心|dshfind|plugin-center-col|page-layout|catalog-|sourceTab|el-tabs|el-tab-pane/);
   assert.doesNotMatch(pluginsPanel, /searchCatalog|submitCatalogSearch|refineCatalog|loadCatalog|catalogLoading|installedTab|instance-state-chip/);
 
@@ -1986,7 +1986,9 @@ test('插件页统一列表：内置在前、自装在后同一张表，安装�
   const installAt = pluginsTpl.indexOf('class="plugin-install-panel"');
   assert.ok(tableAt > 0 && headAt > tableAt, '统一列表要有表头');
   assert.ok(builtinAt > headAt && communityAt > builtinAt, '内置行在前，自装行紧随其后');
-  assert.ok(installAt > communityAt, '安装面板在统一列表下方');
+  const cardHeadAt = pluginsTpl.indexOf('class="card-head plugin-card-head"');
+  assert.ok(cardHeadAt > 0 && installAt > cardHeadAt && installAt < tableAt, '安装面板在卡头内、统一列表上方');
+  assert.ok(installAt < pluginsTpl.indexOf('class="plugin-head-actions"'), '安装区位于标题后、维护动作前，宽屏才能嵌进同一行');
   assert.doesNotMatch(pluginsTpl, /plugin-section-title">已安装插件/, '不再有独立自装分区');
   assert.doesNotMatch(pluginsTpl, /暂无自装插件/, '自装为 0 时不画空框');
 
@@ -2010,14 +2012,30 @@ test('插件页统一列表：内置在前、自装在后同一张表，安装�
   assert.doesNotMatch(pluginsTpl, /去记忆页/, '旧文案已删除');
 });
 
-test('安装面板：账页段（透明底 + 底部点线），只保留输入与动作', () => {
+test('安装面板：卡头内响应式工具条，宽屏嵌入标题与动作之间，窄屏整行换行', () => {
   const css = stripComments(scopedStyle(pluginsPanel));
+  assert.match(ruleText(css, '.plugin-card'), /container-type:\s*inline-size/);
+  const head = ruleText(css, '.plugin-card-head');
+  assert.match(head, /display:\s*grid/);
+  assert.match(head, /grid-template-areas:\s*'title install actions'/);
+  assert.match(ruleText(css, '.plugin-card-title'), /grid-area:\s*title/);
+  assert.match(ruleText(css, '.plugin-head-actions'), /grid-area:\s*actions/);
   const panel = ruleText(css, '.plugin-install-panel');
-  assert.match(panel, /padding:\s*14px 0/);
+  assert.match(panel, /grid-area:\s*install/);
+  assert.match(panel, /display:\s*flex/);
+  assert.match(panel, /flex-wrap:\s*wrap/);
+  assert.match(panel, /padding:\s*0/);
   assert.match(panel, /border:\s*0/);
-  assert.match(panel, /border-top:\s*1px dotted var\(--border\)/);
-  assert.match(panel, /border-radius:\s*0/);
   assert.match(panel, /background:\s*transparent/);
+  assert.doesNotMatch(panel, /border-top/, '已整合进卡头，不再画列表下方那段分隔线');
+  const narrowAt = css.indexOf('@container (max-width: 1039px)');
+  assert.ok(narrowAt > 0, '必须存在窄容器下把安装区落第二行的规则');
+  const narrow = css.slice(narrowAt);
+  assert.match(narrow, /grid-template-areas:\s*'title actions'\s*'install install'/);
+  const row = ruleText(css, '.plugin-install-panel .install-row');
+  assert.match(row, /flex:\s*1 1 320px/);
+  assert.match(row, /margin-top:\s*0/);
+  assert.match(pluginsTpl, /class="card-head plugin-card-head"/);
   assert.match(pluginsTpl, /<section class="plugin-install-panel">/);
   assert.doesNotMatch(pluginsTpl, /plugin-install-heading|plugin-install-title|installPanelTip/);
   assert.doesNotMatch(css, /\.plugin-install-heading|\.plugin-install-title/);
@@ -2450,7 +2468,7 @@ test('两栏之间的竖线已随账页皮肤删除（两套主题都不画）',
 // （`.builtin-strip` 另有一份 padding 与字号）：没有卡片的边框与圆角，扫一眼就是
 // 「另一个东西」。并进列表当第一行之后，它与下面那些行共用同一套外壳，差别只剩
 // 右侧动作（没有安装 / 更新 / 卸载，只有启停开关）。
-test('内置插件与自装同表：内置行多一枚「内置」徽标，来源 chip 只给自装', () => {
+test('内置插件与自装同表：内置行挂绿色火漆印，自装行挂橙色三方印，来源类型不丢', () => {
   const src = readFileSync('ui/src/plugins/PluginsPanel.vue', 'utf8');
   const tpl = templateOf(src);
   const rowAt = tpl.indexOf('class="entity-row plugin-row builtin-row"');
@@ -2463,11 +2481,19 @@ test('内置插件与自装同表：内置行多一枚「内置」徽标，来�
   );
   const row = tpl.slice(rowAt, tpl.indexOf('class="entity-row plugin-row"', rowAt + 10));
   assert.match(row, /class="entity-name"/, '名称走 .entity-name');
-  assert.match(row, /class="plugin-builtin-badge">内置</, '只内置项带「内置」徽标');
+  assert.match(row, /class="plugin-seal plugin-seal--builtin"[\s\S]{0,200}>内置<\/span>/, '只内置项带绿色「内置」火漆印');
   assert.doesNotMatch(row, /origin-chip-builtin/, '内置行不再另挂来源 chip');
   assert.match(row, /\{\{ builtin\.displayName \}\}/, '名称用后端下发的 displayName');
   assert.match(row, /v-if="builtin\.hasAccountCard"/, '账户卡由后端 hasAccountCard 决定');
   assert.doesNotMatch(tpl, /builtin-strip/, '模板里不该再有 builtin-strip');
+
+  const communityAt = tpl.indexOf('class="entity-row plugin-row"', rowAt + 10);
+  const communityEnd = tpl.indexOf('class="entity-row plugin-row plugin-row--skeleton"', communityAt);
+  const community = tpl.slice(communityAt, communityEnd > communityAt ? communityEnd : undefined);
+  assert.match(community, /class="plugin-seal plugin-seal--third"[\s\S]{0,260}>三方<\/span>/, '自装行统一带橙色「三方」火漆印');
+  assert.match(community, /originLabel\(row\.origin\)/, '旧来源类型仍放进标题与可访问名，不能丢');
+  assert.match(community, /:aria-label="'第三方插件，来源 ' \+ originLabel\(row\.origin\)"/);
+  assert.doesNotMatch(community, /class="origin-chip/, '三方行用火漆印替代旧来源 chip');
 });
 
 test('列表行 hover 底板左右留白：文字不贴着底色边缘', () => {
@@ -2481,32 +2507,73 @@ test('列表行 hover 底板左右留白：文字不贴着底色边缘', () => {
   );
 });
 
-// --- 内置插件的紫色标记（2026-10-13 用户要求）--------------------------------
+// --- 插件来源火漆印（2026-12-17 按真实红蜡印参考重做）------------------------
 //
-// 原话：「icon 文字放大，调整为紫色显示，后续 dsh-xlink 内置插件都要用这个颜色
-// 标记」。三件事分三处落，判据也分三条钉——
-//   ① 模板：紫色挂在 `v-for="builtin in builtinList"` 那一枚 chip 上。**只有这样**
-//      「下一个内置插件自动带上」才成立：挂到某个具体 id 上时，登记表加一项就静默
-//      退回中性灰，而界面上看不出任何异常。
-//   ② 样式：`.origin-chip-builtin` 读 token 而不是写死淡彩（与 `.btn-chat` 同一纪律）。
-//   ③ token：`--builtin` / `--builtin-fill` 两套主题都定义——只在一套里定义的话，
-//      另一套下 `var(--builtin)` 整条失效，chip 退回中性灰且**不报任何错**。
-test('「内置」徽标读 --builtin / --builtin-fill，两套主题都定义', () => {
+// 内置行统一绿色「内置」印，自装行统一橙色「三方」印。修饰类挂在各自的 v-for 行
+// 上，不按插件 id 写死。判据钉住：圆润不规则的蜡边、厚凸起外缘、凹下的内盘、旋转
+// 文字，以及两档内盘/字色的 4.5:1 对比度。
+test('来源火漆印：绿色内置、橙色三方，圆润蜡边、凹内盘与旋转凸字', () => {
   const src = readFileSync('ui/src/plugins/PluginsPanel.vue', 'utf8');
   const tpl = templateOf(src);
   assert.equal(
-    (tpl.match(/class="plugin-builtin-badge"/g) || []).length,
+    (tpl.match(/plugin-seal--builtin/g) || []).length,
     1,
-    '全模板只有内置行这一枚「内置」徽标',
+    '全模板只有内置行这一枚绿色火漆印',
   );
+  assert.equal((tpl.match(/plugin-seal--third/g) || []).length, 1, '全模板只有自装行这一枚橙色火漆印');
   const css = stripComments(scopedStyle(src));
-  const badge = ruleText(css, '.plugin-builtin-badge');
-  assert.match(badge, /color:\s*var\(--builtin\)/, '文字读 --builtin token');
-  assert.match(badge, /background:\s*var\(--builtin-fill\)/, '填色读 --builtin-fill');
-  const darkStart = themeCss.indexOf('\nhtml.dark {');
-  for (const token of ['--builtin', '--builtin-fill']) {
-    assert.match(themeCss.slice(0, darkStart), new RegExp(`${token}:\\s*[^;]+;`), `${token} 缺浅色定义`);
-    assert.match(themeCss.slice(darkStart), new RegExp(`${token}:\\s*[^;]+;`), `${token} 缺暗色定义`);
+  const seal = css.match(/\n\.plugin-seal\s*\{([^}]*)\}/)?.[1];
+  assert.ok(seal, '必须能找到 .plugin-seal 的独立规则（不能只命中 .plugin-name-cell > .plugin-seal）');
+  assert.match(seal, /width:\s*36px/);
+  assert.match(seal, /height:\s*34px/);
+  assert.match(seal, /border-radius:\s*44% 56% 48% 52% \/ 53% 45% 55% 47%/, '不规则的蜡滴轮廓');
+  assert.match(seal, /clip-path:\s*path\('M18 1\.3 C[^']+Z'\)/, '圆润有机的蜡边，不是多边形锯齿');
+  assert.match(seal, /filter:\s*drop-shadow\(/, '裁边后的外投影');
+  assert.match(seal, /radial-gradient\(/, '蜡边左上高光与右下反光');
+  assert.match(seal, /linear-gradient\(/, '蜡面主渐变');
+  assert.match(seal, /box-shadow:/, '厚边的外凸内影');
+  assert.match(seal, /transform:\s*rotate\(-5deg\)/, '印章轻微旋转');
+  assert.match(seal, /color:\s*var\(--seal-ink\)/);
+  assert.match(seal, /text-shadow:\s*var\(--seal-text-shadow\)/);
+  assert.doesNotMatch(seal, /var\(--builtin\)/, '新火漆印不再沿用旧的紫色内置色');
+  const core = ruleText(css, '.plugin-seal::before');
+  assert.match(core, /inset:\s*5px/, '厚蜡边留出 5px 宽度');
+  assert.match(core, /z-index:\s*-1/, '内盘在文字与蜡面之下');
+  assert.match(core, /border-radius:\s*50%/, '内盘是圆形凹面');
+  assert.match(core, /background:\s*linear-gradient\(146deg, var\(--seal-center-hi\)/, '内盘用较暗的底色');
+  assert.match(core, /inset 1\.5px 2px 3px rgb\(0 0 0 \/ 0\.32\)/, '内盘上缘内阴影');
+
+  const builtin = ruleText(css, '.plugin-seal--builtin');
+  assert.match(builtin, /--seal-mid:\s*#2c875c/, '内置印外缘为翠绿');
+  assert.match(builtin, /--seal-center-hi:\s*#247353/, '内置印内盘为更深的绿');
+  assert.match(builtin, /--seal-center-lo:\s*#1a5a40/);
+  assert.match(builtin, /--seal-ink:\s*#fff6dd/, '内置印用奶油色凸字');
+  const third = ruleText(css, '.plugin-seal--third');
+  assert.match(third, /--seal-mid:\s*#ee8c36/, '三方印外缘为亮橙');
+  assert.match(third, /--seal-center-hi:\s*#e37f2c/, '三方印内盘为较深的橙');
+  assert.match(third, /--seal-center-lo:\s*#d36b1e/);
+  assert.match(third, /--seal-ink:\s*#351403/, '三方印用深棕压印字');
+  for (const [label, body] of [['内置', builtin], ['三方', third]]) {
+    assert.match(body, /--seal-hi:\s*#[0-9a-f]{6}/i, `${label}印缺亮面`);
+    assert.match(body, /--seal-lo:\s*#[0-9a-f]{6}/i, `${label}印缺暗面`);
+    assert.match(body, /--seal-center-hi:\s*#[0-9a-f]{6}/i, `${label}印缺内盘亮面`);
+    assert.match(body, /--seal-center-lo:\s*#[0-9a-f]{6}/i, `${label}印缺内盘暗面`);
+    assert.match(body, /--seal-text-shadow:/, `${label}印缺凸字光影`);
+  }
+  const color = (body, name) => body.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'i'))?.[1];
+  const luminance = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const [label, body] of [['内置', builtin], ['三方', third]]) {
+    const ink = color(body, '--seal-ink');
+    for (const disk of ['--seal-center-hi', '--seal-center-lo']) {
+      const ratio = contrast(ink, color(body, disk));
+      assert.ok(ratio >= 4.5, `${label}印 ${ink} 压 ${disk} 只有 ${ratio.toFixed(2)}:1，低于 4.5:1`);
+    }
   }
 });
 
