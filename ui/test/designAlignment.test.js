@@ -2533,14 +2533,14 @@ test('来源火漆印：绿色内置、橙色三方，圆润蜡边、凹内盘�
   assert.match(seal, /linear-gradient\(/, '蜡面主渐变');
   assert.match(seal, /box-shadow:/, '厚边的外凸内影');
   assert.match(seal, /transform:\s*rotate\(-5deg\)/, '印章轻微旋转');
-  assert.match(seal, /color:\s*var\(--seal-ink\)/);
-  assert.match(seal, /text-shadow:\s*var\(--seal-text-shadow\)/);
+  assert.match(seal, /color:\s*var\(--seal-ink(?:,[^)]+)?\)/);
+  assert.match(seal, /text-shadow:\s*var\(--seal-text-shadow\b/);
   assert.doesNotMatch(seal, /var\(--builtin\)/, '新火漆印不再沿用旧的紫色内置色');
   const core = ruleText(css, '.plugin-seal::before');
   assert.match(core, /inset:\s*5px/, '厚蜡边留出 5px 宽度');
   assert.match(core, /z-index:\s*-1/, '内盘在文字与蜡面之下');
   assert.match(core, /border-radius:\s*50%/, '内盘是圆形凹面');
-  assert.match(core, /background:\s*linear-gradient\(146deg, var\(--seal-center-hi\)/, '内盘用较暗的底色');
+  assert.match(core, /background:\s*linear-gradient\(146deg, var\(--seal-center-hi\b/, '内盘用较暗的底色');
   assert.match(core, /inset 1\.5px 2px 3px rgb\(0 0 0 \/ 0\.32\)/, '内盘上缘内阴影');
 
   const builtin = ruleText(css, '.plugin-seal--builtin');

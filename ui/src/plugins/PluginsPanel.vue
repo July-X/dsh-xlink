@@ -745,17 +745,17 @@ const installActionsTip =
   background:
     radial-gradient(ellipse 38% 28% at 29% 18%, rgb(255 255 245 / 0.58) 0, rgb(255 255 245 / 0) 100%),
     radial-gradient(ellipse 25% 17% at 72% 81%, rgb(255 248 225 / 0.24) 0, rgb(255 248 225 / 0) 100%),
-    linear-gradient(146deg, var(--seal-hi) 0%, var(--seal-mid) 42%, var(--seal-mid) 58%, var(--seal-lo) 100%);
+    linear-gradient(146deg, var(--seal-hi, #7dcea3) 0%, var(--seal-mid, #2c875c) 42%, var(--seal-mid, #2c875c) 58%, var(--seal-lo, #124a32) 100%);
   box-shadow:
     inset 0 1px 1px rgb(255 255 240 / 0.48),
     inset 0 -2px 4px rgb(35 14 0 / 0.44),
     inset 2px 2px 3px rgb(255 255 240 / 0.16);
-  color: var(--seal-ink);
+  color: var(--seal-ink, #fff6dd);
   font-family: var(--font-ui);
   font-size: 10px;
   font-weight: 800;
   line-height: 1;
-  text-shadow: var(--seal-text-shadow);
+  text-shadow: var(--seal-text-shadow, 0 1px 0 rgb(35 17 4 / 0.5));
   transform: rotate(-5deg);
   user-select: none;
 }
@@ -766,7 +766,7 @@ const installActionsTip =
   inset: 5px;
   z-index: -1;
   border-radius: 50%;
-  background: linear-gradient(146deg, var(--seal-center-hi) 0%, var(--seal-center-lo) 100%);
+  background: linear-gradient(146deg, var(--seal-center-hi, #247353) 0%, var(--seal-center-lo, #1a5a40) 100%);
   box-shadow:
     inset 1.5px 2px 3px rgb(0 0 0 / 0.32),
     inset -1px -1.5px 2px rgb(255 255 255 / 0.22),
