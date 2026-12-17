@@ -5,6 +5,10 @@
 只读。2026-10-12 起通道按 **N 个**插件设计（此前只有 OpenAI OAuth 一个，
 `openai-oauth` 这个字面量散在 8 处），当前四个：OpenAI OAuth、Ponytail、本地记忆与官网对话引用。
 
+面板上另有两行「内置推荐插件」（`@xbzbing/dsh-git-panel`、`dsh-synapse`）：它们**不是**本文的
+内置插件，不随应用交付、不走登记表 / 物化 / 接线；只是插件页的固定推荐位，点击后才按 npm 最新版
+安装。见 [plugin-management.md](plugin-management.md#内置推荐插件)。
+
 > OpenAI OAuth 那个插件自身的协议、授权与联调见
 > [openai-oauth-design.md](openai-oauth-design.md) 与
 > [openai-oauth-development-plan.md](openai-oauth-development-plan.md)。

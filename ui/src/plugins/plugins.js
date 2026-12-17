@@ -18,13 +18,17 @@ const UPDATE_CHECK_TTL_MS = 15 * 60 * 1000;
 
 // --- 安装 / 更新 / 卸载 / 同步 -----------------------------------------------
 
-export function installPlugin() {
-  const raw = pluginStore.spec.trim();
+export function installPlugin(specOverride) {
+  const override = String(specOverride || '').trim();
+  const raw = override || pluginStore.spec.trim();
   if (!raw) {
     toast('请先填写 npm 包名', 4000, 'warning');
     return Promise.resolve(false);
   }
-  pluginStore.spec = '';
+  // 推荐行传入的 spec 不属于输入框，不能顺手把用户正在输入的内容清掉。
+  if (!override) {
+    pluginStore.spec = '';
+  }
   // 物化模式默认走链接（plugin_install 的 mode 缺省回退到 link）；
   // 「切换为复制 / 切换为链接」按钮才是模式权威入口。
   return withProgress(

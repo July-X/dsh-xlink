@@ -2490,10 +2490,29 @@ test('内置插件与自装同表：内置行挂绿色火漆印，自装行挂�
   const communityAt = tpl.indexOf('class="entity-row plugin-row"', rowAt + 10);
   const communityEnd = tpl.indexOf('class="entity-row plugin-row plugin-row--skeleton"', communityAt);
   const community = tpl.slice(communityAt, communityEnd > communityAt ? communityEnd : undefined);
-  assert.match(community, /class="plugin-seal plugin-seal--third"[\s\S]{0,260}>三方<\/span>/, '自装行统一带橙色「三方」火漆印');
+  assert.match(
+    community,
+    /class="plugin-seal"[\s\S]{0,120}isRecommended\(row\.name\) \? 'plugin-seal--recommended' : 'plugin-seal--third'[\s\S]{0,600}isRecommended\(row\.name\) \? '推荐' : '三方' \}\}<\/span>/,
+    '自装行按是否内置推荐挂「推荐」/「三方」火漆印（内置推荐装好后仍标出来源）',
+  );
   assert.match(community, /originLabel\(row\.origin\)/, '旧来源类型仍放进标题与可访问名，不能丢');
-  assert.match(community, /:aria-label="'第三方插件，来源 ' \+ originLabel\(row\.origin\)"/);
+  assert.match(
+    community,
+    /:aria-label="\(isRecommended\(row\.name\) \? '内置推荐插件，来源 ' : '第三方插件，来源 '\) \+ originLabel\(row\.origin\)"/,
+  );
   assert.doesNotMatch(community, /class="origin-chip/, '三方行用火漆印替代旧来源 chip');
+});
+
+test('未安装的内置推荐插件单独占一行：蓝色「推荐」印 + 安装按钮', () => {
+  const src = readFileSync('ui/src/plugins/PluginsPanel.vue', 'utf8');
+  const tpl = templateOf(src);
+  const at = tpl.indexOf('class="entity-row plugin-row recommended-row"');
+  assert.ok(at > 0, '推荐行必须有自己的类名，不能和自装行混着数');
+  const row = tpl.slice(tpl.lastIndexOf('<div', at), tpl.indexOf('<!-- 首次状态未返回时显示骨架', at));
+  assert.match(row, /v-for="plugin in recommendedRows"/);
+  assert.match(row, /class="plugin-seal plugin-seal--recommended"[\s\S]{0,200}>推荐<\/span>/);
+  assert.match(row, /@click="installRecommended\(plugin\)"/);
+  assert.match(row, /未安装/);
 });
 
 test('列表行 hover 底板左右留白：文字不贴着底色边缘', () => {
@@ -2509,10 +2528,10 @@ test('列表行 hover 底板左右留白：文字不贴着底色边缘', () => {
 
 // --- 插件来源火漆印（2026-12-17 按真实红蜡印参考重做）------------------------
 //
-// 内置行统一绿色「内置」印，自装行统一橙色「三方」印。修饰类挂在各自的 v-for 行
-// 上，不按插件 id 写死。判据钉住：圆润不规则的蜡边、厚凸起外缘、凹下的内盘、旋转
-// 文字，以及两档内盘/字色的 4.5:1 对比度。
-test('来源火漆印：绿色内置、橙色三方，圆润蜡边、凹内盘与旋转凸字', () => {
+// 内置行统一绿色「内置」印，自装行统一橙色「三方」印，内置推荐行统一蓝色「推荐」印。
+// 修饰类挂在各自的 v-for 行上，不按插件 id 写死。判据钉住：圆润不规则的蜡边、厚凸起外缘、
+// 凹下的内盘、旋转文字，以及两档内盘/字色的 4.5:1 对比度。
+test('来源火漆印：绿色内置、橙色三方、蓝色推荐，圆润蜡边、凹内盘与旋转凸字', () => {
   const src = readFileSync('ui/src/plugins/PluginsPanel.vue', 'utf8');
   const tpl = templateOf(src);
   assert.equal(
@@ -2521,6 +2540,7 @@ test('来源火漆印：绿色内置、橙色三方，圆润蜡边、凹内盘�
     '全模板只有内置行这一枚绿色火漆印',
   );
   assert.equal((tpl.match(/plugin-seal--third/g) || []).length, 1, '全模板只有自装行这一枚橙色火漆印');
+  assert.equal((tpl.match(/plugin-seal--recommended/g) || []).length, 2, '推荐行与已安装的推荐行各引用一次蓝色火漆印');
   const css = stripComments(scopedStyle(src));
   const seal = css.match(/\n\.plugin-seal\s*\{([^}]*)\}/)?.[1];
   assert.ok(seal, '必须能找到 .plugin-seal 的独立规则（不能只命中 .plugin-name-cell > .plugin-seal）');
@@ -2553,7 +2573,12 @@ test('来源火漆印：绿色内置、橙色三方，圆润蜡边、凹内盘�
   assert.match(third, /--seal-center-hi:\s*#e37f2c/, '三方印内盘为较深的橙');
   assert.match(third, /--seal-center-lo:\s*#d36b1e/);
   assert.match(third, /--seal-ink:\s*#351403/, '三方印用深棕压印字');
-  for (const [label, body] of [['内置', builtin], ['三方', third]]) {
+  const recommended = ruleText(css, '.plugin-seal--recommended');
+  assert.match(recommended, /--seal-mid:\s*#3a7bb8/, '推荐印外缘为蓝色');
+  assert.match(recommended, /--seal-center-hi:\s*#2f6ca6/, '推荐印内盘为较深的蓝');
+  assert.match(recommended, /--seal-center-lo:\s*#21517f/);
+  assert.match(recommended, /--seal-ink:\s*#f3f9ff/, '推荐印用冷白凸字');
+  for (const [label, body] of [['内置', builtin], ['三方', third], ['推荐', recommended]]) {
     assert.match(body, /--seal-hi:\s*#[0-9a-f]{6}/i, `${label}印缺亮面`);
     assert.match(body, /--seal-lo:\s*#[0-9a-f]{6}/i, `${label}印缺暗面`);
     assert.match(body, /--seal-center-hi:\s*#[0-9a-f]{6}/i, `${label}印缺内盘亮面`);
@@ -2568,7 +2593,7 @@ test('来源火漆印：绿色内置、橙色三方，圆润蜡边、凹内盘�
     const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
     return (hi + 0.05) / (lo + 0.05);
   };
-  for (const [label, body] of [['内置', builtin], ['三方', third]]) {
+  for (const [label, body] of [['内置', builtin], ['三方', third], ['推荐', recommended]]) {
     const ink = color(body, '--seal-ink');
     for (const disk of ['--seal-center-hi', '--seal-center-lo']) {
       const ratio = contrast(ink, color(body, disk));

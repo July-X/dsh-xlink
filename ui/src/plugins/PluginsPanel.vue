@@ -30,6 +30,7 @@ import {
   uninstallPlugin,
   checkPluginUpdates,
 } from './plugins.js';
+import { pendingRecommended, isRecommended } from './recommended.js';
 import { originLabel, tildePath } from '../shell/labels.js';
 import {
   builtinStore,
@@ -74,6 +75,12 @@ function installFromSpec() {
   return precheckOn.value ? precheckPlugin('') : installPlugin('');
 }
 
+// 内置推荐插件的「安装」：不带版本号，后端按 npm 的 dist-tags.latest 解析最新版；
+// 预检开关与手动安装共用同一条口径。
+function installRecommended(plugin) {
+  return precheckOn.value ? precheckPlugin(plugin.name) : installPlugin(plugin.name);
+}
+
 async function togglePrecheck(value) {
   precheckBusy.value = true;
   try {
@@ -116,6 +123,9 @@ watch(openaiKeysRequested, (requested) => {
 
 // 当前内核的社区插件行：与内置行同表，内置在前、自装在后。
 const communityRows = computed(() => (view.value && view.value.rows) || []);
+
+// 还没安装的内置推荐插件：列表先于状态到达时留着空，不先闪一行「安装」。
+const recommendedRows = computed(() => (view.value ? pendingRecommended(view.value.rows) : []));
 
 function reloadTargets() {
   return withLoading('pluginTargets', () => Promise.all([
@@ -458,6 +468,46 @@ const installActionsTip =
             </div>
           </div>
 
+          <!-- 内置推荐插件：不随包分发，未安装时留一行「安装」；装上后并入下方自装行、
+               来源火漆印改挂「推荐」，不重复画两行。点安装走现有预检 / 安装流程。 -->
+          <div
+            v-for="plugin in recommendedRows"
+            :key="'recommended:' + plugin.name"
+            class="entity-row plugin-row recommended-row"
+          >
+            <div class="plugin-name-cell">
+              <span class="entity-name" :title="plugin.name">{{ plugin.name }}</span>
+              <el-tooltip placement="top" effect="dark" :content="plugin.summary">
+                <el-icon class="head-tip-icon" :aria-label="plugin.summary" tabindex="0"
+                  ><InfoFilled /></el-icon>
+              </el-tooltip>
+              <span
+                class="plugin-seal plugin-seal--recommended"
+                role="img"
+                aria-label="内置推荐插件，从 npm 安装最新版"
+                title="内置推荐插件 · 从 npm 安装最新版"
+              >推荐</span>
+            </div>
+            <div class="plugin-status-cell">
+              <span class="plugin-status-text">未安装</span>
+            </div>
+            <div class="plugin-target-cell">
+              <span class="plugin-none" aria-label="尚未安装到 DeepSeek">—</span>
+            </div>
+            <MinimaxPluginTarget v-if="mcodeExperience" :plugin-id="'recommended:' + plugin.name" :name="plugin.name" />
+            <div class="plugin-ops-cell">
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                :disabled="globalBusy"
+                :title="'从 npm 安装 ' + plugin.name + ' 的最新版'"
+                :aria-label="'安装 ' + plugin.name + '（npm 最新版）'"
+                @click="installRecommended(plugin)"
+              >{{ precheckOn ? '检查后安装' : '安装' }}</el-button>
+            </div>
+          </div>
+
           <!-- 首次状态未返回时显示骨架：view===null 是「加载中」而不是
                「尚未安装」，画成空态会让用户以为插件全丢了。 -->
           <template v-if="!view">
@@ -482,11 +532,12 @@ const installActionsTip =
                   ><InfoFilled /></el-icon>
               </el-tooltip>
               <span
-                class="plugin-seal plugin-seal--third"
+                class="plugin-seal"
+                :class="isRecommended(row.name) ? 'plugin-seal--recommended' : 'plugin-seal--third'"
                 role="img"
-                :aria-label="'第三方插件，来源 ' + originLabel(row.origin)"
-                :title="'第三方插件 · 来源：' + originLabel(row.origin)"
-              >三方</span>
+                :aria-label="(isRecommended(row.name) ? '内置推荐插件，来源 ' : '第三方插件，来源 ') + originLabel(row.origin)"
+                :title="(isRecommended(row.name) ? '内置推荐插件 · 来源：' : '第三方插件 · 来源：') + originLabel(row.origin)"
+              >{{ isRecommended(row.name) ? '推荐' : '三方' }}</span>
             </div>
             <div class="plugin-status-cell">
               <el-tooltip v-if="row.quarantined" placement="top" effect="dark" :content="quarantineNote(row)">
@@ -792,6 +843,17 @@ const installActionsTip =
   --seal-center-lo: #d36b1e;
   --seal-ink: #351403;
   --seal-text-shadow: 0 1px 0 rgb(255 245 214 / 0.42), 0 -1px 0 rgb(72 26 3 / 0.38);
+}
+
+/* 内置推荐：蓝色火漆，与随包交付的绿色「内置」和自装的橙色「三方」区分。 */
+.plugin-seal--recommended {
+  --seal-hi: #9dc9f2;
+  --seal-mid: #3a7bb8;
+  --seal-lo: #173d66;
+  --seal-center-hi: #2f6ca6;
+  --seal-center-lo: #21517f;
+  --seal-ink: #f3f9ff;
+  --seal-text-shadow: 0 1px 0 rgb(10 32 58 / 0.55), 0 -1px 0 rgb(255 255 255 / 0.22);
 }
 
 .plugin-target-cell {

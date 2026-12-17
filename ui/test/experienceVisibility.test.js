@@ -156,8 +156,8 @@ test('概览常驻轮询两套状态：未选中 MiniMax 时它的状态也在�
 test('插件 / 技能 / 用量 / 内核版本的 MiniMax 入口跟着 mcodeExperience', () => {
   const plugins = read('plugins/PluginsPanel.vue');
   assert.match(plugins, /import \{ mcodeExperience \} from '\.\.\/kernel\/experience\.js';/);
-  assert.equal((templateOf(plugins).match(/<MinimaxPluginTarget v-if="mcodeExperience"/g) || []).length, 2,
-    '内置插件与社区插件两处目标控件都要跟体验开关');
+  assert.equal((templateOf(plugins).match(/<MinimaxPluginTarget v-if="mcodeExperience"/g) || []).length, 3,
+    '内置插件、推荐插件与社区插件三处目标控件都要跟体验开关');
   assert.match(plugins, /mcodeExperience\.value \? \[refreshMcodeStatus\(\), loadMcodeBuiltins\(\)\] : \[\]/,
     '体验关着时不去读 MiniMax 状态');
 
