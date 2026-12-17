@@ -21,7 +21,7 @@ const UPDATE_CHECK_TTL_MS = 15 * 60 * 1000;
 export function installPlugin() {
   const raw = pluginStore.spec.trim();
   if (!raw) {
-    toast('请先填写仓库地址或 npm 包名', 4000, 'warning');
+    toast('请先填写 npm 包名', 4000, 'warning');
     return Promise.resolve(false);
   }
   pluginStore.spec = '';
@@ -45,7 +45,7 @@ export function precheckPlugin(specOverride) {
   const override = String(specOverride || '').trim();
   const raw = override || pluginStore.spec.trim();
   if (!raw) {
-    toast('请先填写仓库地址或 npm 包名', 4000, 'warning');
+    toast('请先填写 npm 包名', 4000, 'warning');
     return Promise.resolve(false);
   }
   // 面板自己的输入框在预检完成后清空；诊断页传入的 spec 不属于输入框，

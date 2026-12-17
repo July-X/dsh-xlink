@@ -176,7 +176,7 @@ const PAGE_DESC = '查看内置插件，手动安装插件，并管理各内核�
 // 换行符不会生效（要真换行得走默认插槽塞元素，那是另一套结构）。
 const precheckTip =
   '开启后，安装前会先在临时环境中试装并尝试启动工作台，确认正常后再由你决定是否安装。' +
-  '注意：临时环境仅隔离目录，并非系统级安全沙盒；Git 来源的构建脚本仍会以当前用户权限运行。' +
+  '注意：临时环境仅隔离目录，并非系统级安全沙盒；插件自身的安装或构建脚本仍会以当前用户权限运行。' +
   '检查仅覆盖安装与启动阶段，不含工作台打开后的页面异常。';
 
 // --- 当前内核插件行的展示函数 ---
@@ -221,7 +221,7 @@ function togglePluginMode(row) {
 // 描述性文案统一收进 tooltip：安装面板的规则、同步/更新的作用范围不常驻界面，
 // 避免把列表铺成说明文（用户 2026-10-31 要求）。
 const installPanelTip =
-  '支持 npm 包名（可带 @版本）与 GitHub 地址（或 owner/repo）。' +
+  '输入 npm 包名（可带 @版本），例如 @scope/pkg 或 @scope/pkg@1.2.3。' +
   '开启安装前检查时会先在临时环境试装，确认后再安装；完成后重启工作台生效。';
 const installActionsTip =
   '「同步内核」会将手动安装的插件重新应用到所有已安装内核；「检查更新」仅检查手动安装的插件。';
@@ -580,7 +580,7 @@ const installActionsTip =
         <div class="install-row">
           <el-input
             v-model="pluginStore.spec"
-            placeholder="npm 包名 · @scope/pkg@版本 · GitHub 地址 / owner/repo"
+            placeholder="npm 包名 · 例如 @scope/pkg 或 @scope/pkg@版本"
             spellcheck="false"
             clearable
             @keyup.enter="installFromSpec"
