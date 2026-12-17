@@ -1607,15 +1607,96 @@ fn manifest_is_bundle(plugin_root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn runtime_export_target(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::String(path) => Some(path),
+        serde_json::Value::Array(items) => items.iter().find_map(runtime_export_target),
+        serde_json::Value::Object(conditions) => ["import", "node", "default", "require"]
+            .into_iter()
+            .find_map(|key| conditions.get(key).and_then(runtime_export_target))
+            .or_else(|| {
+                conditions
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "types" | "typings"))
+                    .find_map(|(_, value)| runtime_export_target(value))
+            }),
+        _ => None,
+    }
+}
+
+fn root_export(exports: &serde_json::Value) -> Option<&serde_json::Value> {
+    match exports {
+        serde_json::Value::Object(map) if map.keys().any(|key| key.starts_with('.')) => {
+            map.get(".")
+        }
+        _ => Some(exports),
+    }
+}
+
+fn client_export_target(root: &serde_json::Value) -> Option<&str> {
+    match root.get("exports")?.as_object()?.get("./client")? {
+        serde_json::Value::String(path) => Some(path),
+        serde_json::Value::Object(conditions) => conditions.get("default")?.as_str(),
+        _ => None,
+    }
+}
+
+fn entry_exists(dir: &Path, entry: &str, allow_js: bool) -> bool {
+    let path = Path::new(entry);
+    if entry.is_empty()
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return false;
+    }
+    dir.join(path).is_file() || (allow_js && dir.join(format!("{entry}.js")).is_file())
+}
+
+fn missing_runtime_entries(root: &serde_json::Value, dir: &Path) -> Vec<String> {
+    let mut missing = Vec::new();
+    match root.get("exports") {
+        Some(exports) => match root_export(exports).and_then(runtime_export_target) {
+            Some(entry) if entry_exists(dir, entry, false) => {}
+            Some(entry) => missing.push(format!("exports 根入口 {entry:?} 在包内不存在")),
+            None => missing.push("exports 未提供可导入的根入口".into()),
+        },
+        None => match root
+            .get("main")
+            .and_then(serde_json::Value::as_str)
+            .filter(|entry| !entry.is_empty())
+        {
+            Some(entry) if entry_exists(dir, entry, true) => {}
+            Some(entry) => missing.push(format!("main 入口 {entry:?} 在包内不存在")),
+            None => missing.push("未声明 main/exports 运行时入口".into()),
+        },
+    }
+    if root
+        .pointer("/dsh/client/platform")
+        .and_then(serde_json::Value::as_str)
+        == Some("web")
+    {
+        match client_export_target(root) {
+            Some(entry) if entry_exists(dir, entry, false) => {}
+            Some(entry) => missing.push(format!(
+                "exports[\"./client\"] 浏览器入口 {entry:?} 在包内不存在"
+            )),
+            None => missing.push(
+                "声明了 dsh.client.platform=web 但 exports[\"./client\"] 缺少可用的默认入口".into(),
+            ),
+        }
+    }
+    missing
+}
+
 /// 内核加载已安装插件所需满足的条件：可解析的 package.json 且带 name；包
 /// 声明 bundle 层时对应的 patch 文件必须存在；无论是否带 bundle 都要有可
 /// 解析的 `main` / `exports` 入口。紧随 fetch 之后运行，让不合规的包
 /// 在安装阶段就大声失败，而不是拖到下次内核启动才崩。
 ///
-/// 即使有 bundle 层，入口检查也必须执行：插件常常两者都声明（bundle 改写
-/// 客户端 UI，`main` 加载服务端一半）。一旦在 bundle 分支提前返回，git
-/// 来源的安装就会在缺少构建产物（`lib/` 被 .gitignore 掉）时也通过，
-/// 然后内核在解析 ESM 时崩溃。
+/// 入口必须按声明真的落到文件（`exports` 不能只看字段存在）；声明 Web
+/// 客户端时还必须存在 `exports["./client"]` 的默认产物，否则内核能加载但界面缺席。
 fn validate_plugin(dir: &Path) -> Result<(), AppError> {
     let root = read_plugin_manifest(dir)
         .map_err(|_| AppError::Plugin("不符合 dsh 插件规范：缺少可解析的 package.json".into()))?;
@@ -1638,21 +1719,11 @@ fn validate_plugin(dir: &Path) -> Result<(), AppError> {
         }
         // 不提前返回：下面的运行时入口检查仍然必需。
     }
-    let has_exports = root.get("exports").is_some();
-    if !has_exports {
-        let main = root.get("main").and_then(|m| m.as_str()).unwrap_or("");
-        if main.is_empty() {
-            return Err(AppError::Plugin(
-                "不符合 dsh 插件规范：既未声明 dsh.bundle.patch，也没有 main/exports 入口，内核无法加载"
-                    .into(),
-            ));
-        }
-        // Node 解析 main 时允许省略 .js 后缀，两者都接受。
-        if dir.join(main).is_file() || dir.join(format!("{main}.js")).is_file() {
-            return Ok(());
-        }
+    let missing = missing_runtime_entries(&root, dir);
+    if !missing.is_empty() {
         return Err(AppError::Plugin(format!(
-            "不符合 dsh 插件规范：main 入口 {main:?} 在包内不存在，内核无法加载。git 来源的插件通常需要在包内执行一次构建（如 `pnpm run prepare`）生成 lib/"
+            "不符合 dsh 插件规范：{}。内核或 Web UI 无法加载；Git 来源仅在声明 `prepare` 时自动构建，其他源码包请改用带构建产物的 npm / GitHub Release 包",
+            missing.join("；")
         )));
     }
     Ok(())
@@ -4342,13 +4413,44 @@ mod tests {
         .expect("manifest");
         assert!(validate_plugin(&dir).is_ok());
 
-        // exports 入口存在即放行（Node 自己解析其目标）
+        // exports 指向真实运行入口才放行
         fs::write(
             dir.join("package.json"),
             r#"{"name":"p","exports":"./lib/index.js"}"#,
         )
         .expect("manifest");
         assert!(validate_plugin(&dir).is_ok());
+
+        // 只声明 exports 而产物不存在：必须在安装阶段拒绝。
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","exports":"./lib/missing.js"}"#,
+        )
+        .expect("manifest");
+        assert!(validate_plugin(&dir).is_err());
+
+        // 条件 exports 的根入口必须存在；缺失的 types 产物不阻断运行时校验。
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","exports":{"types":"./lib/missing.d.ts","import":"./lib/index.js"}}"#,
+        )
+        .expect("manifest");
+        assert!(validate_plugin(&dir).is_ok());
+
+        // dsh-git-panel：声明 Web 客户端时，宿主和浏览器两个入口都必须实际存在。
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","main":"lib/host/index.js","exports":{".":{"types":"./lib/host/index.d.ts","default":"./lib/host/index.js"},"./client":{"default":"./lib/client.js"}},"dsh":{"client":{"platform":"web"}}}"#,
+        )
+        .expect("manifest");
+        assert!(validate_plugin(&dir).is_err(), "宿主和客户端产物都缺失");
+        fs::create_dir_all(dir.join("lib/host")).expect("host dir");
+        fs::write(dir.join("lib/host/index.js"), "export {}\n").expect("host entry");
+        assert!(validate_plugin(&dir).is_err(), "宿主存在但客户端产物缺失");
+        fs::write(dir.join("lib/client.js"), "export {}\n").expect("client entry");
+        assert!(validate_plugin(&dir).is_ok());
+        fs::remove_file(dir.join("lib/client.js")).expect("remove client entry");
+        assert!(validate_plugin(&dir).is_err());
 
         // 既无 bundle 也无入口：拒绝
         fs::write(dir.join("package.json"), r#"{"name":"p"}"#).expect("manifest");
