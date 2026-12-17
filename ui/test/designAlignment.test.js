@@ -2010,7 +2010,7 @@ test('插件页统一列表：内置在前、自装在后同一张表，安装�
   assert.doesNotMatch(pluginsTpl, /去记忆页/, '旧文案已删除');
 });
 
-test('安装面板：账页段（透明底 + 底部点线），输入行与列表分离', () => {
+test('安装面板：账页段（透明底 + 底部点线），只保留输入与动作', () => {
   const css = stripComments(scopedStyle(pluginsPanel));
   const panel = ruleText(css, '.plugin-install-panel');
   assert.match(panel, /padding:\s*14px 0/);
@@ -2019,7 +2019,8 @@ test('安装面板：账页段（透明底 + 底部点线），输入行与列�
   assert.match(panel, /border-radius:\s*0/);
   assert.match(panel, /background:\s*transparent/);
   assert.match(pluginsTpl, /<section class="plugin-install-panel">/);
-  assert.match(pluginsTpl, /<h3 class="plugin-install-title">\s*安装插件/);
+  assert.doesNotMatch(pluginsTpl, /plugin-install-heading|plugin-install-title|installPanelTip/);
+  assert.doesNotMatch(css, /\.plugin-install-heading|\.plugin-install-title/);
   assert.doesNotMatch(pluginsTpl, /class="section-divider plugin-install-head"/);
 });
 
@@ -3196,18 +3197,14 @@ test('彩色按钮不再单列 .el-icon 选择器（Element Plus 的图标本来
   assert.doesNotMatch(css, /\.btn-(?:chat|danger)\.el-button[^\n]*\.el-icon/);
 });
 
-test('安装面板的说明收进 ⓘ tooltip：界面只留标题 / 输入 / 动作', () => {
+test('安装面板的维护说明收进 ⓘ tooltip：界面只留输入与动作', () => {
   // 用户 2026-10-31：描述性文本能做成 tooltip 的都收起来，不要在界面铺很多文字。
-  // 常驻的只保留标题、输入框 placeholder 与按钮文案；格式、预检、生效时机、
-  // 同步范围全部在 ⓘ 的 content 里。
+  // 安装区只保留输入框 placeholder 与按钮文案；同步、检查更新的范围在 ⓘ 里。
   const tpl = templateOf(pluginsPanel);
-  // builtinSectionTip 随「内置插件」块头一起删除（2026-11-02），只剩这两枚。
-  for (const name of ['installPanelTip', 'installActionsTip']) {
-    assert.match(pluginsPanel, new RegExp(`const ${name} =`), `${name} 文案常量应在脚本里`);
-    assert.match(tpl, new RegExp(`:content="${name}"`), `${name} 必须接到 tooltip`);
-  }
+  assert.match(pluginsPanel, /const installActionsTip =/);
+  assert.match(tpl, /:content="installActionsTip"/);
+  assert.doesNotMatch(pluginsPanel, /installPanelTip|plugin-install-heading|plugin-install-title/);
   // 触发元素要可聚焦且带同一个可访问名（hover-only 的信息对键盘用户不存在）。
-  assert.match(tpl, /:aria-label="installPanelTip"[^>]*tabindex="0"/);
   assert.match(tpl, /:aria-label="installActionsTip"[^>]*tabindex="0"/);
   // 旧的常驻说明节点必须删干净，别留着「已经收进 tooltip 了还画一遍」。
   const scoped = stripComments(scopedStyle(pluginsPanel));
@@ -3216,6 +3213,8 @@ test('安装面板的说明收进 ⓘ tooltip：界面只留标题 / 输入 / �
     '.plugin-install-desc',
     '.plugin-install-hint',
     '.plugin-install-scope',
+    '.plugin-install-heading',
+    '.plugin-install-title',
     '.precheck-toggle-label',
   ]) {
     assert.ok(!scoped.includes(selector), `安装面板仍残留 ${selector} 样式`);

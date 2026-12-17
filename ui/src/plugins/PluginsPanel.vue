@@ -218,11 +218,8 @@ function togglePluginMode(row) {
 }
 
 
-// 描述性文案统一收进 tooltip：安装面板的规则、同步/更新的作用范围不常驻界面，
-// 避免把列表铺成说明文（用户 2026-10-31 要求）。
-const installPanelTip =
-  '输入 npm 包名（可带 @版本），例如 @scope/pkg 或 @scope/pkg@1.2.3。' +
-  '开启安装前检查时会先在临时环境试装，确认后再安装；完成后重启工作台生效。';
+// 描述性文案收进 tooltip：同步/更新的作用范围不常驻界面，避免把列表铺成说明文
+// （用户 2026-10-31 要求）。
 const installActionsTip =
   '「同步内核」会将手动安装的插件重新应用到所有已安装内核；「检查更新」仅检查手动安装的插件。';
 </script>
@@ -562,25 +559,12 @@ const installActionsTip =
       </div>
 
       <!-- 安装插件：只作用于插件库，必须留在列表下方的安装区块里。
-           标题行右侧不再放同步 / 检查更新（它们属列表的维护动作，已上移到卡头）。
-           说明性文字全部收进标题与动作旁的 ⓘ tooltip。 -->
+           安装区只保留输入框与按钮，不再重复标题。 -->
       <section class="plugin-install-panel">
-        <div class="plugin-install-heading">
-          <span class="card-title-icon" aria-hidden="true"><el-icon><Download /></el-icon></span>
-          <h3 class="plugin-install-title">
-            安装插件
-            <span class="origin-chip origin-chip-kernel deepseek-wordmark">DeepSeek</span>
-            <el-tooltip placement="top" effect="dark" :content="installPanelTip">
-              <el-icon class="head-tip-icon" :aria-label="installPanelTip" tabindex="0">
-                <InfoFilled />
-              </el-icon>
-            </el-tooltip>
-          </h3>
-        </div>
         <div class="install-row">
           <el-input
             v-model="pluginStore.spec"
-            placeholder="npm 包名 · 例如 @scope/pkg 或 @scope/pkg@版本"
+            placeholder="仅支持符合 DSH 规范的 npm 插件 · 例如 @scope/pkg 或 @scope/pkg@版本"
             spellcheck="false"
             clearable
             @keyup.enter="installFromSpec"
@@ -892,7 +876,7 @@ const installActionsTip =
 }
 
 /* --- 安装面板（列表下方）--------------------------------------------------
-   标题行 + 输入行；与上方列表之间用一条点线分隔。 */
+   只留输入行；与上方列表之间用一条点线分隔。 */
 .plugin-install-panel {
   display: flex;
   flex-direction: column;
@@ -903,28 +887,9 @@ const installActionsTip =
   background: transparent;
 }
 
-.plugin-install-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex-wrap: wrap;
-  row-gap: 8px;
-}
-
-.plugin-install-heading .card-title-icon {
-  flex: none;
-}
-
-.plugin-install-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-}
 
 .plugin-install-panel .install-row {
-  margin-top: 14px;
+  margin-top: 0;
 }
 
 /* 卡头右侧：兼容性检查 + 自装范围的同步 / 检查更新。空间不足时整组换行。 */
