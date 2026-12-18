@@ -2546,9 +2546,24 @@ mod tests {
             head.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         head.push_str("Connection: close\r\n\r\n");
-        stream.write_all(head.as_bytes()).expect("写请求头");
+        // 来源拒绝、只读转发等路径会在收到请求体前就返回响应并关闭连接；
+        // macOS 上客户端随后写请求体可能拿到 BrokenPipe。连接关闭本身是预期行为，
+        // 响应仍从内核接收缓冲读取；其它写错误照旧失败。
+        let allowed_write_failure = |error: &std::io::Error| {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+            )
+        };
+        if let Err(error) = stream.write_all(head.as_bytes()) {
+            assert!(allowed_write_failure(&error), "写请求头: {error}");
+        }
         if let Some(body) = body {
-            stream.write_all(body).expect("写请求体");
+            if let Err(error) = stream.write_all(body) {
+                assert!(allowed_write_failure(&error), "写请求体: {error}");
+            }
         }
         let _ = stream.shutdown(Shutdown::Write);
         // 读超时是 per-read 的：响应可能分多段到达，不能因为一次 WouldBlock
