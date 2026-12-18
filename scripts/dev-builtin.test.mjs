@@ -237,7 +237,7 @@ test('每个会编译 Rust 的 workflow job 都先生成内嵌插件资源', () 
     const jobs = jobBlocks(source);
     assert.ok(jobs.length > 0, `${workflow}: 没解析出任何 job——判据自己失效时必须红`);
 
-    const compilation = /\bcargo\s+(build|check|test|clippy|run)\b|\btauri\s+(build|dev)\b|\b(?:pnpm|npm) run check:rust:(?:ci|tests)\b/i;
+    const compilation = /\bcargo\s+(build|check|test|clippy|run)\b|\btauri\s+(build|dev)\b|\b(?:pnpm|npm) run check:rust:(?:ci|tests)\b|\bnode scripts\/test-impact\.mjs\b[^\n]*--group\s+(?:rust|windows|all)\b/i;
     const compiling = jobs.map((job) => ({
       name: job.name,
       source: job.lines.filter((line) => !line.trimStart().startsWith('#')).join('\n'),
@@ -251,9 +251,12 @@ test('每个会编译 Rust 的 workflow job 都先生成内嵌插件资源', () 
 
     for (const job of compiling) {
       const prepareAt = job.source.search(/^\s+run:\s+(?:pnpm run prep:builtin|node scripts\/prepare-builtin-plugins\.mjs)\s*$/m);
-      // 走 check:rust:tests 的 job 不必再单列一步：那条命令自己先备产物
-      // （package.json 的前置，另有 check-entrypoints.test.mjs 钉住这条链）。
-      const viaRustScript = job.source.search(/^\s+run:\s+(?:pnpm|npm) run check:rust:(?:ci|tests)\s*$/m);
+      // 走 check:rust:tests 或 test-impact.mjs 的 job 不必再单列一步：那些命令
+      // 自己先备产物（package.json 的前置由 check-entrypoints.test.mjs 钉住，
+      // test-impact 的 prep 顺序由 test-impact.test.mjs 钉住）。
+      const viaRustScript = job.source.search(
+        /^\s+run:\s+(?:(?:pnpm|npm) run check:rust:(?:ci|tests)|node scripts\/test-impact\.mjs\b[^\n]*--group\s+(?:rust|windows|all)\b)/m,
+      );
       assert.ok(
         (prepareAt >= 0 && prepareAt < job.source.search(compilation)) || viaRustScript >= 0,
         `${workflow} 的 job「${job.name}」会编译但没生成内嵌插件资源——` +

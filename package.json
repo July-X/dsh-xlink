@@ -35,6 +35,7 @@
     "check:webdriver-gating": "node scripts/check-webdriver-gating.mjs",
     "e2e": "node e2e/launcher.mjs",
     "check": "npm run check:js && npm run check:rust",
+    "test:changed": "node scripts/test-impact.mjs",
     "test:release-assets": "node --test scripts/normalize-release-assets.test.mjs",
     "test:release-manifest": "node --test scripts/generate-updater-manifest.test.mjs",
     "test:titlebar-pulse": "node --test scripts/titlebar-pulse.test.mjs",

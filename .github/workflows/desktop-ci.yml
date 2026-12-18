@@ -1,6 +1,6 @@
-# 日常提交的轻量门禁。发布 workflow（desktop-release.yml）只在打 tag 时运行，
-# 因此在此之前没有任何东西检查 push / PR —— 一个破坏 lint 或测试的提交要等到
-# 发版才第一次被拦住（P2-52）。这里复用同一套门禁步骤，不涉及签名与发布。
+# 日常提交的变更感知增量门禁。发布 workflow（desktop-release.yml）只在打 tag 时运行，
+# 发版前仍必须以本地 npm run check 与 desktop-release.yml 的全量 quality job 为准。
+# 这里复用 scripts/test-impact.mjs 的同一套变更映射：只跑命中范围的检查。
 name: Desktop CI
 
 on:
@@ -23,6 +23,9 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # 变更感知需要 PR base / push before 提交在本地对象库里。
+          fetch-depth: 0
 
       # 版本由 package.json 的 `packageManager` 单点决定；两处同时写会让
       # action 报 `Multiple versions of pnpm specified` 并让整个 job 失败
@@ -37,7 +40,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
+      - name: Detect change scope
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --github-output
+
       - name: Cache Rust dependencies
+        if: steps.scope.outputs.js == 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri/protocol-fixture -> ../target
@@ -45,25 +56,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install JavaScript dependencies
+        if: steps.scope.outputs.js == 'true'
         run: pnpm install --frozen-lockfile --prefer-offline
 
-      - name: Prepare builtin plugin resources
-        # JavaScript's check:builtin compares these generated files to source.
-        # The standalone protocol fixture itself does not run tauri-build.
-        run: pnpm run prep:builtin
-
-      - name: Prepare pstack builtin snapshot
-        # check:static 里的 check:pstack 与 check:builtin 同一条纪律：资源是
-        # 构建期产物，先生成再校验；缺产物时 --check 直接报错而不是静默放行。
+      - name: Run changed-scope JavaScript checks
+        if: steps.scope.outputs.js == 'true'
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           # 显式传同一个镜像仓 tag：CI 不允许依赖脚本里的硬编码兜底
           # （CI=true 时脚本本身也会拒绝静默回退）。
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
-        run: pnpm run prep:pstack
-
-      # 本地与两条 workflow 共用同一份清单；release 编译由平台打包 job 负责。
-      - name: Check JavaScript, plugins and UI bundle
-        run: pnpm run check:js
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group js
 
   quality-rust:
     name: macOS Rust tests + Clippy
@@ -74,15 +77,22 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
 
-      - name: Check Rust formatting before restoring build cache
-        run: npm run check:rust:fmt
+      - name: Detect change scope
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --github-output
 
       - name: Cache Rust dependencies
+        if: steps.scope.outputs.rust == 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
@@ -91,16 +101,15 @@ jobs:
           shared-key: ci-${{ runner.os }}-${{ runner.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Check Rust tests and Clippy
-        # check:rust:tests 自己先备产物：tauri.conf.json 的 bundle.resources 登记了
-        # builtin-plugins 与 pstack 两项，tauri-build 逐个校验目录存在，缺一个
-        # cargo test 就死于 `resource path 'resources/...' doesn't exist`。
-        # 产物备好后再 --check 一遍：装进安装包/参与编译的必须是镜像仓那一版，
-        # 空目录或半份内容过不去。CI 必须显式给镜像仓 tag（CI=true 时脚本拒绝
-        # 静默回退到硬编码兜底）。
+      - name: Run changed-scope Rust checks
+        # 格式、产物准备（builtin / pstack / frontendDist）、cargo check、
+        # 定向 cargo test 与 --lint 的 Clippy 都由同一脚本按变更范围安排；
+        # CI 必须显式给镜像仓 tag（CI=true 时脚本拒绝静默回退）。
+        if: steps.scope.outputs.rust == 'true'
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
-        run: npm run check:rust:tests
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group rust --lint
 
   # Preserve the existing required-check name. A failed/cancelled/skipped
   # dependency must fail this gate rather than report a successful skip.
@@ -111,6 +120,8 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
 
       - name: Require every quality check to pass
         env:
@@ -130,43 +141,38 @@ jobs:
   # `cargo test` 编译的目标覆盖 `--all-targets` 的那些（本 crate 没有 bench /
   # example），所以是**取代不是叠加**。仍然不签名、不打包；前端产物只需要存在一个
   # dist 目录，tauri-build 会校验 `frontendDist` 路径，因此先造一个最小 index.html。
+  #
+  # 2026-12 起改为变更感知：prep 与 cargo test 由 scripts/test-impact.mjs 按
+  # --group windows 直接安排（本 job 刻意不装 pnpm，也不跑 fmt / clippy）。
   windows-compile:
     name: Windows compile + tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Detect change scope
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --github-output
 
       - name: Cache Rust dependencies
+        if: steps.scope.outputs.rust == 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
           shared-key: ci-windows-x86_64
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Provide a minimal frontendDist
-        # 与 quality job 同一份脚本：tauri-codegen 在 frontendDist 目录不存在时
-        # 直接 panic。只在缺产物时补一个占位页，绝不覆盖已构建的前端。
+      - name: Run changed-scope Windows checks
+        # 判据口径与本地一致（--locked），但不带 clippy / fmt；prep 由脚本用
+        # node 直调脚本本体，不依赖 pnpm。
+        if: steps.scope.outputs.rust == 'true'
         shell: bash
-        run: node scripts/prepare-frontend-dist.mjs
-
-      - name: Prepare builtin plugin resources
-        # 本 job 刻意不装 pnpm（只用 node 内置模块够跑），所以直调脚本本体。
-        # build script 校验的是 tauri.conf.json 里登记的全部 bundle.resources，
-        # 不只是 frontendDist——少这一步，下面那条 cargo 命令会与 quality job
-        # 同样死于 `resource path 'resources/builtin-plugins' doesn't exist`。
-        shell: bash
-        run: node scripts/prepare-builtin-plugins.mjs
-
-      - name: Prepare pstack builtin snapshot
-        # 同上：bundle.resources 里的每一项都会被 build script 校验。
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
-        shell: bash
-        run: |
-          node scripts/prepare-pstack-bundle.mjs
-          node scripts/prepare-pstack-bundle.mjs --check
-
-      - name: Run Rust tests on Windows
-        # 判据口径与本地 `npm run check` 的 check:rust 一致（`--locked`），只是不带
-        # clippy：Windows 上再跑一次 clippy 是另一次全量编译，真需要时再加。
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group windows

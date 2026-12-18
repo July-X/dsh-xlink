@@ -53,6 +53,7 @@ npm run deps
 npm run dev          # 开发运行，先把内核装上
 npm run build
 npm run check:static # 静态检查，不编译 Rust
+npm run test:changed # 按变更范围运行受影响检查（先看计划加 -- --plan）
 
 # 完整门禁；干净 checkout 先跑 npm run prep:builtin && npm run prep:pstack（build / dev 会自己跑）
 npm run check
