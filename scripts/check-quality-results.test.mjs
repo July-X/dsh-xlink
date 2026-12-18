@@ -41,9 +41,15 @@ function jobs(source) {
   return blocks;
 }
 
-test('CI and release keep complete parallel quality gates and trusted cache namespaces', () => {
+test('CI and release keep parallel quality gates, change-aware CI and trusted cache namespaces', () => {
+  const sources = Object.fromEntries(
+    ['desktop-ci.yml', 'desktop-release.yml'].map((name) => [
+      name,
+      readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8'),
+    ]),
+  );
   const workflows = ['desktop-ci.yml', 'desktop-release.yml'].map((name) => {
-    const source = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
+    const source = sources[name];
     assert.doesNotMatch(source, /^\s+paths(?:-ignore)?:/m, 'Do not silently skip required checks');
     return jobs(source);
   });
@@ -57,28 +63,48 @@ test('CI and release keep complete parallel quality gates and trusted cache name
 
     const js = workflow.get('quality-js');
     const rust = workflow.get('quality-rust');
-    assert.match(js, /run: pnpm run check:js\n/);
     assert.doesNotMatch(js, /needs:.*quality-rust/);
     assert.doesNotMatch(rust, /needs:.*quality-js/);
-    assert.match(rust, /run: npm run check:rust:fmt/);
-    assert.match(rust, /run: npm run check:rust:tests/);
-    assert.ok(rust.indexOf('run: npm run check:rust:fmt') < rust.indexOf('uses: Swatinem/rust-cache@'));
     assert.match(rust, /shared-key: ci-\$\{\{ runner.os \}\}-\$\{\{ runner.arch \}\}/);
     assert.match(js, /runs-on: macos-15-intel/);
     for (const block of [js, rust]) {
       assert.match(block, /save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}/);
     }
+    assert.match(js, /shared-key: protocol-fixture-/);
+
     if (workflowIndex === 0) {
+      assert.match(js, /fetch-depth: 0/);
+      // desktop-ci 按变更范围增量执行，不再每次全量；detect 输出驱动 job 内重步骤。
+      assert.match(js, /--github-output/);
+      assert.match(js, /--base /);
+      assert.match(js, /--group js/);
+      assert.doesNotMatch(js, /run: pnpm run check:js\n/);
+      assert.match(rust, /--github-output/);
+      assert.match(rust, /--base /);
+      assert.match(rust, /--group rust --lint/);
+      assert.doesNotMatch(rust, /run: npm run check:rust:fmt/);
+      assert.doesNotMatch(rust, /run: npm run check:rust:tests/);
+      assert.match(rust, /steps\.scope\.outputs\.rust == 'true'/);
       assert.match(rust, /platform: \[macos-15-intel, macos-15\]/);
       assert.match(rust, /runs-on: \$\{\{ matrix\.platform \}\}/);
     } else {
+      // 发布流水线必须保留完整全量门禁。
+      assert.match(js, /run: pnpm run check:js\n/);
+      assert.match(rust, /run: npm run check:rust:fmt/);
+      assert.match(rust, /run: npm run check:rust:tests/);
+      assert.ok(rust.indexOf('run: npm run check:rust:fmt') < rust.indexOf('uses: Swatinem/rust-cache@'));
       assert.match(rust, /^    runs-on: macos-15$/m);
     }
-    assert.match(js, /shared-key: protocol-fixture-/);
   }
   const windows = workflows[0].get('windows-compile');
   assert.match(windows, /name: Windows compile \+ tests/);
-  assert.match(windows, /run: cargo test --manifest-path src-tauri\/Cargo.toml --locked/);
+  assert.match(windows, /steps\.scope\.outputs\.rust == 'true'/);
+  assert.match(windows, /--github-output/);
+  assert.match(windows, /--base /);
+  assert.match(windows, /--group windows/);
+  assert.doesNotMatch(windows, /uses: pnpm\/action-setup/);
+  assert.doesNotMatch(windows, /run: pnpm /);
+  assert.ok(sources['desktop-ci.yml'].includes('github.event.pull_request.base.sha || github.event.before'));
   const releaseBuild = workflows[1].get('build');
   assert.match(releaseBuild, /shared-key: release-\$\{\{ runner.os \}\}-\$\{\{ matrix.target \}\}/);
   assert.doesNotMatch(releaseBuild, /src-tauri\/target\/release\//);

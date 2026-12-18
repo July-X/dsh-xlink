@@ -71,26 +71,51 @@ test('Rust 清单自带产物准备：干净 checkout 上直接跑 Rust 门禁�
   }
 });
 
-test('日常与发布的并行 quality job 共用清单，并先生成内置资源', () => {
-  for (const name of ['desktop-ci', 'desktop-release']) {
-    const source = read(`../.github/workflows/${name}.yml`);
-    for (const [job, prepare, checks] of [
-      ['quality-js', 'pnpm run prep:builtin', ['pnpm run check:js']],
-      // quality-rust 的产物准备由 check:rust:tests 自己带（package.json 的前置），
-      // workflow 里不再单列一步——单列就会和总闸里的同一条命令重复执行。
-      ['quality-rust', null, ['npm run check:rust:fmt', 'npm run check:rust:tests']],
-    ]) {
-      const quality = source.match(new RegExp(`^  ${job}:\\n([\\s\\S]*?)(?=^  \\S|$(?![\\s\\S]))`, 'm'))?.[1];
-      assert.ok(quality, `${name} 缺少 ${job}`);
-      const runs = [...quality.matchAll(/^\s+run: (.+)$/gm)].map((match) => match[1]);
-      for (const command of [...(prepare ? [prepare] : []), ...checks]) {
-        assert.equal(runs.filter((run) => run === command).length, 1, `${name}/${job}: ${command}`);
-      }
-      // fmt does not execute the application build script; all compilation follows prep.
-      if (prepare) {
-        assert.ok(runs.indexOf(prepare) < runs.indexOf(checks.at(-1)));
-      }
-      assert.ok(!runs.some((run) => /^cargo\b/.test(run)), 'Rust 清单应复用 package.json');
+test('统一入口 test:changed 映射到按变更范围执行的脚本', () => {
+  assert.equal(scripts['test:changed'], 'node scripts/test-impact.mjs');
+});
+
+test('发布 quality job 保留完整清单并先生成内置资源；日常 CI 走变更感知脚本', () => {
+  const jobBlock = (source, job) =>
+    source.match(new RegExp(`^  ${job}:\\n([\\s\\S]*?)(?=^  \\S|$(?![\\s\\S]))`, 'm'))?.[1];
+
+  const release = read('../.github/workflows/desktop-release.yml');
+  for (const [job, prepare, checks] of [
+    ['quality-js', 'pnpm run prep:builtin', ['pnpm run check:js']],
+    // quality-rust 的产物准备由 check:rust:tests 自己带（package.json 的前置），
+    // workflow 里不再单列一步——单列就会和总闸里的同一条命令重复执行。
+    ['quality-rust', null, ['npm run check:rust:fmt', 'npm run check:rust:tests']],
+  ]) {
+    const quality = jobBlock(release, job);
+    assert.ok(quality, `desktop-release 缺少 ${job}`);
+    const runs = [...quality.matchAll(/^\s+run: (.+)$/gm)].map((match) => match[1]);
+    for (const command of [...(prepare ? [prepare] : []), ...checks]) {
+      assert.equal(runs.filter((run) => run === command).length, 1, `desktop-release/${job}: ${command}`);
     }
+    // fmt does not execute the application build script; all compilation follows prep.
+    if (prepare) {
+      assert.ok(runs.indexOf(prepare) < runs.indexOf(checks.at(-1)));
+    }
+    assert.ok(!runs.some((run) => /^cargo\b/.test(run)), 'Rust 清单应复用 package.json');
+  }
+
+  const ci = read('../.github/workflows/desktop-ci.yml');
+  for (const [job, groupPattern] of [
+    ['quality-js', /--group js\b/],
+    ['quality-rust', /--group rust --lint\b/],
+  ]) {
+    const quality = jobBlock(ci, job);
+    assert.ok(quality, `desktop-ci 缺少 ${job}`);
+    const runs = [...quality.matchAll(/^\s+run: (.+)$/gm)].map((match) => match[1]);
+    assert.ok(
+      runs.some((run) => run.startsWith('node scripts/test-impact.mjs') && /--base\b/.test(run) && groupPattern.test(run)),
+      `desktop-ci/${job} 必须通过 test-impact 按 --base 变更范围执行`,
+    );
+    assert.ok(
+      runs.some((run) => run.startsWith('node scripts/test-impact.mjs') && /--github-output\b/.test(run)),
+      `desktop-ci/${job} 必须先 detect 变更范围`,
+    );
+    assert.ok(!runs.some((run) => /^(?:pnpm|npm) run check:js\b|^npm run check:rust:(?:fmt|tests)\b/.test(run)));
+    assert.ok(!runs.some((run) => /^cargo\b/.test(run)), 'Rust 检查由 test-impact 脚本安排');
   }
 });

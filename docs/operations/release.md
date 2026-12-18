@@ -2,6 +2,8 @@
 
 `.github/workflows/desktop-release.yml` 负责生成并发布 macOS（Intel 与 Apple Silicon）与 Windows x86_64 安装包。不增加 Linux / Ubuntu runner、制品或文案。发布只接受已推送且位于 `main` 上的 `desktop-v<version>` tag；手动 dispatch 也必须从 `main` 发起，并已有指向该 commit 的正确 tag。
 
+发布仍是**全量门禁**：发版前本地完整执行 `npm run check`，`desktop-release.yml` 的 `quality-js` / `quality-rust` 保留完整全量命令（`pnpm run check:js`、`npm run check:rust:fmt`、`npm run check:rust:tests`），不因变更范围缩减。日常 `desktop-ci.yml` 是变更感知的增量门禁（`scripts/test-impact.mjs`，只跑变更命中范围），不能替代这里的全量检查。
+
 ## 发布操作
 
 明确要求发布即授权版本更新、检查、提交和推送，无需逐步再次确认。开发任务默认仅本地提交；没有发布或推送指令时不推远端。提交只暂存本次改动文件，提交前检查暂存区，避免卷入并行会话改动。
@@ -41,7 +43,7 @@
 ## 时序
 
 1. `preflight` 在 Intel macOS runner 上校验来源 commit、tag 格式，以及**三处**版本一致性：`package.json`、`src-tauri/tauri.conf.json`、**`src-tauri/Cargo.toml`**。第三处不能漏：Cargo 的 `version` 是 `CARGO_PKG_VERSION` 的来源，而 `releases.rs` 把它当对外 User-Agent（`dsh-xlink/<版本>`），漏同步会让外壳向 npm registry / GitHub 自称另一个版本。
-2. `quality-js`、`quality-rust` 与三个平台的 `build` 在预检通过后并行启动。前两者分别执行 JavaScript / 轻量协议夹具 / UI 门禁与 macOS Rust 格式 / 测试 / Clippy，`quality` 保留 `Quality gates` 名称并要求两者都成功，失败、取消或跳过不会变成绿色。构建矩阵的 `macos-intel`（`x86_64-apple-darwin`）与 `macos-arm64`（`aarch64-apple-darwin`）都在 `macos-15`（Apple Silicon arm64）runner 上用 `--target` 构建，Windows 在 `windows-latest` 上构建；发布里的 `quality-rust` 也跑在 `macos-15` 上，`max-parallel: 3`。`desktop-ci.yml` 的 `quality-rust` 也在两个 macOS runner 上跑同一套测试与 Clippy。
+2. `quality-js`、`quality-rust` 与三个平台的 `build` 在预检通过后并行启动。前两者分别执行 JavaScript / 轻量协议夹具 / UI 门禁与 macOS Rust 格式 / 测试 / Clippy，`quality` 保留 `Quality gates` 名称并要求两者都成功，失败、取消或跳过不会变成绿色。构建矩阵的 `macos-intel`（`x86_64-apple-darwin`）与 `macos-arm64`（`aarch64-apple-darwin`）都在 `macos-15`（Apple Silicon arm64）runner 上用 `--target` 构建，Windows 在 `windows-latest` 上构建；发布里的 `quality-rust` 也跑在 `macos-15` 上，`max-parallel: 3`。`desktop-ci.yml` 的 `quality-rust` 同样在两个 macOS runner 上运行，但按 `scripts/test-impact.mjs` 的变更范围执行定向测试并在命中时跑 Clippy，不再每次全量。
 3. 平台 `build` 只执行签名构建并上传 Actions artifact，不创建或修改 GitHub Release。这样质量检查不会留下半成品，各平台也不再争用同一份 `latest.json`。
 4. `publish` 只在预检、质量门禁和三个平台构建全部成功后运行。它下载三个 artifact，校验八个安装/更新文件各有且只有一份（Intel 与 Apple Silicon 各一份 DMG、updater 包及签名，Windows 安装包及签名），由 `scripts/generate-updater-manifest.mjs` 生成 `latest.json`，再一次性上传全部资产。
 
