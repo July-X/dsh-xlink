@@ -161,7 +161,7 @@ pub(super) fn is_physical(interface: &LanInterface) -> bool {
         && interfaces.iter().any(|candidate| {
             candidate
                 .bsd_name()
-                .is_some_and(|name| name.to_string() == interface.name)
+                .is_some_and(|name| name == interface.name)
                 && matches!(
                     candidate.interface_type(),
                     Some(SCNetworkInterfaceType::Ethernet | SCNetworkInterfaceType::IEEE80211)
