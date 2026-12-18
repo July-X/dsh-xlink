@@ -1905,13 +1905,19 @@ fn materialize_inner(
     }
 
     let mut actual = item.mode.clone();
-    if item.mode == "link" && make_dir_link(&resolved_source, target).is_err() {
-        // 链接失败（Windows 权限、文件系统不支持）→ 降级复制
-        actual = String::from("copy");
-        eprintln!(
-            "dsh-xlink: link failed for {}; falling back to copy",
-            item.id
-        );
+    if item.mode == "link" {
+        if let Err(error) = make_dir_link(&resolved_source, target) {
+            // 链接失败（Windows 权限、文件系统不支持）→ 降级复制
+            actual = String::from("copy");
+            crate::shell::shell_events::record(
+                "plugin-wiring",
+                &format!("插件 {} 无法创建目录链接（{error}），已降级为复制", item.id),
+            );
+            eprintln!(
+                "dsh-xlink: link failed for {}; falling back to copy",
+                item.id
+            );
+        }
     }
     if actual == "copy" {
         copy_tree(source, target).map_err(|e| {
@@ -1967,11 +1973,11 @@ fn remove_materialized_at(target: &Path, meta_path: &Path) {
     match fs::symlink_metadata(target) {
         Ok(md) if md.file_type().is_symlink() => remove_link(target),
         Ok(_) => {
-            let _ = fs::remove_dir_all(target);
+            let _ = crate::shell::link::retry_transient_io(&mut || fs::remove_dir_all(target));
         }
         Err(_) => {}
     }
-    let _ = fs::remove_file(meta_path);
+    let _ = crate::shell::link::retry_transient_io(&mut || fs::remove_file(meta_path));
 }
 
 /// P4 主路径：从指定实例的 extensions 中移除插件。
@@ -3178,7 +3184,8 @@ pub(crate) fn install_prepared_for_instance(
     })?;
     let applied = (|| {
         if target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| AppError::Io(e.to_string()))?;
+            crate::shell::link::retry_transient_io(&mut || fs::remove_dir_all(&target))
+                .map_err(|e| AppError::Io(e.to_string()))?;
         }
         let kernel = crate::kernel::kernel_adapter::lookup(family)
             .and_then(|adapter| adapter.resolve_install_dir(&plan.kernel_version))

@@ -69,16 +69,16 @@ fn copy_with_links(
     if meta.file_type().is_symlink() {
         link(source, target, &meta)?;
     } else if meta.is_dir() {
-        fs::create_dir_all(target)?;
-        for entry in fs::read_dir(source)? {
+        retry_io(|| fs::create_dir_all(target))?;
+        for entry in retry_io(|| fs::read_dir(source))? {
             let entry = entry?;
             copy_with_links(&entry.path(), &target.join(entry.file_name()), link)?;
         }
     } else if meta.is_file() {
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
+            retry_io(|| fs::create_dir_all(parent))?;
         }
-        fs::copy(source, target)?;
+        retry_io(|| fs::copy(source, target))?;
     } else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -98,6 +98,12 @@ fn unportable(path: &Path) -> io::Error {
     )
 }
 
+/// 安全软件过滤器会把复制 / 删除瞬时拒为 os error 5/32/33；整棵 profile
+/// 依赖树有上千次写入，一次抖动不该让预检应用事务整体回滚。
+fn retry_io<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    crate::shell::link::retry_transient_io(&mut operation)
+}
+
 fn directory_link(_meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -110,20 +116,22 @@ fn directory_link(_meta: &fs::Metadata) -> bool {
 
 fn make_link(source: &Path, target: &Path, _dir: bool) -> io::Result<()> {
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+        retry_io(|| fs::create_dir_all(parent))?;
     }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, target)
-    }
-    #[cfg(windows)]
-    if _dir && source.is_absolute() {
-        crate::shell::link::make_junction(source, target)
-    } else if _dir {
-        crate::shell::link::make_dir_link(source, target)
-    } else {
-        std::os::windows::fs::symlink_file(source, target)
-    }
+    retry_io(|| {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(source, target)
+        }
+        #[cfg(windows)]
+        if _dir && source.is_absolute() {
+            crate::shell::link::make_junction(source, target)
+        } else if _dir {
+            crate::shell::link::make_dir_link(source, target)
+        } else {
+            std::os::windows::fs::symlink_file(source, target)
+        }
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -255,12 +263,17 @@ pub(super) fn apply_profile(
     }
     let lock = profile.join("pnpm-lock.yaml");
     match fs::read(artifact.join("pnpm-lock.yaml")) {
-        Ok(bytes) => crate::shell::atomic_write::atomic_write_private(&lock, &bytes)?,
+        Ok(bytes) => retry_io(|| crate::shell::atomic_write::atomic_write_private(&lock, &bytes))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => remove(&lock)?,
         Err(e) => return Err(e),
     }
     // 下次进入接线、尤其启动/切换内核前，必须强制重建含沙盒绝对路径的 pnpm 元数据。
-    crate::shell::atomic_write::atomic_write_private(&profile.join(".xlink-prepared-store"), b"4")
+    retry_io(|| {
+        crate::shell::atomic_write::atomic_write_private(
+            &profile.join(".xlink-prepared-store"),
+            b"4",
+        )
+    })
 }
 
 pub(crate) struct Draft {
@@ -621,9 +634,9 @@ impl Backup {
                     let working = backup.dir.join("working");
                     // 复制失败或复制期间中断时，正式位置仍是完整的原件。
                     copy(path, &working, None)?;
-                    fs::rename(path, &saved)?;
+                    retry_io(|| fs::rename(path, &saved))?;
                     backup.saved.push((path.clone(), Some(saved.clone())));
-                    fs::rename(&working, path)?;
+                    retry_io(|| fs::rename(&working, path))?;
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     backup.saved.push((path.clone(), None))
@@ -634,7 +647,9 @@ impl Backup {
         Ok(backup)
     }
     pub fn commit(mut self) -> io::Result<()> {
-        crate::shell::atomic_write::atomic_write_private(&self.dir.join(".committed"), b"1")?;
+        retry_io(|| {
+            crate::shell::atomic_write::atomic_write_private(&self.dir.join(".committed"), b"1")
+        })?;
         self.committed = true;
         Ok(())
     }
@@ -646,7 +661,7 @@ impl Backup {
             }
             remove(path)?;
             if let Some(saved) = saved {
-                fs::rename(saved, path)?;
+                retry_io(|| fs::rename(saved, path))?;
             }
             self.saved.pop();
         }
@@ -663,8 +678,10 @@ fn remove(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         #[cfg(windows)]
         Ok(meta) if directory_link(&meta) => crate::shell::link::remove_dir_link(path),
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            retry_io(|| fs::remove_dir_all(path))
+        }
+        Ok(_) => retry_io(|| fs::remove_file(path)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
