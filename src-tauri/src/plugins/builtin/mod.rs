@@ -264,7 +264,7 @@ pub(crate) fn probe_status(
     let kernel_fingerprint =
         kernel_root.and_then(|root| materialize::kernel_fingerprint(root).ok());
     let wired = read_patch(dsh_home, profile)
-        .map(|text| text.contains(spec.row_id))
+        .map(|text| wiring::has_row(&text, spec.row_id))
         .unwrap_or(false);
     let load_state = if !wired {
         "disabled"
@@ -630,5 +630,31 @@ mod tests {
         ensure_unwired(spec, &home, "web").unwrap();
 
         assert_eq!(fs::read_to_string(patch_path(&home, "web")).unwrap(), user);
+    }
+
+    #[test]
+    fn side_chat_probe_and_enable_ignore_the_history_preset_row() {
+        let scratch = Scratch::new("side-chat-preset");
+        let home = scratch.home();
+        let kernel = scratch.kernel();
+        let side_chat = builtins::find(builtins::SIDE_CHAT).unwrap();
+        let preset = &builtins::SIDE_CHAT_PRESET;
+        ensure_wired(preset, &scratch.source(preset), &home, "web", &kernel).unwrap();
+
+        let before = probe_status(side_chat, &home, "web", Some(&kernel), "release");
+        assert!(!before.wired, "历史预设行不是侧边对话的接线行");
+        assert_eq!(before.load_state, "disabled");
+
+        let wired =
+            ensure_wired(side_chat, &scratch.source(side_chat), &home, "web", &kernel).unwrap();
+        assert!(wired.row_added);
+        let after = probe_status(side_chat, &home, "web", Some(&kernel), "release");
+        assert!(after.wired);
+        assert_eq!(after.load_state, "prepared");
+
+        assert!(ensure_unwired(side_chat, &home, "web").unwrap());
+        let patch = fs::read_to_string(patch_path(&home, "web")).unwrap();
+        assert!(patch.contains("- id: xlink-side-chat-preset\n"));
+        assert!(!patch.contains("- id: xlink-side-chat\n"));
     }
 }

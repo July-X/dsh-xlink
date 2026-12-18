@@ -37,7 +37,39 @@ fn row_block(row_id: &str, entry_rel: &str) -> String {
 
 /// 接线行是否已在（按行 id + 路径 token 双判据，与技能接线一致）。
 pub(crate) fn row_present(text: &str, row_id: &str, entry_rel: &str) -> bool {
-    text.contains(row_id) && text.contains(&name_token(entry_rel))
+    has_row(text, row_id) && text.contains(&name_token(entry_rel))
+}
+
+/// 是否有一条 id 恰好等于 `row_id` 的 insert 行；不能用 `text.contains(row_id)`，
+/// 因为 `xlink-side-chat` 是 `xlink-side-chat-preset` 的前缀。
+pub(crate) fn has_row(text: &str, row_id: &str) -> bool {
+    serde_yaml::from_str::<Option<Vec<serde_yaml::Value>>>(text)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .iter()
+        .any(|patch| {
+            patch
+                .get("insert")
+                .and_then(serde_yaml::Value::as_sequence)
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.get("id").and_then(serde_yaml::Value::as_str) == Some(row_id)
+                    })
+                })
+        })
+}
+
+/// 原文里是否出现了独立的行 id；`xlink-side-chat` 不算出现在 `xlink-side-chat-preset` 里。
+fn mentions_row(text: &str, row_id: &str) -> bool {
+    let is_id_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    text.match_indices(row_id).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(is_id_char)
+            && !text[at + row_id.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_id_char)
+    })
 }
 
 /// 追加自有接线行；已在（id + 当前路径）时原样返回 `Ok(None)`。
@@ -88,7 +120,7 @@ fn legacy_model_entry(row: &serde_yaml::Value) -> bool {
 /// 从属行，直到下一个 4 空格列表行或块结束。所在 `- insert:` 块只剩这一
 /// 行时连块头一起摘（块头也是我们写的）；块里还有别的行时只摘自己。
 pub(crate) fn remove_row(text: &str, row_id: &str) -> Result<Option<String>, String> {
-    if !text.contains(row_id) {
+    if !mentions_row(text, row_id) {
         return Ok(None);
     }
     if !looks_like_patch_list(text) {
@@ -282,6 +314,27 @@ mod tests {
         assert!(remove_row("- insert:\n    - id: other\n", ROW_ID)
             .unwrap()
             .is_none());
+    }
+
+    /// 侧聊历史预设的 id 以 `xlink-side-chat` 开头，但它不是侧聊本体的接线行。
+    #[test]
+    fn side_chat_row_is_not_confused_with_its_preset() {
+        let row_id = "xlink-side-chat";
+        let rel = "../../extensions/builtin/side-chat/0.1.0/fp-1/compat-a/host/index.js";
+        let preset_only = ensure_row(
+            "# c\n",
+            "xlink-side-chat-preset",
+            "../../extensions/builtin/side-chat-preset/0.1.0/fp-1/compat-a/host/index.js",
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(!row_present(&preset_only, row_id, rel));
+        assert_eq!(remove_row(&preset_only, row_id).unwrap(), None);
+
+        let wired = ensure_row(&preset_only, row_id, rel).unwrap().unwrap();
+        assert!(row_present(&wired, row_id, rel));
+        assert_eq!(remove_row(&wired, row_id).unwrap().unwrap(), preset_only);
     }
 
     #[test]
