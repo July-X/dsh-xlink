@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
 import {
-  Check, FolderOpen, FolderPlus, History, Link, Monitor, Network, RotateCcw, X,
+  Check, FolderOpen, FolderPlus, History, Link, Monitor, Network, Power, RotateCcw, X,
 } from '@lucide/vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
@@ -132,8 +132,13 @@ onBeforeUnmount(() => {
         <el-button :icon="Link" aria-haspopup="dialog" @click="openDirect">直连设备</el-button>
         <el-button :icon="History" aria-haspopup="dialog" @click="activeDialog = 'history'">历史记录</el-button>
         <el-button :icon="FolderOpen" aria-haspopup="dialog" @click="activeDialog = 'folder'">保存位置</el-button>
+        <el-button
+          :type="snapshot.receiving ? 'default' : 'primary'" :icon="Power" :loading="busy"
+          :disabled="busy || (!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error))"
+          @click="act('set_receive', { enabled: !snapshot.receiving })"
+        >{{ snapshot.receiving ? '关闭接收' : '开启接收' }}</el-button>
         <button
-          class="lan-network" :class="{ connected: snapshot.selected && !snapshot.network_error }" type="button"
+          class="lan-network" :class="{ connected: snapshot.receiving && snapshot.selected && !snapshot.network_error }" type="button"
           aria-haspopup="dialog" aria-description="打开本机网络设置" @click="activeDialog = 'network'"
         >
           <strong><Network :size="15" aria-hidden="true" />
@@ -214,7 +219,7 @@ onBeforeUnmount(() => {
           </el-select>
           <p v-if="snapshot.network_error || snapshot.network_warning">{{ snapshot.network_error || snapshot.network_warning }}</p>
           <p v-else-if="snapshot.selected">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
-          <p v-else>请先确认一张可用的局域网网卡。仅打开此页面不会开启接收。</p>
+          <p v-else>未找到可用的局域网网卡。请检查网络连接；仅打开此页面不会开启接收。</p>
           <p v-if="isMacOS && snapshot.receiving" class="lan-hint">
             macOS 15+ 若系统询问过「本地网络」并被拒绝，需到「系统设置 → 隐私与安全性 → 本地网络」手动打开，系统不会再次询问。
           </p>
@@ -232,10 +237,10 @@ onBeforeUnmount(() => {
             <el-input id="lan-own-address" :model-value="snapshot.direct_address" readonly />
             <p class="lan-hint">通过可信渠道把这整行地址发给对方；地址包含用于校验本机身份的公钥指纹。</p>
           </template>
-          <p v-else class="lan-hint">要分享本机地址，请先在「本机与网络」选择网卡并允许接收。</p>
+          <p v-else class="lan-hint">要分享本机地址，请先在上方开启接收。</p>
           <label for="lan-peer-address">对端直连地址</label>
           <el-input id="lan-peer-address" v-model="peerAddress" :maxlength="128" placeholder="粘贴对端提供的完整直连地址" />
-          <p v-if="!snapshot.selected || snapshot.network_error" class="lan-hint">连接前请先确认本机网卡。</p>
+          <p v-if="!snapshot.selected || snapshot.network_error" class="lan-hint">连接前需要一张可用的局域网网卡。</p>
           <p v-if="actionError" class="lan-alert" role="alert">{{ actionError }}</p>
           <div class="lan-controls">
             <el-button

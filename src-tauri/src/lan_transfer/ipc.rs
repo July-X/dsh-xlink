@@ -79,6 +79,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
     if state.stopped {
         return Err("正在退出 dsh-xlink".into());
     }
+    auto_select(&mut state);
     match action {
         Action::Snapshot => {
             state.browsing = Some(Instant::now() + Duration::from_secs(12));
@@ -198,6 +199,40 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
     }
     Ok(())
 }
+
+/// 未绑定时自动选一张可用的局域网网卡。只绑定、不开启接收；网络变化后接收仍保持关闭。
+fn auto_select(state: &mut State) {
+    let Ok(interfaces) = network::interfaces() else {
+        return;
+    };
+    auto_select_from(state, &interfaces);
+}
+
+fn auto_select_from(state: &mut State, interfaces: &[LanInterface]) {
+    if state.binding.is_some() {
+        return;
+    }
+    let mut last_error = None;
+    for interface in super::network_common::candidates(interfaces) {
+        match Binding::select(interface) {
+            Ok(binding) => {
+                let had_error = state.error.take().is_some();
+                state.binding = Some(binding);
+                if had_error {
+                    state.warning = Some(
+                        "局域网环境已变更，已自动切换到可用网卡；接收已关闭，请按需重新开启".into(),
+                    );
+                }
+                return;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if state.error.is_none() {
+        state.error = last_error;
+    }
+}
+
 fn accept_invite(service: &Service, id: String) -> Result<(), String> {
     let state = service.state.lock().unwrap();
     let view = state
@@ -351,7 +386,8 @@ fn snapshot(service: &Service) -> Value {
         Ok(items) => (items, None),
         Err(err) => (vec![], Some(err)),
     };
-    let state = service.state.lock().unwrap();
+    let mut state = service.state.lock().unwrap();
+    auto_select_from(&mut state, &interfaces);
     let mut peers = state
         .online
         .iter()
@@ -448,6 +484,40 @@ mod tests {
         if let Some(name) = crate::lan_transfer::machine::computer_name() {
             assert_eq!(value["device"], json!(name));
             assert_ne!(value["device"], value["device_id"]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_auto_selects_a_usable_interface_without_enabling_receive() {
+        let _serial = crate::hooks::network::test_lock();
+        let dir = std::env::temp_dir().join(format!("xlink-lan-auto-select-{}", nonce()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = Service::open_in(dir.clone(), &dir).unwrap();
+        let interfaces = network::interfaces().unwrap();
+        let expected = super::super::network_common::candidates(&interfaces)
+            .into_iter()
+            .find(|interface| Binding::select(interface.clone()).is_ok());
+        let value = snapshot(&service);
+        assert_eq!(value["receiving"], json!(false), "自动选卡不能自动开启接收");
+        match expected {
+            Some(interface) => {
+                assert_eq!(value["selected"]["address"], json!(interface.address));
+                assert_eq!(value["network_error"], Value::Null);
+                service
+                    .state
+                    .lock()
+                    .unwrap()
+                    .invalidate(Some("局域网环境已变更，已停止传输，请重新确认网卡".into()));
+                let recovered = snapshot(&service);
+                assert_eq!(recovered["selected"]["address"], json!(interface.address));
+                assert_eq!(recovered["receiving"], json!(false));
+                assert_eq!(recovered["network_error"], Value::Null);
+                assert!(recovered["network_warning"]
+                    .as_str()
+                    .is_some_and(|warning| warning.contains("自动切换")));
+            }
+            None => assert_eq!(value["selected"], Value::Null),
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
