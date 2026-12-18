@@ -1,5 +1,5 @@
 use super::{files::FrozenDirectory, network::Binding, runner, session, state::*, wire};
-use crate::hooks::network::{self, LanInterface};
+use crate::hooks::network::LanInterface;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -200,36 +200,45 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
     Ok(())
 }
 
-/// 未绑定时自动选一张可用的局域网网卡。只绑定、不开启接收；网络变化后接收仍保持关闭。
+/// 未绑定时，只有平台枚举到唯一一张物理网卡才自动绑定；多张物理网卡交给用户选择。
+/// 只绑定、不开启接收；网络变化后接收仍保持关闭。
 fn auto_select(state: &mut State) {
-    let Ok(interfaces) = network::interfaces() else {
+    let Ok(interfaces) = super::network_common::physical_interfaces() else {
         return;
     };
     auto_select_from(state, &interfaces);
+}
+
+fn only_interface(interfaces: &[LanInterface]) -> Option<&LanInterface> {
+    match interfaces {
+        [only] => Some(only),
+        _ => None,
+    }
 }
 
 fn auto_select_from(state: &mut State, interfaces: &[LanInterface]) {
     if state.binding.is_some() {
         return;
     }
-    let mut last_error = None;
-    for interface in super::network_common::candidates(interfaces) {
-        match Binding::select(interface) {
-            Ok(binding) => {
-                let had_error = state.error.take().is_some();
-                state.binding = Some(binding);
-                if had_error {
-                    state.warning = Some(
-                        "局域网环境已变更，已自动切换到可用网卡；接收已关闭，请按需重新开启".into(),
-                    );
-                }
-                return;
+    let Some(interface) = only_interface(interfaces) else {
+        return;
+    };
+    match Binding::select(interface.clone()) {
+        Ok(binding) => {
+            let had_error = state.error.take().is_some();
+            state.binding = Some(binding);
+            if had_error {
+                state.warning = Some(
+                    "局域网环境已变更，已自动切换到唯一可用的物理网卡；接收已关闭，请按需重新开启"
+                        .into(),
+                );
             }
-            Err(error) => last_error = Some(error),
         }
-    }
-    if state.error.is_none() {
-        state.error = last_error;
+        Err(error) => {
+            if state.error.is_none() {
+                state.error = Some(error);
+            }
+        }
     }
 }
 
@@ -382,7 +391,7 @@ fn parse_direct_address(address: &str) -> Option<(SocketAddrV4, String)> {
 }
 
 fn snapshot(service: &Service) -> Value {
-    let (interfaces, interface_error) = match network::interfaces() {
+    let (interfaces, interface_error) = match super::network_common::physical_interfaces() {
         Ok(items) => (items, None),
         Err(err) => (vec![], Some(err)),
     };
@@ -418,6 +427,8 @@ fn snapshot(service: &Service) -> Value {
         .receiver
         .as_ref()
         .and_then(|rx| rx.discovery_warning.as_ref());
+    let selection_warning = (state.binding.is_none() && interfaces.len() > 1)
+        .then_some("检测到多张物理网卡，请在「本机与网络」选择要用于传输的网卡");
     let network_warning = if state.blocked {
         Some(runner::LOCAL_NETWORK_HINT)
     } else {
@@ -425,6 +436,7 @@ fn snapshot(service: &Service) -> Value {
             .warning
             .as_deref()
             .or(discovery_warning.map(String::as_str))
+            .or(selection_warning)
     };
     json!({
         "supported": true, "device": service.name.clone(), "device_id": wire::device(&service.id), "interfaces": interfaces,
@@ -494,15 +506,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("xlink-lan-auto-select-{}", nonce()));
         std::fs::create_dir_all(&dir).unwrap();
         let service = Service::open_in(dir.clone(), &dir).unwrap();
-        let interfaces = network::interfaces().unwrap();
-        let expected = super::super::network_common::candidates(&interfaces)
-            .into_iter()
-            .find(|interface| Binding::select(interface.clone()).is_ok());
+        let interfaces = super::super::network_common::physical_interfaces().unwrap();
+        let expected = match interfaces.as_slice() {
+            [only] => Binding::select(only.clone()).ok(),
+            _ => None,
+        };
         let value = snapshot(&service);
         assert_eq!(value["receiving"], json!(false), "自动选卡不能自动开启接收");
         match expected {
             Some(interface) => {
-                assert_eq!(value["selected"]["address"], json!(interface.address));
+                assert_eq!(
+                    value["selected"]["address"],
+                    json!(interface.interface.address)
+                );
                 assert_eq!(value["network_error"], Value::Null);
                 service
                     .state
@@ -510,16 +526,45 @@ mod tests {
                     .unwrap()
                     .invalidate(Some("局域网环境已变更，已停止传输，请重新确认网卡".into()));
                 let recovered = snapshot(&service);
-                assert_eq!(recovered["selected"]["address"], json!(interface.address));
+                assert_eq!(
+                    recovered["selected"]["address"],
+                    json!(interface.interface.address)
+                );
                 assert_eq!(recovered["receiving"], json!(false));
                 assert_eq!(recovered["network_error"], Value::Null);
                 assert!(recovered["network_warning"]
                     .as_str()
                     .is_some_and(|warning| warning.contains("自动切换")));
             }
-            None => assert_eq!(value["selected"], Value::Null),
+            None => {
+                assert_eq!(value["selected"], Value::Null);
+                if interfaces.len() > 1 {
+                    assert!(value["network_warning"]
+                        .as_str()
+                        .is_some_and(|warning| warning.contains("多张物理网卡")));
+                }
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_selection_requires_exactly_one_interface() {
+        let interface = LanInterface {
+            name: "Ethernet".into(),
+            address: "192.168.1.2".into(),
+            netmask: "255.255.255.0".into(),
+            cidr: "192.168.1.0/24".into(),
+        };
+        assert!(only_interface(&[]).is_none());
+        assert_eq!(
+            only_interface(std::slice::from_ref(&interface)),
+            Some(&interface)
+        );
+        assert!(
+            only_interface(&[interface.clone(), interface]).is_none(),
+            "多张物理网卡必须由用户选择"
+        );
     }
 
     #[test]

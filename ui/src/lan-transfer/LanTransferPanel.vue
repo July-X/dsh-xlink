@@ -206,11 +206,11 @@ onBeforeUnmount(() => {
         <div v-if="activeDialog === 'network'" class="lan-settings">
           <p>本机名称：<strong>{{ snapshot.device }}</strong></p>
           <p>本机设备编号：<strong>{{ snapshot.device_id }}</strong></p>
-          <label for="lan-interface">绑定网卡</label>
+          <label for="lan-interface">物理网卡</label>
           <el-select
             id="lan-interface" class="lan-interface" popper-class="lan-interface-options" fit-input-width
             :model-value="snapshot.network_error ? '' : interfaceKey(snapshot.selected)"
-            placeholder="请选择本地网卡" :disabled="busy || !snapshot.interfaces.length" @change="selectInterface"
+            placeholder="请选择物理网卡" :disabled="busy || !snapshot.interfaces.length" @change="selectInterface"
           >
             <el-option
               v-for="binding in snapshot.interfaces" :key="interfaceKey(binding)"
@@ -219,7 +219,7 @@ onBeforeUnmount(() => {
           </el-select>
           <p v-if="snapshot.network_error || snapshot.network_warning">{{ snapshot.network_error || snapshot.network_warning }}</p>
           <p v-else-if="snapshot.selected">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
-          <p v-else>未找到可用的局域网网卡。请检查网络连接；仅打开此页面不会开启接收。</p>
+          <p v-else>未找到可用的物理网卡。请检查网络连接；虚拟网卡不参与传输，仅打开此页面不会开启接收。</p>
           <p v-if="isMacOS && snapshot.receiving" class="lan-hint">
             macOS 15+ 若系统询问过「本地网络」并被拒绝，需到「系统设置 → 隐私与安全性 → 本地网络」手动打开，系统不会再次询问。
           </p>
@@ -240,7 +240,7 @@ onBeforeUnmount(() => {
           <p v-else class="lan-hint">要分享本机地址，请先在上方开启接收。</p>
           <label for="lan-peer-address">对端直连地址</label>
           <el-input id="lan-peer-address" v-model="peerAddress" :maxlength="128" placeholder="粘贴对端提供的完整直连地址" />
-          <p v-if="!snapshot.selected || snapshot.network_error" class="lan-hint">连接前需要一张可用的局域网网卡。</p>
+          <p v-if="!snapshot.selected || snapshot.network_error" class="lan-hint">连接前需要一张可用的物理网卡。</p>
           <p v-if="actionError" class="lan-alert" role="alert">{{ actionError }}</p>
           <div class="lan-controls">
             <el-button

@@ -1084,6 +1084,7 @@ dependencies = [
  "sha1",
  "sha2",
  "socket2",
+ "system-configuration",
  "tar",
  "tauri",
  "tauri-build",

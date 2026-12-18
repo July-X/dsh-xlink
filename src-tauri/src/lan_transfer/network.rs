@@ -5,8 +5,8 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::io::{AsRawSocket, RawSocket};
 use std::time::Duration;
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetBestRoute2, GetIpInterfaceEntry, InitializeIpInterfaceEntry, MIB_IPFORWARD_ROW2,
-    MIB_IPINTERFACE_ROW,
+    GetBestRoute2, GetIfEntry2, GetIpInterfaceEntry, InitializeIpInterfaceEntry, MIB_IF_ROW2,
+    MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
 };
 use windows_sys::Win32::Networking::WinSock::{
     setsockopt, AF_INET, IN_ADDR, IN_ADDR_0, IPPROTO_IP, IP_UNICAST_IF, SOCKADDR_IN, SOCKADDR_INET,
@@ -28,6 +28,9 @@ pub(super) struct Binding {
 
 impl Binding {
     pub(super) fn select(interface: LanInterface) -> Result<Self, String> {
+        if !is_physical(&interface) {
+            return Err("仅支持物理 Ethernet/Wi-Fi 网卡用于局域网传输".into());
+        }
         let epoch = watch()?;
         let (ip, mask, index) = super::network_common::select_common(&interface)?;
         let row = ip_interface(index).ok_or("无法验证网卡状态")?;
@@ -155,6 +158,28 @@ impl Binding {
         socket.set_nonblocking(true)?;
         Ok((socket.into(), multicast))
     }
+}
+
+/// 只认系统报告的硬件网卡。虚拟交换机、Wintun/VPN 等 `HardwareInterface` 为 0。
+pub(super) fn is_physical(interface: &LanInterface) -> bool {
+    let Some(index) = if_addrs::get_if_addrs().ok().and_then(|entries| {
+        entries
+            .into_iter()
+            .find(|entry| {
+                entry.is_oper_up()
+                    && entry.name == interface.name
+                    && entry.ip().to_string() == interface.address
+            })
+            .and_then(|entry| entry.index)
+    }) else {
+        return false;
+    };
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: index,
+        ..Default::default()
+    };
+    // SAFETY: row 是本线程内的完整输出结构；返回 0 时字段已由系统填充。
+    unsafe { GetIfEntry2(&mut row) == 0 && (row.InterfaceAndOperStatusFlags._bitfield & 1) != 0 }
 }
 
 pub(super) fn configure(stream: &TcpStream) -> io::Result<()> {
@@ -318,5 +343,14 @@ mod tests {
         };
         assert_eq!(rc, 0);
         assert_eq!(stored, index);
+    }
+
+    #[test]
+    fn virtual_ethernet_adapters_are_not_reported_as_physical() {
+        for interface in crate::hooks::network::interfaces().unwrap() {
+            if interface.name.to_lowercase().contains("vethernet") {
+                assert!(!is_physical(&interface), "{} 是虚拟网卡", interface.name);
+            }
+        }
     }
 }

@@ -44,6 +44,9 @@ pub(super) struct Binding {
 
 impl Binding {
     pub(super) fn select(interface: LanInterface) -> Result<Self, String> {
+        if !is_physical(&interface) {
+            return Err("仅支持物理 Ethernet/Wi-Fi 网卡用于局域网传输".into());
+        }
         let epoch = watch()?;
         let (ip, mask, index) = super::network_common::select_common(&interface)?;
         ensure_direct_capable(index)?;
@@ -147,6 +150,23 @@ impl Binding {
         };
         let _ = socket.connect((target, 9));
     }
+}
+
+/// macOS 物理 Ethernet/Wi-Fi 的 BSD 名是 `en*`；SystemConfiguration 的接口类型
+/// 再把桥接、VLAN、隧道、PPP 等虚拟接口排除，只有实物网卡能被 LAN 传输枚举。
+pub(super) fn is_physical(interface: &LanInterface) -> bool {
+    use system_configuration::network_configuration::{get_interfaces, SCNetworkInterfaceType};
+    let interfaces = get_interfaces();
+    interface.name.starts_with("en")
+        && interfaces.iter().any(|candidate| {
+            candidate
+                .bsd_name()
+                .is_some_and(|name| name.to_string() == interface.name)
+                && matches!(
+                    candidate.interface_type(),
+                    Some(SCNetworkInterfaceType::Ethernet | SCNetworkInterfaceType::IEEE80211)
+                )
+        })
 }
 
 pub(super) fn configure(stream: &TcpStream) -> io::Result<()> {

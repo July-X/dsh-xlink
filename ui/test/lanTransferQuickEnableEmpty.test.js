@@ -31,5 +31,5 @@ test('没有可用网卡时一键开启按钮禁用，并在网络弹窗说明�
   assert.ok(network);
   network.props.onClick();
   await settle();
-  assert.match(text(root), /未找到可用的局域网网卡/);
+  assert.match(text(root), /未找到可用的物理网卡/);
 });

@@ -190,6 +190,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"
 block2 = "0.6"
+# 系统网络接口类型：LAN 文件传输只列出硬件 Ethernet/Wi-Fi，排除 TUN/桥接/VLAN。
+system-configuration = "0.7"
 
 [target.'cfg(windows)'.dependencies]
 # 官方对话取数的**页内求值回程**（`official_chat/script_eval.rs`）。
