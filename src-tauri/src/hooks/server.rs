@@ -2188,9 +2188,9 @@ mod tests {
         let sending = Arc::new(AtomicBool::new(true));
         let keep_sending = Arc::clone(&sending);
         let producer = thread::spawn(move || {
-            writer
-                .set_write_timeout(Some(Duration::from_millis(100)))
-                .unwrap();
+            // macOS 可能对已 FIN/RST 的连接返回 EINVAL；写超时只是兜底，对端关闭后
+            // write_all 本身会立刻失败，不需要让测试线程因设置超时失败而 panic。
+            let _ = writer.set_write_timeout(Some(Duration::from_millis(100)));
             while keep_sending.load(Ordering::SeqCst) {
                 if writer.write_all(b"x").is_err() {
                     break;
