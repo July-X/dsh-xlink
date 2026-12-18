@@ -28,7 +28,7 @@
 | 路径、实例、dev / release 隔离与搬迁 | [内核磁盘布局](architecture/kernel-data-layout.md#8-路径解析与隔离契约) |
 | 窗口主题、托盘、退出与登录自启 | [窗口架构](architecture/window-architecture.md) |
 | 本机 Codex 许可、外部工具用量与缓存诊断 | [本机用量来源契约](features/subscription/local-usage-sources.md) |
-| OpenAI API Key 管理 | [添加组织、重命名与切换 Key](../plugins/openai-keys/README.md) |
+| OpenAI API Key 管理 | [DSH 设置页内管理组织、Key 与用量](../plugins/openai-keys/README.md) |
 | pstack 技能镜像仓与内置快照 | [镜像仓与商店接入设计](features/extensions/pstack-skill-mirror-design.md)（镜像仓 `July-X/pstack-mirror`；应用随包内置 pstack `0.15.51` / `aa9d1df` 快照，首次启动与应用升级 seed，面板提供更新与「回退到内置版本」；已实现并通过隔离实例实机验收，回归与证据边界见文内 §5.2/§7） |
 | 官网登录、浏览器档案与引用链路 | [官网对话开发指南](features/official-chat/official-chat-agent-guide.md) |
 | 定向检查、实跑隔离、证据与反向验证 | [开发验证](operations/development.md) |

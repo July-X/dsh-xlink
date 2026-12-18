@@ -17,7 +17,6 @@ pub(crate) mod flow;
 pub(crate) mod http;
 pub(crate) mod inference;
 pub(crate) mod jwk;
-pub(crate) mod keys_bridge;
 pub(crate) mod refresh;
 pub(crate) mod selection;
 pub(crate) mod transport;

@@ -117,7 +117,7 @@ async function stateView(ctx, includeSnapshots = false) {
       const cached = billingCache.get(account.id);
       if (!account.adminKey || cached?.value.month !== month) continue;
       const { fetchedAt, totalCost, currency, inputTokens, outputTokens, requests, rows } = cached.value;
-      // rows 一并带上：管理弹窗打开时只靠快照显示上次明细，不再自动查询。
+      // rows 一并带上：管理页先显示上次成功快照，再按 stale 决定是否后台刷新。
       snapshots.push([account.id, {
         fetchedAt, totalCost, currency, inputTokens, outputTokens, requests, rows,
         spendLimit: rows.find((row) => row.spendLimit)?.spendLimit,

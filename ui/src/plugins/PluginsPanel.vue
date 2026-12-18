@@ -44,12 +44,11 @@ import {
   toggleBuiltin,
 } from './builtin.js';
 import OpenaiAccountActions from './OpenaiAccountActions.vue';
-import OpenaiKeysManager from './OpenaiKeysManager.vue';
-import { openaiKeysRequested, prepareOpenaiKeys } from './openaiKeys.js';
+import { prepareOpenaiKeys } from './openaiKeys.js';
 import MinimaxPluginTarget from './MinimaxPluginTarget.vue';
 import { globalBusy, isLoading, withLoading } from '../shell/loading.js';
 import { openExternalLink } from '../shell/notify.js';
-import { store } from '../store.js';
+import { openHarnessWindow, store } from '../store.js';
 
 const view = computed(() => pluginStore.view);
 // MiniMax 目标入口跟「体验 MiniMax」开关走，不跟随当前工作台筛选清单。
@@ -100,10 +99,8 @@ async function togglePrecheck(value) {
 // 「要不要在工作台里画账户卡」是插件自己的能力，由后端说，模板只画拿到的。
 const builtinList = computed(() => builtinStore.list || []);
 
-const openaiKeysOpen = ref(false);
-
 async function openOpenaiKeys(builtin) {
-  if (await prepareOpenaiKeys(builtin)) openaiKeysOpen.value = true;
+  if (await prepareOpenaiKeys(builtin)) await openHarnessWindow();
 }
 
 function changeBuiltin(builtin, enabled, event) {
@@ -112,14 +109,6 @@ function changeBuiltin(builtin, enabled, event) {
   if (event?.target instanceof HTMLInputElement) event.target.checked = builtin.requestedEnabled;
   return enabled ? openOpenaiKeys(builtin) : toggleBuiltin(builtin.id, false);
 }
-
-// 由工作台「打开 dsh-xlink 管理面板」触发。activePanel 可能刚切到 plugins，
-// 组件此时才挂载，所以 immediate 必须保留，否则第一次点击仍要用户再点一次。
-watch(openaiKeysRequested, (requested) => {
-  if (!requested) return;
-  openaiKeysRequested.value = false;
-  openaiKeysOpen.value = true;
-}, { immediate: true });
 
 // 当前内核的社区插件行：与内置行同表，内置在前、自装在后。
 const communityRows = computed(() => (view.value && view.value.rows) || []);
@@ -452,7 +441,7 @@ const installActionsTip =
                 :loading="isLoading('openaiKeysSetup')"
                 :disabled="globalBusy || (!builtin.requestedEnabled && (!!builtinStore.error || !builtin.pluginSourceAvailable || !!builtin.stateError))"
                 @click="openOpenaiKeys(builtin)"
-              >{{ !builtin.requestedEnabled ? '启用并配置' : store.view?.kernel?.running ? '管理' : '启动并配置' }}</el-button>
+              >{{ !builtin.requestedEnabled ? '启用并配置' : store.view?.kernel?.running ? '打开工作台' : '启动并打开' }}</el-button>
               <el-button
                 v-if="builtin.upstream"
                 size="small"
@@ -643,7 +632,6 @@ const installActionsTip =
       </div>
 
     </div>
-    <OpenaiKeysManager v-model="openaiKeysOpen" />
   </section>
 </template>
 

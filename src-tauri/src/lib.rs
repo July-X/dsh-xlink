@@ -601,7 +601,6 @@ pub fn run() {
             commands::official_chat_tabs,
             commands::switch_official_chat_tab,
             commands::focus_main_shell,
-            commands::open_openai_keys_manager,
             // 磁盘占用报表（只读，无删除入口——见 diskusage.rs 的模块文档）。
             diskusage::disk_usage,
             // 磁盘用量下钻：某个条目下一层子项的占用（只读，路径限定在
@@ -665,8 +664,6 @@ pub fn run() {
             plugins::builtin::cmd::builtin_status,
             plugins::builtin::cmd::builtin_set_enabled,
             plugins::builtin::cmd::builtin_check_upstream,
-            // 管理面板 → 运行中的内核 → 内置 OpenAI Key 管理插件的本地 RPC 代理。
-            openai::keys_bridge::openai_keys_rpc,
             // 内嵌 openai-oauth 的授权命令面（P2）。
             openai::cmd::openai_account_status,
             openai::cmd::openai_authorize_start,
