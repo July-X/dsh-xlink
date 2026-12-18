@@ -44,11 +44,10 @@ import {
   toggleBuiltin,
 } from './builtin.js';
 import OpenaiAccountActions from './OpenaiAccountActions.vue';
-import { prepareOpenaiKeys } from './openaiKeys.js';
 import MinimaxPluginTarget from './MinimaxPluginTarget.vue';
 import { globalBusy, isLoading, withLoading } from '../shell/loading.js';
 import { openExternalLink } from '../shell/notify.js';
-import { openHarnessWindow, store } from '../store.js';
+import { store } from '../store.js';
 
 const view = computed(() => pluginStore.view);
 // MiniMax 目标入口跟「体验 MiniMax」开关走，不跟随当前工作台筛选清单。
@@ -98,17 +97,6 @@ async function togglePrecheck(value) {
 // 同时想起两个地方，而抄的那份不参与任何 Rust 侧测试。`hasAccountCard` 同理——
 // 「要不要在工作台里画账户卡」是插件自己的能力，由后端说，模板只画拿到的。
 const builtinList = computed(() => builtinStore.list || []);
-
-async function openOpenaiKeys(builtin) {
-  if (await prepareOpenaiKeys(builtin)) await openHarnessWindow();
-}
-
-function changeBuiltin(builtin, enabled, event) {
-  if (builtin.id !== 'openai-keys') return toggleBuiltin(builtin.id, enabled);
-  // 等后端回填，取消重启时也不留下原生复选框的临时选中态。
-  if (event?.target instanceof HTMLInputElement) event.target.checked = builtin.requestedEnabled;
-  return enabled ? openOpenaiKeys(builtin) : toggleBuiltin(builtin.id, false);
-}
 
 // 当前内核的社区插件行：与内置行同表，内置在前、自装在后。
 const communityRows = computed(() => (view.value && view.value.rows) || []);
@@ -424,7 +412,7 @@ const installActionsTip =
                 :model-value="builtin.requestedEnabled"
                 :disabled="globalBusy || isLoading('builtinToggle:' + builtin.id) || !!builtinStore.error || !builtin.pluginSourceAvailable || !!builtin.stateError"
                 :aria-label="'DeepSeek 启用或停用 ' + builtin.displayName"
-                @change="(value, event) => changeBuiltin(builtin, value, event)"
+                @change="(value) => toggleBuiltin(builtin.id, value)"
               ><span class="deepseek-wordmark">{{ isLoading('builtinToggle:' + builtin.id) ? 'DeepSeek · 处理中' : 'DeepSeek' }}</span></el-checkbox>
             </div>
             <!-- MiniMax 目标控件自带 `v-if="mcodeExperience"`：体验关着时整列都没渲染，
@@ -434,14 +422,6 @@ const installActionsTip =
               <OpenaiAccountActions v-if="builtin.hasAccountCard" :plugin-view="builtin" />
               <!-- 记忆权限统一在记忆页修改：这一行只给一个入口。 -->
               <el-button v-if="builtin.id === 'memory'" size="small" plain @click="store.activePanel = 'memory'">记忆设置</el-button>
-              <el-button
-                v-if="builtin.id === 'openai-keys'"
-                size="small"
-                plain
-                :loading="isLoading('openaiKeysSetup')"
-                :disabled="globalBusy || (!builtin.requestedEnabled && (!!builtinStore.error || !builtin.pluginSourceAvailable || !!builtin.stateError))"
-                @click="openOpenaiKeys(builtin)"
-              >{{ !builtin.requestedEnabled ? '启用并配置' : store.view?.kernel?.running ? '打开工作台' : '启动并打开' }}</el-button>
               <el-button
                 v-if="builtin.upstream"
                 size="small"
@@ -453,7 +433,7 @@ const installActionsTip =
               >
                 检查更新
               </el-button>
-              <span v-if="!builtin.hasAccountCard && !builtin.upstream && builtin.id !== 'memory' && builtin.id !== 'openai-keys'" class="plugin-none">—</span>
+              <span v-if="!builtin.hasAccountCard && !builtin.upstream && builtin.id !== 'memory'" class="plugin-none">—</span>
             </div>
           </div>
 
