@@ -22,7 +22,6 @@ const latest = shallowRef(null);
 const dragSnapshot = shallowRef(null);
 const snapshot = computed(() => dragSnapshot.value?.snapshot ?? latest.value);
 const busy = shallowRef(false);
-const isMacOS = /Macintosh/.test(navigator.userAgent);
 const loadError = shallowRef('');
 const actionError = shallowRef('');
 const activeDialog = shallowRef('');
@@ -219,15 +218,7 @@ onBeforeUnmount(() => {
           </el-select>
           <p v-if="snapshot.network_error || snapshot.network_warning">{{ snapshot.network_error || snapshot.network_warning }}</p>
           <p v-else-if="snapshot.selected">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
-          <p v-else>未找到可用的物理网卡。请检查网络连接；虚拟网卡不参与传输，仅打开此页面不会开启接收。</p>
-          <p v-if="isMacOS && snapshot.receiving" class="lan-hint">
-            macOS 15+ 若系统询问过「本地网络」并被拒绝，需到「系统设置 → 隐私与安全性 → 本地网络」手动打开，系统不会再次询问。
-          </p>
-          <el-switch
-            :model-value="snapshot.receiving" active-text="允许接收" aria-label="允许接收"
-            :disabled="busy || (!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error))"
-            @change="act('set_receive', { enabled: $event })"
-          />
+          <p v-else>未找到可用的物理网卡。请检查网络连接；虚拟网卡不参与传输。</p>
         </div>
 
         <form v-else-if="activeDialog === 'direct'" class="lan-settings" @submit.prevent="connectDirect">

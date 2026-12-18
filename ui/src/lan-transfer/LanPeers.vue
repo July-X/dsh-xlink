@@ -99,7 +99,7 @@ onBeforeUnmount(() => {
         <Monitor :size="28" aria-hidden="true" />
         <strong>{{ peers.length ? '没有符合筛选条件的设备' : networkReady ? '正在查找附近设备' : '未连接到用于传输的网卡' }}</strong>
         <span v-if="peers.length">试试其他设备名称或 IP。</span>
-        <span v-else-if="networkReady">让对方打开 dsh-xlink 的「允许接收」。两台设备须在同一局域网。</span>
+        <span v-else-if="networkReady">让对方在 dsh-xlink 点「开启接收」。两台设备须在同一局域网。</span>
         <el-button v-else link type="primary" @click="emit('network')">选择局域网网卡</el-button>
       </div>
       <ul id="lan-peer-list" ref="cards" v-show="matchingPeers.length" class="lan-peer-grid">

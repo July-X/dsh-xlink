@@ -122,7 +122,8 @@ test('shows nearby devices without pairing and never redirects a native drop to 
   find((node) => node.tag === 'button' && text(node).includes('局域网 IP')).props.onClick();
   await settle();
   assert.ok(dialogWith('本机与网络'));
-  assert.equal(find((node) => node.tag === 'el-switch').props['model-value'], true);
+  assert.equal(walk(dialogWith('本机与网络')).some((node) => node.tag === 'el-switch'), false, '接收开关只在页头工具栏，不在网卡弹窗重复出现');
+  assert.doesNotMatch(text(dialogWith('本机与网络')), /允许接收/);
   close('本机与网络');
   click('保存位置');
   await settle();
