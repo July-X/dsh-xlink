@@ -132,10 +132,17 @@ pub(crate) fn remove_dir_link(path: &Path) -> io::Result<()> {
 ///
 /// 建链、删链与技能目录改名共用同一重试策略。
 pub(crate) fn retry_transient(operation: &mut dyn FnMut() -> io::Result<()>) -> io::Result<()> {
+    retry_transient_io(&mut || operation())
+}
+
+/// 与 [`retry_transient`] 同一判据，供返回值的 IO 操作复用（文件复制 / 改名 /
+/// 删除）。安全软件的过滤器驱动会瞬时拒绝这类写入；应用预检物料时要复制整棵
+/// profile 依赖树，一次瞬时拒绝不该让整个安装事务失败回滚。
+pub(crate) fn retry_transient_io<T>(operation: &mut dyn FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut retried = 0;
     loop {
         match operation() {
-            Ok(()) => return Ok(()),
+            Ok(value) => return Ok(value),
             Err(error) if retried < RETRIES && is_transient(&error) => {
                 std::thread::sleep(RETRY_DELAY * (retried + 1));
                 retried += 1;
@@ -326,6 +333,31 @@ mod tests {
         });
         assert!(outcome.is_ok(), "第 3 次成功就该返回 Ok");
         assert_eq!(attempts, 3, "前两次必须真的重试过");
+    }
+
+    #[test]
+    fn value_returning_transient_failures_are_retried() {
+        let mut attempts = 0;
+        let value = retry_transient_io(&mut || {
+            attempts += 1;
+            if attempts < 3 {
+                Err(transient_error())
+            } else {
+                Ok(42)
+            }
+        })
+        .expect("第三次成功要返回原值");
+        assert_eq!(value, 42);
+        assert_eq!(attempts, 3);
+
+        let mut attempts = 0;
+        let error = retry_transient_io(&mut || -> io::Result<()> {
+            attempts += 1;
+            Err(permanent_error())
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1, "确定性失败不重试");
+        assert_eq!(error.kind(), permanent_error().kind());
     }
 
     /// 确定性失败一次就上抛：peer 链接建不出来时用户的内核是起不来的，别拿重试

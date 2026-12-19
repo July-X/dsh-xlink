@@ -1071,7 +1071,14 @@ pub fn plugin_apply(
         settings,
         &plan,
         on_progress,
-    )?;
+    )
+    .map_err(|error| {
+        crate::shell::shell_events::record(
+            "plugin-precheck-apply",
+            &format!("应用预检插件 {} 失败：{error}", plan.pinned_spec),
+        );
+        error
+    })?;
     crate::plugins::install_plan::forget(plan_id);
 
     let mut report = sandbox::PrecheckReport::new(&item.id, &item.name, sandbox::Verdict::Pass);
