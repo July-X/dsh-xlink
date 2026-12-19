@@ -1100,7 +1100,7 @@ pub fn plugin_apply(
         &plan,
         on_progress,
     )
-    .map_err(|error| {
+    .inspect_err(|error| {
         crate::shell::shell_events::record(
             "plugin-precheck-apply",
             &format!(
@@ -1109,7 +1109,6 @@ pub fn plugin_apply(
                 strip_url_credentials(&error.to_string())
             ),
         );
-        error
     })?;
     crate::plugins::install_plan::forget(plan_id);
 

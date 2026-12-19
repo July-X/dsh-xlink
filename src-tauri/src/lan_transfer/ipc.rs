@@ -590,8 +590,10 @@ mod tests {
 
     #[test]
     fn enabling_receive_clears_only_the_auto_selected_warning() {
-        let mut state = State::default();
-        state.warning = Some(AUTO_SELECTED_WARNING.into());
+        let mut state = State {
+            warning: Some(AUTO_SELECTED_WARNING.into()),
+            ..Default::default()
+        };
         clear_auto_selected_warning(&mut state);
         assert_eq!(state.warning, None);
         state.warning = Some("文件结果未能写入本机历史".into());
