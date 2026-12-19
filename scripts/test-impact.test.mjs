@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import {
-  deriveRustModuleFilters,
   listTestFiles,
   planImpact,
+  resolveChangedFiles,
 } from './test-impact.mjs';
 
 // 用分段拼接仓库样例路径，避免本测试自身因为包含完整样例路径字符串而被
@@ -24,6 +27,12 @@ const P2_PROTOCOL_TEST = repoPath('scripts', 'p2-protocol.test.mjs');
 const RUST_QUERY = repoPath('src-tauri', 'src', 'memory', 'query.rs');
 const CARGO_TOML = repoPath('src-tauri', 'Cargo.toml');
 const RUST_LIB = repoPath('src-tauri', 'src', 'lib.rs');
+const RUST_FILES_COMMON = repoPath('src-tauri', 'src', 'lan_transfer', 'files_common.rs');
+const RUST_FILES_TESTS = repoPath('src-tauri', 'src', 'lan_transfer', 'files_tests.rs');
+const RUST_TITLEBAR = repoPath('src-tauri', 'src', 'harness', 'titlebar-pulse.js');
+const SMOKE_TEST = repoPath('scripts', 'smoke-pullstring.mjs');
+const UI_BUDGET_SCRIPT = repoPath('scripts', 'check-ui-bundle-budget.mjs');
+const LOCKFILE = 'pnpm-lock.yaml';
 
 const commandText = (command) => [command.command, ...command.args].join(' ');
 const findCommand = (plan, id) => plan.commands.find((command) => command.id === id);
@@ -112,46 +121,41 @@ test('website 变更只跑 website 测试', () => {
   assert.equal(plan.groups.rust, false);
 });
 
-test('Rust 模块按模块前缀过滤，prep 排在 cargo 前且默认不带 Clippy', () => {
-  assert.deepEqual(
-    deriveRustModuleFilters([
-      repoPath('src-tauri', 'src', 'memory', 'mod.rs'),
-      RUST_QUERY,
-      repoPath('src-tauri', 'src', 'cold_profile.rs'),
-    ]),
-    ['cold_profile::', 'memory::'],
-  );
-  assert.deepEqual(deriveRustModuleFilters([RUST_QUERY]), ['memory::query::']);
+test('Rust 源码变更回退完整 cargo test，prep 排在 cargo 前且默认不带 Clippy', () => {
+  // files_common 被别的模块调用，files_tests 经 #[path] 挂在 files::tests 下；
+  // 按路径猜模块过滤会漏跑，统一回退完整 --lib 单测。
+  for (const file of [RUST_QUERY, RUST_FILES_COMMON, RUST_FILES_TESTS]) {
+    const plan = planImpact({
+      changedFiles: [file],
+      group: 'rust',
+      exists: missingArtifacts,
+    });
+    assert.equal(plan.groups.rust, true);
+    const ids = commandIds(plan);
+    for (const prep of ['prep-frontend-dist', 'prep-builtin-rust', 'prep-pstack-rust']) {
+      assert.ok(ids.includes(prep), `缺少 prep：${prep}`);
+    }
+    const firstCargo = plan.commands.findIndex((command) => command.command === 'cargo');
+    assert.ok(firstCargo > 0);
+    for (const prep of ['prep-frontend-dist', 'prep-builtin-rust', 'prep-pstack-rust']) {
+      assert.ok(ids.indexOf(prep) < firstCargo, `${prep} 必须排在 cargo 编译前`);
+      assert.equal(plan.commands[ids.indexOf(prep)].command, process.execPath);
+    }
 
-  const plan = planImpact({
-    changedFiles: [RUST_QUERY],
-    group: 'rust',
-    exists: missingArtifacts,
-  });
-  assert.equal(plan.groups.rust, true);
-  const ids = commandIds(plan);
-  for (const prep of ['prep-frontend-dist', 'prep-builtin-rust', 'prep-pstack-rust']) {
-    assert.ok(ids.includes(prep), `缺少 prep：${prep}`);
+    const check = findCommand(plan, 'rust-check');
+    assert.ok(check);
+    assert.equal(check.command, 'cargo');
+    assert.ok(check.args.includes('--locked'));
+    const tests = plan.commands.filter(
+      (command) => command.command === 'cargo' && command.args[0] === 'test',
+    );
+    assert.equal(tests.length, 1);
+    assert.equal(tests[0].id, 'rust-test-full');
+    assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
+    assert.ok(tests[0].args.includes('--lib'));
+    assert.ok(!plan.commands.some((command) => command.args.includes('clippy')));
+    assert.ok(findCommand(plan, 'rust-fmt'));
   }
-  const firstCargo = plan.commands.findIndex((command) => command.command === 'cargo');
-  assert.ok(firstCargo > 0);
-  for (const prep of ['prep-frontend-dist', 'prep-builtin-rust', 'prep-pstack-rust']) {
-    assert.ok(ids.indexOf(prep) < firstCargo, `${prep} 必须排在 cargo 编译前`);
-    assert.equal(plan.commands[ids.indexOf(prep)].command, process.execPath);
-  }
-
-  const check = findCommand(plan, 'rust-check');
-  assert.ok(check);
-  assert.equal(check.command, 'cargo');
-  assert.ok(check.args.includes('--locked'));
-  const tests = plan.commands.filter(
-    (command) => command.command === 'cargo' && command.args[0] === 'test',
-  );
-  assert.equal(tests.length, 1);
-  assert.equal(tests[0].args.at(-1), 'memory::query::');
-  assert.ok(tests[0].args.includes('--lib'));
-  assert.ok(!plan.commands.some((command) => command.args.includes('clippy')));
-  assert.ok(findCommand(plan, 'rust-fmt'));
 });
 
 test('Rust 全局输入（Cargo.toml / lib.rs）回退完整门禁，--lint 才加 Clippy', () => {
@@ -194,10 +198,7 @@ test('Rust 全局输入（Cargo.toml / lib.rs）回退完整门禁，--lint 才�
 });
 
 test('windows 组只做 prep + cargo test，不含 fmt / clippy / cargo check', () => {
-  for (const [file, filter] of [
-    [RUST_QUERY, 'memory::query::'],
-    [CARGO_TOML, null],
-  ]) {
+  for (const file of [RUST_QUERY, RUST_FILES_TESTS, CARGO_TOML]) {
     const plan = planImpact({
       changedFiles: [file],
       group: 'windows',
@@ -217,16 +218,12 @@ test('windows 组只做 prep + cargo test，不含 fmt / clippy / cargo check', 
       (command) => command.command === 'cargo' && command.args[0] === 'test',
     );
     assert.equal(tests.length, 1);
-    assert.ok(tests[0].args.includes('--lib'));
-    if (filter) {
-      assert.equal(tests[0].args.at(-1), filter);
-    } else {
-      assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
-    }
+    assert.equal(tests[0].id, 'rust-test-full');
+    assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
   }
 });
 
-test('package.json 回退全部 scripts 测试，但 UI / plugin / Rust 只按需', () => {
+test('package.json 回退全部 scripts / UI / smoke 测试并构建 UI，plugin / Rust 只按需', () => {
   const files = listTestFiles();
   const plan = planImpact({ changedFiles: ['package.json'] });
   assert.deepEqual(plan.groups, { js: true, rust: false, windows: false });
@@ -234,6 +231,9 @@ test('package.json 回退全部 scripts 测试，但 UI / plugin / Rust 只按�
   assert.ok(scriptTests);
   assert.deepEqual(scriptTests.args.slice(0, 1), ['--test']);
   assert.deepEqual(scriptTests.args.slice(1), files.scripts);
+  const smoke = findCommand(plan, 'js-smoke-test');
+  assert.ok(smoke);
+  assert.deepEqual(smoke.args, [SMOKE_TEST]);
   const idList = commandIds(plan);
   assert.ok(!idList.some((id) => id.startsWith('rust-')));
   assert.ok(
@@ -244,13 +244,87 @@ test('package.json 回退全部 scripts 测试，但 UI / plugin / Rust 只按�
     ),
   );
   const ui = findCommand(plan, 'js-ui-tests');
-  if (ui) {
-    const uiFiles = ui.args.filter((arg) => arg.endsWith('.test.js'));
-    assert.ok(uiFiles.length < files.ui.length);
-  }
+  assert.ok(ui, '根配置变更必须回退全部 UI 测试');
+  assert.deepEqual(ui.args.slice(2), files.ui);
+  assert.ok(idList.includes('build-ui'));
+  assert.ok(idList.includes('check-ui-bundle'));
+  assert.ok(idList.indexOf('build-ui') < idList.indexOf('check-ui-bundle'));
   const plugin = findCommand(plan, 'js-plugin-tests');
   if (plugin) {
     assert.ok(plugin.args.slice(1).filter((arg) => arg.endsWith('.test.mjs')).length < files.plugins.length);
+  }
+});
+
+test('锁文件与 UI 预算脚本变更也触发 UI 构建与预算校验', () => {
+  const files = listTestFiles();
+  for (const file of [LOCKFILE, UI_BUDGET_SCRIPT]) {
+    const plan = planImpact({ changedFiles: [file] });
+    const ids = commandIds(plan);
+    assert.ok(ids.includes('build-ui'), `${file} 应触发 UI 构建`);
+    assert.ok(ids.includes('check-ui-bundle'), `${file} 应触发预算检查`);
+    assert.ok(ids.indexOf('build-ui') < ids.indexOf('check-ui-bundle'));
+  }
+  const lockPlan = planImpact({ changedFiles: [LOCKFILE] });
+  assert.deepEqual(findCommand(lockPlan, 'js-ui-tests').args.slice(2), files.ui);
+});
+
+test('readShellSource 的消费者把 src-tauri/src 下的真实源码当作依赖', () => {
+  for (const [changed, expected] of [
+    [
+      repoPath('src-tauri', 'src', 'diskusage.rs'),
+      [repoPath('ui', 'test', 'diskUsageAndChrome.test.js'), repoPath('ui', 'test', 'diskUsageTree.test.js')],
+    ],
+    [
+      repoPath('src-tauri', 'src', 'commands.rs'),
+      [
+        repoPath('ui', 'test', 'skillEnable.test.js'),
+        repoPath('ui', 'test', 'skillPackageToggle.test.js'),
+        repoPath('ui', 'test', 'startWarning.test.js'),
+      ],
+    ],
+    [RUST_TITLEBAR, [repoPath('scripts', 'titlebar-pulse.test.mjs')]],
+  ]) {
+    const plan = planImpact({ changedFiles: [changed] });
+    const selected = new Set(
+      plan.commands.flatMap((command) =>
+        command.args.filter((arg) => arg.endsWith('.test.js') || arg.endsWith('.test.mjs')),
+      ),
+    );
+    for (const file of expected) {
+      assert.ok(selected.has(file), `${changed} 变更应命中 ${file}`);
+    }
+  }
+});
+
+test('smoke-pullstring 作为独立脚本入口进入计划，不混进 node --test', () => {
+  for (const file of [SMOKE_TEST, RUST_TITLEBAR]) {
+    const plan = planImpact({ changedFiles: [file] });
+    const smoke = findCommand(plan, 'js-smoke-test');
+    assert.ok(smoke, `${file} 变更应选中 smoke-pullstring`);
+    assert.equal(smoke.command, process.execPath);
+    assert.deepEqual(smoke.args, [SMOKE_TEST]);
+    assert.ok(!smoke.args.includes('--test'));
+  }
+});
+
+test('git 不可用或不在仓库里时失败，不把空计划当成功', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'dsh-xlink-impact-'));
+  try {
+    assert.throws(() => resolveChangedFiles({ root: scratch }), /git|枚举|比较基准/);
+
+    // PATH 里找不到 git：CLI 必须以非 0 退出，不能写 js=false 后假装成功。
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
+    env.PATH = scratch;
+    const run = spawnSync(process.execPath, ['scripts/test-impact.mjs', '--plan'], {
+      cwd: new URL('../', import.meta.url),
+      encoding: 'utf8',
+      env,
+    });
+    assert.notEqual(run.status, 0, 'git 不可用时 CLI 不能以 0 退出');
+    assert.match(run.stderr, /git|枚举|比较基准/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
 });
 

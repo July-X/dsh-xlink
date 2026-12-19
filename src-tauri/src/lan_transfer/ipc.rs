@@ -22,6 +22,9 @@ const VOLUME_HINT: &str = "本地磁盘目录（APFS/HFS+）";
 static SERVICE: Mutex<Option<Arc<Service>>> = Mutex::new(None);
 static NATIVE_DROP: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
 
+const AUTO_SELECTED_WARNING: &str =
+    "局域网环境已变更，已自动切换到唯一可用的物理网卡；接收已关闭，请按需重新开启";
+
 pub(super) fn record_drop(paths: &[PathBuf]) {
     let allowed = !paths.is_empty() && paths.len() <= wire::MAX_FILES;
     *NATIVE_DROP.lock().unwrap() = allowed.then(|| (Instant::now(), paths.to_vec()));
@@ -71,15 +74,25 @@ pub(super) fn invoke(app: &AppHandle, request: Value) -> Result<Value, String> {
             service
         }
     };
-    act(app, &service, action)?;
-    Ok(snapshot(&service))
+    let (interfaces, interface_error) = interfaces_and_error();
+    act(app, &service, action, &interfaces)?;
+    Ok(snapshot_from(
+        &service,
+        &interfaces,
+        interface_error.as_deref(),
+    ))
 }
-fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), String> {
+fn act(
+    app: &AppHandle,
+    service: &Arc<Service>,
+    action: Action,
+    interfaces: &[LanInterface],
+) -> Result<(), String> {
     let mut state = service.state.lock().unwrap();
     if state.stopped {
         return Err("正在退出 dsh-xlink".into());
     }
-    auto_select(&mut state);
+    auto_select_from(&mut state, interfaces);
     match action {
         Action::Snapshot => {
             state.browsing = Some(Instant::now() + Duration::from_secs(12));
@@ -123,6 +136,7 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
                 discovery,
                 discovery_warning: warning,
             });
+            clear_auto_selected_warning(&mut state);
         }
         Action::SetReceive { .. } => {}
         Action::ConnectDirect { address } => {
@@ -200,15 +214,6 @@ fn act(app: &AppHandle, service: &Arc<Service>, action: Action) -> Result<(), St
     Ok(())
 }
 
-/// 未绑定时，只有平台枚举到唯一一张物理网卡才自动绑定；多张物理网卡交给用户选择。
-/// 只绑定、不开启接收；网络变化后接收仍保持关闭。
-fn auto_select(state: &mut State) {
-    let Ok(interfaces) = super::network_common::physical_interfaces() else {
-        return;
-    };
-    auto_select_from(state, &interfaces);
-}
-
 fn only_interface(interfaces: &[LanInterface]) -> Option<&LanInterface> {
     match interfaces {
         [only] => Some(only),
@@ -216,6 +221,8 @@ fn only_interface(interfaces: &[LanInterface]) -> Option<&LanInterface> {
     }
 }
 
+/// 未绑定时，只有枚举到唯一一张物理网卡才自动绑定；多张物理网卡交给用户选择。
+/// 只绑定、不开启接收；网络变化后接收仍保持关闭。
 fn auto_select_from(state: &mut State, interfaces: &[LanInterface]) {
     if state.binding.is_some() {
         return;
@@ -228,10 +235,7 @@ fn auto_select_from(state: &mut State, interfaces: &[LanInterface]) {
             let had_error = state.error.take().is_some();
             state.binding = Some(binding);
             if had_error {
-                state.warning = Some(
-                    "局域网环境已变更，已自动切换到唯一可用的物理网卡；接收已关闭，请按需重新开启"
-                        .into(),
-                );
+                state.warning = Some(AUTO_SELECTED_WARNING.into());
             }
         }
         Err(error) => {
@@ -239,6 +243,14 @@ fn auto_select_from(state: &mut State, interfaces: &[LanInterface]) {
                 state.error = Some(error);
             }
         }
+    }
+}
+
+/// 自动切卡的提示只说明「接收已关闭」；重新开启接收后这句就过期了，
+/// 但历史写入失败等其它警告必须保留。
+fn clear_auto_selected_warning(state: &mut State) {
+    if state.warning.as_deref() == Some(AUTO_SELECTED_WARNING) {
+        state.warning = None;
     }
 }
 
@@ -390,13 +402,26 @@ fn parse_direct_address(address: &str) -> Option<(SocketAddrV4, String)> {
         .then_some((endpoint, pin))
 }
 
-fn snapshot(service: &Service) -> Value {
-    let (interfaces, interface_error) = match super::network_common::physical_interfaces() {
+fn interfaces_and_error() -> (Vec<LanInterface>, Option<String>) {
+    match super::network_common::physical_interfaces() {
         Ok(items) => (items, None),
         Err(err) => (vec![], Some(err)),
-    };
+    }
+}
+
+#[cfg(test)]
+fn snapshot(service: &Service) -> Value {
+    let (interfaces, interface_error) = interfaces_and_error();
+    snapshot_from(service, &interfaces, interface_error.as_deref())
+}
+
+fn snapshot_from(
+    service: &Service,
+    interfaces: &[LanInterface],
+    interface_error: Option<&str>,
+) -> Value {
     let mut state = service.state.lock().unwrap();
-    auto_select_from(&mut state, &interfaces);
+    auto_select_from(&mut state, interfaces);
     let mut peers = state
         .online
         .iter()
@@ -440,7 +465,7 @@ fn snapshot(service: &Service) -> Value {
     };
     json!({
         "supported": true, "device": service.name.clone(), "device_id": wire::device(&service.id), "interfaces": interfaces,
-        "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_ref().or(interface_error.as_ref()),
+        "selected": state.binding.as_ref().map(|b| &b.interface), "network_error": state.error.as_deref().or(interface_error),
         "receiving": state.receiver.is_some(), "direct_address": direct_address, "network_warning": network_warning,
         "local_network_blocked": state.blocked, "terminal_restart": cfg!(target_os = "macos"),
         "peers": peers, "invitation": state.pending.as_ref().filter(|p| p.until > Instant::now()).map(|p| &p.view),
@@ -535,6 +560,21 @@ mod tests {
                 assert!(recovered["network_warning"]
                     .as_str()
                     .is_some_and(|warning| warning.contains("自动切换")));
+                // 按提示重新开启接收后，旧提示不能继续盖住发现警告。
+                {
+                    let mut state = service.state.lock().unwrap();
+                    let listener =
+                        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+                    state.receiver = Some(Receiver {
+                        tcp: listener,
+                        discovery: None,
+                        discovery_warning: Some("没有自动发现".into()),
+                    });
+                    clear_auto_selected_warning(&mut state);
+                }
+                let receiving = snapshot_from(&service, &interfaces, None);
+                assert_eq!(receiving["receiving"], json!(true));
+                assert_eq!(receiving["network_warning"], json!("没有自动发现"));
             }
             None => {
                 assert_eq!(value["selected"], Value::Null);
@@ -546,6 +586,17 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enabling_receive_clears_only_the_auto_selected_warning() {
+        let mut state = State::default();
+        state.warning = Some(AUTO_SELECTED_WARNING.into());
+        clear_auto_selected_warning(&mut state);
+        assert_eq!(state.warning, None);
+        state.warning = Some("文件结果未能写入本机历史".into());
+        clear_auto_selected_warning(&mut state);
+        assert_eq!(state.warning.as_deref(), Some("文件结果未能写入本机历史"));
     }
 
     #[test]

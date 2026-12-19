@@ -1476,17 +1476,8 @@ fn build_git_plugin(
         Ok(root) => root,
         Err(_) => return Ok(false), // 真正的错误由 validate_plugin 报告
     };
-    let has_prepare = root
-        .get("scripts")
-        .and_then(|s| s.get("prepare"))
-        .and_then(|p| p.as_str())
-        .map(|p| !p.is_empty())
-        .unwrap_or(false);
-    let main = root.get("main").and_then(|m| m.as_str()).unwrap_or("");
-    let entry_ready = !main.is_empty()
-        && (dest.join(main).is_file() || dest.join(format!("{main}.js")).is_file());
     // 预构建的仓库：什么都不用做。「声明了 prepare 但还没构建」才是常见情况。
-    if !has_prepare || entry_ready {
+    if !git_plugin_needs_prepare(&root, dest) {
         return Ok(false);
     }
     // 构建脚本需要依赖来定位工具（tsdown 等）。install_store_deps 之后会在
@@ -1543,6 +1534,18 @@ fn build_git_plugin(
         )));
     }
     Ok(true)
+}
+
+/// Git 来源是否需要先跑 `prepare`：与最终校验同一套入口判据，否则只有
+/// exports 或 main 产物过期的包会被误判为已构建而跳过 prepare。
+fn git_plugin_needs_prepare(root: &serde_json::Value, dir: &Path) -> bool {
+    let has_prepare = root
+        .get("scripts")
+        .and_then(|s| s.get("prepare"))
+        .and_then(|p| p.as_str())
+        .map(|p| !p.is_empty())
+        .unwrap_or(false);
+    has_prepare && !missing_runtime_entries(root, dir).is_empty()
 }
 
 fn read_plugin_manifest(plugin_root: &Path) -> Result<serde_json::Value, serde_json::Error> {
@@ -1611,15 +1614,9 @@ fn runtime_export_target(value: &serde_json::Value) -> Option<&str> {
     match value {
         serde_json::Value::String(path) => Some(path),
         serde_json::Value::Array(items) => items.iter().find_map(runtime_export_target),
-        serde_json::Value::Object(conditions) => ["import", "node", "default", "require"]
+        serde_json::Value::Object(conditions) => ["node", "import", "default"]
             .into_iter()
-            .find_map(|key| conditions.get(key).and_then(runtime_export_target))
-            .or_else(|| {
-                conditions
-                    .iter()
-                    .filter(|(key, _)| !matches!(key.as_str(), "types" | "typings"))
-                    .find_map(|(_, value)| runtime_export_target(value))
-            }),
+            .find_map(|key| conditions.get(key).and_then(runtime_export_target)),
         _ => None,
     }
 }
@@ -2696,20 +2693,35 @@ fn run_profile_install_mode(
     precheck: bool,
     on_progress: &mut dyn FnMut(&str),
 ) -> Result<std::process::ExitStatus, AppError> {
+    let registry = pkg::releases::ensure_registry_base(
+        pkg::releases::SHELL_REGISTRY_KEY,
+        pkg::releases::DSH_NPM_PACKAGE,
+    )
+    .map_err(|e| AppError::Plugin(format!("npm registry 配置无效：{e}")))?;
+    run_profile_install_command(
+        data_dir,
+        profile_path,
+        pnpm_exe,
+        precheck,
+        &registry,
+        on_progress,
+    )
+}
+
+fn run_profile_install_command(
+    data_dir: &Path,
+    profile_path: &Path,
+    pnpm_exe: &Path,
+    precheck: bool,
+    registry: &str,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<std::process::ExitStatus, AppError> {
     // 写入器在按日 spec 内部维持稳定的路径；每行都重新解析路径，跨午夜的
     // 轮转仍能落到正确的文件里。这里不再单独暴露路径 —— 命名由 spec 负责。
     let extra_paths = pnpm_extra_paths(data_dir, pnpm_exe);
     let extra_refs: Vec<&Path> = extra_paths.iter().map(|dir| dir.as_path()).collect();
     // Profile 接线日志会被启动看护下所有 profile install 流程共享，因此
     // 放在桌面壳的日志目录下，按日轮转，并打上构建种类标记。
-    //
-    // 源与上面的插件依赖安装同一条顺序：复用最近一次成功取源的源，没有记录
-    // 才探测一次（启动期依赖修复没有经候选链取源，正是需要补记录的场景）。
-    let registry = pkg::releases::ensure_registry_base(
-        pkg::releases::SHELL_REGISTRY_KEY,
-        pkg::releases::DSH_NPM_PACKAGE,
-    )
-    .map_err(|e| AppError::Plugin(format!("npm registry 配置无效：{e}")))?;
     let mut args = vec![
         "install",
         kernel::lifecycle::PNPM_REPORTER,
@@ -2733,12 +2745,13 @@ fn run_profile_install_mode(
         &kernel::lifecycle::logs_dir(data_dir),
         &wiring_log_spec(),
         &extra_refs,
-        &registry,
+        registry,
         on_progress,
     )
     .map_err(|e| AppError::Io(format!("无法运行 pnpm（{e}）")))?;
     if status.success() && restore_default_store {
-        fs::remove_file(&marker).map_err(|e| AppError::Io(format!("清理预检物料标记失败：{e}")))?;
+        crate::shell::link::retry_transient_io(&mut || fs::remove_file(&marker))
+            .map_err(|e| AppError::Io(format!("清理预检物料标记失败：{e}")))?;
     }
     Ok(status)
 }
@@ -4444,6 +4457,24 @@ mod tests {
         .expect("manifest");
         assert!(validate_plugin(&dir).is_ok());
 
+        // DSH 以 Node ESM 加载宿主：根入口只认 node / import / default，
+        // require-only 的 CommonJS 入口与自定义运行时条件都不能算可加载。
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","exports":{"require":"./lib/index.js"}}"#,
+        )
+        .expect("manifest");
+        assert!(
+            validate_plugin(&dir).is_err(),
+            "require-only 根入口必须拒绝"
+        );
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","exports":{"import":"./lib/index.js"}}"#,
+        )
+        .expect("manifest");
+        assert!(validate_plugin(&dir).is_ok(), "import-only 根入口必须接受");
+
         // dsh-git-panel：声明 Web 客户端时，宿主和浏览器两个入口都必须实际存在。
         fs::write(
             dir.join("package.json"),
@@ -4459,9 +4490,84 @@ mod tests {
         fs::remove_file(dir.join("lib/client.js")).expect("remove client entry");
         assert!(validate_plugin(&dir).is_err());
 
+        // dsh-client-modules 只接受字符串或带字符串 default 的 ./client，
+        // 不能为了宽松而接受嵌套条件对象。
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","main":"lib/host/index.js","exports":{".":{"default":"./lib/host/index.js"},"./client":"./lib/client.js"},"dsh":{"client":{"platform":"web"}}}"#,
+        )
+        .expect("manifest");
+        assert!(
+            validate_plugin(&dir).is_err(),
+            "字符串 client 入口的产物仍须存在"
+        );
+        fs::write(dir.join("lib/client.js"), "export {}\n").expect("client entry");
+        assert!(
+            validate_plugin(&dir).is_ok(),
+            "字符串 ./client 入口必须接受"
+        );
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","main":"lib/host/index.js","exports":{".":{"default":"./lib/host/index.js"},"./client":{"default":"./lib/client.js"}},"dsh":{"client":{"platform":"web"}}}"#,
+        )
+        .expect("manifest");
+        assert!(
+            validate_plugin(&dir).is_ok(),
+            "字符串 default 的 ./client 必须接受"
+        );
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"p","main":"lib/host/index.js","exports":{".":{"default":"./lib/host/index.js"},"./client":{"default":{"import":"./lib/client.js"}}},"dsh":{"client":{"platform":"web"}}}"#,
+        )
+        .expect("manifest");
+        assert!(
+            validate_plugin(&dir).is_err(),
+            "非字符串 default 的 ./client 必须拒绝"
+        );
+
         // 既无 bundle 也无入口：拒绝
         fs::write(dir.join("package.json"), r#"{"name":"p"}"#).expect("manifest");
         assert!(validate_plugin(&dir).is_err());
+    }
+
+    #[test]
+    fn git_plugin_prepare_uses_the_final_entry_contract() {
+        let (home, _guard) = TestHome::new();
+        let dir = home.0.join("git-prepare");
+        fs::create_dir_all(&dir).expect("dir");
+        let manifest = |exports: &str| -> serde_json::Value {
+            serde_json::json!({
+                "name": "p",
+                "scripts": { "prepare": "tsdown" },
+                "exports": serde_json::from_str::<serde_json::Value>(exports).unwrap(),
+            })
+        };
+        // exports-only 且产物缺失：旧判据只看 main，会误以为已就绪而跳过 prepare。
+        let root = manifest(r#"{".":"./lib/index.js"}"#);
+        assert!(git_plugin_needs_prepare(&root, &dir));
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        fs::write(dir.join("lib/index.js"), "export {}\n").unwrap();
+        assert!(!git_plugin_needs_prepare(&root, &dir));
+
+        // main 指向已过期产物（文件不在）：仍要 prepare。
+        let stale = serde_json::json!({
+            "name": "p",
+            "scripts": { "prepare": "tsdown" },
+            "main": "lib/stale.js",
+        });
+        assert!(git_plugin_needs_prepare(&stale, &dir));
+        // 声明 Web 客户端时，客户端产物缺失同样不能当作已就绪。
+        let web = serde_json::json!({
+            "name": "p",
+            "scripts": { "prepare": "tsdown" },
+            "main": "lib/index.js",
+            "exports": { ".": "./lib/index.js", "./client": "./lib/client.js" },
+            "dsh": { "client": { "platform": "web" } },
+        });
+        assert!(git_plugin_needs_prepare(&web, &dir));
+        // 没有 prepare 的仓库保持原样：不构建，由最终校验报错。
+        let no_prepare = serde_json::json!({ "name": "p" });
+        assert!(!git_plugin_needs_prepare(&no_prepare, &dir));
     }
 
     #[test]
@@ -5278,6 +5384,73 @@ mod tests {
         assert_eq!(calls.get(), 2);
         assert!(marker.is_file(), "失败后保留标记，下一次启动继续修复");
         assert_eq!(fs::read(profile.join("package.json")).unwrap(), manifest);
+    }
+
+    /// 预检物料标记存在时 profile install 必须带 --force 重建依赖树；
+    /// 成功后清掉标记，失败时保留给下一次启动继续修复。
+    #[test]
+    fn prepared_store_repair_forces_install_and_cleans_marker_on_success() {
+        let (home, _guard) = TestHome::new();
+        let data_dir = home.data_dir();
+        fs::create_dir_all(&data_dir).unwrap();
+        let profile = data_dir.join("profile-prepared-repair");
+        fs::create_dir_all(&profile).unwrap();
+        #[cfg(windows)]
+        let pnpm = {
+            let path = profile.join("fake-pnpm.cmd");
+            fs::write(
+                &path,
+                "@echo off\r\necho %* > pnpm-args.log\r\nif exist pnpm-fail exit /b 7\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            path
+        };
+        #[cfg(unix)]
+        let pnpm = {
+            use std::os::unix::fs::PermissionsExt;
+            let path = profile.join("fake-pnpm");
+            fs::write(
+                &path,
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" > pnpm-args.log\nif [ -f pnpm-fail ]; then exit 7; fi\nexit 0\n",
+            )
+            .unwrap();
+            fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let marker = profile.join(".xlink-prepared-store");
+        let args_log = profile.join("pnpm-args.log");
+        let mut progress = |_: &str| {};
+        let registry = "https://registry.invalid/";
+
+        let status =
+            run_profile_install_command(&data_dir, &profile, &pnpm, false, registry, &mut progress)
+                .unwrap();
+        assert!(status.success());
+        let args = fs::read_to_string(&args_log).unwrap();
+        assert!(args.contains("install"), "{args}");
+        assert!(!args.contains("--force"), "没有标记时不应强制重建：{args}");
+
+        fs::write(&marker, b"4").unwrap();
+        let status =
+            run_profile_install_command(&data_dir, &profile, &pnpm, false, registry, &mut progress)
+                .unwrap();
+        assert!(status.success());
+        let args = fs::read_to_string(&args_log).unwrap();
+        assert!(args.contains("--force"), "标记存在时必须带 --force：{args}");
+        assert!(
+            !marker.exists(),
+            "成功修复后应删除标记，避免每次启动都强制重建"
+        );
+
+        fs::write(&marker, b"4").unwrap();
+        fs::write(profile.join("pnpm-fail"), b"1").unwrap();
+        let status =
+            run_profile_install_command(&data_dir, &profile, &pnpm, false, registry, &mut progress)
+                .unwrap();
+        assert!(!status.success());
+        let args = fs::read_to_string(&args_log).unwrap();
+        assert!(args.contains("--force"), "失败重试也必须带 --force：{args}");
+        assert!(marker.is_file(), "失败后保留标记，下一次启动继续修复");
     }
 
     #[test]

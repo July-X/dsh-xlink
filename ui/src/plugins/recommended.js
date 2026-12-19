@@ -11,13 +11,15 @@ export const RECOMMENDED_PLUGINS = [
   },
 ];
 
-/** 中央库里还没有的推荐插件（按包名对行；装了就不再画推荐行，避免同表两行）。 */
+/** 中央库里还没有的推荐插件（按包名对行；只有 npm 来源才算已安装，同名 git fork 不能顶掉推荐）。 */
 export function pendingRecommended(rows) {
-  const installed = new Set((rows || []).map((row) => row.name));
+  const installed = new Set(
+    (rows || []).filter((row) => row.origin === 'npm').map((row) => row.name),
+  );
   return RECOMMENDED_PLUGINS.filter((plugin) => !installed.has(plugin.name));
 }
 
-/** 已安装的插件是不是内置推荐：是的话来源火漆印用「推荐」而不是「三方」。 */
-export function isRecommended(name) {
-  return RECOMMENDED_PLUGINS.some((plugin) => plugin.name === name);
+/** 已安装的插件是不是内置推荐：仅 npm 来源算，同名 git fork 仍是三方。 */
+export function isRecommended(name, origin) {
+  return origin === 'npm' && RECOMMENDED_PLUGINS.some((plugin) => plugin.name === name);
 }

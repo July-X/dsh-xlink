@@ -103,7 +103,7 @@ jobs:
 
       - name: Run changed-scope Rust checks
         # 格式、产物准备（builtin / pstack / frontendDist）、cargo check、
-        # 定向 cargo test 与 --lint 的 Clippy 都由同一脚本按变更范围安排；
+        # cargo test 与 --lint 的 Clippy 都由同一脚本按变更范围安排；
         # CI 必须显式给镜像仓 tag（CI=true 时脚本拒绝静默回退）。
         if: steps.scope.outputs.rust == 'true'
         env:

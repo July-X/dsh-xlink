@@ -97,8 +97,11 @@ function gitLines(root, args) {
 }
 
 function allRepoFiles(root) {
-  const tracked = gitLines(root, ['ls-files']) ?? [];
-  const untracked = gitLines(root, ['ls-files', '--others', '--exclude-standard']) ?? [];
+  const tracked = gitLines(root, ['ls-files']);
+  const untracked = gitLines(root, ['ls-files', '--others', '--exclude-standard']);
+  if (tracked === null || untracked === null) {
+    throw new Error('无法枚举仓库文件（git ls-files 失败）；没有可用的回退文件列表');
+  }
   return normalizeFileList([...tracked, ...untracked]);
 }
 
@@ -148,7 +151,10 @@ export function resolveChangedFiles({ root = ROOT, baseRef, files = null } = {})
   if (diff === null) {
     return fullScope(root, label, '无法读取 git diff，回退为全文件范围');
   }
-  const untracked = gitLines(root, ['ls-files', '--others', '--exclude-standard']) ?? [];
+  const untracked = gitLines(root, ['ls-files', '--others', '--exclude-standard']);
+  if (untracked === null) {
+    throw new Error('无法枚举未跟踪文件（git ls-files 失败）');
+  }
   return { base: label, changedFiles: normalizeFileList([...diff, ...untracked]), warning: null };
 }
 
@@ -581,6 +587,8 @@ function createDependencySet() {
 
 const FIXTURE_RUNNER_MODULE = 'scripts/lib/rust-fixture-runner.mjs';
 const FIXTURE_REFERENCE = /runRustFixture(?:Payload|Cases)?\b|build:protocol-fixture/;
+// readShellSource('x.rs') 按文件名在 src-tauri/src 下递归找真实文件；静态扫描看不到这种解析。
+const SHELL_SOURCE_MODULE = 'scripts/lib/shell-source.mjs';
 // 映射工具自身的字面量是路径规则表，不是测试运行期读取的依赖；对它的依赖由
 // 文件 import 边（test-impact.test.mjs 导入 test-impact.mjs）表达。
 const LITERAL_SCAN_EXEMPT = new Set(['scripts/test-impact.mjs']);
@@ -594,6 +602,9 @@ export function buildTestDependencies(root, testRel, cache) {
     if (visited.has(rel)) return;
     visited.add(rel);
     deps.addDependency(rel, false);
+    if (rel === SHELL_SOURCE_MODULE) {
+      deps.addDependency('src-tauri/src/', true);
+    }
     const info = getFileInfo(root, rel, cache);
     if (!LITERAL_SCAN_EXEMPT.has(rel)) {
       for (const literal of info.literals) {
@@ -677,9 +688,13 @@ export function listTestFiles(root = ROOT) {
   const website = existsSync(join(root, 'website', 'site.test.mjs'))
     ? [join(root, 'website', 'site.test.mjs')]
     : [];
+  const smoke = existsSync(join(root, 'scripts', 'smoke-pullstring.mjs'))
+    ? [join(root, 'scripts', 'smoke-pullstring.mjs')]
+    : [];
   return {
     ui,
     scripts,
+    smoke: toRel(smoke),
     plugins: toRel(plugins),
     probe: toRel(probe),
     website: toRel(website),
@@ -752,30 +767,6 @@ function isProtocolFixtureInput(file) {
   );
 }
 
-export function deriveRustModuleFilters(files) {
-  const filters = [];
-  for (const file of files) {
-    if (!file.startsWith('src-tauri/src/')) continue;
-    const rel = file.slice('src-tauri/src/'.length);
-    let parts;
-    if (rel.endsWith('.rs')) {
-      parts = rel.slice(0, -3).split('/');
-      if (parts[parts.length - 1] === 'mod') parts = parts.slice(0, -1);
-    } else {
-      parts = rel.split('/').slice(0, -1);
-    }
-    if (parts.length === 0 || parts.some((part) => !part)) continue;
-    filters.push(`${parts.join('::')}::`);
-  }
-  const unique = [...new Set(filters)].sort((a, b) => a.length - b.length || a.localeCompare(b));
-  const merged = [];
-  for (const filter of unique) {
-    if (merged.some((existing) => filter === existing || filter.startsWith(existing))) continue;
-    merged.push(filter);
-  }
-  return merged.sort();
-}
-
 function isCodeRelated(file) {
   return file.startsWith('src-tauri/src/') || file.startsWith('ui/src/');
 }
@@ -810,6 +801,15 @@ function isUiBuildInput(file) {
     file === 'vite.config.mjs' ||
     file === 'vite.config.js' ||
     file === 'vite.config.ts'
+  );
+}
+
+// 会改变 UI 产物或产物守卫本身的输入：根配置（依赖、脚本）和预算脚本。
+function isUiRebuildInput(file) {
+  return (
+    isUiBuildInput(file) ||
+    ROOT_CONFIG_FILES.has(file) ||
+    file === 'scripts/check-ui-bundle-budget.mjs'
   );
 }
 
@@ -883,12 +883,12 @@ function prepCommandsForRust({ changedFiles, fullRust, exists, root }) {
 function buildRustPlan({ changedFiles, group, lint, root, exists }) {
   if (!changedFiles.length) return { commands: [], affected: false };
   const fullRust = changedFiles.some(isGlobalRustInput);
-  const modules = deriveRustModuleFilters(changedFiles);
+  const rustSourceChanges = changedFiles.filter((file) => file.startsWith('src-tauri/src/'));
   const examplesChanged = changedFiles.some(
     (file) => file.startsWith('src-tauri/examples/') && file.endsWith('.rs'),
   );
   const fixtureChanged = changedFiles.some(isProtocolFixtureInput);
-  const affected = fullRust || modules.length > 0 || examplesChanged || fixtureChanged;
+  const affected = fullRust || rustSourceChanges.length > 0 || examplesChanged || fixtureChanged;
   if (!affected) return { commands: [], affected: false };
 
   const commands = [];
@@ -905,8 +905,8 @@ function buildRustPlan({ changedFiles, group, lint, root, exists }) {
   if (!isWindows) {
     const fmtReason = fullRust
       ? `Rust 全局输入变更：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`
-      : modules.length > 0
-        ? `Rust 模块变更：${summarizeFiles(changedFiles.filter((file) => file.startsWith('src-tauri/src/')))}`
+      : rustSourceChanges.length > 0
+        ? `Rust 源码变更：${summarizeFiles(rustSourceChanges)}`
         : `Rust 输入变更：${allChangedSummary}`;
     commands.push({
       ...cargoCommand('rust-fmt', ['fmt', '--manifest-path', mainManifest, '--all', '--', '--check']),
@@ -936,25 +936,13 @@ function buildRustPlan({ changedFiles, group, lint, root, exists }) {
     });
   }
 
-  if (fullRust) {
+  if (fullRust || rustSourceChanges.length > 0) {
     commands.push({
       ...cargoCommand('rust-test-full', ['test', '--manifest-path', mainManifest, '--locked', '--lib']),
-      reason: `Rust 全局输入变更，回退完整 Rust 单测：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`,
+      reason: fullRust
+        ? `Rust 全局输入变更，回退完整 Rust 单测：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`
+        : `Rust 源码变更，回退完整 Rust 单测：${summarizeFiles(rustSourceChanges)}`,
     });
-  } else {
-    for (const filter of modules) {
-      commands.push({
-        ...cargoCommand(`rust-test:${filter}`, [
-          'test',
-          '--manifest-path',
-          mainManifest,
-          '--locked',
-          '--lib',
-          filter,
-        ]),
-        reason: `Rust 模块变更命中过滤 ${filter}：${summarizeFiles(changedFiles)}`,
-      });
-    }
   }
 
   if (examplesChanged) {
@@ -1077,6 +1065,7 @@ function buildJsPlan({ changedFiles, root, exists }) {
   const cache = new Map();
   const selectedByCategory = {
     scripts: [],
+    smoke: [],
     plugins: [],
     probe: [],
     website: [],
@@ -1087,6 +1076,7 @@ function buildJsPlan({ changedFiles, root, exists }) {
 
   const allTestPaths = [
     ...testFiles.scripts.map((file) => ({ category: 'scripts', file })),
+    ...testFiles.smoke.map((file) => ({ category: 'smoke', file })),
     ...testFiles.plugins.map((file) => ({ category: 'plugins', file })),
     ...testFiles.probe.map((file) => ({ category: 'probe', file })),
     ...testFiles.website.map((file) => ({ category: 'website', file })),
@@ -1097,9 +1087,9 @@ function buildJsPlan({ changedFiles, root, exists }) {
     const { deps, needsFixture } = buildTestDependencies(root, file, cache);
     let hit = false;
     let reason = null;
-    if (rootConfigChanged && category === 'scripts') {
+    if (rootConfigChanged && (category === 'scripts' || category === 'ui' || category === 'smoke')) {
       hit = true;
-      reason = `根配置变更回退全部 scripts 测试：${summarizeFiles(changedFiles.filter((item) => ROOT_CONFIG_FILES.has(item)))}`;
+      reason = `根配置变更回退全部 ${category} 测试：${summarizeFiles(changedFiles.filter((item) => ROOT_CONFIG_FILES.has(item)))}`;
     } else if (changedSet.has(file)) {
       hit = true;
       reason = `测试文件自身变更：${file}`;
@@ -1177,8 +1167,18 @@ function buildJsPlan({ changedFiles, root, exists }) {
     'UI 测试',
   );
 
+  // smoke-pullstring 是独立脚本入口，不是 node --test 文件。
+  for (const file of selectedByCategory.smoke) {
+    commands.push({
+      id: 'js-smoke-test',
+      command: process.execPath,
+      args: [file],
+      reason: `独立测试脚本命中：${matchedByTest.get(file)}`,
+    });
+  }
+
   // 5. UI 构建与预算（仅构建输入变化时；构建必须排在预算检查前）。
-  const uiBuildChanges = changedFiles.filter(isUiBuildInput);
+  const uiBuildChanges = changedFiles.filter(isUiRebuildInput);
   if (uiBuildChanges.length > 0) {
     const reason = `UI 构建输入变更：${summarizeFiles(uiBuildChanges)}`;
     commands.push({

@@ -2,7 +2,7 @@
 
 - 只改本仓，不改上游或其 fork，不依赖未来上游修复。已安装内核只读；只允许安装流程写 stub 和依赖、用户明确要求卸载时删对应版本。未经许可，不使用真实用户数据、凭据或系统登录项做测试，不清理解析出的家目录。实跑用[隔离启动流程](docs/operations/development.md#数据与浏览器档案隔离)。
 - 只同步当前 worktree：开工先 fetch，干净时 rebase 到 `origin/main`；推送前再同步和复验。共享分支用 merge，不改写共享历史。不得自动暂存、丢弃或提交别人的改动。定向验证通过后默认只提交本次文件；先核对暂存范围。未明确要求发布或推送时保持本地。
-- 按影响面选验证；日常、提交和 PR 只跑变更命中的按需 / 增量验证（默认 `npm run test:changed`，可先 `npm run test:changed -- --plan` 看范围），不默认 `npm run check`、`npm run test:ui` 或无过滤 `cargo test`；只有发版前才完整运行 `npm run check`。实际界面、系统行为与恢复链不能用静态绿灯代替；源码判据变更要确认反向变异实际触发目标断言。对失败给可操作的下一步和日志路径；用户没看到或未复验的结果不要宣称通过。
+- 按影响面选验证；日常、提交和 PR 只跑变更命中的按需 / 增量验证（默认 `npm run test:changed`，可先 `npm run test:changed -- --plan` 看范围），不默认 `npm run check`、`npm run test:ui` 或全目标 `cargo test`（Rust 源码变更的按需计划会跑完整 `cargo test --locked --lib`）；只有发版前才完整运行 `npm run check`。实际界面、系统行为与恢复链不能用静态绿灯代替；源码判据变更要确认反向变异实际触发目标断言。对失败给可操作的下一步和日志路径；用户没看到或未复验的结果不要宣称通过。
 - 用户可见行为、数据或安全边界变化时同步相关说明。维护手册和专题在[文档索引](docs/README.md)，发布按[发布手册](docs/operations/release.md)。
 
 ## 本地验证的临时产物清理

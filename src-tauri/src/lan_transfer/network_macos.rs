@@ -155,18 +155,31 @@ impl Binding {
 /// macOS 物理 Ethernet/Wi-Fi 的 BSD 名是 `en*`；SystemConfiguration 的接口类型
 /// 再把桥接、VLAN、隧道、PPP 等虚拟接口排除，只有实物网卡能被 LAN 传输枚举。
 pub(super) fn is_physical(interface: &LanInterface) -> bool {
+    physical_interfaces(vec![interface.clone()]).len() == 1
+}
+
+/// 一次枚举适配器筛完整份候选列表，避免每张网卡各查一次 `get_interfaces`。
+pub(super) fn physical_interfaces(candidates: Vec<LanInterface>) -> Vec<LanInterface> {
     use system_configuration::network_configuration::{get_interfaces, SCNetworkInterfaceType};
     let interfaces = get_interfaces();
-    interface.name.starts_with("en")
-        && interfaces.iter().any(|candidate| {
-            candidate
-                .bsd_name()
-                .is_some_and(|name| name == interface.name)
-                && matches!(
-                    candidate.interface_type(),
-                    Some(SCNetworkInterfaceType::Ethernet | SCNetworkInterfaceType::IEEE80211)
-                )
+    candidates
+        .into_iter()
+        .filter(|interface| {
+            interface.name.starts_with("en")
+                && interfaces.iter().any(|candidate| {
+                    candidate
+                        .bsd_name()
+                        .is_some_and(|name| name == interface.name)
+                        && matches!(
+                            candidate.interface_type(),
+                            Some(
+                                SCNetworkInterfaceType::Ethernet
+                                    | SCNetworkInterfaceType::IEEE80211
+                            )
+                        )
+                })
         })
+        .collect()
 }
 
 pub(super) fn configure(stream: &TcpStream) -> io::Result<()> {

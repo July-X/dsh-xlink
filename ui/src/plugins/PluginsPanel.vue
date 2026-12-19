@@ -502,11 +502,11 @@ const installActionsTip =
               </el-tooltip>
               <span
                 class="plugin-seal"
-                :class="isRecommended(row.name) ? 'plugin-seal--recommended' : 'plugin-seal--third'"
+                :class="isRecommended(row.name, row.origin) ? 'plugin-seal--recommended' : 'plugin-seal--third'"
                 role="img"
-                :aria-label="(isRecommended(row.name) ? '内置推荐插件，来源 ' : '第三方插件，来源 ') + originLabel(row.origin)"
-                :title="(isRecommended(row.name) ? '内置推荐插件 · 来源：' : '第三方插件 · 来源：') + originLabel(row.origin)"
-              >{{ isRecommended(row.name) ? '推荐' : '三方' }}</span>
+                :aria-label="(isRecommended(row.name, row.origin) ? '内置推荐插件，来源 ' : '第三方插件，来源 ') + originLabel(row.origin)"
+                :title="(isRecommended(row.name, row.origin) ? '内置推荐插件 · 来源：' : '第三方插件 · 来源：') + originLabel(row.origin)"
+              >{{ isRecommended(row.name, row.origin) ? '推荐' : '三方' }}</span>
             </div>
             <div class="plugin-status-cell">
               <el-tooltip v-if="row.quarantined" placement="top" effect="dark" :content="quarantineNote(row)">

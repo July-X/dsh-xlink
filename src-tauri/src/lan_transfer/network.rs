@@ -162,16 +162,32 @@ impl Binding {
 
 /// 只认系统报告的硬件网卡。虚拟交换机、Wintun/VPN 等 `HardwareInterface` 为 0。
 pub(super) fn is_physical(interface: &LanInterface) -> bool {
-    let Some(index) = if_addrs::get_if_addrs().ok().and_then(|entries| {
-        entries
-            .into_iter()
-            .find(|entry| {
-                entry.is_oper_up()
-                    && entry.name == interface.name
-                    && entry.ip().to_string() == interface.address
-            })
-            .and_then(|entry| entry.index)
-    }) else {
+    if_addrs::get_if_addrs()
+        .ok()
+        .is_some_and(|entries| is_physical_in(interface, &entries))
+}
+
+/// 一次枚举适配器筛完整份候选列表，避免每张网卡各查一次 `get_if_addrs`。
+pub(super) fn physical_interfaces(candidates: Vec<LanInterface>) -> Vec<LanInterface> {
+    let Ok(entries) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    candidates
+        .into_iter()
+        .filter(|interface| is_physical_in(interface, &entries))
+        .collect()
+}
+
+fn is_physical_in(interface: &LanInterface, entries: &[if_addrs::Interface]) -> bool {
+    let Some(index) = entries
+        .iter()
+        .find(|entry| {
+            entry.is_oper_up()
+                && entry.name == interface.name
+                && entry.ip().to_string() == interface.address
+        })
+        .and_then(|entry| entry.index)
+    else {
         return false;
     };
     let mut row = MIB_IF_ROW2 {

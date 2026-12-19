@@ -27,14 +27,21 @@ test('已安装的推荐插件不再画推荐行；状态未取回时也不先�
   const names = RECOMMENDED_PLUGINS.map((plugin) => plugin.name);
   assert.deepEqual(pendingRecommended([]).map((plugin) => plugin.name), names);
   assert.deepEqual(
-    pendingRecommended([{ name: names[0], installed_version: '1.0.0' }]).map((plugin) => plugin.name),
+    pendingRecommended([{ name: names[0], origin: 'npm', installed_version: '1.0.0' }]).map((plugin) => plugin.name),
     [names[1]],
   );
-  assert.deepEqual(pendingRecommended([{ name: names[0] }, { name: names[1] }]), []);
+  assert.deepEqual(pendingRecommended([{ name: names[0], origin: 'npm' }, { name: names[1], origin: 'npm' }]), []);
   assert.deepEqual(pendingRecommended(null).map((plugin) => plugin.name), names);
-  assert.equal(isRecommended(names[0]), true);
-  assert.equal(isRecommended(names[1]), true);
-  assert.equal(isRecommended('some-other-plugin'), false);
+  // 同名 git fork 不算内置推荐：既不能顶掉 npm 推荐行，也不挂蓝色推荐印。
+  assert.deepEqual(
+    pendingRecommended([{ name: names[0], origin: 'git' }]).map((plugin) => plugin.name),
+    names,
+  );
+  assert.equal(isRecommended(names[0], 'npm'), true);
+  assert.equal(isRecommended(names[1], 'npm'), true);
+  assert.equal(isRecommended(names[0], 'git'), false);
+  assert.equal(isRecommended(names[0]), false);
+  assert.equal(isRecommended('some-other-plugin', 'npm'), false);
   assert.equal(isRecommended(undefined), false);
 });
 
@@ -49,7 +56,7 @@ test('推荐行的安装按钮复用现有预检 / 安装流程，且不清空�
   );
   assert.match(panel, /@click="installRecommended\(plugin\)"/);
   assert.match(panel, /pendingRecommended\(view\.value\.rows\)/, '推荐行必须剔除已安装的插件');
-  assert.match(panel, /isRecommended\(row\.name\) \? 'plugin-seal--recommended' : 'plugin-seal--third'/);
+  assert.match(panel, /isRecommended\(row\.name, row\.origin\) \? 'plugin-seal--recommended' : 'plugin-seal--third'/);
 
   const actions = read('ui/src/plugins/plugins.js');
   assert.match(actions, /export function installPlugin\(specOverride\)/);

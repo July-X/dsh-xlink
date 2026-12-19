@@ -243,6 +243,11 @@ fn fill_source_info(
         // 带凭据（`https://user:token@…`），而报告会进运行记录。
         report.source_label = if let Some(repo) = &spec.repo_url {
             repo.rsplit('/').next().unwrap_or(repo.as_str()).to_string()
+        } else if spec.origin == "git" {
+            // 私有 git URL 的 repo_url 为空，先脱敏再取短名；
+            // 没有路径的 URL 其 spec.name 仍可能带 userinfo。
+            let redacted = strip_url_credentials(&spec.source);
+            redacted.rsplit('/').next().unwrap_or(&redacted).to_string()
         } else {
             spec.source.clone()
         };
@@ -399,6 +404,8 @@ pub fn plugin_install(
 ) -> Result<sandbox::PrecheckReport, AppError> {
     use crate::diagnostics::run;
     use crate::plugins::sandbox::Verdict;
+    let mut redact_progress = |message: &str| on_progress(&strip_url_credentials(message));
+    let on_progress: &mut dyn FnMut(&str) = &mut redact_progress;
     let _store_guard = plugins::center::lock_store();
     let started = Instant::now();
 
@@ -461,7 +468,11 @@ pub fn plugin_install(
             // **不安装**（两阶段契约，2026-10-06 用户拍板）：沙盒都建不起来时
             // 没有任何证据支持安装，替他装上就是把「没验过」说成「验过没问题」。
             // 这里如实返回 inconclusive，应用按钮据此禁用。
-            let mut report = sandbox::PrecheckReport::new("", spec_str, Verdict::Inconclusive);
+            let mut report = sandbox::PrecheckReport::new(
+                "",
+                &strip_url_credentials(spec_str),
+                Verdict::Inconclusive,
+            );
             fill_source_info(&mut report, spec_str, mode, family, target_instance);
             fill_stages(
                 &mut report,
@@ -517,7 +528,11 @@ pub fn plugin_install(
     );
     let baseline = probe_boot(&mut sandbox, &install_root, node_path, on_progress);
     if !baseline.ready {
-        let mut report = sandbox::PrecheckReport::new("", spec_str, Verdict::Inconclusive);
+        let mut report = sandbox::PrecheckReport::new(
+            "",
+            &strip_url_credentials(spec_str),
+            Verdict::Inconclusive,
+        );
         report.summary = format!(
             "基础环境启动失败，无法继续检查（{}），未安装任何插件",
             baseline.detail
@@ -652,20 +667,21 @@ pub fn plugin_install(
                 // `install_for_instance` 在写完 store 行之后的任何一步失败都会留下
                 // 一个已记账的插件。预检必须把它撤掉，否则「预检失败」反而让面板
                 // 多出一行用户没要求的东西——中央库的还原由上面那个守卫在离开作用域时兜住。
+                let error_text = strip_url_credentials(&error.to_string());
                 precheck_stage!(
                     on_progress,
                     &mut recorder,
                     run::stage::INSTALL_CANDIDATE,
                     run::status::FAILURE,
-                    &format!("候选插件未能装入沙盒：{error}")
+                    &format!("候选插件未能装入沙盒：{error_text}")
                 );
                 let _ = recorder.finish(
                     run::status::FAILURE,
                     run::cause::UNKNOWN,
-                    &format!("候选插件安装失败：{error}"),
+                    &format!("候选插件安装失败：{error_text}"),
                     None,
                 );
-                return Err(error);
+                return Err(AppError::Plugin(error_text));
             }
         };
 
@@ -697,7 +713,10 @@ pub fn plugin_install(
         // 正常路径也要填来源：它只走到最后一步就 commit，漏填的话用户在诊断页
         // 看到的仍是「来源未知」——而那正是最需要说清来源的一条路径。
         fill_source_info(&mut report, spec_str, mode, family, target_instance);
-        report.warnings = sandbox::scan_log_markers(&candidate.log);
+        report.warnings = sandbox::scan_log_markers(&candidate.log)
+            .into_iter()
+            .map(|warning| strip_url_credentials(&warning))
+            .collect();
         let boot_status = if candidate.ready {
             sandbox::stage_status::PASSED
         } else {
@@ -827,20 +846,23 @@ pub fn plugin_install(
             Ok(plan)
         });
         match plan {
-            Ok(plan) => {
+            Ok(mut plan) => {
                 let short_digest = plan.content_digest.chars().take(12).collect::<String>();
                 set_plan_stage(
                     &mut report,
                     sandbox::stage_status::PASSED,
                     &format!(
                         "已锁定版本 {}（校验码 {}…）",
-                        plan.pinned_spec, short_digest
+                        strip_url_credentials(&plan.pinned_spec),
+                        short_digest
                     ),
                 );
-
+                // 报告会进运行记录/事故记录；磁盘上的计划保留真实凭据供应用核对。
+                plan.pinned_spec = strip_url_credentials(&plan.pinned_spec);
                 report.plan = Some(plan);
             }
             Err(reason) => {
+                let reason = strip_url_credentials(&reason);
                 set_plan_stage(
                     &mut report,
                     sandbox::stage_status::FAILED,
@@ -945,8 +967,12 @@ pub(crate) fn verify_applied_artifact(
     if actual_digest != plan.content_digest {
         return Err("兼容性预检产物摘要与应用时解析到的产物不一致，已拒绝应用".to_string());
     }
-    let expected = plugins::center::parse_spec(&plan.pinned_spec)
-        .map_err(|e| format!("预检计划里的固定来源无法解析：{e}"))?;
+    let expected = plugins::center::parse_spec(&plan.pinned_spec).map_err(|e| {
+        format!(
+            "预检计划里的固定来源无法解析：{}",
+            strip_url_credentials(&e.to_string())
+        )
+    })?;
     let marker = crate::pkg::fetch::read_source_marker(installed_root)?;
     // 复用预检时的来源标记版本；git HEAD 在下方另按完整 commit 校验。
     let expected_version = plan.resolved_version.as_str();
@@ -955,13 +981,15 @@ pub(crate) fn verify_applied_artifact(
         || marker.source != expected.source
         || marker.version != expected_version
     {
+        let expected_source = strip_url_credentials(&expected.source);
+        let marker_source = strip_url_credentials(&marker.source);
         return Err(format!(
             "安装后的来源身份与兼容性预检计划不一致（计划 {}/{}@{}，实际 {}/{}@{}），已拒绝应用",
             plan.source_kind,
-            expected.source,
+            expected_source,
             expected_version,
             marker.origin,
-            marker.source,
+            marker_source,
             marker.version
         ));
     }
@@ -1018,7 +1046,7 @@ pub fn plugin_apply(
     let plan_id = plan_id
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| AppError::Plugin("本次未生成可用的安装记录，请重新检查后再安装".into()))?;
-    let plan = crate::plugins::install_plan::load(plan_id).ok_or_else(|| {
+    let mut plan = crate::plugins::install_plan::load(plan_id).ok_or_else(|| {
         AppError::Plugin("检查记录已过期或缓存已清理（超过 30 分钟），请重新检查后再安装".into())
     })?;
     if plan.spec != strip_url_credentials(spec_str) {
@@ -1035,7 +1063,7 @@ pub fn plugin_apply(
         node_version,
     )
     .map_err(AppError::Plugin)?;
-    let pinned_spec = plan.pinned_spec().map_err(AppError::Plugin)?.to_string();
+    let pinned_spec = strip_url_credentials(plan.pinned_spec().map_err(AppError::Plugin)?);
     on_progress(&format!("正在按兼容性预检计划安装固定来源 {pinned_spec}"));
 
     // 快照在**任何写入之前**（设计 §6.6）。打不出来不阻断应用：用户等的是
@@ -1075,7 +1103,11 @@ pub fn plugin_apply(
     .map_err(|error| {
         crate::shell::shell_events::record(
             "plugin-precheck-apply",
-            &format!("应用预检插件 {} 失败：{error}", plan.pinned_spec),
+            &format!(
+                "应用预检插件 {} 失败：{}",
+                strip_url_credentials(&plan.pinned_spec),
+                strip_url_credentials(&error.to_string())
+            ),
         );
         error
     })?;
@@ -1102,8 +1134,10 @@ pub fn plugin_apply(
     let ago_secs = crate::shell::process::epoch_millis().saturating_sub(verified_at) / 1000;
     report.hint = format!(
         "本次直接安装了刚才验证通过的缓存文件（{}，生成于 {ago_secs} 秒前），已核对文件完整性。",
-        plan.pinned_spec
+        strip_url_credentials(&plan.pinned_spec)
     );
+    // 报告会被持久化到事故记录；真实凭据只留在应用前已消费的磁盘计划里。
+    plan.pinned_spec = strip_url_credentials(&plan.pinned_spec);
     report.plan = Some(plan);
     Ok(report)
 }
@@ -1372,6 +1406,65 @@ mod tests {
                 "{id}/{origin}/{source}/{version}：{error}"
             );
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 私有 https git 来源的 userinfo 只能留在磁盘计划里供安装核对；
+    /// 报告展示与校验错误必须剥掉，不能把 token 写进故障记录。
+    #[test]
+    fn credentialed_git_sources_are_redacted_from_report_and_verify_errors() {
+        let mut report = sandbox::PrecheckReport::new("id", "name", sandbox::Verdict::Pass);
+        fill_source_info(
+            &mut report,
+            "https://alice:ghp_SECRET@git.example/team/plugin.git#main",
+            "link",
+            "dsh",
+            "default",
+        );
+        assert!(
+            !report.source_label.contains("ghp_SECRET"),
+            "{}",
+            report.source_label
+        );
+        assert!(
+            !report.apply_spec.contains("ghp_SECRET"),
+            "{}",
+            report.apply_spec
+        );
+
+        let dir = applied_artifact_dir("credentials");
+        let digest = crate::plugins::install_plan::tree_digest(&dir).expect("digest");
+        let mut plan = applied_plan(&digest);
+        plan.spec = "https://git.example/team/plugin.git#main".to_string();
+        plan.source_kind = "git".to_string();
+        plan.resolved_version = "main".to_string();
+        plan.resolved_commit = "0123456789abcdef0123456789abcdef01234567".to_string();
+        plan.pinned_spec = format!(
+            "https://alice:ghp_SECRET@git.example/team/plugin.git#{}",
+            plan.resolved_commit
+        );
+        let item = applied_item("scope__pkg");
+        crate::pkg::fetch::write_source_marker(
+            &dir,
+            "scope__pkg",
+            "git",
+            "https://bob:ghp_OTHER@git.example/team/other.git",
+            "main",
+        )
+        .expect("source marker");
+        let error = verify_applied_artifact(&plan, &item, &dir, |_| Ok(digest.clone()))
+            .expect_err("来源不一致必须拒绝");
+        assert!(error.contains("来源身份"), "{error}");
+        assert!(
+            error.contains("https://git.example/team/plugin.git"),
+            "{error}"
+        );
+        assert!(
+            error.contains("https://git.example/team/other.git"),
+            "{error}"
+        );
+        assert!(!error.contains("ghp_SECRET"), "{error}");
+        assert!(!error.contains("ghp_OTHER"), "{error}");
         let _ = fs::remove_dir_all(&dir);
     }
 

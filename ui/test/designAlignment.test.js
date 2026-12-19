@@ -2492,13 +2492,13 @@ test('内置插件与自装同表：内置行挂绿色火漆印，自装行挂�
   const community = tpl.slice(communityAt, communityEnd > communityAt ? communityEnd : undefined);
   assert.match(
     community,
-    /class="plugin-seal"[\s\S]{0,120}isRecommended\(row\.name\) \? 'plugin-seal--recommended' : 'plugin-seal--third'[\s\S]{0,600}isRecommended\(row\.name\) \? '推荐' : '三方' \}\}<\/span>/,
+    /class="plugin-seal"[\s\S]{0,120}isRecommended\(row\.name, row\.origin\) \? 'plugin-seal--recommended' : 'plugin-seal--third'[\s\S]{0,600}isRecommended\(row\.name, row\.origin\) \? '推荐' : '三方' \}\}<\/span>/,
     '自装行按是否内置推荐挂「推荐」/「三方」火漆印（内置推荐装好后仍标出来源）',
   );
   assert.match(community, /originLabel\(row\.origin\)/, '旧来源类型仍放进标题与可访问名，不能丢');
   assert.match(
     community,
-    /:aria-label="\(isRecommended\(row\.name\) \? '内置推荐插件，来源 ' : '第三方插件，来源 '\) \+ originLabel\(row\.origin\)"/,
+    /:aria-label="\(isRecommended\(row\.name, row\.origin\) \? '内置推荐插件，来源 ' : '第三方插件，来源 '\) \+ originLabel\(row\.origin\)"/,
   );
   assert.doesNotMatch(community, /class="origin-chip/, '三方行用火漆印替代旧来源 chip');
 });

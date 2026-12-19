@@ -34,10 +34,7 @@ pub(super) fn select_common(interface: &LanInterface) -> Result<(Ipv4Addr, u32, 
 
 /// LAN 文件传输只暴露平台的物理网卡；虚拟交换机、VPN/Wintun/TUN 等不参与。
 pub(super) fn physical_interfaces() -> Result<Vec<LanInterface>, String> {
-    Ok(network::interfaces()?
-        .into_iter()
-        .filter(super::network::is_physical)
-        .collect())
+    Ok(super::network::physical_interfaces(network::interfaces()?))
 }
 
 pub(super) fn subnet_broadcast(ip: Ipv4Addr, mask: u32) -> Option<Ipv4Addr> {
