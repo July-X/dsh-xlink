@@ -25,13 +25,12 @@ import assert from 'node:assert/strict';
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -49,7 +48,7 @@ const HOUR = 60 * 60 * 1000;
 
 /** 造一个临时 home（**绝不指向用户真实数据目录**）。 */
 function makeHome() {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-official-chat-p3-'));
+  const dir = tempRoot('dsh-official-chat-p3-');
   return { dir, env: { DSH_HOME: dir } };
 }
 

@@ -91,15 +91,8 @@ fn json_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::paths::test_helpers::temp_dir;
     use std::fs;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("xlink-bridge-cred-{}-{}", std::process::id(), tag));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     /// 建一个带指定文件名的目录（`find_materialized` 靠 `host/index.js` 认根）。
     fn mkdir_with(dir: &Path, file: &str) {

@@ -18,8 +18,8 @@
 // · **P3 的其余条款**（S-8…S-13）：本文件只覆盖已落地的 S-14 / S-15。
 
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,7 @@ function writeFunctionSource() {
  * `saves`（落盘过几次、落了什么）与 `cacheDir`（缓存目录）。
  */
 function makeHarness() {
-  const root = mkdtempSync(join(tmpdir(), 'official-chat-p3-'));
+  const root = tempRoot('official-chat-p3-');
   const cacheDir = join(root, 'catalog-cache');
   const written = new Map();
   const saves = [];
@@ -103,7 +103,7 @@ function cacheFileCount(cacheDir) {
 }
 
 test('S-14：目录缓存的目录 0700、文件 0600（Unix 侧断盘上真实权限）', () => {
-  const root = mkdtempSync(join(tmpdir(), 'official-chat-p3-mode-'));
+  const root = tempRoot('official-chat-p3-mode-');
   const rootDir = join(root, 'catalog-cache');
   const cache = createCatalogCache({ rootDir });
   cache.write('official-chat', '', ACCOUNT_SCOPE, '关键词', { items: [], providerId: 'official-chat' });
@@ -125,7 +125,7 @@ test('S-14：目录缓存的目录 0700、文件 0600（Unix 侧断盘上真实�
 });
 
 test('S-14：存量缓存文件也被收进同一口径（mode 只在创建时生效 ⇒ 写后要显式收）', () => {
-  const root = mkdtempSync(join(tmpdir(), 'official-chat-p3-mode2-'));
+  const root = tempRoot('official-chat-p3-mode2-');
   const rootDir = join(root, 'catalog-cache');
   const cache = createCatalogCache({ rootDir });
   const page = { items: [], providerId: 'official-chat' };

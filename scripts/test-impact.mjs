@@ -20,7 +20,8 @@
  * 发布前的 `npm run check` 与 desktop-release.yml 仍是完整全量门禁；本脚本不替代它们。
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -1481,6 +1482,19 @@ export function formatPlan(plan) {
   return lines.join('\n');
 }
 
+export function runCommand({ command, args }) {
+  const dir = mkdtempSync(join(tmpdir(), 'xlink-check-'));
+  try {
+    return spawnSync(command, args, {
+      cwd: ROOT,
+      stdio: 'inherit',
+      env: { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir },
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 function main() {
   let options;
   try {
@@ -1539,11 +1553,7 @@ function main() {
 
   for (const command of plan.commands) {
     process.stdout.write(`\n▶ [${command.id}] ${formatCommand(command)}\n  原因：${command.reason}\n`);
-    const result = spawnSync(command.command, command.args, {
-      cwd: ROOT,
-      stdio: 'inherit',
-      env: process.env,
-    });
+    const result = runCommand(command);
     if (result.error) {
       console.error(`test-impact: 无法执行 ${formatCommand(command)}：${result.error.message}`);
       process.exitCode = 1;

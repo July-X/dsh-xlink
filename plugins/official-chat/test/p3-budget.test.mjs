@@ -28,8 +28,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -48,7 +48,7 @@ const CACHE_TTL_MS = 5 * MINUTE;
 
 /** 造一个临时 home（**绝不指向用户真实数据目录**）。 */
 function makeHome() {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-p3budget-'));
+  const dir = tempRoot('dsh-p3budget-');
   return { dir, root: join(dir, 'official-chat') };
 }
 

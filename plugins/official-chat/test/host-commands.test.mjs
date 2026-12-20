@@ -19,8 +19,8 @@
 // 而且**当前实现里它是不通的**（见 `host/rpc.js` 文件头的取证结论）。
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -34,7 +34,7 @@ import { ENDPOINTS, FETCH_ROUTE_PATH, createDispatcher, toRpcError } from '../ho
 
 /** 造一套内存桩：存储 + 目录缓存 + 固定夹具取数源。 */
 function makeHarness(options = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'official-chat-commands-'));
+  const root = tempRoot('official-chat-commands-');
   const written = new Map();
   const store = {
     // 占用记录（`refs/`）的根：命令层用 `store.root` 建 refs store。

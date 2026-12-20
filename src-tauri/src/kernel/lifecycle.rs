@@ -3441,19 +3441,7 @@ mod tests {
         ))
     }
 
-    /// 一个隔离的 data dir，供"工作台是否在运行"的判据测试使用。
-    fn workbench_test_dir(label: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "dsh-workbench-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        fs::create_dir_all(&root).expect("create data dir");
-        root
-    }
+    use crate::shell::paths::test_helpers::{temp_dir as workbench_test_dir, TempDir};
 
     /// 一次性配置：把 `DSH_XLINK_HOME` 指向给定路径，离开作用域时还原。
     /// P1 之后生产代码读 Shell 设置走 shell-aware API，测试如果不希望污染
@@ -3531,7 +3519,6 @@ mod tests {
         );
 
         drop(listener);
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// 全新安装失败后不得留下半成品目录。
@@ -3563,8 +3550,6 @@ mod tests {
             !list_installed(&root).iter().any(|v| v.version == version),
             "半成品不得出现在已安装列表里"
         );
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// 没有内核入口的目录不得被列成「已安装版本」。
@@ -3594,8 +3579,6 @@ mod tests {
 
         // 残骸本身仍留在磁盘上（保留证据 + 用户可手动处理），只是不再冒充已安装。
         assert!(residue.exists(), "重装残骸应保留，不应被列表判据顺手删掉");
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// `kernel.pid` 指向一个已经不存在（或已被复用给无关进程）的 pid 时，
@@ -3628,8 +3611,6 @@ mod tests {
             !workbench_running(&root, &current),
             "陈旧的 pid 记录不能被判成正在运行的工作台"
         );
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// P2-1：`kernel.pid` 里的身份记录必须带启动端口，并两种格式都能读。
@@ -3660,8 +3641,6 @@ mod tests {
         // 坏内容不算记录。
         fs::write(pid_path(&root), "not-a-pid\n").expect("garbage pid file");
         assert_eq!(read_pid_record(&root), None);
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     /// P2-2：存活探测必须区分"查到了""确实没了""查不了"。
@@ -3753,7 +3732,6 @@ mod tests {
 
         let _ = child.kill();
         let _ = child.wait();
-        let _ = fs::remove_dir_all(&root);
     }
 
     // ─── P2：按实例寻址的内核生命周期测试 ───────────────────────────────
@@ -3847,11 +3825,6 @@ mod tests {
             restored.kernel_version.is_none(),
             "失败路径不应写脏 instance.json"
         );
-        let _ = fs::remove_dir_all(&install_root);
-        let _ = fs::remove_dir_all(paths::instance_dir(
-            shell::instance::KERNEL_FAMILY_DSH,
-            crate::shell::instance::DEFAULT_INSTANCE_ID,
-        ));
     }
 
     /// `instance_workbench_pid` 在没有 pid 文件时必须返回 None，不读盘之外
@@ -3868,10 +3841,6 @@ mod tests {
         shell::instance::ensure_instance_dirs(&record).expect("ensure dirs");
         let pid = instance_workbench_pid(shell::instance::KERNEL_FAMILY_DSH, "alpha", record.port);
         assert!(pid.is_none(), "无 pid 文件时应返回 None");
-        let _ = fs::remove_dir_all(paths::instance_dir(
-            shell::instance::KERNEL_FAMILY_DSH,
-            "alpha",
-        ));
     }
 
     /// `set_instance_active_version` 写入合法版本后必须把 instance.json 同步。
@@ -3909,11 +3878,6 @@ mod tests {
         )
         .expect("load");
         assert_eq!(restored.kernel_version.as_deref(), Some(version));
-        let _ = fs::remove_dir_all(&install_root);
-        let _ = fs::remove_dir_all(paths::instance_dir(
-            shell::instance::KERNEL_FAMILY_DSH,
-            crate::shell::instance::DEFAULT_INSTANCE_ID,
-        ));
     }
 
     /// 跨实例的 workbench_pid 必须互不感知：A 实例的 pid 文件不影响 B
@@ -3943,25 +3907,12 @@ mod tests {
             instance_workbench_pid(shell::instance::KERNEL_FAMILY_DSH, "b", 3198,).is_none(),
             "b 完全没 pid 文件，pid 查询应返回 None"
         );
-        for id in ["a", "b"] {
-            let _ = fs::remove_dir_all(paths::instance_dir(shell::instance::KERNEL_FAMILY_DSH, id));
-        }
     }
 
     /// 测试内复用 lib.rs 的 RAII，但接受一个默认 home 的便利封装。
-    fn scoped_xlink_home_for_test() -> crate::tests::EnvGuard {
-        let _ = std::env::var_os(crate::shell::paths::DSH_XLINK_HOME_ENV);
-        // 用一个临时目录做 DSH_XLINK_HOME，避免污染用户真实配置。
-        let dir = std::env::temp_dir().join(format!(
-            "dsh-xlink-kernel-p2-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::tests::scoped_xlink_home(&dir)
+    fn scoped_xlink_home_for_test() -> (crate::tests::EnvGuard, TempDir) {
+        let dir = workbench_test_dir("kernel-p2");
+        (crate::tests::scoped_xlink_home(&dir), dir)
     }
 
     /// 端到端：`current_kernel_log_path(data_dir, family, id)` 真的产出
@@ -4407,7 +4358,6 @@ mod tests {
 
         let _ = decoy.kill();
         let _ = decoy.wait();
-        fs::remove_dir_all(&home).ok();
     }
 }
 

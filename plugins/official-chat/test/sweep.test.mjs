@@ -16,8 +16,8 @@
 // （插件不常驻，定时不可靠），那部分由真机复验轮与使用观察覆盖。
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 import fs from 'node:fs';
@@ -30,9 +30,8 @@ import { LOG_MAX_LINES, createSweeper } from '../host/sweep.js';
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.parse('2026-10-20T12:00:00.000Z');
 
-test('清理过期正文临时文件及删除残留，保留新文件和不认识的文件', (t) => {
+test('清理过期正文临时文件及删除残留，保留新文件和不认识的文件', () => {
   const root = makeRoot();
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = join(root, 'snapshots', 'ds');
   mkdirSync(dir, { recursive: true });
   const old = [
@@ -52,9 +51,8 @@ test('清理过期正文临时文件及删除残留，保留新文件和不认�
   for (const name of keep) assert.equal(existsSync(join(dir, name)), true, name);
 });
 
-test('快照改名失败时保留原正文，解除故障后两者均可回收', (t) => {
+test('快照改名失败时保留原正文，解除故障后两者均可回收', () => {
   const root = makeRoot();
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const id = 'ds~abcdefghijkl~0001';
   writeSnapshot(root, id, new Date(NOW - 10 * DAY).toISOString());
   const json = join(root, 'snapshots', 'ds', `${id}.json`);
@@ -82,7 +80,7 @@ test('快照改名失败时保留原正文，解除故障后两者均可回收',
 
 /** 造一个一次性根目录（**绝不指向用户真实数据目录**）。 */
 function makeRoot() {
-  return mkdtempSync(join(tmpdir(), 'official-chat-sweep-'));
+  return tempRoot('official-chat-sweep-');
 }
 
 /**

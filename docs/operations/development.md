@@ -7,6 +7,7 @@
 分三层，日常不要默认跑全量：
 
 - **默认单次修改**：开发、提交和 PR 前运行 `npm run test:changed`，只执行变更命中的静态检查与受影响测试（Rust 源码变更只跑变更模块的相关单测，`--full-rust-tests` 才回退完整单测）；先看范围用 `npm run test:changed -- --plan`。按需计划不替代对实际界面、系统行为、恢复链和真实产物的验证。
+  每条实际执行的命令独享临时目录（`TEMP`、`TMP`、`TMPDIR`），退出后即回收，包括失败退出。需保留的诊断证据请写到项目产物目录。
 - **合并前**：确认 `npm run test:changed -- --plan` 的计划覆盖本次改动影响面（跨切面或根配置变更会回退对应侧完整门禁），并在当前平台复跑命中项；CI `desktop-ci.yml` 用同一脚本按 PR base / push before 计算变更范围。
 - **发版前**：只有这时完整运行 `npm run check`；`desktop-release.yml` 的 `quality-js` / `quality-rust` 也保留完整全量命令（`pnpm run check:js`、`npm run check:rust:fmt`、`npm run check:rust:tests`），发布步骤见[发布手册](release.md)。
 

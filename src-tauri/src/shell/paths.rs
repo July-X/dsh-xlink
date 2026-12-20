@@ -833,7 +833,7 @@ impl ShellState {
 }
 
 #[cfg(test)]
-mod test_helpers {
+pub(crate) mod test_helpers {
     use std::path::{Path, PathBuf};
 
     /// **临时目录守卫**：值即目录路径，**析构时自动清掉自己那一份**。
@@ -847,7 +847,7 @@ mod test_helpers {
     /// **只清自己那一份**（硬约束）：Drop 只删**本守卫创建的那一个**目录
     /// （名字带 label ＋ pid ＋ 纳秒时间戳）⇒ 绝不碰别人的目录，也**绝不**
     /// `remove_dir_all(<解析出来的家目录>)`。
-    pub(super) struct TempDir {
+    pub(crate) struct TempDir {
         path: PathBuf,
     }
 
@@ -881,13 +881,16 @@ mod test_helpers {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            // **清理失败不许让测试失败**：目录可能已被用例自己删掉。
-            let _ = std::fs::remove_dir_all(&self.path);
+            if let Err(err) = std::fs::remove_dir_all(&self.path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("清理临时目录失败 {}: {err}", self.path.display());
+                }
+            }
         }
     }
 
     /// 用唯一前缀拿一个临时目录，便于并行测试不冲突（**析构时自动清理**）。
-    pub(super) fn temp_dir(label: &str) -> TempDir {
+    pub(crate) fn temp_dir(label: &str) -> TempDir {
         let dir = std::env::temp_dir().join(format!(
             "dsh-xlink-paths-{}-{}-{}",
             label,
@@ -897,7 +900,7 @@ mod test_helpers {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
         TempDir { path: dir }
     }
 }

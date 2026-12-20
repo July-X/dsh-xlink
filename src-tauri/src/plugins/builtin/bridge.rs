@@ -825,13 +825,7 @@ fn percent_decode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("xlink-bridge-{}-{}", std::process::id(), tag));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::shell::paths::test_helpers::temp_dir;
 
     #[test]
     fn mcode_bridge_only_allows_authorized_official_routes() {
@@ -1397,15 +1391,7 @@ mod tests {
     #[test]
     fn pending_candidates_come_back_only_when_the_extraction_asks_for_them() {
         use crate::memory::store::{self, Namespace, SubmitOutcome};
-        let home = std::env::temp_dir().join(format!(
-            "xlink-bridge-pending-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = fs::remove_dir_all(&home);
+        let home = temp_dir("bridge-pending");
         let _guard = crate::tests::scoped_xlink_home(&home);
         let namespace = Namespace::for_bridge("dsh", "pending-probe");
         store::set_use_approved(&namespace, true).expect("enable");
@@ -1464,15 +1450,7 @@ mod tests {
             self, ListFilter, Namespace, SaveInput, SCOPE_PROJECT, STATE_ACCEPTED,
         };
 
-        let home = std::env::temp_dir().join(format!(
-            "xlink-bridge-memory-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let _ = fs::remove_dir_all(&home);
+        let home = temp_dir("bridge-memory");
         let _guard = crate::tests::scoped_xlink_home(&home);
         // 刻意用**非默认实例 id**：桥绑定和 `Namespace::current()` 在 dev 下都是
         // default-dev，拿默认 id 测时「效果路由误用 current()」照样全绿；换一个不存在的
@@ -1776,8 +1754,6 @@ mod tests {
             log_contains(&home, "memory-bridge", "effect range=30 history=1"),
             "效果只读路由没有留下调用记录"
         );
-
-        let _ = fs::remove_dir_all(&home);
     }
 
     /// 一次极简的 HTTP GET：这条测试只关心「桥怎么回」，不引第二个客户端库。
@@ -2737,7 +2713,6 @@ mod tests {
         assert_eq!(applied_preset(scope, "web"), None);
         assert!(shutdown(scope));
         assert!(shutdown(other));
-        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -2777,6 +2752,5 @@ mod tests {
         }
         assert_eq!(post(READ_ROUTE, Some(&token)).0, 403);
         assert!(shutdown(scope));
-        fs::remove_dir_all(home).unwrap();
     }
 }

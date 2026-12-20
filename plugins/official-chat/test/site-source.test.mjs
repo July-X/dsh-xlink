@@ -14,8 +14,8 @@
 // 那是壳那一侧的事（`src-tauri/src/plugins/builtin/bridge.rs`）。
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -344,7 +344,7 @@ test('结构校验：目录项**少一个键**也红（穷举列举，不是「�
 
 /** 造一套命令层（带一个**可控的真实源**）。 */
 function makeHarness(siteSource) {
-  const root = mkdtempSync(join(tmpdir(), 'official-chat-site-source-'));
+  const root = tempRoot('official-chat-site-source-');
   const store = {
     save: () => {
       throw new Error('这个判据不落盘');

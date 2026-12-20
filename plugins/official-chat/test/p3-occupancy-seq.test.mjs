@@ -23,8 +23,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -41,7 +41,7 @@ const BODY = 'P3 单②自测正文。';
 
 /** 造一个临时 home（**绝不指向用户真实数据目录**）。 */
 function makeHome() {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-p3b-'));
+  const dir = tempRoot('dsh-p3b-');
   return { dir, env: { DSH_HOME: dir } };
 }
 

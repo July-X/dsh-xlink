@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,7 @@ import {
   listTestFiles,
   planImpact,
   resolveChangedFiles,
+  runCommand,
 } from './test-impact.mjs';
 
 // 用分段拼接仓库样例路径，避免本测试自身因为包含完整样例路径字符串而被
@@ -334,6 +335,27 @@ test('smoke-pullstring 作为独立脚本入口进入计划，不混进 node --t
     assert.equal(smoke.command, process.execPath);
     assert.deepEqual(smoke.args, [SMOKE_TEST]);
     assert.ok(!smoke.args.includes('--test'));
+  }
+});
+
+test('每条命令使用独立临时目录，成功和失败都回收', (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'xlink-verify-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const report = join(scratch, 'path');
+  const script = `
+    const fs = require('node:fs');
+    const dir = require('node:os').tmpdir();
+    if (![process.env.TEMP, process.env.TMP, process.env.TMPDIR].every(v => v === dir)) process.exit(99);
+    fs.writeFileSync(process.argv[1], dir);
+    fs.mkdtempSync(require('node:path').join(dir, 'xlink-leftover-'));
+    process.exitCode = Number(process.argv[2]);
+  `;
+  for (const status of [0, 7]) {
+    const result = runCommand({ command: process.execPath, args: ['-e', script, report, String(status)] });
+    assert.equal(result.status, status);
+    const dir = readFileSync(report, 'utf8');
+    assert.notEqual(dir, tmpdir());
+    assert.equal(existsSync(dir), false);
   }
 });
 

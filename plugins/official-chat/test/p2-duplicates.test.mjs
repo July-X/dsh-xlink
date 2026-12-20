@@ -24,8 +24,7 @@
 
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tempRoot } from './temp-root.mjs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -43,7 +42,7 @@ const FINGERPRINT = createHash('sha256').update(ACCOUNT_SCOPE, 'utf8').digest('h
 
 /** 造一套内存桩：存储 + 目录缓存 + 固定夹具取数源。 */
 function makeHarness() {
-  const root = mkdtempSync(join(tmpdir(), 'official-chat-p2-'));
+  const root = tempRoot('official-chat-p2-');
   const written = new Map();
   const store = {
     save: (snapshot) => {
