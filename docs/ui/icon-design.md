@@ -116,7 +116,7 @@ bundle 图标（`icon.ico` / `icon.icns`）是**构建期烘焙**的：Windows �
 
 ## macOS 菜单栏图标
 
-`src-tauri/icons/menubar-{22,44}.png`（1x / 2x），由 `whale-head.svg` 渲染后**转成模板图**：取原图 alpha 作遮罩，整体填黑。`menu_bar.rs` 建托盘项时必须带 `icon_as_template(true)`，否则图标会带着固定颜色被原样画在菜单栏里。
+`src-tauri/icons/menubar-{22,44}.png`（1x / 2x），由 `whale-head.svg` 渲染后**转成模板图**：取原图 alpha 作遮罩，整体填黑。`menu_bar.rs` 建托盘项时必须用 `icon_templated(...)`，否则图标会带着固定颜色被原样画在菜单栏里。
 
 **为什么必须是模板图而不是像托盘那样准备两套**：菜单栏的明暗由系统决定（浅色桌面 = 菜单栏深色，反之亦然），而 macOS **既不广播主题变化、我们也无法预知当前值**。托盘那套「读 `SystemUsesLightTheme` + 后台线程等注册表变化换帧」在 macOS 上根本无处施展——`watch_theme` 只存在于 `tray.rs`，且 `tray.rs` 是 `cfg(windows)`。模板图把这件事交给系统：它按当前菜单栏底色自动反色，我们只需要交出一张黑图。
 

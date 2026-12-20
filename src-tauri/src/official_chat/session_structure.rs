@@ -1338,7 +1338,7 @@ fn build_capture_window(
 /// ## 与 Windows 那版**同形**，只有两处不同
 ///
 /// 1. **数据存储标识符**：macOS 上 WKWebView 认的是
-///    `data_store_identifier`（不是 `data_directory`）⇒ ⇒ 绑**官网对话窗口
+///    `profile_identifier`（不是 `data_directory`）⇒ ⇒ 绑**官网对话窗口
 ///    那一份**（`OFFICIAL_CHAT_DATA_STORE_IDENTIFIER`，按壳模式分 dev／release）
 ///    ⇒ ⇒ **同一个 cookie jar、同一份登录态**。
 /// 2. **不订阅 DevTools 事件**（路线 B 自己发那一发、自己拿那一发）。
@@ -1367,14 +1367,14 @@ fn build_capture_window(
         .visible(false)
         .theme(crate::shell::appearance::initial_theme(&label))
         // Windows 上 WebView2 靠 user-data 目录共享档案；macOS 上这个参数被
-        // WKWebView **忽略**（它认的是下面的 `data_store_identifier`）⇒
+        // WKWebView **忽略**（它认的是下面的 `profile_identifier`）⇒
         // 两边都给，口径一致。
         .data_directory(profile_dir.to_path_buf())
         .additional_browser_args(crate::harness::official_chat::OFFICIAL_CHAT_BROWSER_ARGS)
         .initialization_script(include_str!("../harness/no-context-menu.js"));
     // ⚠️ **必须绑官网对话窗口那一份数据存储** ⇒ ⇒ 这扇窗才有登录态。
     let builder = builder
-        .data_store_identifier(crate::harness::official_chat::OFFICIAL_CHAT_DATA_STORE_IDENTIFIER);
+        .profile_identifier(crate::harness::official_chat::OFFICIAL_CHAT_DATA_STORE_IDENTIFIER);
     builder
         .build()
         .map_err(|e| format!("无法建立取数上下文：{e}"))
@@ -2836,7 +2836,7 @@ pub(crate) async fn capture_via_page(
     //
     // ⚠️ **这一格顺带解决了「求值会被静默排队」那个坑**（2026-10-22 22:0x 实测）：
     // wry 在 macOS 上把 `eval` 的脚本**排队**，直到**首次导航 commit** 才执行
-    // （`wry-0.57.0/src/wkwebview/mod.rs:723-725` ＋ `navigation.rs:28-35`），
+    // （`wry-0.58.2/src/wkwebview/mod.rs:812-814` ＋ `navigation.rs:28-49`），
     // 而排队时**连 callback 一起丢掉** ⇒ 宿主那边回程通道的 sender 没了
     // ⇒ 报「结果通道已关闭（webview 被销毁）」。
     // ⇒ ⇒ **必须先有一次求值真的跑通**，才知道「首次 commit 已经过了」。
@@ -3081,7 +3081,7 @@ async fn capture_via_page_hook(
 
 /// 等**首次导航 commit**（形态 C 的**唯一**前置）。
 ///
-/// ⚠️ **为什么必须先等这一格**（wry 0.57 · macOS · 实测）：`eval` 在**首次导航
+/// ⚠️ **为什么必须先等这一格**（wry 0.58.2 · macOS · 实测）：`eval` 在**首次导航
 /// commit 之前**只把脚本**排队**，而排队分支里**连 callback 一起丢掉**⇒ ⇒ 那时候
 /// 求值会报「结果通道已关闭（webview 被销毁）」——**那条报错会骗人**（webview
 /// 好好的，是脚本被排队了）⇒ ⇒ **必须先有一次求值真的跑通**。

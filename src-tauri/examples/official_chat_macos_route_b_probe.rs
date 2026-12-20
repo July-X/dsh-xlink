@@ -30,7 +30,7 @@
 //!
 //! ## 读源码得到的一条**可验的因果候选**
 //!
-//! wry-0.57.0 `src/wkwebview/mod.rs:723-725`：
+//! wry-0.58.2 `src/wkwebview/mod.rs:812-814`：
 //!
 //! ```text
 //! pub fn eval(&self, js: &str, callback: Option<impl Fn(String) + Send + 'static>) -> Result<()> {
@@ -44,7 +44,7 @@
 //! ⇒ 报「**结果通道已关闭**（webview 被销毁）」。
 //!
 //! 而 `pending_scripts` **只在首次导航 commit 时置空**
-//! （`src/wkwebview/navigation.rs:28-35`：`did_commit_navigation` 里
+//! （`src/wkwebview/navigation.rs:28-49`：`did_commit_navigation` 里
 //! `*pending_scripts = None`）⇒ ⇒ **建窗之后、首次导航落地之前**的每一次
 //! 求值都会踩这个坑（脚本没跑 ＋ callback 被丢）。
 //!
@@ -254,8 +254,8 @@ mod macos_probe {
 
     /// 在**刚建好的窗**里跑一段脚本（**重试到真的跑通为止**）。
     ///
-    /// ⚠️ **为什么必须重试**（2026-10-22 实测 · wry-0.57.0
-    /// `wkwebview/mod.rs:723-725`）：**首次导航 commit 之前**，`eval` 的脚本会被
+    /// ⚠️ **为什么必须重试**（2026-10-22 实测 · wry-0.58.2
+    /// `wkwebview/mod.rs:812-814`）：**首次导航 commit 之前**，`eval` 的脚本会被
     /// **静默排队**、**callback 一起丢掉** ⇒ ⇒ 回程通道的 sender 没了 ⇒ 报
     /// 「结果通道已关闭（webview 被销毁）」——**这条报错会骗人**（webview 好得
     /// 很，是脚本被排队了）⇒ ⇒ 生产那条链靠「等就绪」那一格绕开它（那正是
@@ -596,7 +596,7 @@ mod macos_probe {
                 .data_directory(profile)
                 .additional_browser_args(crate::official_chat::OFFICIAL_CHAT_BROWSER_ARGS)
                 .initialization_script(include_str!("../src/harness/chat-fingerprint.js"))
-                .data_store_identifier(*identifier);
+                .profile_identifier(*identifier);
 
         log_line(
             "probe",

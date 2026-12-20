@@ -25,6 +25,11 @@ pub(crate) const OFFICIAL_CHAT_DATA_STORE_IDENTIFIER: [u8; 16] = *b"dsh-chat-rel
 
 /// 当前平台要用的 **WKWebsiteDataStore 标识符**（`Option` = 有没有这个概念）。
 ///
+/// Tauri 侧那个开关现在叫 `profile_identifier`（旧的 `data_store_identifier`
+/// 在 2.13 起 deprecated）：macOS 上两者**完全等价**（上游并成同一个
+/// `WKWebsiteDataStore`），而 Windows 上只有新的那个生效（它会建一份**命名**的
+/// WebView2 profile）⇒ ⇒ 本仓 Windows 侧**仍返回 `None`**，换名不改行为。
+///
 /// **为什么必须是函数而不是直接引用那个常量**：那个常量只在 macOS 上有定义
 /// （两个分支都是 `cfg(all(target_os = "macos", …))`），而**引用它的地方
 /// （`commands.rs` 的 `PopupPolicy`）是平台无关的** ⇒ 直接引用会让 **Windows
@@ -331,7 +336,7 @@ pub(crate) const OFFICIAL_CHAT_WINDOW_LABEL: &str = "official-chat";
 /// 因此可以调用 `commands::official_chat_tabs` /
 /// `commands::switch_official_chat_tab`。拉绳小台灯也放在这里，因为
 /// 在 Tauri 2.11 / wry 0.55.1 那版上，子 WebView 的透明效果并不可靠
-/// （当前栈：Tauri 2.12.3 / wry 0.57.0）。
+/// （当前栈：Tauri 2.13.1 / wry 0.58.2）。
 /// 紧凑的小台灯和页签控件可以共用同一个 38px 高的 strip。
 pub(crate) const OFFICIAL_CHAT_STRIP_LABEL: &str = "official-chat-strip";
 /// 被钉在顶部的页签栏的逻辑高度。紧凑的 24×38 台灯 SVG 正好放进

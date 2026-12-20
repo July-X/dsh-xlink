@@ -424,7 +424,7 @@ fn build(
         // 拉绳灯：按 `[data-webui-shell]` 与 `--webui-rail-width` 把灯挂到 rail 右缘。
         .initialization_script(include_str!("pullstring-launcher.js"));
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(identifier);
+    let builder = builder.profile_identifier(identifier);
     #[cfg(not(target_os = "macos"))]
     let _ = identifier;
     session_surface::add_hidden(&session_surface::main(app)?, builder)
@@ -628,7 +628,7 @@ mod tests {
             "工作台窗口自己必须用同一份 profile 目录"
         );
         assert!(
-            source.contains(&["data_store_identifier", "(identifier)"].concat()),
+            source.contains(&["profile_identifier", "(identifier)"].concat()),
             "工作台窗口自己必须绑同一份 data store 标识符"
         );
     }

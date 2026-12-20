@@ -1121,7 +1121,7 @@ mod macos_probe {
                 .additional_browser_args(crate::official_chat::OFFICIAL_CHAT_BROWSER_ARGS)
                 .initialization_script(include_str!("../src/harness/chat-fingerprint.js"))
                 .initialization_script(&hook_script)
-                .data_store_identifier(*identifier);
+                .profile_identifier(*identifier);
 
         log_line("probe", &format!("准备 build()（label={label}）"));
         let built = builder.build();

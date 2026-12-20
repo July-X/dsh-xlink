@@ -100,7 +100,7 @@ fn open_probe(
                     allowed
                 });
             #[cfg(target_os = "macos")]
-            let popup = popup.data_store_identifier(store_id);
+            let popup = popup.profile_identifier(store_id);
             match popup.build() {
                 Ok(window) => NewWindowResponse::Create { window },
                 Err(_) => {
@@ -110,7 +110,7 @@ fn open_probe(
             }
         });
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(store_id);
+    let builder = builder.profile_identifier(store_id);
     #[cfg(not(target_os = "macos"))]
     let _ = store_id;
     let window = builder.build()?;

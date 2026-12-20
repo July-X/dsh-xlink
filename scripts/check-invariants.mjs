@@ -3962,13 +3962,13 @@ function collectProbeScopeFiles() {
 
   // ④ 的另一半：策略里的标识符必须真的被用上（不能只是字段）。
   if (
-    !/data_store_identifier\(identifier\)/.test(harnessWindowSource) &&
-    !/builder = builder\.data_store_identifier\(/.test(harnessWindowSource)
+    !/profile_identifier\(identifier\)/.test(harnessWindowSource) &&
+    !/builder = builder\.profile_identifier\(/.test(harnessWindowSource)
   ) {
     fail(
       'official-chat-login-routing',
       'src-tauri/src/harness/harness_window.rs 的 `PopupPolicy.data_store_identifier` ' +
-        '没有在建托管弹窗时被用上（`data_store_identifier` 方法调用）。' +
+        '没有在建托管弹窗时被用上（`profile_identifier` 方法调用）。' +
         '字段存在但不被读 ⇒ macOS 上的弹窗仍然落到默认数据存储 ⇒ 认证弹窗里' +
         '没有发起方那份 Google session ⇒ 账号选择器出不来。',
     );

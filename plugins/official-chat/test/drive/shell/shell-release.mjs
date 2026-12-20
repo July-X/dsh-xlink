@@ -65,10 +65,10 @@ mkdirSync(APP_DIRS, { recursive: true });
  * 编译期配置覆盖：把 `app_local_data_dir` 指到临时目录。
  *
  * 形状依据：Tauri v2 的 `app.appDirectoriesOverride` 收一个字符串时表示
- * 「一个根目录管全部 app 目录」（`tauri-utils-2.10.1/src/config.rs:3222-3238`
+ * 「一个根目录管全部 app 目录」（`tauri-utils-2.11.1/src/config.rs:3633-3648`
  * 的 `AppDirectoriesOverride::Root`），cache/log 各落到 `<根>/caches`、
  * `<根>/logs`；解析成「相对二进制目录」还是「绝对路径」由
- * `tauri-2.12.3/src/path/mod.rs` 的 `resolve_override_path` 决定，**绝对路径
+ * `tauri-2.13.1/src/path/mod.rs` 的 `resolve_override_path` 决定，**绝对路径
  * 原样使用**。
  */
 const tauriConfig = JSON.stringify({ app: { appDirectoriesOverride: APP_DIRS } });
@@ -84,7 +84,7 @@ console.log('[shell-release] 单实例通道后缀 =', CHANNEL_SUFFIX);
 // ① 编 release 二进制（带上面的配置覆盖）。cargo 增量：源码没变时几秒就完。
 //
 //    **`--features tauri/custom-protocol` 不能少**：tauri 的 build.rs 按
-//    `dev = !custom_protocol` 设 `cfg(dev)`（`tauri-2.12.3/build.rs` 的
+//    `dev = !custom_protocol` 设 `cfg(dev)`（`tauri-2.13.1/build.rs` 的
 //    `has_feature("custom-protocol")`）。少了它，编出来的是「release 路径 +
 //    dev 前端」的**混血二进制**：面板会去连 `http://localhost:5174/`
 //    （vite dev server），而 vite 没起 → 面板一片空白，target 却在——

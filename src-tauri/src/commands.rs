@@ -1383,7 +1383,7 @@ fn bounded_health_text(
 /// 打开 dsh web 工作台窗口。原生标题栏保持 macOS / Windows / Linux 标
 /// 准的窗口装饰，而不是用 Overlay，这样系统级的拖动 / 调整大小 / 双
 /// 击最大化可以稳定工作（通过 `start_dragging` IPC 的 WKWebView 拖动
-/// 区域路径在 Tauri 2.11.5 那版上表现不稳；当前栈是 2.12.3）。标题栏静态品牌条带由 Shell 端而非内
+/// 区域路径在 Tauri 2.11.5 那版上表现不稳；当前栈是 2.13.1）。标题栏静态品牌条带由 Shell 端而非内
 /// 核的 `packages/client/web/src/base.css` 拥有，通过
 /// `initialization_script(titlebar-pulse.js)` 注入；脚本只创建静态 `<style>` 节点，
 /// 不运行常驻 CSS 动画，避免流式会话更新时 WKWebView 持续布局和合成。规则带有
@@ -1940,10 +1940,10 @@ fn add_official_chat_tab(
         // 下载落点由壳显式指定并落日志：此前 WebView2 用自己的默认路径，下载
         // 有没有发生、落到哪里都无从查起。
         .on_download(official_chat_download);
-    // data_store_identifier 只在 macOS 存在；用 cfg 下的绑定遮蔽代替
+    // data_store_identifier（本仓字段名）只在 macOS 存在；用 cfg 下的绑定遮蔽代替
     // `let mut`，其他平台不会留下 unused_mut 告警。
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(OFFICIAL_CHAT_DATA_STORE_IDENTIFIER);
+    let builder = builder.profile_identifier(OFFICIAL_CHAT_DATA_STORE_IDENTIFIER);
     // **页面加载完成时把页签标记为就绪**（2026-10-24）：切换的时机由
     // 「新页面已经好了」决定，而不是「用户点了」。回调线程不固定，但
     // `Webview::show` / `hide` 走 dispatcher（内部派发到主线程），跨线程

@@ -2,14 +2,17 @@
 //!
 //! # 三条硬事实（都是实测/读源码得来的，不是推断）
 //!
-//! 1. **Tauri 2.12 的 `WebviewWindow::eval_with_callback` 在 Windows 上拿不到值。**
-//!    wry 0.57 的 `evaluate_script_with_callback` 走的是
-//!    `ICoreWebView2::ExecuteScript`（`wry-0.57.0/src/webview2/mod.rs:1386-1404`），
-//!    它的完成回调**只带 HRESULT**。要拿到值，Windows 上必须自己接
-//!    `ICoreWebView2_21::ExecuteScriptWithResult`（在 webview2-com 0.39.1 里
-//!    这个方法挂在 `ICoreWebView2_21` 上，不是常被引用的 `ICoreWebView2_6`）。
+//! 1. **Windows 上「原生求值拿值」要走 `ICoreWebView2_21::ExecuteScriptWithResult`。**
+//!    wry 0.58 的 `evaluate_script_with_callback`（`wry-0.58.2/src/webview2/mod.rs:1487-1520`）
+//!    现在**优先**走它（拿得到 `ICoreWebView2_21` 时），拿不到就退回
+//!    `ICoreWebView2::ExecuteScript`——**那条路的回调只带 HRESULT**。
+//!    但它给的是 `ResultAsJson`（结果的 JSON 序列化），**不是**本模块要的
+//!    「页面侧 `JSON.stringify` 后的那段文本」，语义对不上 ⇒ Windows 侧仍然
+//!    **自己接** `ICoreWebView2_21::ExecuteScriptWithResult`（在 webview2-com 0.39.1 里
+//!    这个方法挂在 `ICoreWebView2_21` 上，不是常被引用的 `ICoreWebView2_6`），
+//!    用 `TryGetResultAsString` 取回**那段文本本身**。
 //! 2. **macOS 上 wry 走 `WKWebView.evaluateJavaScript`**
-//!    （`wry-0.57.0/src/wkwebview/mod.rs:723-780`），回调里给的是结果的
+//!    （`wry-0.58.2/src/wkwebview/mod.rs:812-878`），回调里给的是结果的
 //!    **JSON 序列化**（`NSJSONSerialization`，`FragmentsAllowed`）。
 //! 3. **两端的原生求值都「不等 Promise」。** 拿到的是 Promise 对象本身的
 //!    JSON 序列化（`{}`），不是它 resolve 出来的值。要拿到「完成后的值」，
@@ -475,10 +478,11 @@ fn script_result_to_string(
 /// macOS：`WKWebView.evaluateJavaScript`（经 Tauri 的 `eval_with_callback`）。
 ///
 /// wry 在 macOS 上把结果用 `NSJSONSerialization` 序列化成 JSON 文本交给回调
-/// （`wry-0.57.0/src/wkwebview/mod.rs:723-780`）。**它同样不等 Promise**——
+/// （`wry-0.58.2/src/wkwebview/mod.rs:812-878`）。**它同样不等 Promise**——
 /// 要等 Promise 只能靠 `round_trip` 那套「脚本自己 await + 宿主轮询」。
 ///
-/// ## ✅ 本机已验证（2026-10-22 22:0x，macOS 14/15，wry 0.57.0）
+/// ## ✅ 本机已验证（2026-10-22 22:0x，macOS 14/15，wry 0.57.0；当前栈 wry 0.58.2
+/// 的对应实现未变）
 ///
 /// 这一段曾写着「本机未验证（没有 macOS 机器）」——**那句话现在作废**，
 /// 实测读数（探针 `official_chat_macos_route_b_probe.rs`）：
@@ -493,13 +497,13 @@ fn script_result_to_string(
 /// ## ⚠️ 首次导航 commit 之前，求值会被**静默排队**（实测）
 ///
 /// wry 的 macOS `eval` 在 `pending_scripts` **还是 `Some`** 时**只把脚本排队**
-/// （`wry-0.57.0/src/wkwebview/mod.rs:723-725`），而排队分支里**连 callback
+/// （`wry-0.58.2/src/wkwebview/mod.rs:812-814`），而排队分支里**连 callback
 /// 一起丢掉** ⇒ ⇒ 宿主这边回程通道的 sender 没了 ⇒ `rx.recv()` 立刻返回
 /// `None` ⇒ 报「**结果通道已关闭**（webview 被销毁）」——**这条报错会骗人**：
 /// webview 好好的，是**脚本被排队了**。
 ///
 /// `pending_scripts` **只在首次导航 commit 时置空**
-/// （`wry-0.57.0/src/wkwebview/navigation.rs:28-35`）⇒ ⇒ **建窗之后、首次
+/// （`wry-0.58.2/src/wkwebview/navigation.rs:28-49`）⇒ ⇒ **建窗之后、首次
 /// 导航落地之前**的每一次求值都会踩这个坑。实测：建窗后第 1–4 次求值全部
 /// 「通道已关闭」，第 5 次才成功（≈1.1s 后首次导航 commit）。
 ///

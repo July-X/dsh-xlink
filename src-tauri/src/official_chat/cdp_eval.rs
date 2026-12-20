@@ -157,10 +157,18 @@ pub(crate) async fn cdp_call(
 /// macOS：**暂无可用通路**。
 ///
 /// `WKWebView.callAsyncJavaScript` 才带 `awaitPromise` 语义
-/// （`evaluateJavaScript` 不等 Promise），但 wry 0.57 **没有暴露**它——只有
-/// `evaluateJavaScript_completionHandler`（`wry-0.57.0/src/wkwebview/mod.rs:759`
-/// 与 `:772`），且 raw `WKWebView` 字段是 `pub(crate)`
-/// （`wry-0.57.0/src/wkwebview/mod.rs:135`），外部拿不到。
+/// （`evaluateJavaScript` 不等 Promise），但 wry 0.58 **在 macOS 上没有暴露**它
+/// ——只有 `evaluateJavaScript_completionHandler`
+/// （`wry-0.58.2/src/wkwebview/mod.rs:854` 与 `:872`）。那个
+/// `callAsyncJavaScript` 的 objc 绑定只存在于 iOS 那一支
+/// （`wry-0.58.2/src/wkwebview/ios/WKWebView.rs:267-268`，且整个 `ios` 模块
+/// 是 `#[cfg(target_os = "ios")]`）⇒ macOS 编译期根本看不到它。
+///
+/// （wry 的 raw `WKWebView` 字段仍是 `pub(crate)`
+/// （`wry-0.58.2/src/wkwebview/mod.rs:197`）——但 **tauri 自己把指针透出来了**：
+/// `Webview::inner()` 在 macOS 上返回 `*mut c_void`
+/// （`tauri-2.13.1/src/webview/mod.rs:204`）⇒ ⇒ 本仓**拿得到** raw
+/// `WKWebView`，缺的只是 `callAsyncJavaScript` 这一个入口。）
 ///
 /// 因此 macOS 侧当前**只能做同步读取**；异步读取要么等上游 wry 暴露
 /// `callAsyncJavaScript`，要么改走本地回环中继。这里明确报错，不静默降级。
@@ -171,7 +179,7 @@ pub(crate) async fn cdp_eval(
     _timeout: Duration,
 ) -> Result<Value, RoundTripError> {
     Err(RoundTripError::Transport {
-        detail: "macOS 尚无「等 Promise」的页内求值通路（wry 0.57 未暴露 callAsyncJavaScript）；请改用本地回环中继或等待上游支持".to_string(),
+        detail: "macOS 尚无「等 Promise」的页内求值通路（wry 0.58.2 未在 macOS 暴露 callAsyncJavaScript）；请改用本地回环中继或等待上游支持".to_string(),
     })
 }
 
@@ -185,7 +193,7 @@ pub(crate) async fn cdp_call(
 ) -> Result<Value, RoundTripError> {
     Err(RoundTripError::Transport {
         detail: format!(
-            "macOS 尚无 DevTools 协议通路（wry 0.57 未暴露 callAsyncJavaScript），无法调用 {method}"
+            "macOS 尚无 DevTools 协议通路（wry 0.58.2 未在 macOS 暴露 callAsyncJavaScript），无法调用 {method}"
         ),
     })
 }

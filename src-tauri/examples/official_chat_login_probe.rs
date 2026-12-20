@@ -292,7 +292,7 @@ fn run_probe(
     let captured = popups.clone();
     // **无条件**给 `data_directory`：Windows 上 WebView2 的 user-data 目录
     // 不给就落回**默认**目录（= 用户真实安装目录，浏览器一启动就写 Cookies）。
-    // macOS 上这个参数被忽略（WKWebView 认的是 `data_store_identifier`），
+    // macOS 上这个参数被忽略（WKWebView 认的是 `profile_identifier`），
     // 但照样给——判据 `probe-profile-isolation` 的第 ③ 条按**代码形状**判，
     // 「有才给」同样违规。
     let profile_dir = probe_profile_dir();
@@ -340,14 +340,14 @@ fn run_probe(
         .additional_browser_args(official_chat::OFFICIAL_CHAT_BROWSER_ARGS)
         .initialization_script(include_str!("../src/harness/chat-fingerprint.js"));
         // ⚠️ **macOS 上这一句是「重新绑定」而不是「改写」** —— 原来写的是
-        // `popup = popup.data_store_identifier(...)` ⇒ ⇒ 那是给一个 `let`
+        // `popup = popup.profile_identifier(...)` ⇒ ⇒ 那是给一个 `let`
         // 绑定的不可变变量**二次赋值** ⇒ ⇒ macOS 上根本编不过
         // （E0384）。改成**遮蔽**：macOS 上第二个 `let popup` 盖住第一个，
         // 类型不变（还是 builder），后面 `popup.build()` 用的就是带
         // data_store 标识符那一份；别的平台上这段整块不存在。
         #[cfg(target_os = "macos")]
         let popup =
-            popup.data_store_identifier(popup_data_store.unwrap_or(PROBE_DATA_STORE_IDENTIFIER));
+            popup.profile_identifier(popup_data_store.unwrap_or(PROBE_DATA_STORE_IDENTIFIER));
         // 别的平台没有「WKWebsiteDataStore 标识符」这回事（Windows 靠
         // user-data 目录）⇒ 读一次消掉「未使用」告警。
         //
@@ -370,7 +370,7 @@ fn run_probe(
         }
     });
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(data_store.unwrap_or(PROBE_DATA_STORE_IDENTIFIER));
+    let builder = builder.profile_identifier(data_store.unwrap_or(PROBE_DATA_STORE_IDENTIFIER));
 
     let window = match builder.build() {
         Ok(window) => window,

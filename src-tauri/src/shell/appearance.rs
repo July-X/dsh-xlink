@@ -59,7 +59,7 @@ pub fn owns_appearance(label: &str) -> bool {
 /// **工作台与内核弹窗在两个平台都返回 `None`**：它们不是「先深后纠正」，而是
 /// 从头到尾由页面 / 内核决定。Windows 上这一条尤其要紧——`window.theme()` 会经
 /// `tauri-runtime-wry` 变成 WebView2 的 `SetPreferredColorScheme`
-/// （wry 0.57 `src/webview2/mod.rs` 的 `set_theme`），钉住它等于钉住
+/// （wry 0.58.2 `src/webview2/mod.rs` 的 `set_theme`），钉住它等于钉住
 /// `prefers-color-scheme`。
 pub fn initial_theme(label: &str) -> Option<Theme> {
     if !owns_appearance(label) {

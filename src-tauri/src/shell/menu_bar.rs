@@ -35,11 +35,10 @@ static MENUBAR_FRAMES: [(i32, tauri::image::Image<'static>); 2] = [
 /// 在这里另建一份（两端的「退出」接线重复过一次，14 行逐字相同）。
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .icon(MENUBAR_FRAMES[0].1.clone())
-        // 关键的一条：不设它，图标会带着自己的颜色被原样画在菜单栏里。菜单栏
-        // 的明暗由系统决定（浅色桌面 = 菜单栏深色，反之亦然），我们既拿不到
-        // 变化事件，也无法预知当前值。模板图让系统替我们反色。
-        .icon_as_template(true)
+        // 关键的一条：**必须是模板图**。不设它，图标会带着自己的颜色被原样画在
+        // 菜单栏里。菜单栏的明暗由系统决定（浅色桌面 = 菜单栏深色，反之亦然），
+        // 我们既拿不到变化事件，也无法预知当前值。模板图让系统替我们反色。
+        .icon_templated(MENUBAR_FRAMES[0].1.clone())
         .tooltip("Dsh-Xlink")
         // 右键出菜单；左键在共用接线里处理成「显示管理面板」——点菜单栏图标
         // 就把面板叫回来，比先右键再选更符合 macOS 肌肉记忆。
@@ -72,7 +71,7 @@ pub fn present(app: &AppHandle) -> bool {
 mod tests {
     use super::*;
 
-    /// 菜单栏图标必须是**模板图**（纯黑 + alpha），否则 `icon_as_template(true)`
+    /// 菜单栏图标必须是**模板图**（纯黑 + alpha），否则 `icon_templated`
     /// 没有东西可反色：图标会以固定深色画在浅色菜单栏上，等于看不见。
     ///
     /// 反向验：把任一帧换成带彩色像素的图（托盘那两套就是），检查立刻红。

@@ -6,8 +6,10 @@ edition = "2021"
 # 1.77 → 1.90（2026-10-11）：tauri 2.12 起把 MSRV 提到 1.90 并切到 edition 2024
 # （2.11 只要 1.77）。本 crate 自己仍是 2021，但依赖链的实际门槛已经是 1.90，
 # 继续写 1.77 会让「按这条声明准备环境」的人直接编不过。
+# 1.90 → 1.94（2026-12-20）：tauri-plugin-dialog 2.9.0 的 MSRV 是 1.94
+# （tauri 2.13.1 自己只要 1.92）⇒ 依赖链的门槛由最高的那一个决定。
 # 本机 stable 是 1.99；CI 没有钉工具链（用 runner 自带的 stable），故暂不额外固定。
-rust-version = "1.90"
+rust-version = "1.94"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -26,7 +28,7 @@ if-addrs = "0.14"
 # `unstable` 特性暴露 `WebviewBuilder` / `WindowBuilder`（裸窗口）/
 # `Window::add_child` —— 分页官方对话窗口所需的多 webview 单窗口原语
 # （一个 chrome 条带 webview + N 个内容 webview 共存于同一窗口）。
-# 依赖声明是 `tauri = "2"`（不钉小版本），当前锁文件解析到 tauri 2.12.3；
+# 依赖声明是 `tauri = "2"`（不钉小版本），当前锁文件解析到 tauri 2.13.1；
 # unstable API 的变动风险由锁文件承担（一次 tauri 升级内）。
 # `macos-private-api` 打开 wry 的 `transparent` 特性，从而允许把
 # WKWebView 的私有 `drawsBackground` 关掉。没有它时 WKWebView 在文档
@@ -135,7 +137,16 @@ ruzstd = "0.9.1"
 #
 # 上游同款警告一并记下：This plugin exposes automation capabilities via HTTP.
 # Never include it in production builds.
-tauri-plugin-wdio-webdriver = { version = "1", optional = true }
+#
+# 版本钉在 **2**（2026-12-20 跟着 tauri 2.13.1 一起升）：插件 1.x 依赖 gtk 0.18，
+# 而 tauri 2.13.1 要 gtk 0.19 ⇒ 两个 crate 都 `links = "gtk-3"` ⇒ cargo 直接
+# 报链接冲突（不是版本号写错，是同一个原生库只能被一个 crate 占）。
+#
+# 2.0.0 还有一处**行为**变化：`init()` 只在 `TAURI_WEBDRIVER_PORT` 是合法端口时
+# 才真的起服务（1.x 是默认就起 4445）。`@wdio/tauri-service` 起 app 时本来就会
+# 设这个环境变量，所以 e2e 那条路不变；手敲 `cargo run --features wdio` 不再
+# 顺带开端口——那正是 1.x 想要的行为（调试壳不该默认暴露一个 HTTP 端口）。
+tauri-plugin-wdio-webdriver = { version = "2", optional = true }
 # 只读读 MiniMax desktop 的本地会话用量库（`~/.minimax/v2/sqlite/
 # runtime-state.sqlite` 的 `local_runtime_token_usage` 表，与旧库的
 # `~/.minimax/sqlite.db` 的 `token_usage` 表）——`usage/external/minimax.rs`。
@@ -196,14 +207,17 @@ system-configuration = "0.7"
 [target.'cfg(windows)'.dependencies]
 # 官方对话取数的**页内求值回程**（`official_chat/script_eval.rs`）。
 #
-# 为什么必须自己引 `webview2-com`：Tauri 2.12 的 `eval_with_callback` 在
-# Windows 上**拿不到值**——wry 0.57 的 `evaluate_script_with_callback` 走的是
-# `ICoreWebView2::ExecuteScript`，完成回调只带 HRESULT
-# （`wry-0.57.0/src/webview2/mod.rs:1386-1404`）。要拿到求值结果必须自己接
-# `ICoreWebView2_6::ExecuteScriptWithResult`，那个类型与回调助手只在
-# `webview2-com` 里。
+# 为什么必须自己引 `webview2-com`：我们要的是求值结果的**原始字符串**，还要在
+# WebView2 运行时太旧时**明确报错**而不是静默给一个空值。wry 0.58 起自己的
+# `evaluate_script_with_callback` 改走 `ICoreWebView2_21::ExecuteScriptWithResult`
+# 了（`wry-0.58.2/src/webview2/mod.rs:1487-1520`），但它给回调的是
+# `ResultAsJson`（结果的 **JSON 文本**，多一层解包），且拿不到
+# `ICoreWebView2_21` 时会**退回** `ICoreWebView2::ExecuteScript` —— 回调里只剩
+# HRESULT（当成字符串读回来是 "0"）。本模块直接接 COM：
+# `ICoreWebView2_21::ExecuteScriptWithResult` + `TryGetResultAsString`
+# （原始字符串），运行时太旧则显式报错。
 #
-# 版本钉在 **0.39.1**：wry 0.57 依赖的是 `webview2-com = "0.39"`，锁文件里
+# 版本钉在 **0.39.1**：wry 0.58 依赖的是 `webview2-com = "0.39"`，锁文件里
 # 已经是 0.39.1；这里显式声明同一个版本，Cargo 才会与 wry 共用**同一份**
 # crate 实例（否则 `ICoreWebView2Controller` 是两个互不兼容的类型）。
 # macOS / Linux 不需要它：那边走 `WKWebView.evaluateJavaScript`，Tauri 已经

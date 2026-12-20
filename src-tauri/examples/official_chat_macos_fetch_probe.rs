@@ -850,7 +850,7 @@ mod macos_probe {
         // token 定位脚本与观测脚本通过 `window.__dsh_probe_net` 通信。
         .initialization_script(PROBE_TOKEN_LOCATOR_SCRIPT)
         .initialization_script(include_str!("../src/harness/chat-fingerprint.js"))
-        .data_store_identifier(*identifier);
+        .profile_identifier(*identifier);
 
         builder
             .build()

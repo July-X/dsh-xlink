@@ -7,7 +7,7 @@
 //! webview 自己的加载事件。
 //!
 //! Tauri 2.11 那版的 `PageLoadEvent` 只有 `Started` / `Finished`，**没有失败变体**
-//! （当前栈：Tauri 2.12.3 / wry 0.57.0）
+//! （当前栈：Tauri 2.13.1 / wry 0.58.2 —— 2.13.1 仍然只有这两个变体）
 //! ——导航失败时两个都不触发。所以判据只能是超时：开始加载之后一段时间内没
 //! 等到 `Finished`，就是页面没起来。
 //!
@@ -169,7 +169,8 @@ pub fn should_recreate(
 /// 冷却是否已过：没重建过（第一次）或距上次自动重建已过 [`REBUILD_COOLDOWN`]。
 pub fn cooldown_ready(last_rebuild: Option<Instant>) -> bool {
     // MSRV 曾是 1.77 时这里刻意用 `map_or`（`is_none_or` 要 1.82）；
-    // tauri 2.12 把 rust-version 抬到 1.90 后约束解除，回归 clippy 的标准写法。
+    // tauri 2.12 把 rust-version 抬到 1.90、当前栈（tauri 2.13.1 + dialog 2.9.0）
+    // 抬到 1.94 后约束解除，回归 clippy 的标准写法。
     last_rebuild.is_none_or(|at| at.elapsed() >= REBUILD_COOLDOWN)
 }
 
@@ -647,7 +648,8 @@ pub(crate) fn title_from_document(
 ///    Windows 上 WebView2 的 user-data 目录不同就是两套 cookie jar，而且
 ///    同一目录的环境配置必须完全一致（`additional_browser_args` 也要跟着
 ///    一起给）。
-/// 3. **`data_store_identifier`**：macOS 上的同一件事**换个开关**。
+/// 3. **`data_store_identifier`**（本仓的字段名；Tauri 侧现叫
+///    `profile_identifier`）：macOS 上的同一件事**换个开关**。
 ///    WKWebView **不认** `data_directory`（tauri 的方法文档原话：WKWebView 里
 ///    `data_directory` 不可用时用它替代），认的是这个标识符。不显式绑**同一个**
 ///    标识符，弹窗就落到**默认**数据存储 ⇒ 里面没有发起方那份 Google session
@@ -924,9 +926,11 @@ fn create_popup_window(
     // 发起方那份 Google session ⇒ 认证弹窗里照样出不来账号选择器。
     //
     // 另两个平台没有这个概念（Windows 靠上面的 user-data 目录），那边是空操作。
+    // ⚠️ Tauri 的 `profile_identifier` 在 Windows 上**也会**生效（建命名的
+    // WebView2 profile）——本仓 Windows 侧靠 user-data 目录共享档案 ⇒ 那边**不绑**。
     #[cfg(target_os = "macos")]
     if let Some(identifier) = policy.data_store_identifier {
-        builder = builder.data_store_identifier(identifier);
+        builder = builder.profile_identifier(identifier);
     }
     #[cfg(not(target_os = "macos"))]
     let _ = policy.data_store_identifier;

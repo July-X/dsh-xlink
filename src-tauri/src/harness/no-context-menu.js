@@ -28,7 +28,7 @@
  *
  * 引擎层的菜单（Wry 的 `with_default_context_menus` /
  * WebView2 的 `AreDefaultContextMenusEnabled`）在 Tauri 2.11 那版上没有对外接口
- * （当前栈：Tauri 2.12.3 / wry 0.57.0），
+ * （当前栈：Tauri 2.13.1 / wry 0.58.2 —— wry 侧那个开关仍只在 WebView2 上），
  * 所以这一层只能靠 DOM 事件取消——见 docs/architecture/architecture.md 的对应条目。
  */
 (function () {
