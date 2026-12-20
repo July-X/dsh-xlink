@@ -1,5 +1,5 @@
 //! Explicit trusted-LAN selection. Private addressing is not a trust assertion:
-//! the owner confirms an interface, address and mask; changes require reconfirmation.
+//! the owner explicitly picks an interface, address and mask; changes require reselecting.
 use super::config::HooksConfig;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr};
@@ -144,6 +144,18 @@ pub(crate) fn interfaces() -> Result<Vec<LanInterface>, String> {
     Ok(result)
 }
 
+/// 设置页默认选卡的候选顺序：物理网卡在前，其它私网接口仍保留供手动选择。
+pub(crate) fn ordered_interfaces() -> Result<Vec<LanInterface>, String> {
+    let mut items = interfaces()?;
+    let physical = crate::lan_transfer::physical_interfaces(items.clone());
+    order_physical_first(&mut items, &physical);
+    Ok(items)
+}
+
+fn order_physical_first(items: &mut [LanInterface], physical: &[LanInterface]) {
+    items.sort_by_key(|item| !physical.contains(item));
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct LanPolicy {
     pub interface: LanInterface,
@@ -273,5 +285,23 @@ mod tests {
         assert!(
             Subnet::from_mask("10.1.1.1".parse().unwrap(), "255.0.255.0".parse().unwrap()).is_err()
         );
+    }
+
+    #[test]
+    fn physical_interfaces_sort_before_virtual_ones() {
+        let make = |name: &str, address: &str| LanInterface {
+            name: name.into(),
+            address: address.into(),
+            netmask: "255.255.255.0".into(),
+            cidr: "192.168.1.0/24".into(),
+        };
+        let (ethernet, wifi, vpn) = (
+            make("Ethernet", "192.168.1.2"),
+            make("Wi-Fi", "192.168.1.3"),
+            make("vEthernet (WSL)", "172.16.0.1"),
+        );
+        let mut items = vec![ethernet.clone(), vpn.clone(), wifi.clone()];
+        order_physical_first(&mut items, &[ethernet.clone(), wifi.clone()]);
+        assert_eq!(items, vec![ethernet, wifi, vpn]);
     }
 }

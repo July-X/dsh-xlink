@@ -152,7 +152,6 @@ pub async fn hooks_save_config(
             bind_ip: bind_ip.unwrap_or_default(),
             netmask: netmask.unwrap_or_default(),
             allowed_subnets: allowed_subnets.unwrap_or_default(),
-            confirmation_id: String::new(),
         })
     })
     .await

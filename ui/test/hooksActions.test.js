@@ -339,6 +339,23 @@ test('没有明确选择网络不能开启服务，保存选中的真实地址�
   assert.equal(h.calls[0].args.bindIp, network.address);
 });
 
+test('没有已保存网卡时默认选中候选列表第一张（后端把物理网卡排前）', () => {
+  const h = setup();
+  const first = { name: 'Ethernet', address: '192.168.1.10', netmask: '255.255.255.0', cidr: '192.168.1.0/24' };
+  const second = { name: 'Wi-Fi', address: '192.168.1.11', netmask: '255.255.255.0', cidr: '192.168.1.0/24' };
+  h.hookStore.status = {
+    config: { enabled: false, port: 17890, interface_name: '', bind_ip: '', netmask: '', allowed_subnets: [] },
+    interfaces: [first, second],
+  };
+  const scope = effectScope();
+  const panel = scope.run(() => loadPanel(h, { watch }));
+  try {
+    assert.equal(panel.networkDraft.value, JSON.stringify([first.name, first.address, first.netmask]));
+  } finally {
+    scope.stop();
+  }
+});
+
 test('复制的 Bash 命令能生成有效真实协议 JSON，无网络调用', { skip: process.platform === 'win32' }, () => {
   const h = setup();
   h.hookStore.status = { running: true, lan_ip: '10.0.0.10', config: { port: 17890 } };

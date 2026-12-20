@@ -36,6 +36,21 @@ mod network;
 #[path = "network_macos.rs"]
 mod network;
 
+/// 过滤出系统报告的物理网卡（Windows HardwareInterface / macOS SystemConfiguration）。
+/// Hook 设置页复用这套判定，把物理网卡排在候选列表前面。
+pub(crate) fn physical_interfaces(
+    candidates: Vec<crate::hooks::network::LanInterface>,
+) -> Vec<crate::hooks::network::LanInterface> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        network::physical_interfaces(candidates)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        candidates
+    }
+}
+
 #[cfg(windows)]
 #[path = "secret.rs"]
 mod secret;

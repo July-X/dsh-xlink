@@ -224,7 +224,10 @@ const flowSteps = computed(() => {
 function restoreSavedSettings(config = status.value?.config) {
   if (!config) return;
   portDraft.value = config.port;
-  networkDraft.value = config.bind_ip ? JSON.stringify([config.interface_name, config.bind_ip, config.netmask]) : (interfaces.value.length === 1 ? networkKey(interfaces.value[0]) : '');
+  const first = interfaces.value[0];
+  networkDraft.value = config.bind_ip
+    ? JSON.stringify([config.interface_name, config.bind_ip, config.netmask])
+    : (first ? networkKey(first) : '');
   subnetsDraft.value = (config.allowed_subnets || []).join('\n');
   settingsDirty.value = false;
 }
@@ -477,7 +480,7 @@ onUnmounted(() => {
             <span>额外可信网段</span>
             <el-input v-model="subnetsDraft" :disabled="isLoading('hooksSaveConfig')" type="textarea" :rows="2" placeholder="跨网段访问时填写，例如 10.20.0.0/16；每行一个" @input="settingsDirty = true" />
           </div>
-          <p class="hook-note">默认允许所选网卡对应的局域网段访问。更换网络后需重新确认，不会自动监听所有网卡。服务为 HTTP 明文传输，仅限可信内网使用；应用不会修改系统防火墙设置。</p>
+          <p class="hook-note">默认允许所选网卡对应的局域网段访问。更换网络或网卡后需重新选择并启用，不会自动监听所有网卡。服务为 HTTP 明文传输，仅限可信内网使用；应用不会修改系统防火墙设置。</p>
         </details>
         <el-alert v-if="status?.last_error" type="error" :closable="false" :title="status.last_error" />
       </div>

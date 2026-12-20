@@ -37,7 +37,6 @@ struct Maintenance {
 struct Runtime {
     handle: Option<ServerHandle>,
     maintenance: Option<Maintenance>,
-    active_confirmation: Option<(LanPolicy, String)>,
     last_error: Option<String>,
     /// 最近一次成功绑定的内网地址（停止后保留，供面板继续展示）。
     lan_ip: Option<String>,
@@ -49,7 +48,6 @@ fn runtime() -> &'static Mutex<Runtime> {
         Mutex::new(Runtime {
             handle: None,
             maintenance: None,
-            active_confirmation: None,
             last_error: None,
             lan_ip: None,
         })
@@ -120,7 +118,7 @@ fn load_config() -> (HooksConfig, Option<String>) {
 fn build_status(runtime: &Runtime) -> HooksStatus {
     let (config, config_error) = load_config();
     let mut last_error = runtime.last_error.clone().or(config_error);
-    let interfaces = match network::interfaces() {
+    let interfaces = match network::ordered_interfaces() {
         Ok(items) => items,
         Err(error) => {
             last_error.get_or_insert(error);
@@ -182,8 +180,7 @@ pub(crate) fn status() -> HooksStatus {
 }
 
 fn start_locked(runtime: &mut Runtime, config: &HooksConfig) -> Result<(), String> {
-    // 先撤销跨重启自动恢复许可，再核验网络。启动时发现变更也必须重新确认。
-    config::write_confirmation(&config.confirmation_id, false)?;
+    // 绑定前按已保存的网卡名、地址、掩码精确核验；网络变化时失败，不静默换卡。
     let policy = LanPolicy::resolve(config, &network::interfaces()?)?;
     let ip: Ipv4Addr = policy
         .interface
@@ -205,30 +202,21 @@ fn start_locked(runtime: &mut Runtime, config: &HooksConfig) -> Result<(), Strin
         bind_addrs_for(ip, config.port),
         db_path(),
         Limits::default(),
-        Some(policy.clone()),
+        Some(policy),
     )?;
     let addr = handle.addr;
     runtime.lan_ip = (!addr.ip().is_unspecified()).then(|| addr.ip().to_string());
     runtime.handle = Some(handle);
-    runtime.active_confirmation = Some((policy, config.confirmation_id.clone()));
     runtime.last_error = None;
     let line = format!("Hook 接收器已启动：{addr}（所选可信局域网与本机回环）");
     shell_events::record("hooks", &line);
     Ok(())
 }
 
-fn stop_locked(runtime: &mut Runtime, allow_clean: bool) {
+fn stop_locked(runtime: &mut Runtime) {
     if let Some(handle) = runtime.handle.take() {
-        // 网络检测线程不写配置。先回收旧代全部线程，再处理旧代 marker，不能污染新代。
-        let joined = handle.stop_cleanly();
-        if let Some((policy, id)) = runtime.active_confirmation.take() {
-            if allow_clean && joined && !policy.revoked() && policy.available() {
-                if let Err(error) = config::write_confirmation(&id, true) {
-                    runtime.last_error = Some(error.clone());
-                    shell_events::record("hooks", &error);
-                }
-            }
-        }
+        // 网络检测线程不写配置。停服只回收旧线程，下次启动按已保存的启用意图重启。
+        handle.stop_cleanly();
         runtime.lan_ip = None;
         shell_events::record("hooks", "Hook 接收器已停止");
     }
@@ -242,10 +230,9 @@ fn stop_maintenance(runtime: &mut Runtime) {
     }
 }
 
-/// 显式配置：停旧并回收 → 保存新确认代次 → 写 armed → 核验网络并启动。
-/// 启动失败保留 enabled 意图但不伪报运行；armed/缺失标记要求重新确认。
-/// 若 armed 写入失败且旧 clean 标记保留，不能保证跨重启继续阻断，错误明确披露。
-pub(crate) fn apply_config(mut config: HooksConfig) -> Result<HooksStatus, String> {
+/// 显式配置：停旧并回收 → 保存配置 → 核验网络并启动。
+/// 启用状态与所选网卡持久化；启动失败保留 enabled 意图但不伪报运行，下次启动再试。
+pub(crate) fn apply_config(config: HooksConfig) -> Result<HooksStatus, String> {
     if config.schema_version != CONFIG_SCHEMA_VERSION {
         return Err(format!(
             "Hook 配置版本必须为 {CONFIG_SCHEMA_VERSION}，拒绝写入 {}",
@@ -265,15 +252,9 @@ pub(crate) fn apply_config(mut config: HooksConfig) -> Result<HooksStatus, Strin
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     config::check_writable()?;
-    // 显式保存 enabled=true 才是重新确认；停用保存保留已确认代次，避免清掉旧代次。
-    if config.enabled {
-        config.confirmation_id = format!("confirm_{:032x}", rand::random::<u128>());
-    } else {
-        config.confirmation_id = load_config().0.confirmation_id;
-    }
     // 先落盘再停旧监听：写入失败时旧服务继续工作，不把可用接收器停成无服务状态。
     config::save(&config)?;
-    stop_locked(&mut runtime, false);
+    stop_locked(&mut runtime);
     if config.enabled {
         if let Err(error) = start_locked(&mut runtime, &config) {
             runtime.last_error = Some(error.clone());
@@ -301,12 +282,6 @@ pub(crate) fn auto_start() {
         ensure_maintenance_locked(&mut runtime);
         return;
     }
-    if !config::auto_start_confirmed(&config) {
-        runtime.last_error = Some(
-            "局域网需要重新确认（网络变化、异常退出或确认状态不可用）；请选择可信网卡并启用".into(),
-        );
-        return;
-    }
     if let Err(error) = start_locked(&mut runtime, &config) {
         runtime.last_error = Some(error.clone());
         shell_events::record("hooks", &format!("Hook 接收器启动失败：{error}"));
@@ -314,10 +289,10 @@ pub(crate) fn auto_start() {
 }
 
 /// 关闭接收是独立动作，不校验或保存尚未提交的网络草稿。
-/// 即使配置不可写，也先停止网络服务；armed marker 保证重启不越过再次确认。
+/// 即使配置不可写，也先停止本次监听；停用未落盘时，下次启动会按旧 enabled 配置重试。
 pub(crate) fn disable() -> Result<HooksStatus, String> {
     let mut runtime = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    stop_locked(&mut runtime, false);
+    stop_locked(&mut runtime);
     let (mut config, error) = load_config();
     config.enabled = false;
     let result = match error {
@@ -340,7 +315,7 @@ pub(crate) fn stop() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     runtime.last_error = None;
-    stop_locked(&mut runtime, true);
+    stop_locked(&mut runtime);
     stop_maintenance(&mut runtime);
 }
 
@@ -578,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_enabled_config_requires_network_confirmation() {
+    fn legacy_enabled_config_without_selected_interface_stays_paused() {
         let _serial = network::test_lock();
         let home = temp_home("legacy-network");
         let _guard = scoped_xlink_home(&home);
@@ -594,7 +569,7 @@ mod tests {
         let state = status();
         assert!(!state.running);
         assert!(
-            state.last_error.as_ref().unwrap().contains("重新确认"),
+            state.last_error.as_ref().unwrap().contains("重新选择网卡"),
             "{:?}",
             state.last_error
         );
@@ -662,54 +637,33 @@ mod tests {
     }
 
     #[test]
-    fn network_pause_survives_stop_and_restart_until_explicit_confirmation() {
+    fn network_pause_recovers_after_restart_when_saved_network_returns() {
         let _serial = network::test_lock();
         let home = temp_home("persistent-pause");
         let _home = scoped_xlink_home(&home);
         stop();
         let (selected, network) = selected_config(free_port());
         let interfaces = network::interfaces().unwrap();
-        let first = apply_config(selected.clone()).unwrap();
+        let first = apply_config(selected).unwrap();
         assert!(first.running);
-        assert!(
-            !config::auto_start_confirmed(&first.config),
-            "running marker is armed"
-        );
         network.replace(Vec::new());
         wait_until_paused();
         network.replace(interfaces);
         stop();
         auto_start();
-        let paused = status();
-        assert!(!paused.running);
+        let resumed = status();
         assert!(
-            paused
-                .last_error
-                .as_deref()
-                .is_some_and(|error| error.contains("重新确认")),
-            "blocked auto-start must explain re-confirmation: {:?}",
-            paused.last_error
+            resumed.running,
+            "重启后应按已保存的启用配置自动恢复：{:?}",
+            resumed.last_error
         );
-        assert!(
-            paused.config.enabled,
-            "keep user intent, not silently disable"
-        );
-        let restarted = apply_config(selected).unwrap();
-        assert!(restarted.running);
-        assert_ne!(
-            first.config.confirmation_id,
-            restarted.config.confirmation_id
-        );
-        stop();
-        assert!(config::auto_start_confirmed(&status().config));
-        auto_start();
-        assert!(status().running, "clean exit may auto restore");
+        assert!(resumed.config.enabled);
         stop();
         std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
-    fn changed_network_at_auto_start_revokes_future_automatic_restart() {
+    fn changed_network_at_auto_start_stays_paused_then_recovers_when_saved_network_returns() {
         let _serial = network::test_lock();
         let home = temp_home("startup-network-change");
         let _home = scoped_xlink_home(&home);
@@ -718,19 +672,22 @@ mod tests {
         let interfaces = network::interfaces().unwrap();
         assert!(apply_config(selected).unwrap().running);
         stop();
-        assert!(config::auto_start_confirmed(&status().config));
         network.replace(Vec::new());
         auto_start();
-        assert!(!status().running);
-        network.replace(interfaces);
-        auto_start();
-        assert!(!status().running);
+        assert!(!status().running, "保存的网卡不在线时不得绑定其它地址");
         assert!(
             status()
                 .last_error
                 .as_deref()
-                .is_some_and(|error| error.contains("重新确认")),
-            "blocked auto-start must explain re-confirmation: {:?}",
+                .is_some_and(|error| error.contains("地址已变化") || error.contains("重新选择网卡")),
+            "paused auto-start must ask to pick the network: {:?}",
+            status().last_error
+        );
+        network.replace(interfaces);
+        auto_start();
+        assert!(
+            status().running,
+            "原网卡恢复在线后按已保存配置自动启动：{:?}",
             status().last_error
         );
         stop();
@@ -738,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn armed_marker_or_missing_marker_never_autostarts() {
+    fn abrupt_exit_without_marker_still_autostarts_saved_enabled_config() {
         let _serial = network::test_lock();
         let home = temp_home("crash-marker");
         let _home = scoped_xlink_home(&home);
@@ -746,87 +703,23 @@ mod tests {
         let (selected, _network) = selected_config(free_port());
         let started = apply_config(selected).unwrap();
         assert!(started.running);
-        // Simulate abrupt exit cleanup without writing clean (the real crash leaves armed on disk).
+        // 模拟进程被强杀：只清掉内存里的监听句柄，不执行应用退出清理。
         {
             let mut runtime = runtime().lock().unwrap();
-            stop_locked(&mut runtime, false);
+            stop_locked(&mut runtime);
         }
-        auto_start();
-        assert!(!status().running);
-        std::fs::remove_file(config::confirmation_path()).unwrap();
-        auto_start();
-        assert!(!status().running, "missing marker must fail closed");
-        stop();
-        std::fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
-    fn failed_arm_can_leave_old_clean_marker_and_reports_persistence_limit() {
-        let _serial = network::test_lock();
-        let home = temp_home("arm-preserved-clean");
-        let _home = scoped_xlink_home(&home);
-        stop();
-        let (selected, _network) = selected_config(free_port());
-        assert!(apply_config(selected).unwrap().running);
-        stop();
-        assert!(config::auto_start_confirmed(&status().config));
-        let old_marker = std::fs::read(config::confirmation_path()).unwrap();
-        config::fail_next_confirmation_write();
-        auto_start();
-        let failed = status();
-        assert!(!failed.running);
-        assert!(failed.last_error.unwrap().contains("不能保证跨重启"));
-        assert_eq!(
-            old_marker,
-            std::fs::read(config::confirmation_path()).unwrap()
-        );
-        assert!(
-            config::auto_start_confirmed(&failed.config),
-            "a failed write cannot revoke persisted clean state"
-        );
         auto_start();
         assert!(
             status().running,
-            "after storage recovers the retained clean marker may auto-start"
+            "已保存的启用配置不依赖正常退出标记：{:?}",
+            status().last_error
         );
         stop();
         std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
-    fn confirmation_write_failure_prevents_bind_and_clean_failure_prevents_restart() {
-        let _serial = network::test_lock();
-        let home = temp_home("confirmation-io");
-        let _home = scoped_xlink_home(&home);
-        stop();
-        let (selected, _network) = selected_config(free_port());
-        config::ensure_dir().unwrap();
-        let marker = config::confirmation_path();
-        std::fs::create_dir(&marker).unwrap();
-        let failed = apply_config(selected.clone()).unwrap();
-        assert!(!failed.running);
-        assert!(!connected(selected.port));
-        assert!(failed
-            .last_error
-            .unwrap()
-            .contains("无法保存 Hook 网络确认状态"));
-        std::fs::remove_dir(&marker).unwrap();
-        assert!(apply_config(selected).unwrap().running);
-        std::fs::remove_file(&marker).unwrap();
-        std::fs::create_dir(&marker).unwrap();
-        stop();
-        assert!(status()
-            .last_error
-            .unwrap()
-            .contains("无法保存 Hook 网络确认状态"));
-        auto_start();
-        assert!(!status().running);
-        stop();
-        std::fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
-    fn disable_preserves_saved_network_and_does_not_clear_revocation() {
+    fn disable_preserves_saved_network_and_prevents_autostart() {
         let _serial = network::test_lock();
         let home = temp_home("disable-revoked");
         let _home = scoped_xlink_home(&home);
@@ -840,25 +733,18 @@ mod tests {
         assert!(!disabled.config.enabled);
         assert!(
             disabled.last_error.is_none(),
-            "deliberate stop must not produce a confirmation warning: {:?}",
+            "deliberate stop must not produce a warning: {:?}",
             disabled.last_error
         );
         assert_eq!(before.config.bind_ip, disabled.config.bind_ip);
-        assert_eq!(
-            before.config.confirmation_id,
-            disabled.config.confirmation_id
-        );
-        assert!(!config::auto_start_confirmed(&disabled.config));
-        let confirmation_id = disabled.config.confirmation_id.clone();
         let saved = apply_config(HooksConfig {
             enabled: false,
             ..disabled.config.clone()
         })
         .expect("停用状态保存设置");
-        assert_eq!(
-            saved.config.confirmation_id, confirmation_id,
-            "停用状态保存设置不得清空已保存的确认代次"
-        );
+        assert_eq!(saved.config.bind_ip, before.config.bind_ip);
+        auto_start();
+        assert!(!status().running, "停用后重启不得自动开启");
         stop();
         std::fs::remove_dir_all(home).unwrap();
     }
@@ -899,7 +785,6 @@ mod tests {
         assert!(!state.running);
         assert!(state.config.enabled, "磁盘仍是上一次成功保存的设置");
         assert_eq!(state.last_error.as_deref(), Some(error.as_str()));
-        assert!(!config::auto_start_confirmed(&state.config));
         let disabled = disable().expect("修复写入后可重试停用");
         assert!(!disabled.config.enabled);
         assert!(disabled.last_error.is_none());
@@ -992,7 +877,7 @@ mod tests {
         stop();
         let port = free_port();
         let (selected, _network_guard) = selected_config(port);
-        apply_config(selected).expect("明确确认启用");
+        apply_config(selected).expect("明确启用");
         stop();
         auto_start();
         assert!(status().running, "auto_start 应按配置启动");
