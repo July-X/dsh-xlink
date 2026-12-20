@@ -1004,7 +1004,29 @@ function buildRustPlan({ changedFiles, group, lint, root, exists, fullRustTests 
     }
   }
 
-  if (!isWindows) {
+  // 带 Clippy 时不再单独跑一遍 cargo check：`clippy --all-targets` 查的是同一份
+  // 代码，而且是超集（lib / bin / test / example 都查），少一次整 crate 的元数据
+  // 编译。Clippy 排在单测之前，类型错误与 lint 先报。
+  const clippyRuns = lint && !isWindows;
+  if (clippyRuns) {
+    commands.push({
+      ...cargoCommand('rust-clippy', [
+        'clippy',
+        '--manifest-path',
+        mainManifest,
+        '--locked',
+        '--all-targets',
+        '--',
+        '-D',
+        'warnings',
+      ]),
+      reason: fullRust
+        ? `Rust 全量门禁 --lint：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`
+        : `Rust 变更 --lint：${allChangedSummary}`,
+    });
+  }
+
+  if (!isWindows && !clippyRuns) {
     commands.push({
       ...cargoCommand('rust-check', ['check', '--manifest-path', mainManifest, '--locked']),
       reason: fullRust
@@ -1066,24 +1088,6 @@ function buildRustPlan({ changedFiles, group, lint, root, exists, fullRustTests 
         'p1_protocol_fixture',
       ]),
       reason: `协议夹具变更需要构建产物：${summarizeFiles(changedFiles.filter(isProtocolFixtureInput))}`,
-    });
-  }
-
-  if (lint && !isWindows) {
-    commands.push({
-      ...cargoCommand('rust-clippy', [
-        'clippy',
-        '--manifest-path',
-        mainManifest,
-        '--locked',
-        '--all-targets',
-        '--',
-        '-D',
-        'warnings',
-      ]),
-      reason: fullRust
-        ? `Rust 全量门禁 --lint：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`
-        : `Rust 变更 --lint：${allChangedSummary}`,
     });
   }
 

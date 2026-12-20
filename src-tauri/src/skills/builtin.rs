@@ -812,6 +812,14 @@ mod tests {
     const COMMIT_A: &str = "6b545a75adfe7afe9bb1367ac13b3c820b26a79a";
     const COMMIT_B: &str = "abcdef0123456789abcdef0123456789abcdef01";
 
+    /// 常规用例的快照规模：够覆盖「每条技能都要物化」这条路径，又不用把
+    /// 61 条技能反复种 26 遍（Windows 上每条技能一次 junction 就要起一个
+    /// `cmd /C mklink`，整组用例曾因此要 100s）。生产规模（61 条）由
+    /// `first_seed_materializes_all_skills_with_mcode_off` 那条用例守住。
+    const DEMO_SKILLS: usize = 12;
+    /// 生产规模：真实镜像包就是 60 条普通技能 + 适配层 pstack-dsh。
+    const FULL_DEMO_SKILLS: usize = 60;
+
     /// 一次性的临时 home + 合成内置快照。drop 时整棵删掉。
     struct Fixture {
         base: PathBuf,
@@ -822,6 +830,10 @@ mod tests {
 
     impl Fixture {
         fn new(commit: &str) -> Self {
+            Self::new_with(commit, DEMO_SKILLS)
+        }
+
+        fn new_with(commit: &str, plain_skills: usize) -> Self {
             let nano = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
@@ -835,7 +847,7 @@ mod tests {
             let bundle = base.join("bundle");
             fs::create_dir_all(&home).expect("home");
             fs::create_dir_all(&bundle).expect("bundle");
-            write_bundle(&bundle, commit, 60);
+            write_bundle(&bundle, commit, plain_skills);
             let guard = crate::tests::scoped_xlink_home(&home);
             Fixture {
                 base,
@@ -879,7 +891,7 @@ mod tests {
         }
 
         fn rebuild_bundle(&self, commit: &str) {
-            write_bundle(&self.bundle, commit, 60);
+            write_bundle(&self.bundle, commit, DEMO_SKILLS);
         }
 
         fn rebuild_bundle_with(&self, commit: &str, plain_skills: usize) {
@@ -990,7 +1002,10 @@ mod tests {
 
     #[test]
     fn first_seed_materializes_all_skills_with_mcode_off() {
-        let fx = Fixture::new(COMMIT_A);
+        // 这条用例守住生产规模（60 条普通技能 + 适配层 = 61 条），其余用例用
+        // 常规规模：Windows 上每条技能一次 junction 就要起一个 cmd /C mklink，
+        // 61 条 × 26 条用例曾把整组用例拖到 100s。
+        let fx = Fixture::new_with(COMMIT_A, FULL_DEMO_SKILLS);
         assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
 
         let item = fx.item().expect("种入后应有 item");
@@ -1046,7 +1061,7 @@ mod tests {
             state_before,
             "同版本重启不应改写种子状态"
         );
-        assert_eq!(fx.active_entries().len(), 61);
+        assert_eq!(fx.active_entries().len(), 13);
     }
 
     #[test]
@@ -1280,7 +1295,7 @@ mod tests {
         let item = fx.item().expect("item");
         assert_eq!(item.installed_version, "feedbee", "失败回滚必须保留旧版本");
         assert_eq!(item.latest_version.as_deref(), Some("feedbee"));
-        assert_eq!(fx.active_entries().len(), 61, "活动视图不变");
+        assert_eq!(fx.active_entries().len(), 13, "活动视图不变");
     }
 
     #[test]
@@ -1428,7 +1443,7 @@ mod tests {
         );
     }
 
-    // --- 包级总开关（pstack：一行管全包，不枚举 61 条） ---------------------
+    // --- 包级总开关（pstack：一行管全包，不枚举每一条） ---------------------
 
     #[test]
     fn package_toggle_flag_is_only_for_the_mirror_package() {
@@ -1453,14 +1468,14 @@ mod tests {
         assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
         let item = fx.item().expect("item");
         let id = fx.package_id();
-        assert_eq!(item.skills.len(), 61);
-        assert!(fx.active_entries().len() == 61, "首次 seed 全启用");
+        assert_eq!(item.skills.len(), 13);
+        assert!(fx.active_entries().len() == 13, "首次 seed 全启用");
 
         // 先手动把一条的 MiniMax 打开，停用整包时它必须保持开启。
         manage::set_package_mcode_enabled_into(&fx.home, &id, true).expect("mcode 全开");
         manage::set_package_enabled_into(&fx.home, &id, false, &mut |_| {}).expect("整包停用");
         let disabled = fx.item().expect("item");
-        assert!(disabled.skills.iter().all(|e| !e.enabled), "61 条全部停用");
+        assert!(disabled.skills.iter().all(|e| !e.enabled), "全部停用");
         assert!(
             disabled
                 .skills
@@ -1468,12 +1483,12 @@ mod tests {
                 .all(|e| e.mcode_enabled == Some(true)),
             "停用 DSH 不得连带改写 MiniMax 开关"
         );
-        assert!(fx.active_entries().is_empty(), "活动视图 61 条链接全部摘除");
+        assert!(fx.active_entries().is_empty(), "活动视图链接全部摘除");
 
         manage::set_package_enabled_into(&fx.home, &id, true, &mut |_| {}).expect("整包启用");
         let enabled = fx.item().expect("item");
-        assert!(enabled.skills.iter().all(|e| e.enabled), "61 条全部启用");
-        assert_eq!(fx.active_entries().len(), 61, "活动视图 61 条链接恢复");
+        assert!(enabled.skills.iter().all(|e| e.enabled), "全部启用");
+        assert_eq!(fx.active_entries().len(), 13, "活动视图链接恢复");
         assert!(enabled.skills.iter().all(|e| e.mcode_enabled == Some(true)));
     }
 
@@ -1585,7 +1600,7 @@ mod tests {
         assert_eq!(fx.seed("1.0.0"), SeedAction::Seeded);
         let id = fx.package_id();
         let before = fx.active_entries();
-        assert_eq!(before.len(), 61, "首次 seed 全启用");
+        assert_eq!(before.len(), 13, "首次 seed 全启用");
 
         // 让清单写不下去（读照常成功，只有写失败）。
         let block = StoreWriteBlock::new();
@@ -1696,11 +1711,11 @@ mod tests {
         manage::set_package_mcode_enabled_into(&fx.home, &id, true).expect("mcode 全开");
         manage::set_package_enabled_into(&fx.home, &id, false, &mut |_| {}).expect("整包停用");
 
-        // 新快照多出一条技能（60 → 61 个 demo），升级重种必须继承整包状态。
-        fx.rebuild_bundle_with(COMMIT_B, 61);
+        // 新快照多出一条技能（12 → 13 个 demo），升级重种必须继承整包状态。
+        fx.rebuild_bundle_with(COMMIT_B, 13);
         assert_eq!(fx.seed("2.0.0"), SeedAction::Seeded);
         let item = fx.item().expect("item");
-        assert_eq!(item.skills.len(), 62);
+        assert_eq!(item.skills.len(), 14);
         assert!(
             item.skills.iter().all(|e| !e.enabled),
             "全关状态下新增技能也必须保持停用"

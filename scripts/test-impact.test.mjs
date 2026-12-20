@@ -194,7 +194,8 @@ test('Rust 全局输入（Cargo.toml / lib.rs）回退完整门禁，--lint 才�
       assert.ok(ids.includes(prep), `${file} 必须有 prep：${prep}`);
     }
     assert.ok(findCommand(plan, 'rust-fmt'));
-    assert.ok(findCommand(plan, 'rust-check'));
+    // 带 Clippy 时不再单独跑 cargo check：clippy --all-targets 查的是同一份代码。
+    assert.equal(findCommand(plan, 'rust-check'), undefined);
     const fullTest = findCommand(plan, 'rust-test-full');
     assert.ok(fullTest, `${file} 必须回退完整 cargo test --lib`);
     assert.deepEqual(fullTest.args.slice(-2), ['--locked', '--lib']);
@@ -218,6 +219,7 @@ test('Rust 全局输入（Cargo.toml / lib.rs）回退完整门禁，--lint 才�
     exists: missingArtifacts,
   });
   assert.ok(!noLint.commands.some((command) => command.args.includes('clippy')));
+  assert.ok(findCommand(noLint, 'rust-check'), '不带 Clippy 时仍要跑 cargo check');
 });
 
 test('windows 组只做 prep + cargo test，不含 fmt / clippy / cargo check', () => {
