@@ -55,7 +55,7 @@
  *      派生一个占端口的孤儿内核（Windows 没有 `reap_orphans` 兜底）。
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync as readFileSyncRaw, readdirSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,6 +68,18 @@ import {
 } from './lib/probe-profile-isolation.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+// 30 多条不变量各读一遍同一批文件（读盘 + 去测试块是这份脚本最大的一笔开销）。
+// 本脚本纯读不写，缓存不会过期；按路径缓存内容，读盘与裁剪都只做一次。
+const fileTextCache = new Map();
+function readFileSync(path, encoding) {
+  if (encoding !== 'utf8') return readFileSyncRaw(path, encoding);
+  if (!fileTextCache.has(path)) fileTextCache.set(path, readFileSyncRaw(path, 'utf8'));
+  return fileTextCache.get(path);
+}
+
+// 同一份源码会被多条不变量反复裁剪；按内容缓存裁剪结果（输入即键）。
+const productionRustCache = new Map();
 const failures = [];
 const notes = [];
 
@@ -1004,7 +1016,7 @@ if (renamedFields.size > 0) {
  * **行号必须对齐**：注释与测试块各自替换成等长的空串，而不是从数组里删掉，
  * 否则下面报出来的行号会指到不相干的地方（测试块一长就偏出去几十行）。
  */
-function productionRust(text) {
+function stripProductionRust(text) {
   const lines = text.split('\n');
   const kept = [];
   for (let i = 0; i < lines.length; i += 1) {
@@ -1025,6 +1037,13 @@ function productionRust(text) {
     kept.push(trimmed.startsWith('//') ? '' : lines[i].replace(/\/\/.*$/, ''));
   }
   return kept.join('\n');
+}
+
+function productionRust(text) {
+  if (!productionRustCache.has(text)) {
+    productionRustCache.set(text, stripProductionRust(text));
+  }
+  return productionRustCache.get(text);
 }
 
 /** 取 Rust 函数的函数体（按大括号配平），找不到时返回 null。

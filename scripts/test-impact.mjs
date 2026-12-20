@@ -13,6 +13,8 @@
  *   - `--lint` 给 rust 组额外加 Clippy（本地默认不加）；
  *   - `--full-rust-tests` 强制跑完整 Rust --lib 单测（CI 用；本地默认只跑
  *     变更模块的相关测试）；
+ *   - `--incremental` 给 cargo 开增量编译（改 Rust 代码后的重编译 130s → 约
+ *     36s，代价是 target/debug/incremental 缓存约 6.5GB）；
  *   - `--github-output` 向 GITHUB_OUTPUT 追加 js/rust 布尔输出，只打印摘要不执行。
  *
  * 发布前的 `npm run check` 与 desktop-release.yml 仍是完整全量门禁；本脚本不替代它们。
@@ -1314,6 +1316,7 @@ export function planImpact({
   group = 'all',
   lint = false,
   fullRustTests = false,
+  incremental = false,
   base = null,
   root = ROOT,
   exists = existsSync,
@@ -1354,6 +1357,7 @@ export function planImpact({
     changedFiles: normalized,
     commands,
     groups,
+    incremental,
   };
 }
 
@@ -1370,6 +1374,7 @@ export function parseArgs(argv) {
     group: 'all',
     lint: false,
     fullRustTests: false,
+    incremental: false,
     githubOutput: false,
   };
   const files = [];
@@ -1391,6 +1396,10 @@ export function parseArgs(argv) {
     }
     if (arg === '--full-rust-tests') {
       options.fullRustTests = true;
+      continue;
+    }
+    if (arg === '--incremental') {
+      options.incremental = true;
       continue;
     }
     if (arg === '--github-output') {
@@ -1453,6 +1462,9 @@ export function formatPlan(plan) {
   lines.push(
     `受影响组：js=${plan.groups.js ? 'true' : 'false'} rust=${plan.groups.rust ? 'true' : 'false'} windows=${plan.groups.windows ? 'true' : 'false'}`,
   );
+  if (plan.incremental) {
+    lines.push('cargo 增量编译：开（CARGO_PROFILE_DEV_INCREMENTAL=true）');
+  }
   if (plan.commands.length === 0) {
     lines.push('计划：无（未命中需要执行的检查）');
   } else {
@@ -1486,9 +1498,17 @@ function main() {
     group: options.group,
     lint: options.lint,
     fullRustTests: options.fullRustTests,
+    incremental: options.incremental,
     base: resolved.base,
     root: ROOT,
   });
+
+  if (options.incremental) {
+    // 开增量编译：改 Rust 代码后的重编译 130s → 约 36s，代价是
+    // target/debug/incremental 缓存（约 6.5GB，可按需清理）。首次构建比不开
+    // 更慢（约 189s vs 130s），连续迭代才划算。
+    process.env.CARGO_PROFILE_DEV_INCREMENTAL = 'true';
+  }
 
   if (options.json) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);

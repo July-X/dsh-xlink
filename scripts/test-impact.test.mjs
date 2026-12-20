@@ -375,7 +375,7 @@ test('CLI --files ... --plan --json 冒烟输出结构化计划', () => {
   assert.equal(jsonRun.status, 0, jsonRun.stderr);
   assert.equal(jsonRun.stderr, '');
   const plan = JSON.parse(jsonRun.stdout);
-  assert.deepEqual(Object.keys(plan).sort(), ['base', 'changedFiles', 'commands', 'groups']);
+  assert.deepEqual(Object.keys(plan).sort(), ['base', 'changedFiles', 'commands', 'groups', 'incremental']);
   assert.equal(plan.base, null);
   assert.deepEqual(plan.changedFiles, [DOCS_README]);
   assert.deepEqual(plan.groups, { js: true, rust: false, windows: false });
@@ -401,4 +401,17 @@ test('CLI --files ... --plan --json 冒烟输出结构化计划', () => {
   const emptyPlan = JSON.parse(emptyRun.stdout);
   assert.deepEqual(emptyPlan.changedFiles, []);
   assert.deepEqual(emptyPlan.commands, []);
+});
+
+test('--incremental 给 cargo 开增量编译并在计划里标出来', () => {
+  const plan = planImpact({ changedFiles: [RUST_QUERY], group: 'rust', incremental: true });
+  assert.equal(plan.incremental, true);
+  const cwd = new URL('../', import.meta.url);
+  const run = spawnSync(
+    process.execPath,
+    ['scripts/test-impact.mjs', '--files', RUST_QUERY, '--group', 'rust', '--plan', '--incremental'],
+    { cwd, encoding: 'utf8' },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /cargo 增量编译：开/);
 });
