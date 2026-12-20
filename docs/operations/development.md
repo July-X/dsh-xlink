@@ -6,7 +6,7 @@
 
 分三层，日常不要默认跑全量：
 
-- **默认单次修改**：开发、提交和 PR 前运行 `npm run test:changed`，只执行变更命中的静态检查与受影响测试（Rust 源码变更回退完整单测）；先看范围用 `npm run test:changed -- --plan`。按需计划不替代对实际界面、系统行为、恢复链和真实产物的验证。
+- **默认单次修改**：开发、提交和 PR 前运行 `npm run test:changed`，只执行变更命中的静态检查与受影响测试（Rust 源码变更只跑变更模块的相关单测，`--full-rust-tests` 才回退完整单测）；先看范围用 `npm run test:changed -- --plan`。按需计划不替代对实际界面、系统行为、恢复链和真实产物的验证。
 - **合并前**：确认 `npm run test:changed -- --plan` 的计划覆盖本次改动影响面（跨切面或根配置变更会回退对应侧完整门禁），并在当前平台复跑命中项；CI `desktop-ci.yml` 用同一脚本按 PR base / push before 计算变更范围。
 - **发版前**：只有这时完整运行 `npm run check`；`desktop-release.yml` 的 `quality-js` / `quality-rust` 也保留完整全量命令（`pnpm run check:js`、`npm run check:rust:fmt`、`npm run check:rust:tests`），发布步骤见[发布手册](release.md)。
 
@@ -25,13 +25,14 @@
 | `--base <ref>` | 指定比较基准；空字符串或全 0 SHA 视为 `HEAD^`；无法解析时回退全文件范围并打印警告 |
 | `--group js\|rust\|windows\|all` | 选择执行组；本地默认 `all`，CI 的 JS / Rust / Windows job 分别用 `js` / `rust` / `windows` |
 | `--lint` | 给 `rust` 组额外加 Clippy；本地默认不加，CI `quality-rust` 用 `--group rust --lint` |
+| `--full-rust-tests` | 强制跑完整 `cargo test --locked --lib`；本地默认只跑变更模块的相关单测，CI 两个 Rust job 都显式带这个开关 |
 | `--github-output` | 只打印摘要并向 `GITHUB_OUTPUT` 追加 js 与 rust 的真假值，供 CI detect 使用 |
 
 映射范围与回退：
 
 - **静态检查**：任何变更至少运行 `node scripts/check-invariants.mjs`；按路径再加 `check:duplicates`（`ui/src` / `src-tauri/src`）、`check:cfg-gates`（Rust 源码 / 协议夹具）、`check:webdriver-gating`（Cargo / workflow / 清单）。内置插件源码变更加 `prep:builtin` + `check:builtin`；pstack 相关变更才加 `prep:pstack` + `check:pstack`，无关变更不联网 clone。无法识别的文件也保留 invariants，不会静默无检查；日常计划不出现完整 `check` / `check:js` / `check:rust:tests` / `test:ui` / `test:plugin`；Rust 源码变更的完整单测是 `cargo test --locked --lib`。
 - **JavaScript / UI**：对 `ui/test/**/*.test.js`、`scripts/*.test.mjs`、`plugins/*/test/*.test.mjs`、`website/site.test.mjs`、`src-tauri/examples/*.test.mjs` 建依赖图，递归解析相对 import / export from / import() / require()（含 Vue `<script>` 内 import），并扫描字符串字面量、无插值模板与模板静态前缀（`new URL(...)`、`readFileSync('ui/src/...')`、目录读取、glob 前缀等）。只运行命中测试文件；UI 测试命令为 `node --test --test-concurrency=6 <files>`，脚本 / 插件 / 探针 / 网站用 `node --test <files>`；独立的 `scripts/smoke-pullstring.mjs` 单独以 `node scripts/smoke-pullstring.mjs` 执行。依赖 `scripts/lib/shell-source.mjs` 的测试按文件名在 `src-tauri/src` 下找源码，因此把该目录整体记为依赖。选中的脚本测试若引用协议夹具（如 `p1_protocol_fixture` / `rust-fixture-runner`），计划先构建 fixture example 再跑测试。UI 构建触发输入包括 `ui/src/**`、`ui/index.html`、`ui/public/**`、`vite.config.mjs`、根配置（`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`）和预算脚本 `scripts/check-ui-bundle-budget.mjs`：变更时先构建 UI 再跑 `check:ui-bundle`，构建排在预算检查前；仅 `ui/test` 变更不强制构建。根配置变更回退全部脚本、smoke 与 UI 测试，但不带动插件 / Rust。
-- **Rust**：`src-tauri/src` 下的源码变更直接运行完整 `cargo test --locked --lib`（不按路径推导模块过滤：`#[path]` 挂载的模块和跨模块调用者会让过滤漏跑），并运行 `cargo check --locked` 与（`rust` 组）`cargo fmt --all -- --check`；`--lint` 才加 Clippy。前置产物（`prepare-frontend-dist` / `prepare-builtin-plugins` / `prepare-pstack-bundle`）在缺少产物或相关脚本 / 源码变更时自动排在所有 cargo 编译之前。`Cargo.toml` / `Cargo.lock` / `build.rs` / `rust-toolchain.toml` / `tauri*.conf.json` / `capabilities` / `permissions` / `lib.rs` / `main.rs` 等跨切面输入回退完整 Rust 门禁（fmt + prep + 完整 `cargo test --locked --lib` + `--lint` 的 Clippy）；`src-tauri/protocol-fixture/**` 触发 fixture 构建与相关 Rust 检查；`src-tauri/examples` 变更做编译覆盖。`windows` 组只做 prep + 完整 cargo test，不跑 fmt / Clippy。
+- **Rust**：`src-tauri/src` 下的源码变更按**目录链前缀**圈定要跑的单测（`hooks/config.rs` → 过滤词 `hooks`，`cargo test --locked --lib -- hooks`）：前缀取「最近的那个真模块目录」（`hooks/fixtures/` 只是数据目录，要退到 `hooks`），它是真实模块路径的上游，命中自己的测试一定包含它，`#[path]` 挂载的模块（如 `lan_transfer/files_tests.rs` 实为 `lan_transfer::files::files_tests`）也落在前缀内，不会漏跑；圈不住时（`#[path]` 指向别的目录、crate 顶层文件在 `lib.rs` 里没有同名 `mod` 声明）回退完整单测。跨模块回归不在本地这一层的覆盖范围内，由 CI 的完整 `--lib` 兜底——本地要全量加 `--full-rust-tests`。Rust 源码变更同时运行 `cargo check --locked` 与（`rust` 组）`cargo fmt --all -- --check`；`--lint` 才加 Clippy。前置产物（`prepare-frontend-dist` / `prepare-builtin-plugins` / `prepare-pstack-bundle`）在缺少产物或相关脚本 / 源码变更时自动排在所有 cargo 编译之前。`Cargo.toml` / `Cargo.lock` / `build.rs` / `rust-toolchain.toml` / `tauri*.conf.json` / `capabilities` / `permissions` / `lib.rs` / `main.rs` 等跨切面输入回退完整 Rust 门禁（fmt + prep + 完整 `cargo test --locked --lib` + `--lint` 的 Clippy）；`src-tauri/protocol-fixture/**` 触发 fixture 构建与相关 Rust 检查；`src-tauri/examples` 变更做编译覆盖。`windows` 组只做 prep + cargo test，不跑 fmt / Clippy。
 - **CI 与本地**：`desktop-ci.yml` 的 `quality-js` / `quality-rust` / `windows-compile` 先以 `--github-output` detect，再按 `steps.scope.outputs.js` / `rust` 决定是否执行 `node scripts/test-impact.mjs --base ... --group ...`；base 取 `${{ github.event.pull_request.base.sha || github.event.before || '' }}`（在 workflow 的 shell 环境变量中传入），checkout 用 `fetch-depth: 0`。所有命令用 `process.execPath` / `cargo` 直接调用，不依赖 `npm` / `pnpm` 可执行名，Windows job 不装 pnpm。CI 与本地复用同一套映射，不添加 `paths` 过滤。
 
 `test:ui` 不使用 `--test-force-exit`：Node 24.22.1 下该选项会在文件末尾用例尚未完整报告时退出，同一文件集出现不同通过数。必须让测试自然结束；若遗留句柄阻止退出，应修复测试生命周期而不是强制退出。CI 的 Node 版本按 workflow 的 `node-version: 24`；本轮完整 TAP 与此前强制退出的计数不能作为同范围覆盖比较。

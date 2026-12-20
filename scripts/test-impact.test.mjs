@@ -29,6 +29,7 @@ const CARGO_TOML = repoPath('src-tauri', 'Cargo.toml');
 const RUST_LIB = repoPath('src-tauri', 'src', 'lib.rs');
 const RUST_FILES_COMMON = repoPath('src-tauri', 'src', 'lan_transfer', 'files_common.rs');
 const RUST_FILES_TESTS = repoPath('src-tauri', 'src', 'lan_transfer', 'files_tests.rs');
+const RUST_FIXTURE = repoPath('src-tauri', 'src', 'hooks', 'fixtures', 'create_mixed.json');
 const RUST_TITLEBAR = repoPath('src-tauri', 'src', 'harness', 'titlebar-pulse.js');
 const SMOKE_TEST = repoPath('scripts', 'smoke-pullstring.mjs');
 const UI_BUDGET_SCRIPT = repoPath('scripts', 'check-ui-bundle-budget.mjs');
@@ -121,10 +122,17 @@ test('website 变更只跑 website 测试', () => {
   assert.equal(plan.groups.rust, false);
 });
 
-test('Rust 源码变更回退完整 cargo test，prep 排在 cargo 前且默认不带 Clippy', () => {
+test('Rust 源码变更只跑相关模块的测试，prep 排在 cargo 前且默认不带 Clippy', () => {
   // files_common 被别的模块调用，files_tests 经 #[path] 挂在 files::tests 下；
-  // 按路径猜模块过滤会漏跑，统一回退完整 --lib 单测。
-  for (const file of [RUST_QUERY, RUST_FILES_COMMON, RUST_FILES_TESTS]) {
+  // 所以按目录链前缀圈定（超集，不会漏跑自己的测试），跨模块回归由 CI 全量兜底。
+  for (const [file, scope] of [
+    [RUST_QUERY, 'memory'],
+    [RUST_FILES_COMMON, 'lan_transfer'],
+    [RUST_FILES_TESTS, 'lan_transfer'],
+    // fixtures 只是数据目录，不是模块：前缀要退到真正的模块目录 hooks，
+    // 否则过滤词匹配不到任何测试，等于静默跳过。
+    [RUST_FIXTURE, 'hooks'],
+  ]) {
     const plan = planImpact({
       changedFiles: [file],
       group: 'rust',
@@ -150,12 +158,27 @@ test('Rust 源码变更回退完整 cargo test，prep 排在 cargo 前且默认�
       (command) => command.command === 'cargo' && command.args[0] === 'test',
     );
     assert.equal(tests.length, 1);
-    assert.equal(tests[0].id, 'rust-test-full');
-    assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
+    assert.equal(tests[0].id, 'rust-test-scoped');
+    assert.deepEqual(tests[0].args.slice(-3), ['--lib', '--', scope]);
     assert.ok(tests[0].args.includes('--lib'));
     assert.ok(!plan.commands.some((command) => command.args.includes('clippy')));
     assert.ok(findCommand(plan, 'rust-fmt'));
   }
+});
+
+test('--full-rust-tests 让 Rust 源码变更回退完整 --lib 单测', () => {
+  const plan = planImpact({
+    changedFiles: [RUST_QUERY],
+    group: 'rust',
+    fullRustTests: true,
+    exists: missingArtifacts,
+  });
+  const tests = plan.commands.filter(
+    (command) => command.command === 'cargo' && command.args[0] === 'test',
+  );
+  assert.equal(tests.length, 1);
+  assert.equal(tests[0].id, 'rust-test-full');
+  assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
 });
 
 test('Rust 全局输入（Cargo.toml / lib.rs）回退完整门禁，--lint 才加 Clippy', () => {
@@ -218,8 +241,13 @@ test('windows 组只做 prep + cargo test，不含 fmt / clippy / cargo check', 
       (command) => command.command === 'cargo' && command.args[0] === 'test',
     );
     assert.equal(tests.length, 1);
-    assert.equal(tests[0].id, 'rust-test-full');
-    assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
+    if (file === CARGO_TOML) {
+      assert.equal(tests[0].id, 'rust-test-full');
+      assert.deepEqual(tests[0].args.slice(-2), ['--locked', '--lib']);
+    } else {
+      assert.equal(tests[0].id, 'rust-test-scoped');
+      assert.ok(tests[0].args.includes('--'));
+    }
   }
 });
 

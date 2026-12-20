@@ -105,11 +105,13 @@ jobs:
         # 格式、产物准备（builtin / pstack / frontendDist）、cargo check、
         # cargo test 与 --lint 的 Clippy 都由同一脚本按变更范围安排；
         # CI 必须显式给镜像仓 tag（CI=true 时脚本拒绝静默回退）。
+        # --full-rust-tests：本地默认只跑变更模块的相关测试（快 10 倍），
+        # CI 仍是完整 --lib 单测，跨模块回归由这一层兜底。
         if: steps.scope.outputs.rust == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
-        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group rust --lint
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group rust --lint --full-rust-tests
 
   # Preserve the existing required-check name. A failed/cancelled/skipped
   # dependency must fail this gate rather than report a successful skip.
@@ -169,10 +171,11 @@ jobs:
 
       - name: Run changed-scope Windows checks
         # 判据口径与本地一致（--locked），但不带 clippy / fmt；prep 由脚本用
-        # node 直调脚本本体，不依赖 pnpm。
+        # node 直调脚本本体，不依赖 pnpm。Windows 专属代码只有这一层会跑，
+        # 所以这里要完整 --lib 单测（--full-rust-tests）。
         if: steps.scope.outputs.rust == 'true'
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
-        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group windows
+        run: node scripts/test-impact.mjs --base "$BASE_SHA" --group windows --full-rust-tests

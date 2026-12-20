@@ -11,6 +11,8 @@
  *   - `--json` 输出结构化 `{ base, changedFiles, commands, groups }`（同样只计划）；
  *   - `--group js|rust|windows|all` 选择执行组，本地默认 all；
  *   - `--lint` 给 rust 组额外加 Clippy（本地默认不加）；
+ *   - `--full-rust-tests` 强制跑完整 Rust --lib 单测（CI 用；本地默认只跑
+ *     变更模块的相关测试）；
  *   - `--github-output` 向 GITHUB_OUTPUT 追加 js/rust 布尔输出，只打印摘要不执行。
  *
  * 发布前的 `npm run check` 与 desktop-release.yml 仍是完整全量门禁；本脚本不替代它们。
@@ -880,7 +882,80 @@ function prepCommandsForRust({ changedFiles, fullRust, exists, root }) {
   return commands;
 }
 
-function buildRustPlan({ changedFiles, group, lint, root, exists }) {
+// `#[path = "子目录/x.rs"]` 会让模块链与目录链分叉（模块挂在外层，文件在里层），
+// 目录前缀就不再是超集；仓库里所有 `#[path]` 都只写同目录文件名，出现跨目录写法时
+// 退回全量而不是猜。
+const nonLocalPathCache = new Map();
+function hasNonLocalPathAttribute(root) {
+  if (nonLocalPathCache.has(root)) return nonLocalPathCache.get(root);
+  const found = walkTestFiles(join(root, 'src-tauri', 'src'), (name) => name.endsWith('.rs'))
+    .some((file) => {
+      for (const match of readFileSync(file, 'utf8').matchAll(/#[ \t]*path[ \t]*=[ \t]*"([^"]+)"/g)) {
+        if (/[\\/]/.test(match[1])) return true;
+      }
+      return false;
+    });
+  nonLocalPathCache.set(root, found);
+  return found;
+}
+
+// 一个目录是不是 Rust 模块：有 mod.rs，或有同名的兄弟 .rs（2018 风格）。
+function isRustModuleDir(root, segments) {
+  const dir = segments.join('/');
+  return (
+    existsSync(join(root, 'src-tauri', 'src', `${dir}.rs`)) ||
+    existsSync(join(root, 'src-tauri', 'src', dir, 'mod.rs'))
+  );
+}
+
+// 从文件所在目录往上找最近的那个真模块目录：fixtures 这类普通子目录不是模块，
+// 拿它当过滤词会一个测试都匹配不到（静默跳过），必须退到真正的模块目录。
+function nearestRustModuleDir(root, segments) {
+  for (let size = segments.length; size > 0; size -= 1) {
+    const candidate = segments.slice(0, size);
+    if (isRustModuleDir(root, candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * 把变更的 Rust 源文件映射成「一定覆盖它自身测试」的模块前缀。
+ *
+ * 用目录链前缀（hooks/config.rs → hooks）而不是精确模块名：模块名与文件路径
+ * 不是一一对应——`#[path]` 会把模块挂到别的文件上（lan_transfer/files_tests.rs
+ * 的真实模块是 lan_transfer::files::files_tests）。按路径猜精确模块名会猜错，
+ * 猜错的过滤器匹配不到任何测试，会静默跳过，比多跑危险得多。目录链前缀是
+ * 真实模块路径的前缀，即超集：宁可多跑同目录的测试，也不能漏跑。
+ *
+ * 文件所在的目录不一定本身是模块（hooks/fixtures/ 只是数据目录），所以前缀
+ * 取「最近的那个真模块目录」；找不到就退到更外层，找不到就回退全量。
+ *
+ * 返回 null 表示「圈不住」，调用方应回退完整 --lib 单测。
+ */
+function rustScopePrefixes(changedFiles, root) {
+  if (hasNonLocalPathAttribute(root)) return null;
+  const libSource = readFileSync(join(root, 'src-tauri', 'src', 'lib.rs'), 'utf8');
+  const prefixes = new Set();
+  for (const file of changedFiles) {
+    if (!file.startsWith('src-tauri/src/')) return null;
+    const segments = file.slice('src-tauri/src/'.length).split('/');
+    const name = segments.pop();
+    if (name === 'lib.rs' || name === 'main.rs') return null;
+    if (segments.length === 0) {
+      // crate 顶层文件：模块名就是文件名（lib.rs 里都是 `mod xxx;` 声明）。
+      const module = name.replace(/\.rs$/, '');
+      if (!new RegExp(`\\b(?:pub\\s+)?mod\\s+${module}\\b`).test(libSource)) return null;
+      prefixes.add(module);
+      continue;
+    }
+    const moduleDir = nearestRustModuleDir(root, segments);
+    if (!moduleDir) return null;
+    prefixes.add(moduleDir.join('::'));
+  }
+  return prefixes.size ? [...prefixes] : null;
+}
+
+function buildRustPlan({ changedFiles, group, lint, root, exists, fullRustTests = false }) {
   if (!changedFiles.length) return { commands: [], affected: false };
   const fullRust = changedFiles.some(isGlobalRustInput);
   const rustSourceChanges = changedFiles.filter((file) => file.startsWith('src-tauri/src/'));
@@ -937,12 +1012,30 @@ function buildRustPlan({ changedFiles, group, lint, root, exists }) {
   }
 
   if (fullRust || rustSourceChanges.length > 0) {
-    commands.push({
-      ...cargoCommand('rust-test-full', ['test', '--manifest-path', mainManifest, '--locked', '--lib']),
-      reason: fullRust
-        ? `Rust 全局输入变更，回退完整 Rust 单测：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`
-        : `Rust 源码变更，回退完整 Rust 单测：${summarizeFiles(rustSourceChanges)}`,
-    });
+    // shortcut: 本地只跑变更模块的测试，跨模块回归由 CI 的完整 --lib 兜底；
+    // 要在本地跑全量，加 --full-rust-tests。
+    const scopes = fullRust || fullRustTests ? null : rustScopePrefixes(rustSourceChanges, root);
+    if (scopes) {
+      commands.push({
+        ...cargoCommand('rust-test-scoped', [
+          'test',
+          '--manifest-path',
+          mainManifest,
+          '--locked',
+          '--lib',
+          '--',
+          ...scopes,
+        ]),
+        reason: `Rust 源码变更，只跑相关模块的测试：${scopes.join(' / ')}（跨模块回归由 CI 的完整 --lib 兜底）`,
+      });
+    } else {
+      commands.push({
+        ...cargoCommand('rust-test-full', ['test', '--manifest-path', mainManifest, '--locked', '--lib']),
+        reason: fullRust
+          ? `Rust 全局输入变更，回退完整 Rust 单测：${summarizeFiles(changedFiles.filter(isGlobalRustInput))}`
+          : `Rust 源码变更，回退完整 Rust 单测：${summarizeFiles(rustSourceChanges)}`,
+      });
+    }
   }
 
   if (examplesChanged) {
@@ -1220,14 +1313,29 @@ export function planImpact({
   changedFiles = [],
   group = 'all',
   lint = false,
+  fullRustTests = false,
   base = null,
   root = ROOT,
   exists = existsSync,
 } = {}) {
   const normalized = normalizeFileList(changedFiles);
   const jsPlan = buildJsPlan({ changedFiles: normalized, root, exists });
-  const rustPlan = buildRustPlan({ changedFiles: normalized, group: 'rust', lint, root, exists });
-  const windowsPlan = buildRustPlan({ changedFiles: normalized, group: 'windows', lint: false, root, exists });
+  const rustPlan = buildRustPlan({
+    changedFiles: normalized,
+    group: 'rust',
+    lint,
+    root,
+    exists,
+    fullRustTests,
+  });
+  const windowsPlan = buildRustPlan({
+    changedFiles: normalized,
+    group: 'windows',
+    lint: false,
+    root,
+    exists,
+    fullRustTests,
+  });
 
   const groups = {
     js: jsPlan.affected,
@@ -1261,6 +1369,7 @@ export function parseArgs(argv) {
     base: undefined,
     group: 'all',
     lint: false,
+    fullRustTests: false,
     githubOutput: false,
   };
   const files = [];
@@ -1278,6 +1387,10 @@ export function parseArgs(argv) {
     }
     if (arg === '--lint') {
       options.lint = true;
+      continue;
+    }
+    if (arg === '--full-rust-tests') {
+      options.fullRustTests = true;
       continue;
     }
     if (arg === '--github-output') {
@@ -1372,6 +1485,7 @@ function main() {
     changedFiles: resolved.changedFiles,
     group: options.group,
     lint: options.lint,
+    fullRustTests: options.fullRustTests,
     base: resolved.base,
     root: ROOT,
   });
