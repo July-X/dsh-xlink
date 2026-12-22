@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -164,6 +164,29 @@ test('Rust 源码变更只跑相关模块的测试，prep 排在 cargo 前且默
     assert.ok(tests[0].args.includes('--lib'));
     assert.ok(!plan.commands.some((command) => command.args.includes('clippy')));
     assert.ok(findCommand(plan, 'rust-fmt'));
+  }
+});
+
+test('Rust #[path] 跨目录时回退完整单测，同目录仍按模块过滤', (t) => {
+  for (const [attribute, local] of [
+    ['#[path = "alpha/shared.rs"]', false],
+    ['# [ path =\n r#"alpha/shared.rs"# ]', false],
+    ['#[path = "shared.rs"]', true],
+  ]) {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-xlink-impact-path-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const src = join(root, 'src-tauri', 'src');
+    mkdirSync(join(src, 'alpha'), { recursive: true });
+    const declaration = `${attribute} mod external;`;
+    writeFileSync(join(src, 'lib.rs'), `mod alpha;\n${local ? '' : declaration}`);
+    writeFileSync(join(src, 'alpha', 'mod.rs'), local ? declaration : '');
+    const file = repoPath('src-tauri', 'src', 'alpha', 'shared.rs');
+    writeFileSync(join(root, file), '#[test] fn probe() {}');
+    const plan = planImpact({ root, changedFiles: [file], group: 'rust' });
+    const command = plan.commands.find((item) => item.args[0] === 'test');
+    assert.equal(command.id, local ? 'rust-test-scoped' : 'rust-test-full', attribute);
+    const expected = local ? ['--lib', '--', 'alpha'] : ['--lib'];
+    assert.deepEqual(command.args.slice(-expected.length), expected);
   }
 });
 

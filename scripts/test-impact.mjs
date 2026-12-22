@@ -893,7 +893,8 @@ function hasNonLocalPathAttribute(root) {
   if (nonLocalPathCache.has(root)) return nonLocalPathCache.get(root);
   const found = walkTestFiles(join(root, 'src-tauri', 'src'), (name) => name.endsWith('.rs'))
     .some((file) => {
-      for (const match of readFileSync(file, 'utf8').matchAll(/#[ \t]*path[ \t]*=[ \t]*"([^"]+)"/g)) {
+      const attributes = /#\s*\[\s*path\s*=\s*(?:r#*)?"([^"]+)"/g;
+      for (const match of readFileSync(file, 'utf8').matchAll(attributes)) {
         if (/[\\/]/.test(match[1])) return true;
       }
       return false;
