@@ -230,7 +230,32 @@ fn stop_maintenance(runtime: &mut Runtime) {
     }
 }
 
-/// 显式配置：停旧并回收 → 保存配置 → 核验网络并启动。
+// 只在停用未完成时保留；不能用运行标记，否则异常退出也会阻止正常恢复。
+fn pending_disable() -> PathBuf {
+    paths::hooks_dir(settings::current_mode()).join("disable.pending")
+}
+
+fn check_pending_disable() -> Result<(), String> {
+    match pending_disable().symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "无法检查停用标记，已阻止启动，请检查配置目录并重试停用：{e}"
+        )),
+        Ok(_) => Err("上次停用未完成，已阻止启动；请先重试停用".into()),
+    }
+}
+
+fn clear_pending_disable() -> Result<(), String> {
+    match std::fs::remove_file(pending_disable()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "接收已停用，但无法清除停用标记 {}：{e}",
+            pending_disable().display()
+        )),
+    }
+}
+
 /// 启用状态与所选网卡持久化；启动失败保留 enabled 意图但不伪报运行，下次启动再试。
 pub(crate) fn apply_config(config: HooksConfig) -> Result<HooksStatus, String> {
     if config.schema_version != CONFIG_SCHEMA_VERSION {
@@ -252,6 +277,17 @@ pub(crate) fn apply_config(config: HooksConfig) -> Result<HooksStatus, String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     config::check_writable()?;
+    // 面板普通保存会沿用磁盘上的 enabled，不能把它视为重新启用。
+    if config.enabled {
+        if let Err(error) = check_pending_disable() {
+            let (saved, read_error) = load_config();
+            if saved.enabled || read_error.is_some() {
+                return Err(error);
+            }
+            // 停用已落盘，但清理前退出；从关闭切回启用时再清理一次。
+            clear_pending_disable()?;
+        }
+    }
     // 先落盘再停旧监听：写入失败时旧服务继续工作，不把可用接收器停成无服务状态。
     config::save(&config)?;
     stop_locked(&mut runtime);
@@ -282,17 +318,18 @@ pub(crate) fn auto_start() {
         ensure_maintenance_locked(&mut runtime);
         return;
     }
-    if let Err(error) = start_locked(&mut runtime, &config) {
+    if let Err(error) = check_pending_disable().and_then(|()| start_locked(&mut runtime, &config)) {
         runtime.last_error = Some(error.clone());
         shell_events::record("hooks", &format!("Hook 接收器启动失败：{error}"));
     }
 }
 
 /// 关闭接收是独立动作，不校验或保存尚未提交的网络草稿。
-/// 即使配置不可写，也先停止本次监听；停用未落盘时，下次启动会按旧 enabled 配置重试。
+/// 先停服务，再独立记录停用意图；即使标记写入失败也要尝试保存配置。
 pub(crate) fn disable() -> Result<HooksStatus, String> {
     let mut runtime = runtime().lock().unwrap_or_else(|p| p.into_inner());
     stop_locked(&mut runtime);
+    let marker = std::fs::File::create_new(pending_disable()).map(drop);
     let (mut config, error) = load_config();
     config.enabled = false;
     let result = match error {
@@ -300,12 +337,19 @@ pub(crate) fn disable() -> Result<HooksStatus, String> {
         None => config::check_writable().and_then(|()| config::save(&config)),
     };
     if let Err(error) = result {
-        let error = format!("接收器已停止，但停用设置未能保存：{error}");
+        let hint = match marker {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                format!("无法记录停用标记（{e}），重启后可能自动恢复监听")
+            }
+            _ => "已阻止自动启动".into(),
+        };
+        let error =
+            format!("接收器已停止，但停用设置未能保存。{hint}，请检查配置目录并重试停用：{error}");
         shell_events::record("hooks", &error);
         runtime.last_error = Some(error.clone());
         return Err(error);
     }
-    runtime.last_error = None;
+    runtime.last_error = clear_pending_disable().err();
     Ok(build_status(&runtime))
 }
 
@@ -776,8 +820,9 @@ mod tests {
         let home = temp_home("failed-disable-save");
         let _home = scoped_xlink_home(&home);
         stop();
-        let (selected, _network) = selected_config(free_port());
-        assert!(apply_config(selected).unwrap().running);
+        let port = free_port();
+        let (selected, _network) = selected_config(port);
+        assert!(apply_config(selected.clone()).unwrap().running);
 
         config::fail_next_save();
         let error = disable().expect_err("停用设置保存失败必须报告给调用方");
@@ -785,9 +830,39 @@ mod tests {
         assert!(!state.running);
         assert!(state.config.enabled, "磁盘仍是上一次成功保存的设置");
         assert_eq!(state.last_error.as_deref(), Some(error.as_str()));
+        stop();
+        auto_start();
+        assert!(!connected(port), "停用保存失败后重启不得恢复监听");
+        assert!(status().last_error.unwrap().contains("重试停用"));
+        assert!(
+            apply_config(selected.clone()).is_err(),
+            "普通保存不得绕过停用"
+        );
         let disabled = disable().expect("修复写入后可重试停用");
         assert!(!disabled.config.enabled);
         assert!(disabled.last_error.is_none());
+        assert!(!pending_disable().exists());
+        std::fs::File::create_new(pending_disable()).unwrap();
+        assert!(apply_config(selected).unwrap().running);
+        stop();
+        auto_start();
+        assert!(connected(port), "重新启用后可正常恢复");
+        stop();
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn failed_disable_warns_when_neither_setting_nor_marker_is_writable() {
+        let _serial = network::test_lock();
+        let home = temp_home("failed-disable-marker");
+        let _home = scoped_xlink_home(&home);
+        stop();
+        let dir = paths::hooks_dir(settings::current_mode());
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::write(dir, b"not a directory").unwrap();
+        let error = disable().unwrap_err();
+        assert!(error.contains("重启后可能自动恢复监听"), "{error}");
+        assert_eq!(status().last_error.as_deref(), Some(error.as_str()));
         stop();
         std::fs::remove_dir_all(home).unwrap();
     }
