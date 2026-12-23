@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use crate::shell::atomic_write::rename_exclusive as publish_exclusive;
+use crate::shell::atomic_write::{rename_exclusive as publish_exclusive, windows_fs_path};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -75,8 +75,12 @@ impl Transaction {
     }
 }
 
+fn io_path(path: &Path) -> PathBuf {
+    windows_fs_path(path)
+}
+
 fn exists(path: &Path) -> Result<bool, String> {
-    match fs::symlink_metadata(path) {
+    match fs::symlink_metadata(io_path(path)) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("无法检查记忆插件路径 {}：{e}", path.display())),
@@ -84,11 +88,12 @@ fn exists(path: &Path) -> Result<bool, String> {
 }
 
 fn read_small(path: &Path) -> Result<Vec<u8>, String> {
-    let md = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let path = io_path(path);
+    let md = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
     if !md.is_file() || md.file_type().is_symlink() || md.len() > 4096 {
         return Err("记忆插件归属记录不是普通文件或过大".into());
     }
-    fs::read(path).map_err(|e| e.to_string())
+    fs::read(&path).map_err(|e| e.to_string())
 }
 
 fn receipt(home: &Path, marker: &Marker) -> PathBuf {
@@ -142,7 +147,7 @@ fn verify_existing(
             .and_then(|v| v.as_str())
             .ok_or("记忆插件摘要缺失")?;
         if crate::shell::digest::hex(
-            &Sha256::digest(fs::read(target.join(name)).map_err(|e| e.to_string())?)[..],
+            &Sha256::digest(fs::read(io_path(&target.join(name))).map_err(|e| e.to_string())?)[..],
         ) != expected
         {
             return Err("已有记忆插件内容与本版本不同".into());
@@ -180,7 +185,7 @@ fn create_record(home: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&temp)
+        .open(io_path(&temp))
         .map_err(|e| e.to_string())?;
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
@@ -189,7 +194,7 @@ fn create_record(home: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
     match publish_exclusive(&temp, path) {
         Ok(()) => Ok(()),
         Err(e) => {
-            let _ = fs::remove_file(&temp);
+            let _ = fs::remove_file(io_path(&temp));
             Err(e.to_string())
         }
     }
@@ -242,7 +247,7 @@ fn recover(home: &Path) -> Result<(), String> {
         if read_small(&journal_path)? != raw {
             return Err("恢复记录已被修改".into());
         }
-        fs::remove_file(&journal_path).map_err(|e| e.to_string())?;
+        fs::remove_file(io_path(&journal_path)).map_err(|e| e.to_string())?;
         Ok(())
     })();
     result.map_err(|e| {
@@ -538,14 +543,17 @@ mod tests {
         let f = Fixture::new();
         f.install().unwrap();
         let old = verify_owned(&f.home, &f.target()).unwrap();
-        fs::write(receipt(&f.home, &old), b"user content").unwrap();
+        fs::write(io_path(&receipt(&f.home, &old)), b"user content").unwrap();
         f.write_source("v2");
         assert!(f.install().is_err());
         assert_eq!(
             fs::read(f.target().join("icon.png")).unwrap(),
             b"v1:icon.png"
         );
-        assert_eq!(fs::read(receipt(&f.home, &old)).unwrap(), b"user content");
+        assert_eq!(
+            fs::read(io_path(&receipt(&f.home, &old))).unwrap(),
+            b"user content"
+        );
         assert!(!f.home.join(JOURNAL).exists());
     }
 
