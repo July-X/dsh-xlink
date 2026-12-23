@@ -79,7 +79,7 @@
 | 许可 | MIT（`LICENSE`），Copyright © Dietrich Gebert |
 | 原生支持 | 上游自己支持 16+ 个 agent，**能直接用的宿主不必装本适配层** |
 
-本适配层代码与文档以 MIT 发布。第三方归属见 `LICENSE`。
+本适配层代码与文档以 MITNC-1.0 发布。第三方归属见 `LICENSE`。
 
 ## 什么时候更新
 
