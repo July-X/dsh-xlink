@@ -272,6 +272,12 @@ fn published_versions(package: &str, registry: &str) -> Result<BTreeSet<String>,
 
 // ─── stub / workspace yaml ────────────────────────────────────────────────
 
+/// 内核安装目录是独立 workspace，Corepack 只看这里的 `packageManager`。
+/// 不写这一项时，PATH 上的 Corepack `pnpm` shim 会去拉 registry 的 latest
+/// （当前是 12.x），而不是本仓库钉住的版本。必须与根 `package.json` 的
+/// `packageManager` 保持一致。
+pub const KERNEL_PACKAGE_MANAGER: &str = "pnpm@10.34.6";
+
 /// 内核 stub 的最小 package.json；`overrides` 非空时带上 `pnpm.overrides`
 /// （依赖锁步钉版，见 [`scan_lockstep_skew`]）。
 pub fn write_stub(
@@ -286,6 +292,7 @@ pub fn write_stub(
         "name": format!("dsh-kernel-{}", version.replace('.', "_")),
         "private": true,
         "version": "1.0.0",
+        "packageManager": KERNEL_PACKAGE_MANAGER,
     });
     if !overrides.is_empty() {
         doc["pnpm"] = serde_json::json!({ "overrides": overrides });
@@ -725,6 +732,41 @@ Error: ERR_PNPM_NO_MATCHING_VERSION
     #[cfg(windows)]
     fn failure_of(code: i32) -> ExitStatus {
         std::os::windows::process::ExitStatusExt::from_raw(code as u32)
+    }
+
+    /// 内核目录是 Corepack 解析 pnpm 版本的 cwd。stub 必须钉住仓库的
+    /// `packageManager`，否则 shim 会改去下载 registry latest。
+    #[test]
+    fn kernel_stub_pins_the_repo_package_manager() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../package.json");
+        let repo: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest).expect("read package.json"))
+                .expect("parse package.json");
+        let expected = repo["packageManager"]
+            .as_str()
+            .expect("root package.json must pin packageManager");
+        assert_eq!(
+            KERNEL_PACKAGE_MANAGER, expected,
+            "内核 stub 的 packageManager 必须与根 package.json 一致"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-kernel-stub-pm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp kernel dir");
+        let stub = dir.join("package.json");
+        write_stub(&stub, "0.3.0-rc.5", &BTreeMap::new()).expect("write stub");
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&stub).expect("read stub"))
+                .expect("parse stub");
+        assert_eq!(written["packageManager"], expected);
+        assert_eq!(written["name"], "dsh-kernel-0_3_0-rc_5");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 尾部缓冲只留最后 `OUTPUT_TAIL_LIMIT` 字节，且必须按字符边界切——

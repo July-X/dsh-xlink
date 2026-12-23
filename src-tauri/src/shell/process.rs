@@ -1611,7 +1611,7 @@ fn spawn(
         // pnpm / npm 都是 node 进程：坏掉的 `NODE_OPTIONS` 预加载会让它们
         // 在启动阶段就退出（"pnpm 根本起不来"）。见 `shell::node_options`。
         crate::shell::node_options::apply_to(&mut cmd);
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_package_manager_stdio(&mut cmd);
         isolate_process(&mut cmd);
         quiet(&mut cmd).spawn()
     }
@@ -1637,10 +1637,25 @@ fn spawn(
         // `CPLUS_INCLUDE_PATH` / `C_INCLUDE_PATH`。父进程已经设置过的话不
         // 覆盖，让高级用户的特殊配置（如指向完整 Xcode.app 的 SDK）优先。
         apply_macos_toolchain_env(&mut cmd);
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_package_manager_stdio(&mut cmd);
         isolate_process(&mut cmd);
         quiet(&mut cmd).spawn()
     }
+}
+
+/// GUI 壳拉起的 pnpm / npm 不能继承终端，也不能停在 Corepack 的下载确认上。
+///
+/// Homebrew / Node 自带的 `pnpm` 往往是 Corepack shim。shim 默认
+/// `COREPACK_ENABLE_DOWNLOAD_PROMPT=1`：只要子进程 stdin 是 TTY，就会打印
+/// `! Corepack is about to download ...` 再问 `[Y/n]`。确认问句没有换行，
+/// 按行读取的安装日志和界面都看不到它，子进程却一直等输入。壳是 GUI，
+/// 没人回答这个问题。stdin 改成 null 后 Corepack 不会把 stdin 当成 TTY；
+/// 再显式关掉 prompt，避免其它启动方式仍把确认打开。
+fn configure_package_manager_stdio(cmd: &mut Command) {
+    cmd.env("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0");
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 }
 
 /// 在 macOS 上为子进程补足 node-gyp / clang 所需的 SDK 头目录。仅当父进程
@@ -2947,6 +2962,113 @@ mod tests {
             before_cxx,
             "CPLUS_INCLUDE_PATH 不应被写入父进程环境"
         );
+    }
+
+    fn node_executable() -> Option<PathBuf> {
+        if cfg!(windows) {
+            let candidate = PathBuf::from(r"C:\Program Files\nodejs\node.exe");
+            return candidate.is_file().then_some(candidate);
+        }
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("node"))
+                .find(|path| path.is_file())
+        })
+    }
+
+    fn run_corepack_spawn_probe() {
+        let node = node_executable().expect("node must be on PATH for the spawn probe");
+        let seq = PROCESS_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "dsh-xlink-corepack-spawn-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let logs_dir = root.join("logs");
+        let node_dir = node.parent().expect("node has a parent directory");
+        let mut captured: Vec<String> = Vec::new();
+        let status = run_with_progress(
+            &node,
+            &[
+                "--no-warnings",
+                "-e",
+                "console.log('COREPACK_PROMPT=' + (process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT || '')); console.log('STDIN_TTY=' + Boolean(process.stdin.isTTY));",
+            ],
+            &std::env::temp_dir(),
+            &logs_dir,
+            &LogSpec::new("test", "corepack-spawn"),
+            &[node_dir],
+            |line| captured.push(line.to_string()),
+        )
+        .expect("run node through run_with_progress");
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            status.success(),
+            "probe child must exit 0, captured={captured:?}"
+        );
+        assert!(
+            captured
+                .iter()
+                .any(|line| line.contains("COREPACK_PROMPT=0")),
+            "pnpm/npm 子进程必须关掉 Corepack 下载确认，实际输出：{captured:?}"
+        );
+        assert!(
+            captured.iter().any(|line| line.contains("STDIN_TTY=false")),
+            "pnpm/npm 子进程不得继承 TTY stdin，实际输出：{captured:?}"
+        );
+    }
+
+    /// 共享 spawn 路径必须关掉 Corepack 下载确认，并且不把 TTY stdin 交给子进程。
+    /// Unix 上先在 pty 里重跑同一条测试，确保父进程自己带着 TTY 时这条判据仍失败于修复前。
+    #[test]
+    fn package_manager_spawn_disables_corepack_prompt_and_tty_stdin() {
+        #[cfg(unix)]
+        {
+            if std::env::var_os("DSH_COREPACK_TTY_PROBE").is_none() {
+                let exe = std::env::current_exe().expect("test binary");
+                let python = Path::new("/usr/bin/python3");
+                assert!(python.is_file(), "python3 is required to allocate a pty");
+                let status = Command::new(python)
+                    .arg("-c")
+                    .arg(
+                        "import os, pty, sys, time, select\n\
+                         pid, fd = pty.fork()\n\
+                         if pid == 0:\n\
+                         \t os.environ['DSH_COREPACK_TTY_PROBE'] = '1'\n\
+                         \t os.execv(sys.argv[1], sys.argv[1:])\n\
+                         deadline = time.time() + 30\n\
+                         while time.time() < deadline:\n\
+                         \t ready, _, _ = select.select([fd], [], [], 0.2)\n\
+                         \t if ready:\n\
+                         \t\t  try:\n\
+                         \t\t\t   os.read(fd, 4096)\n\
+                         \t\t  except OSError:\n\
+                         \t\t\t   break\n\
+                         \t waited = os.waitpid(pid, os.WNOHANG)\n\
+                         \t if waited[0] == pid:\n\
+                         \t\t  status = waited[1]\n\
+                         \t\t  sys.exit(os.waitstatus_to_exitcode(status) if hasattr(os, 'waitstatus_to_exitcode') else (status >> 8))\n\
+                         os.kill(pid, 9)\n\
+                         sys.exit(124)\n",
+                    )
+                    .arg(&exe)
+                    .arg("--exact")
+                    .arg("shell::process::tests::package_manager_spawn_disables_corepack_prompt_and_tty_stdin")
+                    .arg("--nocapture")
+                    .status()
+                    .expect("run tty probe under pty");
+                assert!(
+                    status.success(),
+                    "pty 下的 spawn 探针失败：{status}（修复前会停在 Corepack 确认或继承 TTY）"
+                );
+                return;
+            }
+            assert!(
+                std::io::IsTerminal::is_terminal(&std::io::stdin()),
+                "pty 探针进程的 stdin 必须是 TTY，否则这条回归测不到继承问题"
+            );
+        }
+        run_corepack_spawn_probe();
     }
 }
 
