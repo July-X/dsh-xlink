@@ -271,15 +271,18 @@ fn atomic_write_inner(
 /// Windows 上未加 `\\?\` 的路径超过 MAX_PATH（260）时，MoveFileExW 和部分
 /// 文件 API 会报 ERROR_PATH_NOT_FOUND。绝对路径先转成 verbatim 形式，相对
 /// 路径保持原样，避免把调用方的相对路径悄悄改掉。
+///
+/// verbatim 路径不接受 `/`。仓库里不少 `join("a/b")` 会把正斜杠留在路径里；
+/// 普通 Win32 调用能容忍，加上 `\\?\` 之后就会变成 os error 123。
 pub(crate) fn windows_fs_path(path: &Path) -> std::path::PathBuf {
     #[cfg(windows)]
     {
         if !path.is_absolute() {
             return path.to_path_buf();
         }
-        let text = path.to_string_lossy();
+        let text = path.to_string_lossy().replace('/', "\\");
         if text.starts_with(r"\\?\") {
-            return path.to_path_buf();
+            return std::path::PathBuf::from(text);
         }
         if let Some(rest) = text.strip_prefix(r"\\") {
             return std::path::PathBuf::from(format!(r"\\?\UNC\{rest}"));
@@ -766,6 +769,16 @@ mod tests {
         rename_exclusive(&source, &target).expect("long-path exclusive rename");
         assert_eq!(fs::read(windows_fs_path(&target)).unwrap(), b"receipt");
         assert!(!windows_fs_path(&source).exists());
+
+        let slash_dir = dir.join("slash-parent");
+        fs::create_dir(windows_fs_path(&slash_dir)).unwrap();
+        let slash_source = slash_dir.join("from.txt");
+        let slash_target = slash_dir.join("nested/old-receipt");
+        fs::create_dir(windows_fs_path(&slash_dir.join("nested"))).unwrap();
+        fs::write(windows_fs_path(&slash_source), b"slash").unwrap();
+        rename_exclusive(&slash_source, &slash_target)
+            .expect("verbatim rename must accept forward slashes in join()");
+        assert_eq!(fs::read(windows_fs_path(&slash_target)).unwrap(), b"slash");
         let _ = fs::remove_dir_all(windows_fs_path(&dir));
     }
 
