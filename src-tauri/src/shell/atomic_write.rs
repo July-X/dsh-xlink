@@ -268,6 +268,33 @@ fn atomic_write_inner(
     ))
 }
 
+/// Windows 上未加 `\\?\` 的路径超过 MAX_PATH（260）时，MoveFileExW 和部分
+/// 文件 API 会报 ERROR_PATH_NOT_FOUND。绝对路径先转成 verbatim 形式，相对
+/// 路径保持原样，避免把调用方的相对路径悄悄改掉。
+///
+/// verbatim 路径不接受 `/`。仓库里不少 `join("a/b")` 会把正斜杠留在路径里；
+/// 普通 Win32 调用能容忍，加上 `\\?\` 之后就会变成 os error 123。
+pub(crate) fn windows_fs_path(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        if !path.is_absolute() {
+            return path.to_path_buf();
+        }
+        let text = path.to_string_lossy().replace('/', "\\");
+        if text.starts_with(r"\\?\") {
+            return std::path::PathBuf::from(text);
+        }
+        if let Some(rest) = text.strip_prefix(r"\\") {
+            return std::path::PathBuf::from(format!(r"\\?\UNC\{rest}"));
+        }
+        std::path::PathBuf::from(format!(r"\\?\{text}"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
 /// 排他改名：目标已存在就失败，**绝不覆盖**。
 ///
 /// 发布一份新内容（技能目录、插件目录、内核安装目录）时用它把暂存目录变成
@@ -280,6 +307,8 @@ pub(crate) fn rename_exclusive(source: &Path, target: &Path) -> io::Result<()> {
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let source = windows_fs_path(source);
+        let target = windows_fs_path(target);
         let from: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
         let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
@@ -714,6 +743,43 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rename_exclusive_moves_a_file_past_windows_max_path() {
+        let dir = scratch("long-path");
+        let mut deep = dir.clone();
+        while deep.as_os_str().len() < 220 {
+            deep.push("segment-0123456789");
+        }
+        fs::create_dir_all(windows_fs_path(&deep)).expect("create long directory");
+        let source = deep.join("from.txt");
+        let target = deep.join(format!(
+            ".xlink-memory-owned-{}-{}",
+            "a".repeat(32),
+            "b".repeat(64)
+        ));
+        assert!(
+            target.as_os_str().len() > 260,
+            "fixture path must exceed MAX_PATH, got {}",
+            target.as_os_str().len()
+        );
+        fs::write(windows_fs_path(&source), b"receipt").unwrap();
+        rename_exclusive(&source, &target).expect("long-path exclusive rename");
+        assert_eq!(fs::read(windows_fs_path(&target)).unwrap(), b"receipt");
+        assert!(!windows_fs_path(&source).exists());
+
+        let slash_dir = dir.join("slash-parent");
+        fs::create_dir(windows_fs_path(&slash_dir)).unwrap();
+        let slash_source = slash_dir.join("from.txt");
+        let slash_target = slash_dir.join("nested/old-receipt");
+        fs::create_dir(windows_fs_path(&slash_dir.join("nested"))).unwrap();
+        fs::write(windows_fs_path(&slash_source), b"slash").unwrap();
+        rename_exclusive(&slash_source, &slash_target)
+            .expect("verbatim rename must accept forward slashes in join()");
+        assert_eq!(fs::read(windows_fs_path(&slash_target)).unwrap(), b"slash");
+        let _ = fs::remove_dir_all(windows_fs_path(&dir));
     }
 
     #[cfg(windows)]
