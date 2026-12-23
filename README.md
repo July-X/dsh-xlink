@@ -3,7 +3,7 @@
 **给 DSH 折腾党的版本管理器与插件急救箱。**
 
 [![最新稳定版](https://img.shields.io/badge/stable-v0.8.5-2ea44f)](https://github.com/July-X/dsh-xlink/releases/tag/desktop-v0.8.5)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/license-MITNC--1.0-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20x64%20%7C%20Intel%20macOS-lightgrey.svg)](#下载)
 
 DeepSeek Harness（DSH）的桌面管理器：内核随便装、切、回滚；插件先沙盒预检，坏了能定位；用量 90 天一本账。
@@ -72,4 +72,4 @@ npm run check
 
 dsh-xlink is a desktop manager for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness): install, switch and roll back DSH kernels, sandbox-test and bisect plugins, and keep a 90-day local usage ledger. Windows x64 plus Intel and Apple Silicon macOS; Apple Silicon builds have not yet been verified on M-series hardware, and all builds are unsigned. This is a community project, not affiliated with DeepSeek.
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
