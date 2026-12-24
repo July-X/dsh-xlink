@@ -33,9 +33,9 @@ const TRAY_ID: &str = "main-tray";
 /// 生成的 `tray-*.png`——整条鲸鱼 + 放大的红眼。两套帧对应两种任务栏主题，
 /// 运行时按 [`taskbar_is_light`] 选一套、按 [`small_icon_size`] 选一档：
 ///
-/// - `tray-light-*`（浅色任务栏）：套板，与桌面图标（`32x32.png` / `icon.ico`）
-///   同一套板规则。浅色任务栏上白瓦片的边缘几乎不可见，效果是给鲸鱼留了内边距，
-///   与桌面/任务栏按钮看到的是同一个图标。
+/// - `tray-light-*`（浅色任务栏）：满画布白色圆角套板（不再沿用桌面图标
+///   824/1024 的 16% 留白；否则托盘鲸鱼会比邻图标小一圈），鲸鱼按母版叠到
+///   101%，与深色帧的深色墨迹同大。
 /// - `tray-dark-*`（深色任务栏）：透明底 + 白描边（白描边是**在目标尺寸上**做的
 ///   1px/档栅格膨胀）。白瓦片在深色任务栏上是一块刺眼的白方块，读作"徽标"
 ///   而不是系统图标；近黑的鲸体又必须靠这圈白边才认得出轮廓。
@@ -396,5 +396,33 @@ mod tests {
         assert_ne!(dark, 0);
         assert_ne!(light, dark);
         assert_eq!(taskbar_hicon(true), light);
+    }
+
+    /// 浅色帧不再套桌面图标的 824 留白：各档鲸鱼都要铺满槽位，并与深色帧同大。
+    #[test]
+    fn tray_light_whale_fills_slot_like_dark() {
+        let ink_span = |icon: &tauri::image::Image<'_>| {
+            let width = icon.width() as usize;
+            let height = icon.height() as usize;
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (width, height, 0, 0);
+            for (index, pixel) in icon.rgba().as_chunks::<4>().0.iter().enumerate() {
+                if pixel[3] > 128 && (0..3).all(|c| pixel[c] < 100) {
+                    min_x = min_x.min(index % width);
+                    max_x = max_x.max(index % width);
+                    min_y = min_y.min(index / width);
+                    max_y = max_y.max(index / width);
+                }
+            }
+            (max_x + 1 - min_x, max_y + 1 - min_y)
+        };
+
+        for ((size, light), (_, dark)) in TRAY_FRAMES_LIGHT.iter().zip(TRAY_FRAMES_DARK.iter()) {
+            let light_span = ink_span(light);
+            assert_eq!(light_span, ink_span(dark), "浅色 {size}px 帧应与深色帧等大");
+            assert!(
+                light_span.0 * 5 >= *size as usize * 4,
+                "浅色 {size}px 帧的鲸鱼仍被留白缩小：{light_span:?}"
+            );
+        }
     }
 }
