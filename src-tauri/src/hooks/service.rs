@@ -329,7 +329,11 @@ pub(crate) fn auto_start() {
 pub(crate) fn disable() -> Result<HooksStatus, String> {
     let mut runtime = runtime().lock().unwrap_or_else(|p| p.into_inner());
     stop_locked(&mut runtime);
-    let marker = std::fs::File::create_new(pending_disable()).map(drop);
+    // 标记文件在 hooks 目录里；目录还不存在时必须先建好，否则标记失败、
+    // 随后 save 仍可能成功，这次停用就没有阻止自动恢复的依据。
+    let marker = config::ensure_dir()
+        .map_err(std::io::Error::other)
+        .and_then(|_| std::fs::File::create_new(pending_disable()).map(drop));
     let (mut config, error) = load_config();
     config.enabled = false;
     let result = match error {
@@ -847,6 +851,33 @@ mod tests {
         stop();
         auto_start();
         assert!(connected(port), "重新启用后可正常恢复");
+        stop();
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn disable_creates_hooks_dir_before_writing_pending_marker() {
+        let _serial = network::test_lock();
+        let home = temp_home("disable-creates-dir");
+        let _home = scoped_xlink_home(&home);
+        stop();
+        let dir = paths::hooks_dir(settings::current_mode());
+        assert!(!dir.exists(), "夹具开始时不得已有 Hook 目录");
+
+        config::fail_next_save();
+        let error = disable().expect_err("目录新建后保存仍失败时必须报告");
+        assert!(
+            pending_disable().exists(),
+            "目录原先不存在时也必须留下停用标记：{error}"
+        );
+        assert!(
+            error.contains("已阻止自动启动"),
+            "标记写入成功后不得再提示重启恢复：{error}"
+        );
+
+        let disabled = disable().expect("目录已在时可重试停用");
+        assert!(!disabled.config.enabled);
+        assert!(!pending_disable().exists());
         stop();
         std::fs::remove_dir_all(home).unwrap();
     }
