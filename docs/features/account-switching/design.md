@@ -1,8 +1,8 @@
 # AI 账号自动切换设计
 
-日期：2026-12-24。状态：**设计稿，尚未实现**。实现前需在目标 DSH 内核版本上确认 `agent/request` / `agent/request-finish` hook 与 `ctx.credentials` 的实际接口；旧内核缺少 hook 时必须降级为手动切换。
+日期：2026-12-24。状态：**设计稿，尚未实现**。自动切换依赖 DSH 内核的 `agent/request-finish` hook（已确认 `0.4.0-alpha.1` 提供，`0.3.0-rc.5` 不提供）。可用性由启动时的能力握手决定，不靠内核版本号白名单；缺少 hook 或 `ctx.credentials` 所需能力时降级为仅手动切换。
 
-本设计参考 Orca 当前的多账号热切换实现：保留它“只在确认限额后切号、按 provider 适配、账号顺序与暂停、冷却/手动操作边界、提交前复核”的设计；DSH 已有原生请求重试边界，因此不搬 Orca 的会话 journal 扫描、终端重启和额度预测。具体对照见 §2。
+本设计参考 Orca 当前的多账号热切换实现：保留它“只在确认限额后切号、按 provider 适配、账号顺序与暂停、冷却/手动操作边界、提交前复核”的原则；DSH 已有原生请求重试边界，因此不搬 Orca 的会话 journal 扫描、终端重启和额度预测。具体对照见 §2，Orca 提交号与源码路径见附录 A。
 
 ## 1. 范围与结论
 
@@ -18,57 +18,48 @@
 - 不做余额轮询驱动的“看到用量高就提前换号”；自动切换只响应真实模型请求确认的 `QUOTA` 错误。
 - 不把 Orca 的终端 agent 管理搬进 dsh-xlink；这里管理的是 dsh-xlink / DSH 的模型提供方账号。
 
-核心结论：**壳侧负责账号、凭据、策略和持久化；DSH 内置插件只做请求前后的薄接线；不修改已安装内核代码。**
+核心结论：**壳侧负责账号、凭据、策略、全局 active 和持久化；DSH 内置插件只做能力握手、`agent/pre-step` 同步与 `agent/request-finish` 重试接线；不修改已安装内核代码。**
 
 ## 2. 参考的 Orca 实现与取舍
 
-### 2.1 核对基线
+### 2.1 Orca 保留下来的核心原则
 
-核对对象：Orca `main`，提交 `40db7be68a`（2026-12-24）；远端为 `https://github.com/July-X/orca.git`（upstream：`https://github.com/stablyai/orca.git`）。以下 Orca 路径均为该仓库内的相对路径。
+- **默认关闭、用户主动开启**：手动切号与自动切换并存；手动选号或关闭开关会推进时间地板（floor），旧限额事件不能把选择抢回去。
+- **只在确认限额后动作**：额度读数只做展示，不作为切换触发器。
+- **provider 差异收在 adapter seam**：账号池共享同一策略核心，provider 各自适配凭据和续跑方式。
+- **明确的顺序、暂停、冷却与去重**：从当前账号之后循环选下一个可用账号；跳过暂停、退出登录、冷却中账号；失败账号写冷却（缺可靠 reset 时间时回退 5 小时）；已处理事件防重复触发。
+- **串行提交、切前复核、失败回滚**：切换前重新校验状态、设置和并发更新，拒绝重入，失败时回滚。切换路径不发额外探测请求。
 
-### 2.2 Orca 的产品行为和真实实现
-
-1. **用户主动开启，手动切换与自动切换并存。** 设置页有 `Switch accounts automatically`（Beta，`automaticAccountSwitching` 默认 false，按运行 agent 的主机保存）。账号有拖动优先级、暂停参与自动切换；暂停账号仍可手动选择。手动选号或关闭开关会写 `automaticAccountSwitchFloors`，旧限额事件不能把选择抢回去。相关代码：`src/shared/settings/host-owned-settings.ts`、`src/renderer/src/components/settings/accounts/providers/AutomaticAccountSwitchingSetting.tsx`。
-2. **限额来自现有恢复流程，不是余额轮询。** `src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts` 从会话恢复状态读出 `HostUsageLimitCut`；`createAccountSwitchController()` 的 `collect/apply` 只在 turn 结束、限额已确认后消费候选。聊天、终端、worker 的重启/续跑各自由 provider adapter 完成。
-3. **provider 差异收在 adapter seam。** `src/main/providers/accounts/automatic-switch-adapter.ts` 定义 `AutomaticSwitchAdapter`：`after()`（允许切换的时间地板）、`idle()`、`stateKey()`（重复探测/状态变化判断）、`targetHold()`（目标账号是否仍不可用）、`hasOtherAccount()`、`switch()`；可选 `terminal`、`followHostMove`、`onwardAccount` 等处理续跑与账号失败后的下一跳。`src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts` 注册 Claude、Codex、Antigravity、OpenCode、OpenCode2、Devin；共享同一账号池的 agent 共用 adapter，controller 按 adapter 实例批量决策（`switchBatches`）。
-4. **选择下一账号有明确优先级和状态。** Claude/Codex 走 `src/main/providers/accounts/automatic-account-switch.ts` → 同目录 `next-account-resolution.ts`：从当前账号之后按保存顺序循环（`accountsAfterInOrder`），跳过暂停、退出登录、冷却中、历史不能迁移、没有可用额度的账号；有新读数确认有额度的账号优先于 unknown。失败账号记录 `accountCooldowns`（没有具体 reset 时用 5 小时回退冷却，`DEFAULT_ACCOUNT_COOLDOWN_MS`），已处理事件写 `automaticAccountSwitchHandledCuts` 防重复触发。Antigravity 还按配额组记录 reset、`agy` 忙时延后、选择提交后回滚等特殊处理。
-5. **提交前复核，失败回滚，拒绝并发重入。** `src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts` 通过 `commitAtCut` 按 session 串行；重新读当前 cut 并校验 fence、provider、lease、取消/休眠/被新 run 取代、设置变化等，然后再调用 adapter 的 commit。adapter 的 `select` 回调前会再次检查目标仍是最初状态；选择失败/超时/冲突时用 rollback recorder 恢复之前写入的冷却与 handled 标记。失败选择、未变的扫描有 1 分钟 / 5 分钟跳过缓存（`FAILURE_SKIP_MS` / `UNCHANGED_SKIP_MS`），不会每个 sweep 都打 provider。
-6. **给用户解释为什么不切，并记录可观测结果。** adapter 返回 `moved` 或 `reasons`；controller/Orca note 把跳过原因写进当前会话，telemetry 记录切换尝试，其中主动取消/未继续等不会伪装成成功。
-
-### 2.3 Orca 是怎么一步步开发出来的
-
-Orca 不是一次写成一个大而全的“账号调度器”，而是先跑通再收紧边界：
-
-- `eafe249170`（2026-12-03，`Add opt-in automatic account switching (#55258)`）先做默认关闭的最小闭环，只覆盖 Claude/Codex 的确认限额切换；
-- `f696224dc2`（12-04）把 Claude/Codex/Antigravity 统一成冷却模型；
-- `c998e5792e`（12-06）抽 `AutomaticSwitchAdapter` seam，之后新增 provider 不改 session sweep 核心；
-- `8f9c7b64d1`（12-13）用同一 seam 扩到 OpenCode/Devin；12-15/16 再补 onward hop、账号归属、手动 floor、按终端独立限额、统一冷却 codec。
-
-对应的场景测试主要在 `src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-automatic-account-switch.test.ts`、`src/main/providers/accounts/automatic-account-switch.test.ts`、`src/main/providers/accounts/automatic-antigravity-account-switch.test.ts`。覆盖的关键场景包括：重启/Stop 后不重复触发、失败回滚与丢失竞态、并发 lease 更新和设置变化 supersede、“只通过 adapter 新增 provider 不改核心”、Antigravity 配额组/忙碌延后，以及“切换路径零网络请求/CLI 探测/凭据写入”的 ban-safety 测试。
-
-### 2.4 本设计采用什么、替换什么
+### 2.2 本设计采用什么、替换什么
 
 | Orca 的真实做法 | dsh-xlink 的采用方式 |
 | --- | --- |
 | 确认限额后才动作，额度读数不是触发器 | 相同；只认 DSH 实际模型请求返回的 `failure.code === "QUOTA"` |
 | adapter seam 隔离 provider 差异 | 壳侧 broker 保留 ChatGPT/OpenCode 两个小 adapter；provider 差异不进入 DSH hook 插件 |
 | 账号顺序、暂停、冷却、handled 去重、手动 floor | 全部采用；放在 `shell/<mode>/account-switch/state.json`，冷却先按 5 小时回退 |
-| controller 串行提交、切前复核、失败回滚 | broker 按 provider 串行；attempt 快照 + floor + active 复核；ChatGPT vault 写操作纳入现有 `refresh_lock()` |
-| 通过会话恢复流程重启 chat/终端/worker | **替换**：DSH 已有 `agent/request-finish` waterfall 和原生 retry；插件返回 `{ kind: "retry" }`，DSH 丢弃失败 attempt 后在同一 turn/step 重发，无需改内核或重启进程 |
-| 从会话 journal 读 `HostUsageLimitCut`；per-session cut 状态机 | **不搬**：本设计用 DSH 的请求前后 hook + 一次 attempt 的账号快照 + broker 持久状态实现等价边界，代码少一层恢复协议 |
+| controller 串行提交、切前复核、失败回滚 | broker 按 provider 串行，用 `startTime` 与 `activeChangedAt` 判定是否已被其他请求切换；ChatGPT vault 写操作纳入现有 `refresh_lock()` |
+| 通过会话恢复流程重启 chat/终端/worker | **替换**：`agent/request-finish` 返回 `{ kind: "retry", beforeResend }`，DSH 丢弃失败 attempt 后在同一 turn/step 重发，无需改内核或重启进程 |
+| 从会话 journal 读 `HostUsageLimitCut`；per-session cut 状态机 | **不搬**：本设计用 `agent/request-finish` + `activeChangedAt` + broker 持久状态实现等价边界，代码少一层恢复协议 |
 | 切换路径不发探测请求 | 同样作为硬约束和测试项，不为了找 reset 或验证 Key 发额外网络请求 |
 
 本设计不复制 Orca 的 journal cut 解析、reader、终端 pane 迁移和 worker 重启；也不做跨 provider 回退。账号模型仍是本仓自己的：ChatGPT 用 OAuth vault，OpenCode 用 DSH 凭据引用。
 
 ## 3. dsh-xlink 的现实约束与可复用件
 
-- **ChatGPT vault 已经是多账号结构**：[openai/vault.rs](../../../src-tauri/src/openai/vault.rs) 的 `Accounts` 已有 `entries: HashMap<sub, AccountTokens>` 和 `active`；当前 UI/命令只展示 active，而且 `openai_logout` 会清空全部账号。需要补的是列表、按账号移除/重登、切换 active，以及按实例的 active 覆盖，不是重写凭据库。
-- **ChatGPT 令牌刷新是旋转式 refresh token**：[openai/refresh.rs](../../../src-tauri/src/openai/refresh.rs) 已用 `refresh_lock()` 串行化整个读-改-写周期。任何切号/改 active 也必须在这个锁内完成，否则并发刷新会把旧令牌写回。
-- **ChatGPT 推理已经经壳侧 bridge**：[openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 每个实例一个本地桥，插件 [openai-oauth/host/adapter.js](../../../plugins/openai-oauth/host/adapter.js) 把 `QUOTA` 翻成 DSH 的 `LlmError(code=QUOTA)`。目录缓存按 `sub` 分账号；切号后的 409 目录过期已有刷新重试。
-- **OpenCode 的 Key 在 DSH 凭据层**：现有 profile 配置的 `apiKeyEnv` 指向 `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`（或显式自定义引用）；[usage/credentials.rs](../../../src-tauri/src/usage/credentials.rs) 只读解析它们。shell 目前不写 DSH 凭据；[openai-keys/host/index.js](../../../plugins/openai-keys/host/index.js) 给出了用 `ctx.credentials.set` 接管一个固定引用并检查当前值的现成模式。
+- **ChatGPT vault 已经是多账号结构**：[openai/vault.rs](../../../src-tauri/src/openai/vault.rs) 的 `Accounts` 已有 `entries: HashMap<sub, AccountTokens>` 和 `active`；当前 UI/命令只展示 active，而且 `openai_logout` 会清空全部账号。需要补的是列表、按账号移除/重登、切换 active，不是重写凭据库。
+- **ChatGPT 令牌刷新是旋转式 refresh token，且存在隐藏覆盖问题**：[openai/refresh.rs](../../../src-tauri/src/openai/refresh.rs) 已用 `refresh_lock()` 串行化整个读-改-写周期，但 `ensure_fresh_access` 目前只会刷新 `accounts.active` 并在回写时强制写入 `accounts.active = Some(sub)`。支持多账号前必须改为按传入 `sub` 刷新且不覆盖 `active`；任何切号/改 active 也必须在 `refresh_lock()` 内完成。
+- **ChatGPT 推理路径已按全局 active 工作**：[openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的 `production_models_source` / `production_inference_source`、`catalog::load_catalog_with_cache` 和 `flow::account_view` 都读全局 active；首期采用全局 active 时这几处无需按实例改造。插件 [openai-oauth/host/adapter.js](../../../plugins/openai-oauth/host/adapter.js) 把 `QUOTA` 翻成 DSH 的 `LlmError(code=QUOTA)`；目录缓存按 `sub` 分账号，切号后的 409 目录过期已有刷新重试。
+- **OpenCode 的 Key 在 DSH 凭据层**：现有 profile 配置的 `apiKeyEnv` 指向 `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`（或显式自定义引用）；[usage/credentials.rs](../../../src-tauri/src/usage/credentials.rs) 只读解析它们。`dsh-llm-pi-ai` 每次请求都会通过 `ctx.credentials.resolve` 实时解析 `apiKeyEnv`，因此写入后下一次请求即生效。[openai-keys/host/index.js](../../../plugins/openai-keys/host/index.js) 给出了用 `ctx.credentials.describe` 查 `source` / `writable`、用 `ctx.credentials.set` 写入固定引用、并判断当前值是否仍由自己管理的现成模式。
 - **用量读数不能当触发器**：[usage/subscription_openai.rs](../../../src-tauri/src/usage/subscription_openai.rs) 已记录 ChatGPT OAuth 推理令牌查不了额度接口；[usage/subscription_opencode.rs](../../../src-tauri/src/usage/subscription_opencode.rs) 的百分比是整数且会滞后。它们只做展示。
-- **DSH 原生重试边界可复用**：每次尝试前 `agent/request` 都会重新执行；`agent/request-finish` 监听 `RequestFinishPayload.reason`。失败尝试已记为 `assistant/attempt`，监听器返回 `{ kind: "retry" }` 后，DSH 会丢弃失败尝试、在同一个 turn/step 重发完整请求，半截输出不会进入模型上下文或工具分发。默认 `llm-retry` 普通策略不接管 `QUOTA`；切换插件只接管 `QUOTA`，其余错误继续交给 `llm-retry`。
-- **多实例**：DSH 账号选择不能只写一个全局 active。OpenCode 的凭据本来就是实例/profile 级；ChatGPT 的 vault 共享 entries，但 active 选择需要按实例。
+- **不用已弃用的 `agent/request`**：`dsh/docs/subsystems/llm-streaming.md` 已明确标注 `agent/request` 为 deprecated，本设计不使用它。
+- **复用 `agent/request-finish` + `beforeResend`**：`RequestFinishPayload` 已自带 `agent`、`attemptId`、`config.provider`、`startTime`、`reason`、`retryPolicy`。监听器返回 `{ kind: "retry", beforeResend }` 后，DSH 会丢弃失败的 `assistant/attempt`、await `beforeResend`、再在同一 turn/step 重发完整请求，半截输出不会进入模型上下文或工具分发。注意内核**不**限制插件主动发起的重试次数，插件必须自己兜底。
+- **与 `llm-retry` 的交互已核实（`dsh-llm-retry`）**：
+  - `normal` 模式下，`QUOTA` 默认不在 `retryableCodes` 中，直接透传给 `next()`；
+  - 若用户显式把 `QUOTA` 加进 `retryableCodes`，`llm-retry` 会先在原账号重试 `maxRetries` 次，用完再交给下游；
+  - `always` 模式会先调用下游，下游返回 retry 就采用下游决定（若下游无候选账号返回不重试，则 `llm-retry` 仍会在原账号上无限退避重试）。
+  因此无需特殊排序改造，只需为这三种策略补测试，并在 UI 提示 `always` 模式无候选时的行为。
+- **旧内核缺少自动能力握手**：内置插件登记表 [builtins.rs](../../../src-tauri/src/plugins/builtin/builtins.rs) 没有内核版本门槛；在缺少 `agent/request-finish` 的旧内核（如 `0.3.0-rc.5`）上注册监听只会静默不触发，因此必须由插件启动时做能力握手。
+- **多实例共享账号池**：每个 DSH 实例拥有独立的 `DSH_HOME` 和 DSH 凭据文件，但账号池与 active 为全局单例；一个实例触发限额切换后，全局 active 和冷却立即对所有实例生效，避免其他实例再撞一次已限额账号。
 
 ## 4. 总体结构
 
@@ -77,26 +68,28 @@ Orca 不是一次写成一个大而全的“账号调度器”，而是先跑通
         │ Tauri commands
         ▼
 Rust account-switch broker（新模块）
-  ├─ ChatGPT    复用 openai::vault 多账号；按 scope 选 active
-  ├─ OpenCode   独立加密 vault；key 只经受控路径取出
-  ├─ state.json enabled / order / paused / cooldowns / floors / activeByScope
-  └─ 每实例 loopback bridge（127.0.0.1 随机端口 + 仅经子进程环境传入的令牌）
+  ├─ ChatGPT    复用 openai::vault 多账号（active 以 vault 为准）
+  ├─ OpenCode   独立加密 vault；key 只在 revision 变化时经 sync 取出
+  ├─ state.json enabled / order / paused / cooldowns / floors /
+  │             active / activeChangedAt / handled / lastResult
+  └─ 每实例 loopback bridge（127.0.0.1:0 + 仅经子进程环境传入的令牌）
         ▲
-        │ prepare / quotaHit
-DSH 内置插件 xlink-account-switch（host）
-  ├─ agent/request：记录本次尝试的账号；OpenCode 发送前同步 key 到 ctx.credentials
-  └─ agent/request-finish：QUOTA → broker 选择 → 成功则返回 { kind: "retry" }
+        │ handshake / sync / quotaHit
+DSH 内置插件 xlink-account-switch（目录 plugins/account-switch/，host）
+  ├─ 启动：POST /v1/handshake 上报 hook 与 credentials 能力
+  ├─ agent/pre-step：OpenCode revision 变化时同步 Key 到 ctx.credentials
+  └─ agent/request-finish：QUOTA → quotaHit → retry + beforeResend(同步 Key)
 ```
 
 职责边界：
 
-- **broker** 拥有账号列表、密钥、用户设置、排序/暂停、冷却、floor、当前 active、最近结果。所有写操作在 provider 级串行锁里；ChatGPT 操作另受 `refresh_lock()` 保护。
-- **host 插件**不保存业务状态，不直接读系统钥匙串。它只从 bridge 取本实例的当前账号/待写入凭据，调 `ctx.credentials.set`，把 DSH hook 转成两个 broker 动作。bridge 不可用或响应不合规时 fail-open：不切换、不重试，保留 DSH 原错误。
-- **壳 UI**不直接接触 DSH 凭据库；它调用 broker 的 Tauri 命令查看/管理账号。
+- **broker** 拥有账号列表、密钥、用户设置、排序/暂停、冷却、floor、全局 active、`activeChangedAt`、已处理事件与最近结果。所有写操作在 provider 级串行锁里；ChatGPT 写操作另受 `refresh_lock()` 保护。
+- **host 插件**（`xlink-account-switch`）不保存业务状态，不直接读系统钥匙串。它只在启动时上报能力，在 `agent/pre-step` 和 `beforeResend` 里同步 OpenCode Key，在 `agent/request-finish` 里转发 `quotaHit` 并维护每步重试上限兜底。bridge 不可用或响应不合规时 fail-open：不切换、不重试，保留 DSH 原错误。
+- **壳 UI**不直接接触 DSH 凭据库；它调用 broker 的 Tauri 命令查看/管理账号及各实例的握手能力状态。
 
-## 5. 作用域和状态模型
+## 5. 状态模型
 
-`scope` 用 `dsh/<instanceId>`（或包含 profile 的实例键，和现有实例解析同一口径）。每个 scope 独立保存 active：
+每个 provider 只有一个全局 active，不再按实例维护 active 或 floor：
 
 ```text
 SwitchState = {
@@ -104,73 +97,84 @@ SwitchState = {
   order: { chatgpt: accountId[], opencode: accountId[] },
   paused: { chatgpt: accountId[], opencode: accountId[] },
   cooldowns: { chatgpt: { accountId: untilMs }, opencode: { accountId: untilMs } },
-  floors: { chatgpt: { scopeKey: atMs }, opencode: { scopeKey: atMs } },
-  activeByScope: { scopeKey: { chatgpt?: accountId, opencode?: accountId } },
-  lastResult?: { at, provider, scope, from?, to?, reason? }
+  active: { opencode?: accountId },
+  activeChangedAt: { chatgpt?: atMs, opencode?: atMs },
+  floors: { chatgpt?: atMs, opencode?: atMs },
+  handled: attemptKey[], // 有上限的 LRU，键为 instanceId+attemptId
+  lastResult?: { at, provider, instance, from?, to?, reason? }
 }
 ```
 
 - 状态文件：`shell/<mode>/account-switch/state.json`，原子写、容错读。只存非敏感元数据，不放 token/Key。
-- ChatGPT 的 `Accounts.active` 保留为旧代码/默认回退；bridge 和 UI 按 scope 读 `activeByScope`，无覆盖时回退 `Accounts.active`。手动登录仍写入 vault，同时把该 scope 的 active 指向新账号并推进 floor。
-- ChatGPT 账号 ID 用 vault 的 `sub`；OpenCode 账号 ID 用 vault 内生成的不透明 ID（不要拿 Key 本身作 ID 或写日志）。
-- OpenCode 的 Key 存独立的加密文件（复用现有 XOV1 / AES-256-GCM / 系统钥匙串文件密钥做法）；DSH 的 `.credentials.yaml` 仍保存当前生效引用值，二者都不得进 state.json。
+- **ChatGPT active 以 vault 的 `Accounts.active` 为唯一真相**，所有修改在 `refresh_lock()` 内完成，`state.active` 只存 `opencode`。`activeChangedAt.chatgpt` 在每次切号（手动或自动）后更新。
+- 账号 ID：ChatGPT 用 vault 的 `sub`；OpenCode 用 vault 内生成的不透明 ID（不要拿 Key 本身作 ID 或写日志）。
+- OpenCode 的 Key 存独立的加密文件（复用现有 XOV1 / AES-256-GCM / 系统钥匙串文件密钥做法）；DSH 的凭据文件仍保存当前生效引用值，二者都不得进 `state.json`。
 
 ## 6. 一次自动切换的时序
 
-1. 每个模型尝试开始时，插件在 `agent/request` 调 bridge `prepare(provider, scope)`，取得当前账号 `accountId`，并按 `(agent, turn, step)` 保存快照。
-2. 对 OpenCode，`prepare` 同时返回该账号对应的 `apiKeyEnv` 引用及目标 Key（只在 revision 变化时取完整值）。插件在发送前调用 `ctx.credentials.set(ref, key)`，并用 `resolve` 验证引用已解析成目标 Key；不要求重启内核。
-3. 上游返回真实额度错误。DSH 归一化 failure；插件只在 `reason.kind == "error"` 且 `failure.code == "QUOTA"`、且 `config.provider` 属于两个受管 provider 时处理。其他 code 直接 `next()`。
-4. 插件调 bridge `quotaHit(provider, scope, failedAccountId, attemptStartedAt, attemptId)`。
-5. broker 在 provider 锁内检查：设置已开启；该 scope 的当前 active；attempt 是否早于手动 floor；是否已处理过。
-6. 如果 active 就是失败账号：把它标成冷却（有可靠 reset 时间就用，否则 `now + 5h`），按用户顺序循环选**当前账号之后**的下一个非 paused、非冷却、已登录、凭据存在的账号；持久化 active 后返回 `retry=true`。
-7. 如果 active 已被另一个并发请求换走：不再冷却当前 active；在 attempt 不早于手动 floor 时允许本次失败请求在新 active 上重试一次；不额外切号。
-8. 没有候选账号：返回 `retry=false` 和原因（`no-other-account` / `paused` / `coolingDown` / `notSignedIn` / `credential-conflict` 等），写 `lastResult`；原 `QUOTA` 错误照常呈现，不循环重试。
-9. 插件只有拿到 `retry=true` 才返回 `{ kind: "retry" }`。下一轮 `agent/request` 重新 prepare；新账号失败则重复上述流程。每个失败账号先冷却，重试次数受可用账号数约束。
+1. **能力握手**：插件启动时调 `POST /v1/handshake`，上报 `{ protocol, hooks: { requestFinish, preStep }, credentials: { describe, set, resolve } }`。broker 记录该实例的能力；缺 `requestFinish`（或 OpenCode 缺 `credentials` 能力）时，UI 显示自动切换不可用。
+2. **`agent/pre-step` 同步（仅 OpenCode）**：插件在模型步开始前调 `POST /v1/sync`，传 `{ provider, instance, appliedRevision }`。revision 未变时直接返回、不传输 Key。若 revision 变化，响应返回 `{ revision, write?: { ref, key } }`；插件先调用 `ctx.credentials.describe(ref)`，若不可写或来源是环境变量则上报 `credential-conflict` 并跳过；否则 `set(ref, key)`，再 `resolve(ref)` 校验生效。
+3. **捕获真实限额错误**：插件在 `agent/request-finish` 只处理 `reason.kind === "error" && failure.code === "QUOTA"` 且 `config.provider` 属于两个受管 provider 的情况；其余全部直接 `next()`。
+4. **上报限额**：插件调 `POST /v1/quotaHit`，传 `{ provider, instance, attemptId, startTime }`。
+5. **broker 在 provider 锁内决策**：
+   - 自动切换已关闭 / 该实例缺少必需能力 / `startTime < floor` / `(instance, attemptId)` 已在 `handled` 中 → 返回 `retry=false`；
+   - `startTime < activeChangedAt`（说明该请求发出后 active 已被其他并发或手动操作换走）→ 不冷却当前 active，返回 `retry=true` 让本次失败请求在新 active 上重试；
+   - 否则将当前 active 标为冷却（有可靠 reset 时间就用，否则 `now + 5h`），按用户顺序循环选**当前账号之后**的下一个非 paused、非冷却、已登录、凭据存在的账号；持久化新 active 与 `activeChangedAt = now`，记 `handled` 和 `lastResult`，返回 `retry=true`；
+   - 没有候选账号 → 返回 `retry=false` 及原因（`no-other-account` / `paused` / `coolingDown` / `notSignedIn` / `credential-conflict` 等），写 `lastResult`，保留原 `QUOTA` 错误。
+6. **返回重试**：插件只有拿到 `retry=true` 才返回 `{ kind: "retry", beforeResend }`。
+   - **OpenCode**：`beforeResend` 执行第 2 步的 `sync` + `describe` / `set` / `resolve` 校验；若校验失败则抛错/中止重试，绝不拿旧 Key 重发。
+   - **ChatGPT**：`beforeResend` 为空（下一次推理时壳侧 bridge 直接按 vault `active` 取新账号令牌）。
+7. **次数边界与可接受竞态**：正常情况下每次失败要么冷却一个账号、要么被 `activeChangedAt` 吸收，重试次数自然受账号数约束。插件另维护按 `(agent, turn, step)` 的兜底计数器，重试次数超过当前账号总数时不再返回 `retry`。若手动切号恰好落在 `startTime` 与 bridge 实际取令牌之间，可能多触发一次重试，影响有界、可接受。
 
-手动切号、关闭开关、外部修改凭据都把该 scope 的 `floor` 设置为当前时间并持久化。早于 floor 的失败 attempt 不触发自动切号；自动切换不能覆盖用户刚做出的选择。暂停只影响自动目标，用户仍可手动切到暂停账号。
+手动切号、关闭开关、外部修改凭据都会把对应 provider 的 `floor` 设为当前时间并持久化。早于 `floor` 的失败 attempt 不触发自动切号；自动切换不能覆盖用户刚做出的选择。暂停只影响自动目标，用户仍可手动切到暂停账号。
 
 ## 7. Provider 适配
 
 ### ChatGPT
 
 - 复用 [openai/vault.rs](../../../src-tauri/src/openai/vault.rs) 的 entries，不新增第二套 OAuth token 存储。
-- 补命令：列出脱敏账号、切 active（scope 级）、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。
-- 切 active/刷新/登录回写都在 `refresh_lock()` 内做完整的读-改-写；令牌不进状态文件、日志、bridge 响应中的非必要字段。
-- [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的 per-instance bridge 捕获 scope，按 scope active 取令牌；目录按 `sub` 缓存。切换后插件现有 409 逻辑刷新新账号目录；若新账号没有当前模型，显示模型错误，不悄悄换模型。
+- 补命令：列出脱敏账号、切全局 active、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。
+- 修改 [openai/refresh.rs](../../../src-tauri/src/openai/refresh.rs) 的 `ensure_fresh_access`，支持按传入 `sub` 刷新且**不回写覆盖 `accounts.active`**；切 active、刷新、登录回写都在 `refresh_lock()` 内做完整的读-改-写。令牌不进状态文件、日志或不必要的 bridge 响应字段。
+- [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的推理源按 vault `active` 取令牌；目录按 `sub` 缓存。切换后插件现有 409 逻辑刷新新账号目录；若新账号没有当前模型，显示模型错误，不悄悄换模型。
 - ChatGPT OAuth 无法查订阅额度；首期不显示剩余额度，只显示当前账号、冷却到何时、上次切换原因。若用户另有 Codex 本地用量许可，现有用量读数保持原样。
 
 ### OpenCode
 
-- 账号 = workspace API Key。新增账号时写进壳侧加密 vault；当前 DSH 凭据引用由 profile 的 `apiKeyEnv` 决定，默认是 `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`。
-- 只处理 `opencode` / `opencode-go` 两个已知路由（不按名字前缀猜自定义 route）。如果两个路由指向不同 Key，或凭据来源是环境变量/不可写，首期不自动切换并在 UI 写明原因，不能覆盖用户模型设置。
-- 插件写入后实际 `resolve` 校验：若写入被环境变量覆盖、或引用值已不是 broker 上次写入的值，说明用户在模型设置里外部改过；调用 broker 标记 `credential-conflict`，暂停该 provider 的自动切号，绝不静默改回去。
+- 账号 = workspace API Key，首期存壳侧加密 vault（统一 UI、跨实例共享账号池）。当前 DSH 凭据引用由 profile 的 `apiKeyEnv` 决定，默认是 `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`。
+- **首次接管**：开启自动切换时，若 DSH 当前凭据引用值不在 vault 中，UI 提示“导入当前 Key 为第一个账号”，不静默覆盖用户原有 Key。
+- 只处理 `opencode` / `opencode-go` 两个已知路由（不按名字前缀猜自定义 route）。如果两个路由指向不同 Key，首期不自动切换并在 UI 写明原因，不能覆盖用户模型设置。
+- 用 `ctx.credentials.describe(ref)` 判断 `source` 与 `writable`：若来源于环境变量或不可写，直接上报 `credential-conflict` 并暂停该 provider 的自动切号。
+- 写入后用 `resolve(ref)` 校验生效：若写入被覆盖、或引用值已不是 broker 上次写入的值，说明用户在模型设置里外部改过；上报 `credential-conflict`，绝不静默改回去。
 - 用量接口按账号 Key 可查 5h/周/月三窗口，但只用于展示；触发仍只看真实请求返回的 `QUOTA`。
 
 ## 8. 壳-内核 bridge 与插件接线
 
-沿用 [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的本地桥模式，但做一个独立、总可为账户服务使用的 per-instance bridge（不要让 OpenCode 依赖 openai-oauth 插件是否启用）。bridge 只监听 `127.0.0.1:0`，令牌只经内核子进程环境传入；所有请求先验 Bearer 令牌。最小接口：
+沿用 [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的本地桥模式，做一个独立、可单独为账号切换服务的 per-instance bridge（不要让 OpenCode 依赖 openai-oauth 插件是否启用）。bridge 只监听 `127.0.0.1:0`，令牌只经内核子进程环境传入；所有请求先验 Bearer 令牌。最小接口：
 
-- `POST /v1/prepare` — 入参 `{ provider, scope, appliedRevision? }`；返回 `{ accountId, revision, credentialWrites? }`。`credentialWrites` 只包含当前 scope 的引用名和目标 Key，且仅在 revision 变化时返回。
-- `POST /v1/quotaHit` — 入参 `{ provider, scope, failedAccountId, attemptStartedAt, attemptId }`；返回 `{ retry, activeAccountId?, reason? }`。
+- `POST /v1/handshake` — 入参 `{ protocol, instance, hooks: { requestFinish, preStep }, credentials: { describe, set, resolve } }`；返回 `{ ok, protocol }`。
+- `POST /v1/sync` — 入参 `{ provider, instance, appliedRevision? }`；返回 `{ revision, accountCount, write?: { ref, key } }`。`write` 仅在 `revision` 变化且目标为 OpenCode 时返回。
+- `POST /v1/quotaHit` — 入参 `{ provider, instance, attemptId, startTime }`；返回 `{ retry, activeAccountId?, revision?, accountCount?, reason? }`。
 
-内置插件 `plugins/account-switch/`（host）：注册 `agent/request` 与 `agent/request-finish`，读取 bridge 环境；无 bridge、hook 不存在或请求格式不合规时直接放行原流程。插件不把 `beforeResend` 当作唯一切换点：下一轮 `agent/request` 会重新 prepare，仍可覆盖。
+内置插件目录为 `plugins/account-switch/`，登记名为 `xlink-account-switch`（host）：启动时上报能力，注册 `agent/pre-step` 与 `agent/request-finish`，读取 bridge 环境变量；无 bridge、hook 不存在或请求格式不合规时直接放行原流程。
 
-需要登记到 [scripts/prepare-builtin-plugins.mjs](../../../scripts/prepare-builtin-plugins.mjs) 和 [plugins/builtin/builtins.rs](../../../src-tauri/src/plugins/builtin/builtins.rs)，并在启动 DSH 时注入 bridge 的 URL/token/scope 环境变量。UI 命令接入 `src-tauri/src/lib.rs`、capability 白名单和前端 `shell/bridge.js`。新插件是否默认安装可沿用内置插件规则，但**自动切换开关默认关闭**。
+需要登记到 [scripts/prepare-builtin-plugins.mjs](../../../scripts/prepare-builtin-plugins.mjs) 和 [plugins/builtin/builtins.rs](../../../src-tauri/src/plugins/builtin/builtins.rs)，并在启动 DSH 时参照 `openai::bridge::launch_env` 的“仅接线时注入”模式注入 bridge 的 URL/token/instance 环境变量。UI 命令接入 [src-tauri/src/lib.rs](../../../src-tauri/src/lib.rs)、capability 白名单和前端 [ui/src/shell/bridge.js](../../../ui/src/shell/bridge.js)。**自动切换开关默认关闭**。
 
 ## 9. UI 最小形态
 
 放在现有管理面板「用量分析 → 套餐与工作台」中的一个「AI 账号」卡，不新增顶层导航：
 
-- 全局（host-owned）开关：**自动切换账号（Beta）**，默认关闭；下面按 ChatGPT / OpenCode 分组。
-- 每个账号行：脱敏身份/标签、当前实例 active 标记、暂停自动切换开关、状态（可用 / 冷却至… / 需要重新登录 / 凭据冲突）、手动「切换」、移除；拖拽调整顺序。
-- 管理操作：ChatGPT 复用现有 `openai_authorize_start` 登录流程增加账号；OpenCode 提供只写输入框添加 Key，不展示明文。
+- 全局（host-owned）开关：**自动切换账号（Beta）**，默认关闭；旁边显示各运行中实例的握手能力状态（自动切换可用 / 当前内核不支持）。下面按 ChatGPT / OpenCode 分组。
+- 每个账号行：脱敏身份/标签、全局 active 标记、暂停自动切换开关、状态（可用 / 冷却至… / 需要重新登录 / 凭据冲突）、手动「切换」、移除；拖拽调整顺序。
+- 管理操作：ChatGPT 复用现有 `openai_authorize_start` 登录流程增加账号；OpenCode 提供只写输入框添加 Key，不展示明文；首次接管提示见 §7。
+- 文案提示：在 `llm-retry` 的 `always` 模式下，若已无可用候选账号，内核仍会在原账号上退避重试。
 - 不显示“剩余额度”的地方不要伪造：ChatGPT OAuth 无法查额度；OpenCode 读数可展示但明确不是切换触发器。
-- 手动切换成功后写明「下一次模型请求生效」；OpenCode 的 DSH 凭据同步发生在下一次 `agent/request` 的 prepare 阶段。
+- 手动切换成功后写明「下一次模型请求生效」；OpenCode 的 DSH 凭据同步发生在下一次 `agent/pre-step`。
 
 ## 10. 安全与一致性
 
-- 不把 token/Key 写进日志、Tauri 事件、state.json 或错误信息；错误只给引用名/原因码。
-- 写 ChatGPT vault、切 active、刷新 token 共用 `refresh_lock()`；OpenCode 引用写入在 provider 锁内串行，写完校验。
+- 不把 token/Key 写进日志、Tauri 事件、`state.json` 或错误信息；错误只给引用名/原因码。
+- OpenCode Key 只通过 `POST /v1/sync` 响应传输，且仅在 `revision` 变化时返回。
+- 写 ChatGPT vault、切 active、刷新 token 共用 `refresh_lock()`；OpenCode 状态与引用写入在 provider 锁内串行，写完校验。
 - bridge 只接受 loopback 和有效令牌；不新增对外监听端口。
 - 不接管 `RATE_LIMIT`、超时、5xx、401/403、用户取消/停止；不重新登录；不跨 provider。
 - 切换路径不做网络探测（不请求 balance、不请求模型列表、不试 Key）；失败来自实际模型请求。
@@ -178,30 +182,48 @@ SwitchState = {
 
 ## 11. 实施顺序与落点
 
-1. **broker + ChatGPT 手动多账号**：新增 `src-tauri/src/account_switch/`（state 原子读写、按 scope active、ChatGPT vault 适配、OpenCode 加密 vault、bridge、Tauri 命令）；扩展 `openai/{vault,flow,refresh,bridge,cmd}.rs`；补 UI 账号列表/手动切换/排序/暂停。先验证不破坏现有登录、模型目录、令牌刷新。
-2. **DSH hook 插件 + ChatGPT 自动切换**：新增 `plugins/account-switch/`；完成 `prepare` / `quotaHit`；确保 `agent/request-finish` 返回 retry 后不走 `llm-retry` 的 `QUOTA` 分支；补并发、partial output、无候选不重试测试。
-3. **OpenCode 自动切换**：完成 OpenCode vault、`ctx.credentials` 同步、`credential-conflict` 检测；验证两个已知 route、环境变量来源和自定义 route 的拒绝/降级。
-4. **收口**：更新 `docs/README.md` 和架构入口摘要，补运行时日志/诊断，做旧 DSH 内核版本降级检查与实机验收。
+按可独立发版的 4 个阶段推进：
 
-预计改动面：新增 `src-tauri/src/account_switch/` 和 `plugins/account-switch/`；修改 `src-tauri/src/openai/{vault,flow,refresh,bridge,cmd}.rs`、`src-tauri/src/usage/{credentials,subscription_openai,subscription_opencode}.rs`（只读展示接入 active 账号时）、`src-tauri/src/lib.rs`、capability 白名单、`scripts/prepare-builtin-plugins.mjs`、`src-tauri/src/plugins/builtin/builtins.rs`、`src-tauri/src/plugins/builtin/mod.rs`，以及管理面板用量页和前端桥。
+1. **ChatGPT 手动多账号**（不依赖内核 hook）：扩展 `openai/{vault,flow,refresh,cmd}.rs`（列表、切全局 active、按账号移除、单账号重登；修复 `ensure_fresh_access` 覆盖 `active` 的问题）与管理面板账号列表 UI。*验收*：不影响现有登录、模型目录、令牌刷新，刷新非 active 账号不改写 active。
+2. **`request-finish` 插件 + 能力握手 + ChatGPT 自动切换**：新增 `src-tauri/src/account_switch/`（state 原子读写、冷却、floor、`activeChangedAt`、loopback bridge、`quotaHit`）和 `plugins/account-switch/`（`xlink-account-switch` 握手与 `agent/request-finish`）；接通 `lib.rs`、builtins 和前端桥。*验收*：双账号切换、并发不误冷却、三种 `llm-retry` 策略均符合预期。
+3. **OpenCode 自动切换**：补 OpenCode 加密 vault、`POST /v1/sync`、`agent/pre-step` + `beforeResend`、`ctx.credentials.describe` 检查、首次接管与 `credential-conflict`。*验收*：已知双路由、环境变量来源、不同 Key 与外部覆盖均进入预期分支。
+4. **收口**：更新 `docs/README.md` 和架构入口摘要，补运行时诊断日志，做旧内核（`0.3.0-rc.5`）降级检查与实机验收。
+
+预计改动面：新增 `src-tauri/src/account_switch/` 和 `plugins/account-switch/`；修改 `src-tauri/src/openai/{vault,flow,refresh,cmd}.rs`、`src-tauri/src/usage/{credentials,subscription_openai,subscription_opencode}.rs`（只读展示接入 active 账号时）、`src-tauri/src/lib.rs`、capability 白名单、`scripts/prepare-builtin-plugins.mjs`、`src-tauri/src/plugins/builtin/builtins.rs`、`src-tauri/src/plugins/builtin/mod.rs`，以及管理面板用量页和 `ui/src/shell/bridge.js`。
 
 ## 12. 验收合同
 
 至少覆盖：
 
-- 两个账号：A 返回 `QUOTA` 后，同一 turn 只重试一次到 B，A 进入冷却并记 lastResult；B 成功时失败 attempt 的不完整输出不出现在会话表面，之前的工具调用不重放。
-- 两个并发 fail 在同一 A：只切一次，不能把新 active B 冷却；后到的失败可在 B 重试。
+- 两个账号：A 返回 `QUOTA` 后，同一 turn 只重试一次到 B，A 进入冷却并记 `lastResult`；B 成功时失败 attempt 的不完整输出不出现在会话表面，之前的工具调用不重放。
+- 并发失败：两个并发 attempt 失败在 A，后到的请求满足 `startTime < activeChangedAt`，只切一次且不把新 active B 冷却；后到的失败可在 B 重试。
+- `llm-retry` 三策略：`normal` 默认透传 `QUOTA`；`QUOTA` 加入 `retryableCodes` 时原账号耗尽 `maxRetries` 后再切号；`always` 模式下优先采用下游切换重试，无候选时保留原行为。
 - 没有可用账号 / 全部暂停 / 全部冷却：不返回 retry，保留原 `QUOTA` 错误，不无限循环。
-- 手动切号、关闭开关或外部改 Key 之后，旧 attempt 不切回；手动切换到冷却账号可用。
+- 重试兜底计数器：异常情况下超过账号总数的重试被插件截断。
+- 手动切号、关闭开关或外部改 Key 之后，旧 attempt（`startTime < floor`）不切回；手动切换到冷却账号可用。
 - `RATE_LIMIT`、超时、5xx、401/403、用户取消不触发切号。
-- OpenCode 的环境变量来源、不同 `apiKeyEnv` 两个 Key、写入被覆盖都进入明确原因，不静默覆盖。
-- ChatGPT 多账号手动切换、刷新并发、单账号移除/重登、旧 vault 兼容；bridge 令牌无效时 401；状态文件损坏不静默清空账号。
-- 旧 DSH 内核缺 hook / 缺 credentials 接口时，账号管理仍可读、自动切换明确不可用，回退原错误路径。
+- OpenCode 的环境变量来源、不同 `apiKeyEnv` 两个 Key、写入被覆盖都进入明确原因，不静默覆盖；`beforeResend` 校验失败时中止重试，不拿旧 Key 重发。
+- ChatGPT 多账号手动切换、刷新并发、单账号移除/重登、旧 vault 兼容；`ensure_fresh_access` 刷新非 active 账号不改写 `Accounts.active`。
+- 双实例共享账号池：实例 X 触发切号后，实例 Y 的下一步使用新账号。
+- 旧 DSH 内核（`0.3.0-rc.5`）：handshake 无 `requestFinish` → UI 显示不可用，原错误路径不受影响。
+- 安全与容错：bridge 令牌无效时 401；状态文件损坏不静默清空账号；切换路径零额外网络探测。
 - 测试只用隔离 HOME/实例与桩上游/桩 DSH；真实账号验收必须用户明确提供测试账号，不能碰真实用户数据。
 
-## 13. 未决风险
+## 13. 未决风险与备选方案
 
-- 已核对的 `agent/request-finish` / `agent/request` 接口来自本机 DSH `0.4.0-alpha.1`；要确认支持窗口内每个内核版本都有等价 hook，否则按版本关闭自动切换。
-- ChatGPT 的额度 reset 时间通常不在错误里，首期只能默认 5 小时冷却并要求手动切回；后续若拿到可靠 reset 时间再升级。
-- OpenCode 的“配额耗尽”是否在所有返回形态都被 pi-ai 归为 `QUOTA` 需用真实/桩响应验证；未被归类的错误不会被误切。
-- ChatGPT 切换账号后模型目录可能不同；目标账号没有当前模型时只会得到明确错误，首期不做自动跳模型/跳过到其他模型兼容的账号。
+- **ChatGPT reset 时间待确认**：Codex 后端的 `usage_limit_reached` 错误体可能携带 `resets_at` 或 `resets_in_seconds` 字段；待用真实限额错误原文确认。若存在且可靠，优先用它计算冷却截止时间，缺省时才回退 5 小时。
+- **OpenCode 的 `QUOTA` 分类待验证**：内核靠 `isQuotaExceededError`（`dsh-llm/src/error.ts`）做错误文本匹配；需用真实或桩响应确认 OpenCode 的各种限额形态都能被归为 `QUOTA`，未归类的错误不会被误切。
+- **ChatGPT 模型目录差异**：切换账号后模型目录可能不同；目标账号没有当前模型时只会得到明确错误，首期不做自动跳模型。
+- **`agent/pre-step` 未来变更风险**：已通过 handshake 上报 `preStep` 能力，内核调整时可降级。
+- **备选方案：壳侧 bridge 直接重试（ChatGPT）**：若实测确认 ChatGPT 的限额是在 HTTP 打开阶段直接返回 429（而非流内终止包络），壳侧推理源可以在 bridge 内直接换号重发，从而不依赖内核 hook、旧内核也能用。错误形态确认前暂不采用。
+- **待定决策：OpenCode Key 池存储位置**：本文暂定放壳侧加密 vault（统一 UI、跨实例共享）。备选是沿用 `openai-keys` 模式存进插件自己的 DSH 凭据记录（按 `DSH_HOME` 隔离，无需新增壳侧加密 vault 与 `sync` 传输 Key）。实现 Phase 3 前可按跨实例需求最终拍板。
+
+## 附录 A：Orca 参考位置
+
+核对基线：Orca `main`，提交 `40db7be68a`（2026-12-24）；远端 `https://github.com/July-X/orca.git`（upstream：`https://github.com/stablyai/orca.git`）。以下路径为该仓库内相对路径：
+
+- 设置与 UI：`src/shared/settings/host-owned-settings.ts`、`src/renderer/src/components/settings/accounts/providers/AutomaticAccountSwitchingSetting.tsx`
+- 限额扫描与控制器：`src/main/native-chat/agent-session-wire/recovery/structured-agent-session-usage-limit-sweep.ts`、`src/main/native-chat/agent-session-wire/recovery/structured-agent-session-account-switch-controller.ts`
+- Adapter 与选号：`src/main/providers/accounts/automatic-switch-adapter.ts`、`src/main/runtime/agent-session/installation/automatic-switch-host-adapters.ts`、`src/main/providers/accounts/automatic-account-switch.ts`、`src/main/providers/accounts/next-account-resolution.ts`
+- 关键演进提交：`eafe249170`（2026-12-03，最小闭环）、`f696224dc2`（12-04，统一冷却模型）、`c998e5792e`（12-06，抽 `AutomaticSwitchAdapter` seam）、`8f9c7b64d1`（12-13，扩到 OpenCode/Devin）
+- 场景测试：`src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-automatic-account-switch.test.ts`、`src/main/providers/accounts/automatic-account-switch.test.ts`、`src/main/providers/accounts/automatic-antigravity-account-switch.test.ts`
