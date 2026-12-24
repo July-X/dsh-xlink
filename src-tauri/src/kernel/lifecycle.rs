@@ -3521,6 +3521,62 @@ mod tests {
         drop(listener);
     }
 
+    #[test]
+    fn start_instance_leaves_legacy_kernel_manifest_untouched() {
+        let root = workbench_test_dir("legacy-kernel");
+        let _home = scoped_xlink_home(&root);
+        let dir = root.join("kernels/0.1.5");
+        fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("package.json");
+        let original = r#"{"name":"dsh-kernel-0_1_5","private":true}"#;
+        fs::write(&stub, original).unwrap();
+        write_active(&root, Some("0.1.5")).unwrap();
+
+        // 缺少内核入口，走到适配器的安装检查就返回，无需启动真实内核。
+        let settings = Settings {
+            port: 0,
+            ..Settings::default()
+        };
+        let error = start_instance(
+            KERNEL_FAMILY_DSH,
+            shell::instance::DEFAULT_INSTANCE_ID,
+            &root,
+            &root.join("unused-node"),
+            &settings,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("未安装或安装不完整"), "{error}");
+        assert_eq!(fs::read_to_string(stub).unwrap(), original);
+    }
+
+    #[test]
+    fn pnpm_runners_preserve_plugin_manifest_with_kernel_prefix() {
+        let root = workbench_test_dir("plugin-pnpm");
+        let _home = scoped_xlink_home(&root);
+        let manifest = root.join("package.json");
+        let original = r#"{"name":"dsh-kernel-helper","packageManager":"pnpm@9.0.0"}"#;
+        fs::write(&manifest, original).unwrap();
+        // 用测试程序的帮助命令替代 pnpm，隔离子进程自身对清单的影响。
+        let exe = std::env::current_exe().unwrap();
+        let args = ["--help"];
+        let status = run_pnpm(
+            &exe,
+            &args,
+            &root,
+            &root,
+            &LogSpec::new(build_log_kind(), "plugin"),
+            &[],
+            "https://registry.invalid/",
+            |_| {},
+        )
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), original);
+        let status = run_pnpm_at(&exe, &args, &root, &root.join("build.log"), &[], |_| {}).unwrap();
+        assert!(status.success());
+        assert_eq!(fs::read_to_string(manifest).unwrap(), original);
+    }
+
     /// 全新安装失败后不得留下半成品目录。
     ///
     /// 半成品目录只要带着内核入口就会被 `list_installed` 列成已安装版本、允许

@@ -2705,6 +2705,10 @@ mod tests {
         std::fs::write(&wrapper, format!("#!/bin/sh\nunset NODE_OPTIONS DSH_XLINK_MCODE_NODE_OPTIONS\nexec '{node}' \"$@\"\n")).unwrap();
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
 
+        // 外部安装的上级项目即使与内核清单同名前缀，也不归外壳管理。
+        let parent_manifest = root.join("package.json");
+        let original = r#"{"name":"dsh-kernel-tools","packageManager":"pnpm@9.0.0"}"#;
+        std::fs::write(&parent_manifest, original).unwrap();
         let package = root.join("fake-mcode");
         for dir in [
             "bin",
@@ -2753,6 +2757,7 @@ serve().listen(Number(process.env.WEBUI_MINIAPP_PORT), '127.0.0.1');
         }
         let cleanup = StopOnDrop(root.clone());
         assert_eq!(start(None, None, None, &mut |_| {}).unwrap(), config.port);
+        assert_eq!(std::fs::read_to_string(parent_manifest).unwrap(), original);
         assert!(marker.exists(), "启动必须留下运行占位");
         assert!(pid.exists());
         let lease = crate::skills::mcode::acquire_lease(&home).unwrap();
