@@ -269,26 +269,30 @@ pub(super) fn install_plugin(source: &Path, instance_id: &str) -> Result<(), Str
         crate::shell::instance::KERNEL_FAMILY_MCODE,
         instance_id,
     );
-    let md = fs::symlink_metadata(&home).map_err(|e| format!("MiniMax 实例目录不可用：{e}"))?;
+    let md =
+        fs::symlink_metadata(io_path(&home)).map_err(|e| format!("MiniMax 实例目录不可用：{e}"))?;
     if !md.is_dir() || md.file_type().is_symlink() {
         return Err("MiniMax 实例目录不是普通目录".into());
     }
-    let home = fs::canonicalize(home).map_err(|e| e.to_string())?;
+    let home = fs::canonicalize(io_path(&home)).map_err(|e| e.to_string())?;
+    let home = crate::shell::paths::plain_path(&home);
     let plugins = home.join("plugins");
-    match fs::create_dir(&plugins) {
+    match fs::create_dir(io_path(&plugins)) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         Err(e) => return Err(format!("无法准备 MiniMax 插件目录：{e}")),
     }
-    let md = fs::symlink_metadata(&plugins).map_err(|e| e.to_string())?;
+    let md = fs::symlink_metadata(io_path(&plugins)).map_err(|e| e.to_string())?;
     if !md.is_dir() || md.file_type().is_symlink() {
         return Err("MiniMax 插件目录不是普通目录".into());
     }
     recover(&home)?;
     super::super::materialize::verify_manifest(source)?;
     let manifest: serde_json::Value = serde_json::from_slice(
-        &fs::read(source.join(super::super::materialize::MANIFEST_FILE))
-            .map_err(|e| format!("记忆插件资源清单不可用：{e}；请重新构建或安装"))?,
+        &fs::read(io_path(
+            &source.join(super::super::materialize::MANIFEST_FILE),
+        ))
+        .map_err(|e| format!("记忆插件资源清单不可用：{e}；请重新构建或安装"))?,
     )
     .map_err(|e| format!("记忆插件资源清单损坏：{e}"))?;
     let files = manifest
@@ -305,8 +309,8 @@ pub(super) fn install_plugin(source: &Path, instance_id: &str) -> Result<(), Str
         let mut path = source.to_path_buf();
         for component in name.split('/') {
             path.push(component);
-            let md =
-                fs::symlink_metadata(&path).map_err(|e| format!("读取记忆插件资源失败：{e}"))?;
+            let md = fs::symlink_metadata(io_path(&path))
+                .map_err(|e| format!("读取记忆插件资源失败：{e}"))?;
             if md.file_type().is_symlink() {
                 return Err("记忆插件资源包含链接，请重新安装".into());
             }
@@ -337,13 +341,14 @@ pub(super) fn install_plugin(source: &Path, instance_id: &str) -> Result<(), Str
         new_digest: String::new(),
     };
     let stage = tx.stage(&home);
-    fs::create_dir(&stage).map_err(|e| preserve_error(&home, e))?;
+    fs::create_dir(io_path(&stage)).map_err(|e| preserve_error(&home, e))?;
     let result = (|| -> Result<(), String> {
         for name in PLUGIN_FILES {
             let to = stage.join(name);
-            fs::create_dir_all(to.parent().ok_or("记忆插件路径无效")?)
+            fs::create_dir_all(io_path(to.parent().ok_or("记忆插件路径无效")?))
                 .map_err(|e| e.to_string())?;
-            fs::copy(source.join(name), to).map_err(|e| format!("复制记忆插件失败：{e}"))?;
+            fs::copy(io_path(&source.join(name)), io_path(&to))
+                .map_err(|e| format!("复制记忆插件失败：{e}"))?;
         }
         verify_existing(&manifest, &stage, false)?;
         tx.new_digest = tree(&stage)?.1;
@@ -352,7 +357,7 @@ pub(super) fn install_plugin(source: &Path, instance_id: &str) -> Result<(), Str
         }
         let marker = tx.marker(&tx.new_digest);
         let raw = serde_json::to_vec(&marker).map_err(|e| e.to_string())?;
-        fs::write(stage.join(MARKER), &raw).map_err(|e| e.to_string())?;
+        fs::write(io_path(&stage.join(MARKER)), &raw).map_err(|e| e.to_string())?;
         let receipt_path = receipt(&home, &marker);
         if exists(&receipt_path)? {
             if read_small(&receipt_path)? != raw {

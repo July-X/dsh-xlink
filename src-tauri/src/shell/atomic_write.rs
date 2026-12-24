@@ -268,6 +268,20 @@ fn atomic_write_inner(
     ))
 }
 
+/// 把 Windows 路径文本转成 verbatim 形式。斜杠一律改成反斜杠，已带
+/// `\\?\` 的只规范化分隔符。这段规则与宿主无关，Mac 上也能单测。
+#[cfg(any(windows, test))]
+fn windows_verbatim_path(text: &str) -> String {
+    let text = text.replace('/', "\\");
+    if text.starts_with(r"\\?\") {
+        return text;
+    }
+    if let Some(rest) = text.strip_prefix(r"\\") {
+        return format!(r"\\?\UNC\{rest}");
+    }
+    format!(r"\\?\{text}")
+}
+
 /// Windows 上未加 `\\?\` 的路径超过 MAX_PATH（260）时，MoveFileExW 和部分
 /// 文件 API 会报 ERROR_PATH_NOT_FOUND。绝对路径先转成 verbatim 形式，相对
 /// 路径保持原样，避免把调用方的相对路径悄悄改掉。
@@ -280,14 +294,7 @@ pub(crate) fn windows_fs_path(path: &Path) -> std::path::PathBuf {
         if !path.is_absolute() {
             return path.to_path_buf();
         }
-        let text = path.to_string_lossy().replace('/', "\\");
-        if text.starts_with(r"\\?\") {
-            return std::path::PathBuf::from(text);
-        }
-        if let Some(rest) = text.strip_prefix(r"\\") {
-            return std::path::PathBuf::from(format!(r"\\?\UNC\{rest}"));
-        }
-        std::path::PathBuf::from(format!(r"\\?\{text}"))
+        std::path::PathBuf::from(windows_verbatim_path(&path.to_string_lossy()))
     }
     #[cfg(not(windows))]
     {
@@ -743,6 +750,30 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn windows_verbatim_path_prefixes_drive_unc_and_forward_slashes() {
+        assert_eq!(
+            windows_verbatim_path(r"C:\Users\xlink\home"),
+            r"\\?\C:\Users\xlink\home"
+        );
+        assert_eq!(
+            windows_verbatim_path("C:/Users/xlink/nested/old-receipt"),
+            r"\\?\C:\Users\xlink\nested\old-receipt"
+        );
+        assert_eq!(
+            windows_verbatim_path(r"\\server\share\plugins"),
+            r"\\?\UNC\server\share\plugins"
+        );
+        assert_eq!(
+            windows_verbatim_path(r"\\?\C:\already\verbatim"),
+            r"\\?\C:\already\verbatim"
+        );
+        assert_eq!(
+            windows_verbatim_path(r"\\?\C:/mixed/slash"),
+            r"\\?\C:\mixed\slash"
+        );
     }
 
     #[cfg(windows)]

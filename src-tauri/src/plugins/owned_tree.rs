@@ -44,7 +44,8 @@ pub(crate) fn scan(root: &Path) -> Result<Vec<Entry>, String> {
         if depth > MAX_DEPTH || *count > MAX_ENTRIES {
             return Err("归属树层级或文件数量过多".into());
         }
-        let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+        let io_path = crate::shell::atomic_write::windows_fs_path(path);
+        let metadata = fs::symlink_metadata(&io_path).map_err(|error| error.to_string())?;
         if metadata.file_type().is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
             return Err(format!("归属树包含链接或特殊文件：{}", path.display()));
         }
@@ -62,7 +63,7 @@ pub(crate) fn scan(root: &Path) -> Result<Vec<Entry>, String> {
                 return Err("归属树总大小过大".into());
             }
             let digest = crate::shell::digest::hex(
-                &Sha256::digest(fs::read(path).map_err(|error| error.to_string())?)[..],
+                &Sha256::digest(fs::read(&io_path).map_err(|error| error.to_string())?)[..],
             );
             if depth > 0 {
                 entries.push(Entry {
@@ -79,21 +80,17 @@ pub(crate) fn scan(root: &Path) -> Result<Vec<Entry>, String> {
                     digest: String::new(),
                 });
             }
-            for item in fs::read_dir(path).map_err(|error| error.to_string())? {
-                visit(
-                    root,
-                    &item.map_err(|error| error.to_string())?.path(),
-                    depth + 1,
-                    count,
-                    bytes,
-                    entries,
-                )?;
+            for item in fs::read_dir(&io_path).map_err(|error| error.to_string())? {
+                let child = item.map_err(|error| error.to_string())?.path();
+                let child = crate::shell::paths::plain_path(&child);
+                visit(root, &child, depth + 1, count, bytes, entries)?;
             }
         }
         Ok(())
     }
     let mut entries = Vec::new();
-    visit(root, root, 0, &mut 0, &mut 0, &mut entries)?;
+    let root = crate::shell::paths::plain_path(root);
+    visit(&root, &root, 0, &mut 0, &mut 0, &mut entries)?;
     entries.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(entries)
 }
