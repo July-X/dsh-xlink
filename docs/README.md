@@ -29,6 +29,7 @@
 | 窗口主题、托盘、退出与登录自启 | [窗口架构](architecture/window-architecture.md) |
 | 本机 Codex 许可、外部工具用量与缓存诊断 | [本机用量来源契约](features/subscription/local-usage-sources.md) |
 | OpenAI API Key 管理 | [DSH 设置页内管理组织、Key 与用量](../plugins/openai-keys/README.md) |
+| AI 账号自动切换 | [ChatGPT / OpenCode 账号池与限额后重试设计](features/account-switching/design.md)（参考 Orca 的 provider adapter、冷却与手动 floor；首期只做这两个 provider，设计稿，未实现） |
 | pstack 技能镜像仓与内置快照 | [镜像仓与商店接入设计](features/extensions/pstack-skill-mirror-design.md)（镜像仓 `July-X/pstack-mirror`；应用随包内置 pstack `0.15.51` / `aa9d1df` 快照，首次启动与应用升级 seed，面板提供更新与「回退到内置版本」；已实现并通过隔离实例实机验收，回归与证据边界见文内 §5.2/§7） |
 | 官网登录、浏览器档案与引用链路 | [官网对话开发指南](features/official-chat/official-chat-agent-guide.md) |
 | 定向检查、实跑隔离、证据与反向验证 | [开发验证](operations/development.md) |
@@ -53,6 +54,7 @@
 
 - `hooks/`：[局域网 Hook 与素材收件箱设计](features/hooks/lan-inbox-design.md)、[分阶段开发计划与验收](features/hooks/development-plan.md)、[局域网部署与发送指南](features/hooks/lan-deployment.md)、[可信局域网简易接入计划](features/hooks/lan-simple-plan.md)、[Jenkins Freestyle Groovy 接入](features/hooks/jenkins-groovy.md)。P0–P4 已实现（默认关闭、启用时明确选择可信内网地址；纯文本与图片/日志附件入箱；收件箱、接入点与设置界面；HTTPS 反代指南、发送示例与 Jenkins Notification 静态适配；两机 TLS 与真实 Jenkins 待验收）。发送方负责脱敏；首期只接收、分类、暂存和预览，不自动调用模型。
 - `diagnostics/`：运行诊断、安全网、快照恢复和二分定位。
+- `account-switching/`：[AI 账号自动切换设计](features/account-switching/design.md)（ChatGPT OAuth 与 OpenCode Key 两个账号池，只在真实请求确认 `QUOTA` 后换号并在同一 turn 重试；设计稿，未实现）。
 - `extensions/`：插件、技能与旧补丁机制的历史设计；补丁机制已移除，当前兼容边界见[运行时边界](architecture/runtime-boundaries.md#已移除的补丁机制)。插件页精简（移除远端「插件中心」、保留手动安装与内置插件）见[设计稿](features/extensions/plugin-page-simplification-design.md)（2026-10-31 已实现）。pstack 技能镜像仓、应用内置快照与面板更新/回退入口见[pstack 镜像仓与商店接入设计](features/extensions/pstack-skill-mirror-design.md)（已实现并通过隔离实例实机验收）。
 - `memory/`：[公共记忆池与每核启用](features/memory/shared-module.md)（每核单开关、来源审核、普通记忆共享；未完成实机验收）；[MiniMax 自动提取缺口与计划](features/memory/minimax-extraction-gap.md)；[Codex 离线记忆分析](features/memory/codex-offline-memory-analysis.md)与[dsh-xlink 本地记忆设计](features/memory/dsh-xlink-memory-design.md)；本地记忆已落地（人工保存 + 检索注入 + 自动提取），当前进度与判据见[开发清单](features/memory/memory-progress.md)。另有[从 PowerContext 提取可复用能力的开发计划](features/memory/powercontext-extraction-plan.md)——结论是**不把 PowerContext 装成插件**（装不上、版本代差、注入重复、缺常驻服务监管），只取它缺的两样：**工作交接**与**经验**，落在既有记忆模型内。效果观测与「记忆有没有用」的度量方案见[记忆效果可视化设计](features/memory/effectiveness-dashboard-design.md)（2026-10-31 设计稿；P0/P1/P2 已实现，面板原型与指标模型仍可参照）；给 agent 读的效果快照、定位方式与口径纪律见[记忆效果快照](features/memory/agent-effect-snapshot.md)。下一步追赶主流自动记忆、修效果读数与提取可靠性的分阶段计划见[记忆能力追赶主流 Agent：分阶段开发计划](features/memory/memory-mainstream-gap-plan.md)（P0/P1 的归因与读数修复已有实现；真模型稳定性、长期使用与条件触发的召回升级仍待推进）。
 - `official-chat/`：官网会话直接 `@` 引用；插件、快照存储及真实站点取数已有实现，Windows 完整链路仍在收口。接手开发先核对[当前状态](features/official-chat/official-chat-current-status.md)，再读[agent 执行指南](features/official-chat/official-chat-agent-guide.md)、[开发计划](features/official-chat/official-chat-development-plan.md)、各阶段协议和[最新进度记录](features/official-chat/official-chat-progress.md)。[早期调研](features/official-chat/official-chat-bridge-research.md)保留作背景，不能替代当前契约与验收结果。
