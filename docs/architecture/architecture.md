@@ -145,11 +145,11 @@ v0.2.x 的平铺目录 `<dsh_xlink_home>/desktop[-dev]/` 会在启动解析 data
 
 窗口能力的复用接口、接入流程和当前代码审查见 [窗口核心能力设计与代码审查](window-architecture.md)。
 
-- `main`（管理面板）：在 `tauri.conf.json` 中声明原生装饰、默认尺寸 1366×768 和不透明首帧底色；加载 `ui/` 静态资源，`capabilities/default.json` 拥有主面板的本地命令权限。系统负责边框、标题栏、窗口按钮和阴影；前端只在内容区顶部绘制 2px 构建标识线。
+- `main`（管理面板）：在 `tauri.conf.json` 中声明原生装饰、默认尺寸 1366×768 和不透明首帧底色；加载 `ui/` 静态资源，`capabilities/default.json` 拥有主面板的本地命令权限。系统负责边框、标题栏、窗口按钮和阴影；前端只在 loading 时于内容区顶部绘制脉冲扫光（常驻构建标识线已移除）。
 
 ### 历史：480px 窄版管理面板的 chrome 栏（2026-10）
 
-**旧版顶部版本带铺满整窗**（2026-10-06）。`body.rel-build`（Gitea 绿 `#609926`）与 `body.dev-build`（鲸眼红 `#ff2d30`）是 body 的一层 `background-image`，两者的渐变终点都从半屏 / 四分之三屏（50% / 75%）拉到 **100%（窗底）**。**起点 α=0.25 与「0.25 → 0」这个降幅都没动**，只有覆盖范围变了——顶端浓度与色相保持原样，中段因拉长而更缓。画在 body 而不是 `.sidebar` 是必须的：内核 tab 上移为全局顶栏后，渐变若仍从 sidebar 起笔，顶部会被切成两段底色。以上是历史做法；现行构建标识是 WebView 内 `.app-shell::before` 的 2px 细线，dev / release 共用规则，只换 `--build-color`。
+**旧版顶部版本带铺满整窗**（2026-10-06）。`body.rel-build`（Gitea 绿 `#609926`）与 `body.dev-build`（鲸眼红 `#ff2d30`）是 body 的一层 `background-image`，两者的渐变终点都从半屏 / 四分之三屏（50% / 75%）拉到 **100%（窗底）**。**起点 α=0.25 与「0.25 → 0」这个降幅都没动**，只有覆盖范围变了——顶端浓度与色相保持原样，中段因拉长而更缓。画在 body 而不是 `.sidebar` 是必须的：内核 tab 上移为全局顶栏后，渐变若仍从 sidebar 起笔，顶部会被切成两段底色。以上是历史做法；后来的 `.app-shell::before` 2px 细线也已移除，`--build-color` 仅留给 Dev 调试浮钮的 release 预览配色，loading 时仍显示顶部脉冲扫光。
 
 **当时主窗口固定 480 CSS px，所以 `theme.css` 里 `@media (max-width: 760px)` 那一整块是恒命中的常态布局，不是「窄屏兜底」**。这一块里 `.sidebar` 塌成顶部横向 chrome 栏：品牌区在上（logo + DeepSeek / Harness / 版本 + 更新），主菜单沉底成一排图标文字，下面才是 `main` 的面板内容。当时的宽布局（侧栏 208px 竖排在左）不会被看到。现行面板使用可缩放的原生窗口与左侧导航；下列尺寸只供追溯。
 

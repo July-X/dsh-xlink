@@ -171,7 +171,7 @@
   --tooltip-text: #141413;
   --tooltip-bg: #fffdf7;
   --tooltip-border: #d4cfc0;
-  /* 构建标识色：dev 鲸眼红 / release Gitea 绿，只在窗顶 2px 细线上出现。 */
+  /* 构建标识色：dev 鲸眼红 / release Gitea 绿；窗顶常驻细线已移除，现用于 Dev 调试浮钮的 release 预览配色。 */
   --build-color: #609926;
   /* 业务活动脉冲色：暖纸上用偏砖的红，不用荧光红。鲸眼 / 活动指示读这一档；
      品牌字标另用 --brand-wordmark（蓝墨夜航 §2）。 */
@@ -544,7 +544,7 @@ html.dark {
   --el-box-shadow-light: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
-/* 构建标识：内容区顶沿 2px；dev 用鲸眼红，release 用发布绿。 */
+/* 构建标识：dev 用鲸眼红，release 用发布绿（现用于 Dev 调试浮钮的 release 预览配色）。 */
 body.dev-build {
   --build-color: #ff5a5e;
 }
@@ -575,8 +575,8 @@ body {
 
 #app {
   height: 100%;
-  /* 建 stacking context：`.app-shell::before` 的构建标识细线与浮层要按 z-index
-     压在面板内容之上、body 底色之下，context 缺了这条线会漏到窗口外。 */
+  /* 建 stacking context：浮层按 z-index 压在面板内容之上、body 底色之下，
+     context 缺了这层会让层级漏到窗口外。 */
   position: relative;
   z-index: 1;
   background-color: var(--window);
@@ -590,21 +590,6 @@ body {
   flex: 1;
   height: 100vh;
   min-height: 0;
-}
-
-/* 构建标识细线：旧版是从窗顶铺满全高的品牌色渐变带，新版收成窗顶 2px 一条。
-   「一眼分清 dev / release」的信息保留，不与单一蓝色主色打架。
-   绝对定位而不是参与布局：它叠在内容区上缘，不占高度，窗口内容尺寸不变。 */
-.app-shell::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  z-index: 1;
-  background: var(--build-color);
-  pointer-events: none;
 }
 
 a {

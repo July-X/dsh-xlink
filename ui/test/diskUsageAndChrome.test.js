@@ -5,37 +5,30 @@ import test from 'node:test';
 import { readShellSource } from '../../scripts/lib/shell-source.mjs';
 
 // 两条会静默失效的约定，都得钉住：
-//  ① 构建标识（dev 鲸眼红 / release Gitea 绿）由一枚 CSS 变量驱动，两种构建
-//     共用同一条绘制规则，不会各画各的而漂掉；
+//  ① 顶部常驻构建色条已移除（构建色只留给 Dev 调试浮钮），loading 扫光仍由
+//     titlebarLayout.test.js 钉住；
 //  ② 「磁盘用量」四个占用类型的配色按 **group.id** 取，不是按 label，也不是按顺序。
 
 const theme = readFileSync('ui/src/theme.css', 'utf8');
 const versionsPanel = readFileSync('ui/src/kernel/VersionsPanel.vue', 'utf8');
 const diskusage = readShellSource('diskusage.rs');
 
-// --- ① 构建标识细线 ---
+// --- ① 顶部常驻构建色条已移除 ---
 
-// uiv2 改版把原来「从窗顶铺满全高的品牌色渐变带」收成窗顶 2px 一条线：
-// 新设计的层级建立在「不透明表面 + 细边框 + 单一蓝色主色」上，整窗渐变会与
-// 卡片描边互相拍频。但「一眼分清 dev / release」这件事必须留下——它是并排装两个
-// 壳时唯一能区分的办法。做法是两种构建**共用同一条 `.app-shell::before` 规则**，
-// 只换一个颜色变量，而不是各写一条背景渐变。
+// 原先窗顶常驻的 2px 构建标识细线（.app-shell::before，dev 鲸眼红 / release Gitea 绿）
+// 已按用户要求默认不显示；loading 时的彩色扫光由 titlebarLayout.test.js 单独守住。
+// 两个构建色值仍由 --build-color 驱动，供 Dev 调试浮钮的 release 预览使用。
 
-test('构建标识由 --build-color 驱动：两种构建共用同一条绘制规则', () => {
-  const line = theme.match(/\.app-shell::before \{([^}]*)\}/);
-  assert.ok(line, '必须能找到 .app-shell::before（构建标识细线）');
-  assert.match(line[1], /background:\s*var\(--build-color\)/, '细线必须用 --build-color 取色');
-  assert.match(line[1], /height:\s*2px/, '细线高度必须是 2px');
-
-  // 画法只有这一处：一旦有人再加一条 body.* 的背景渐变，两个构建会各画各的。
+test('窗顶不再常驻构建色条，也不得用 body 背景渐变加回', () => {
+  assert.doesNotMatch(theme, /\.app-shell::before\s*\{/, '常驻构建标识细线已移除');
   assert.doesNotMatch(
     theme,
     /body\.(?:dev-build|rel-build)\s*\{[^}]*background-image/s,
-    '版本带已收成细线，body.dev-build / body.rel-build 不该再有背景渐变',
+    'body.dev-build / body.rel-build 不该有常驻背景渐变',
   );
 });
 
-test('dev 是鲸眼红、release 是 Gitea 绿（两个色值都不许改）', () => {
+test('dev 是鲸眼红、release 是 Gitea 绿（调试浮钮预览仍靠这两个色值）', () => {
   // release 是 :root 上的默认值，dev 单独覆盖。
   const root = theme.match(/^:root \{([\s\S]*?)\n\}/m);
   assert.ok(root, '必须能找到 :root');
