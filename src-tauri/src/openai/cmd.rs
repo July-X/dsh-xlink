@@ -322,13 +322,22 @@ pub async fn openai_account_remove(app: AppHandle, sub: String) -> Result<Accoun
 /// 取消登录（等待循环 1 秒切片内生效）。
 #[tauri::command]
 pub async fn openai_authorize_cancel(app: AppHandle) -> Result<AccountStatus, String> {
-    let guard = session()
+    Ok(cancel_and_read_status(session(), || status_payload(&app)))
+}
+
+fn cancel_and_read_status<T>(
+    pending: &Mutex<Option<Session>>,
+    read_status: impl FnOnce() -> T,
+) -> T {
+    let guard = pending
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(session) = guard.as_ref() {
         session.cancel.store(true, Ordering::SeqCst);
     }
-    Ok(status_payload(&app))
+    // status_payload 会再次读取同一个会话锁。
+    drop(guard);
+    read_status()
 }
 
 /// 刷新模型目录（跳过新鲜窗口强制拉取；工作台账户卡的「刷新模型列表」）。
@@ -464,6 +473,17 @@ pub async fn openai_logout(app: AppHandle) -> Result<AccountStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_releases_session_before_status_read() {
+        let pending = Mutex::new(Some(Session {
+            cancel: Arc::new(AtomicBool::new(false)),
+        }));
+        cancel_and_read_status(&pending, || {
+            let guard = pending.try_lock().expect("读取状态前必须释放会话锁");
+            assert!(guard.as_ref().unwrap().cancel.load(Ordering::SeqCst));
+        });
+    }
 
     #[test]
     fn email_masking_keeps_first_char_only() {
