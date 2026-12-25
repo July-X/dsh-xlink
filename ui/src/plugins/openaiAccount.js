@@ -30,12 +30,30 @@ export async function refreshAccount() {
   });
 }
 
-export async function runAccountAction(command) {
+export async function runAccountAction(command, confirmLogout) {
   if (!ACTIONS.has(command) || isLoading('openaiAccountAction')) return;
   return withLoading('openaiAccountAction', async () => {
     const ticket = ++revision;
     accountStore.error = '';
     try {
+      if (command === 'openai_logout') {
+        const current = await invoke('openai_account_status');
+        if (ticket !== revision) return;
+        accountStore.status = current;
+        const count = current.accountCount;
+        if (!Number.isInteger(count) || count < 1 || current.phase === 'authorizing') {
+          throw new Error('无法确认待退出的账号数量，请刷新状态');
+        }
+        const confirmed = await confirmLogout('全部退出',
+          `确定清除全部 ${count} 个 ChatGPT 账号的本地凭据，并尝试吊销各账号的远端授权？`, '全部退出');
+        if (!confirmed || ticket !== revision) return;
+        const latest = await invoke('openai_account_status');
+        if (ticket !== revision) return;
+        if (latest.accountCount !== count || latest.phase === 'authorizing') {
+          accountStore.status = latest;
+          throw new Error('账号状态已变化，请重新确认');
+        }
+      }
       const status = await invoke(command);
       if (ticket === revision) accountStore.status = status;
     } catch (error) {

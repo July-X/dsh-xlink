@@ -48,7 +48,10 @@ var STRINGS = {
       "本插件由 dsh-xlink 桌面端提供；如需移除插件，请到主面板的「插件」页操作。",
     signIn: "登录 ChatGPT",
     cancel: "取消登录",
-    signOut: "退出登录",
+    signOut: "全部退出",
+    logoutPrompt: (count) => `确定清除全部 ${count} 个 ChatGPT 账号的本地凭据，并尝试吊销各账号的远端授权？`,
+    cancelLogout: "取消",
+    logoutUnavailable: "无法确认待退出的账号数量，请刷新状态",
     refreshModels: "刷新模型列表",
     refreshing: "刷新中…",
     refreshFailed: "刷新模型目录失败",
@@ -84,7 +87,10 @@ var STRINGS = {
       "This plugin is provided by the dsh-xlink desktop app; to remove it, use the Plugins page in the management panel.",
     signIn: "Sign in with ChatGPT",
     cancel: "Cancel sign-in",
-    signOut: "Sign out",
+    signOut: "Sign out of all accounts",
+    logoutPrompt: (count) => `Remove local credentials for all ${count} ChatGPT accounts and attempt to revoke their remote access?`,
+    cancelLogout: "Cancel",
+    logoutUnavailable: "Could not verify the account count. Refresh and try again.",
     refreshModels: "Refresh model list",
     refreshing: "Refreshing…",
     refreshFailed: "Failed to refresh model catalog",
@@ -170,6 +176,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState("");
       // 「刷新模型列表」成功后让常用模型区重读一次（目录可能多 / 少了几条）。
       const [catalogNonce, setCatalogNonce] = React.useState(0);
+      const [logoutCount, setLogoutCount] = React.useState(null);
 
       const refresh = React.useCallback(async () => {
         const invoke = invokeOrNull();
@@ -208,11 +215,25 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer);
       }, [status?.phase, refresh]);
 
-      const run = async (command) => {
+      const run = async (command, confirmedCount = null) => {
         setBusy(true);
         setLastCommand(command);
         setError("");
         try {
+          if (command === "openai_logout") {
+            const current = await invokeOrNull()("openai_account_status");
+            setStatus(current);
+            const count = current.accountCount;
+            if (!Number.isInteger(count) || count < 1 || current.phase === "authorizing") {
+              setLogoutCount(null);
+              throw new Error(L.logoutUnavailable);
+            }
+            if (count !== confirmedCount) {
+              setLogoutCount(count);
+              return;
+            }
+            setLogoutCount(null);
+          }
           setStatus(await invokeOrNull()(command));
           if (command === "openai_catalog_refresh") setCatalogNonce((value) => value + 1);
         } catch (invokeError) {
@@ -226,6 +247,9 @@ window.__ModuleLoader__.load({
       const phase = status?.phase ?? "signed-out";
       const authorizing = phase === "authorizing";
       const authorized = phase === "authorized";
+      React.useEffect(() => {
+        if (phase !== "authorized" && phase !== "reauth-required") setLogoutCount(null);
+      }, [phase]);
       // 后台授权流的失败原因（壳侧 lastError）：流程在后台线程跑，命令
       // 不抛错——不把 lastError 画出来，失败就只是「静默回到未登录」，
       // 用户永远不知道要开系统代理（2026-10-09 实测踩坑）。
@@ -244,7 +268,13 @@ window.__ModuleLoader__.load({
       // → 登录 + 退出。「刷新模型列表」点击后挂加载态（文案切换 + 禁用）。
       const refreshing = busy && lastCommand === "openai_catalog_refresh";
       const actions = [];
-      if (authorizing) {
+      if (logoutCount !== null && (authorized || phase === "reauth-required")) {
+        actions.push(
+          e("span", { key: "logoutPrompt", role: "alert" }, L.logoutPrompt(logoutCount)),
+          e("button", { key: "cancelLogout", onClick: () => setLogoutCount(null), disabled: busy, className: "xlink-oauth-btn" }, L.cancelLogout),
+          e("button", { key: "confirmLogout", onClick: () => run("openai_logout", logoutCount), disabled: busy, className: "xlink-oauth-btn" }, L.signOut),
+        );
+      } else if (authorizing) {
         actions.push(
           e(
             "button",

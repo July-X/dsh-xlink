@@ -22,15 +22,32 @@ test('账号动作复用内核命令，退出失败不能假报未登录', async
   invoke = async (command) => {
     calls.push(command);
     if (command === 'openai_logout') throw new Error('vault unavailable');
-    return { phase: 'authorized', email: 'z***@example.com' };
+    return { phase: 'authorized', email: 'z***@example.com', accountCount: 3 };
   };
   await refreshAccount();
   assert.equal(accountText(), '已登录 · z***@example.com');
-  await runAccountAction('openai_logout');
+  await runAccountAction('openai_logout', async () => false);
+  assert.ok(!calls.includes('openai_logout'));
+  let prompt;
+  await runAccountAction('openai_logout', async (_, text) => { prompt = text; return true; });
+  assert.match(prompt, /全部 3 个 ChatGPT 账号/);
   assert.equal(accountStore.status.phase, 'authorized');
   assert.match(accountStore.error, /vault unavailable/);
   assert.ok(calls.includes('openai_logout'));
   assert.ok(calls.every((cmd) => ['openai_logout', 'openai_account_status'].includes(cmd)));
+});
+
+test('确认期间其他窗口新增账号时不执行全部退出', async () => {
+  let count = 2;
+  const calls = [];
+  invoke = async command => {
+    calls.push(command);
+    return { phase: 'authorized', accountCount: count };
+  };
+  await runAccountAction('openai_logout', async () => { count++; return true; });
+  assert.ok(!calls.includes('openai_logout'));
+  assert.equal(accountStore.status.accountCount, 3);
+  assert.match(accountStore.error, /重新确认/);
 });
 
 test('在途旧状态不能覆盖登录动作返回的新状态', async () => {
@@ -82,15 +99,15 @@ test('真实账号组件模板按四种相位显示按钮，不显示重复登�
   for (const [phase, labels] of [
     ['signed-out', ['登录 ChatGPT']],
     ['authorizing', ['取消登录']],
-    ['authorized', ['刷新模型列表', '退出登录']],
-    ['reauth-required', ['登录 ChatGPT', '退出登录']],
+    ['authorized', ['刷新模型列表', '全部退出']],
+    ['reauth-required', ['登录 ChatGPT', '全部退出']],
   ]) {
     const html = await renderToString(Vue.createSSRApp({ render, data: () => ({
       phase, busy: false, accountStore: { status: { phase }, error: '' },
       pluginView: { pluginSourceAvailable: true }, accountText: () => phase,
       isLoading: () => false, refreshAccount() {}, runAccountAction() {},
     }) }));
-    for (const label of ['登录 ChatGPT', '取消登录', '刷新模型列表', '退出登录']) {
+    for (const label of ['登录 ChatGPT', '取消登录', '刷新模型列表', '全部退出']) {
       assert.equal(html.includes(label), labels.includes(label), `${phase}: ${label}`);
     }
   }

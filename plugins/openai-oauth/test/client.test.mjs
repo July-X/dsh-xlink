@@ -233,6 +233,36 @@ function findNodes(root, predicate, found = []) {
   return found;
 }
 
+test('工作台全部退出须确认，账号数量变化时重新确认', async () => {
+  const { loaded, context } = loadClient();
+  let count = 2;
+  let logouts = 0;
+  const status = () => ({ phase: 'authorized', accountCount: count });
+  context.window.__TAURI__ = { core: { invoke: async command => {
+    if (command === 'openai_logout') logouts++;
+    return status();
+  } } };
+  const runtime = hookRuntime([status()]);
+  let footer;
+  loaded.factory(() => runtime).apply({ slots: {
+    inject(_name, register) { register(); },
+    register(_descriptor, component) { footer = component; },
+  } });
+  const render = () => runtime.render(footer().children[1].type);
+  const click = key => findNodes(render(), node => node.props?.key === key)[0].props.onClick();
+  await click('logout');
+  assert.equal(logouts, 0);
+  assert.ok(findNodes(render(), node => node.children?.some(s => typeof s === 'string' && s.includes('全部 2 个'))).length);
+  await click('cancelLogout');
+  assert.equal(logouts, 0);
+  await click('logout');
+  count = 3;
+  await click('confirmLogout');
+  assert.equal(logouts, 0);
+  await click('confirmLogout');
+  assert.equal(logouts, 1);
+});
+
 test('client: 常用模型默认收起成一行，勾选只改草稿、点保存才落盘', async () => {
   const { loaded, context } = loadClient();
   const strings = vm.runInContext('STRINGS', context).zh;
@@ -254,15 +284,15 @@ test('client: 常用模型默认收起成一行，勾选只改草稿、点保存
     },
   };
 
-  // 一个 factory、一份运行时、两组状态位：AccountCard 用 [0..4]（status / busy /
-  // lastCommand / error / nonce），ModelSection 用 [5..9]（view / draft / expanded /
+  // 一个 factory、一份运行时、两组状态位：AccountCard 用 [0..5]（status / busy /
+  // lastCommand / error / nonce / logoutCount），ModelSection 用 [6..10]（view / draft / expanded /
   // busy / error）。渲染时显式给 offset —— 两套 state 位混在一起会让 AccountCard 的
   // status 被当成模型列表（那次踩过的症状是"勾选框一个都不画"）。
   const runtime = hookRuntime([
-    { phase: 'authorized' }, false, '', '', 0,
+    { phase: 'authorized' }, false, '', '', 0, null,
     null, null, false, false, '',
   ]);
-  const SECTION_OFFSET = 5;
+  const SECTION_OFFSET = 6;
   let footer;
   loaded.factory(() => runtime).apply({ slots: {
     inject(_name, register) { register(); },

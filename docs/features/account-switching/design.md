@@ -133,7 +133,7 @@ SwitchState = {
 ### ChatGPT
 
 - 复用 [openai/vault.rs](../../../src-tauri/src/openai/vault.rs) 的 entries，不新增第二套 OAuth token 存储。
-- 补命令：列出脱敏账号、切全局 active、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。
+- 补命令：列出脱敏账号、切全局 active、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。插件页和工作台均在退出前显示账号数量，确认后复核数量，再清除本地凭据并尝试吊销远端授权。
 - 修改 [openai/refresh.rs](../../../src-tauri/src/openai/refresh.rs) 的 `ensure_fresh_access`，支持按传入 `sub` 刷新且**不回写覆盖 `accounts.active`**；切 active、刷新、登录回写都在 `refresh_lock()` 内做完整的读-改-写。令牌不进状态文件、日志或不必要的 bridge 响应字段。
 - [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的推理源按 vault `active` 取令牌；目录按 `sub` 缓存。切换后插件现有 409 逻辑刷新新账号目录；若新账号没有当前模型，显示模型错误，不悄悄换模型。
 - ChatGPT OAuth 无法查订阅额度；首期不显示剩余额度，只显示当前账号、冷却到何时、上次切换原因。若用户另有 Codex 本地用量许可，现有用量读数保持原样。

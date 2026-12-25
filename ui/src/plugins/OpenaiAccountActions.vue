@@ -4,6 +4,7 @@ import { accountStore, accountText, followAccount, refreshAccount, runAccountAct
 import { openAccountsTab } from '../accounts/accounts.js';
 import { store } from '../store.js';
 import { isLoading } from '../shell/loading.js';
+import { confirmDialog } from '../shell/notify.js';
 
 defineProps({ pluginView: { type: Object, required: true } });
 const phase = computed(() => accountStore.status?.phase);
@@ -31,7 +32,7 @@ onUnmounted(() => dispose?.());
       <template v-else-if="accountStore.status">
         <el-button v-if="phase !== 'authorized'" size="small" :loading="busy" :disabled="!!accountStore.readError || !pluginView.pluginSourceAvailable || !!pluginView.stateError" @click="runAccountAction('openai_authorize_start')">登录 ChatGPT</el-button>
         <el-button v-if="phase === 'authorized'" size="small" :loading="busy" :disabled="!!accountStore.readError" @click="runAccountAction('openai_catalog_refresh')">刷新模型列表</el-button>
-        <el-button v-if="phase === 'authorized' || phase === 'reauth-required'" size="small" :loading="busy" :disabled="!!accountStore.readError" @click="runAccountAction('openai_logout')">退出登录</el-button>
+        <el-button v-if="phase === 'authorized' || phase === 'reauth-required'" size="small" :loading="busy" :disabled="!!accountStore.readError" @click="runAccountAction('openai_logout', confirmDialog)">全部退出</el-button>
         <el-button size="small" :disabled="busy" @click="openAccountsTab(store)">管理账号</el-button>
       </template>
     </span>
