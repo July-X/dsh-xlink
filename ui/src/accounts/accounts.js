@@ -23,7 +23,8 @@ export const accountsStore = reactive({
   opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
 });
 
-let revision = 0;
+let readRevision = 0;
+let pendingAction = null;
 
 function applyDashboard(data) {
   accountsStore.enabled = Boolean(data?.enabled);
@@ -48,63 +49,52 @@ function applyStatus(status) {
 }
 
 export async function loadAccounts() {
-  const ticket = ++revision;
+  const ticket = ++readRevision;
   accountsStore.loading = true;
   try {
+    // 重新挂载时等前一个动作落定，避免读取尚未提交的状态。
+    if (pendingAction) await pendingAction;
+    if (ticket !== readRevision) return;
     const [dashboard, status] = await Promise.all([
       invoke('account_switch_state_get'),
       invoke('openai_account_status').catch(() => null),
     ]);
-    if (ticket !== revision) return;
+    if (ticket !== readRevision) return;
     applyDashboard(dashboard);
     if (status) applyStatus(status);
     accountsStore.readError = '';
   } catch (error) {
-    if (ticket === revision) {
+    if (ticket === readRevision) {
       accountsStore.readError = `读取账号状态失败：${error}；请重试或查看日志`;
     }
   } finally {
-    if (ticket === revision) accountsStore.loading = false;
+    if (ticket === readRevision) accountsStore.loading = false;
   }
 }
 
-async function runDashboardAction(label, fn) {
+function runAction(label, fn, apply) {
   if (accountsStore.busy) return;
+  ++readRevision;
+  accountsStore.loading = false;
   accountsStore.busy = true;
   accountsStore.error = '';
-  const ticket = ++revision;
-  try {
-    const data = await fn();
-    if (ticket !== revision) return data;
-    if (data) applyDashboard(data);
-    return data;
-  } catch (error) {
-    if (ticket === revision) {
+  pendingAction = (async () => {
+    try {
+      const data = await fn();
+      if (data) apply(data);
+      return data;
+    } catch (error) {
       accountsStore.error = `${label}失败：${error}；请重试或查看日志`;
+    } finally {
+      pendingAction = null;
+      accountsStore.busy = false;
     }
-  } finally {
-    if (ticket === revision) accountsStore.busy = false;
-  }
+  })();
+  return pendingAction;
 }
 
-async function runChatgptStatusAction(label, fn) {
-  if (accountsStore.busy) return;
-  accountsStore.busy = true;
-  accountsStore.error = '';
-  const ticket = ++revision;
-  try {
-    const status = await fn();
-    if (ticket !== revision) return status;
-    if (status) applyStatus(status);
-    return status;
-  } catch (error) {
-    if (ticket === revision) {
-      accountsStore.error = `${label}失败：${error}；请重试或查看日志`;
-    }
-  } finally {
-    if (ticket === revision) accountsStore.busy = false;
-  }
-}
+const runDashboardAction = (label, fn) => runAction(label, fn, applyDashboard);
+const runChatgptStatusAction = (label, fn) => runAction(label, fn, applyStatus);
 
 export const setAutoSwitchEnabled = (enabled) =>
   runDashboardAction('切换自动开关', () => invoke('account_switch_set_enabled', { enabled }));
@@ -184,6 +174,7 @@ export function followAccounts() {
     if (disposed) return;
     disposed = true;
     for (const off of offs) off?.();
-    ++revision;
+    ++readRevision;
+    accountsStore.loading = false;
   };
 }

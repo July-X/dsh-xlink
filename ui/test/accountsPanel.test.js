@@ -32,6 +32,8 @@ globalThis.document = { createElement: () => ({}), body: { classList: { toggle()
 
 const {
   accountsStore,
+  followAccounts,
+  addChatgptAccount,
   loadAccounts,
   setAutoSwitchEnabled,
   addOpencodeAccount,
@@ -84,6 +86,36 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', a
   assert.ok(calls.some(([cmd]) => cmd === 'account_switch_set_enabled'));
   assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_add'));
   assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_switch'));
+});
+
+test('动作中卸载并重新挂载，成功和失败都释放忙碌状态且能再次操作', async () => {
+  for (const command of ['account_switch_set_enabled', 'openai_authorize_start']) {
+    let finish;
+    let calls = 0;
+    invoke = async name => {
+      if (name !== command) return emptyDashboard();
+      calls++;
+      if (calls > 1) return emptyDashboard();
+      return new Promise((resolve, reject) => {
+        finish = () => command === 'openai_authorize_start' ? reject(new Error('denied')) : resolve(emptyDashboard());
+      });
+    };
+    const run = command === 'openai_authorize_start' ? addChatgptAccount : () => setAutoSwitchEnabled(true);
+    const dispose = followAccounts();
+    const pending = run();
+    assert.equal(accountsStore.busy, true);
+    dispose();
+    const disposeAgain = followAccounts();
+    await run();
+    assert.equal(calls, 1);
+    finish();
+    await pending;
+    assert.equal(accountsStore.busy, false);
+    await run();
+    assert.equal(calls, 2);
+    disposeAgain();
+    assert.equal(accountsStore.loading, false);
+  }
 });
 
 test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常态', async () => {
