@@ -160,8 +160,9 @@ async function onRemoveOpencode(item) {
 }
 
 async function onSubmitOpencode({ label, apiKey }) {
+  const data = await addOpencodeAccount(label, apiKey);
+  if (!data) return;
   addOpencodeOpen.value = false;
-  await addOpencodeAccount(label, apiKey);
 }
 </script>
 

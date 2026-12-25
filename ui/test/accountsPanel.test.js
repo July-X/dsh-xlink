@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { registerHooks } from 'node:module';
 import * as Vue from 'vue';
 
 const require = createRequire(import.meta.url);
-const { parse } = require(require.resolve('@vue/compiler-sfc', { paths: [require.resolve('vue')] }));
+const { parse, compileScript } = require(require.resolve('@vue/compiler-sfc', { paths: [require.resolve('vue')] }));
 const { compile } = require(require.resolve('@vue/compiler-dom', { paths: [require.resolve('vue')] }));
 const { renderToString } = require(require.resolve('@vue/server-renderer', { paths: [require.resolve('vue')] }));
 
@@ -194,6 +195,165 @@ test('busy 期间到达的账号变更事件在动作结束后补刷一次，已
   await pendingSecond;
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, ['account_switch_set_enabled'], '已卸载的面板不再补刷');
+  listen = async () => () => {};
+  invoke = async (command) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return emptyDashboard();
+  };
+});
+
+test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、成功关闭并清空', async (t) => {
+  const icons = ['ArrowDown', 'ArrowUp', 'EditPen', 'InfoFilled', 'Plus', 'Refresh', 'User'];
+  const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
+  const stubs = {
+    '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return false; }\n',
+  };
+  const hook = registerHooks({
+    load(url, context, next) {
+      const path = url.replaceAll('\\', '/');
+      if (path.endsWith('.vue')) {
+        const { descriptor } = parse(readFileSync(new URL(url), 'utf8'), { filename: url });
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: compileScript(descriptor, { id: url, inlineTemplate: true }).content,
+        };
+      }
+      if (path.includes('@element-plus/icons-vue')) {
+        return { format: 'module', shortCircuit: true, source: iconsStub };
+      }
+      for (const [suffix, source] of Object.entries(stubs)) {
+        if (path.endsWith(suffix)) return { format: 'module', shortCircuit: true, source };
+      }
+      return next(url, context);
+    },
+  });
+  t.after(() => hook.deregister());
+
+  const Panel = (await import('../src/accounts/AccountsPanel.vue')).default;
+  const create = (tag, text) => ({ tag, text, children: [], props: {} });
+  const remove = (node) => {
+    if (!node.parent) return;
+    node.parent.children.splice(node.parent.children.indexOf(node), 1);
+    node.parent = null;
+  };
+  const renderer = Vue.createRenderer({
+    createElement: create,
+    createText: (text) => create(null, text),
+    createComment: () => create(null),
+    insert(node, parent, anchor) {
+      remove(node);
+      parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, node);
+      node.parent = parent;
+    },
+    remove,
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1],
+    setText: (node, text) => { node.text = text; },
+    setElementText: (node, text) => { node.text = text; node.children = []; },
+    patchProp: (node, name, _, value) => { node.props[name] = value; },
+  });
+  const root = create('root');
+  const app = renderer.createApp({ render: () => Vue.h(Panel) });
+  for (const tag of [
+    'el-icon', 'el-button', 'el-input', 'el-select', 'el-option', 'el-switch',
+    'el-tag', 'el-tooltip', 'el-alert', 'el-input-number',
+  ]) {
+    const control = (attrs, { slots }) => Vue.h(tag, attrs, slots.default?.());
+    control.inheritAttrs = false;
+    app.component(tag, control);
+  }
+  const dialog = (attrs, { slots }) => attrs['model-value']
+    ? Vue.h('el-dialog', attrs, [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])])
+    : null;
+  dialog.inheritAttrs = false;
+  app.component('el-dialog', dialog);
+  app.mount(root);
+  t.after(() => app.unmount());
+
+  const walk = (node) => [node, ...node.children.flatMap(walk)];
+  const textOf = (node) => walk(node).map((item) => item.text ?? '').join('');
+  const buttonWith = (label) => walk(root).find(
+    (node) => node.tag === 'el-button' && textOf(node).includes(label),
+  );
+  const dialogOpen = () => walk(root).some((node) => node.tag === 'el-dialog');
+
+  const successDashboard = {
+    ...emptyDashboard(),
+    opencode: {
+      activeId: 'oc-new',
+      conflict: null,
+      unmanagedKeyPresent: false,
+      accounts: [{ id: 'oc-new', label: '备用', maskedKey: 'sk-…2222', active: true, paused: false, cooldownUntil: null }],
+    },
+  };
+  let addCalls = 0;
+  let addArgs = null;
+  let addMode = 'pending';
+  let rejectAdd;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  listen = async () => () => {};
+  invoke = async (command, args) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    if (command === 'opencode_account_add') {
+      addCalls += 1;
+      addArgs = args;
+      if (addMode === 'pending') {
+        return new Promise((resolve, reject) => {
+          rejectAdd = () => reject(new Error('disk full'));
+        });
+      }
+      return successDashboard;
+    }
+    return emptyDashboard();
+  };
+  await loadAccounts();
+  await Vue.nextTick();
+
+  buttonWith('添加 Key').props.onClick();
+  await Vue.nextTick();
+  assert.ok(dialogOpen(), '点击添加 Key 应打开弹窗');
+  const inputs = walk(root).filter((node) => node.tag === 'el-input');
+  assert.equal(inputs.length, 2);
+  inputs[0].props['onUpdate:modelValue']('备用');
+  inputs[1].props['onUpdate:modelValue']('sk-secret-2222');
+  await Vue.nextTick();
+
+  const pendingSave = buttonWith('保存').props.onClick();
+  assert.equal(accountsStore.busy, true);
+  await Vue.nextTick();
+  assert.equal(buttonWith('保存').props.disabled, true, 'busy 时保存按钮必须禁用');
+  const apiInput = walk(root).filter((node) => node.tag === 'el-input')[1];
+  apiInput.props.onKeydown({ key: 'Enter', isComposing: false, preventDefault() {} });
+  await settle();
+  assert.equal(addCalls, 1, 'busy 时回车不得重复提交');
+  assert.deepEqual(addArgs, { label: '备用', apiKey: 'sk-secret-2222' });
+
+  rejectAdd();
+  await pendingSave;
+  await settle();
+  await Vue.nextTick();
+  assert.equal(accountsStore.busy, false);
+  assert.ok(dialogOpen(), '新增失败时必须保持弹窗打开');
+  assert.equal(walk(root).filter((node) => node.tag === 'el-input')[1].props.modelValue, 'sk-secret-2222');
+  assert.match(accountsStore.error, /disk full/);
+
+  addMode = 'success';
+  await buttonWith('保存').props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.equal(addCalls, 2);
+  assert.equal(dialogOpen(), false, '新增成功后关闭弹窗');
+  buttonWith('添加 Key').props.onClick();
+  await Vue.nextTick();
+  const reopened = walk(root).filter((node) => node.tag === 'el-input');
+  assert.equal(reopened[0].props.modelValue, '', '关闭后清空备注');
+  assert.equal(reopened[1].props.modelValue, '', '关闭后清空 API Key');
   listen = async () => () => {};
   invoke = async (command) => {
     if (command === 'openai_account_status') {

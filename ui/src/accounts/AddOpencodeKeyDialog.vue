@@ -28,10 +28,10 @@ function onClose() {
 }
 
 function onSubmit() {
+  if (props.busy) return;
   const key = apiKey.value.trim();
   if (!key) return;
   const name = label.value.trim();
-  reset();
   emit('submit', { label: name, apiKey: key });
 }
 </script>
@@ -63,7 +63,7 @@ function onSubmit() {
     </div>
     <template #footer>
       <el-button @click="onClose">取消</el-button>
-      <el-button type="primary" :loading="busy" :disabled="!apiKey.trim()" @click="onSubmit">
+      <el-button type="primary" :loading="busy" :disabled="busy || !apiKey.trim()" @click="onSubmit">
         保存
       </el-button>
     </template>
