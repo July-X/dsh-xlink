@@ -153,7 +153,14 @@ export function createAccountSwitchPlugin(deps = {}) {
       return null;
     }
 
-    async function syncOpencode(provider, { force = false, throwOnFailure = false } = {}) {
+    let syncQueue = Promise.resolve();
+    function syncOpencode(provider, options) {
+      const result = syncQueue.then(() => syncOpencodeOnce(provider, options));
+      syncQueue = result.catch(() => {});
+      return result;
+    }
+
+    async function syncOpencodeOnce(provider, { force = false, throwOnFailure = false } = {}) {
       const creds = getCredentials();
       if (!hasCredentials(creds)) {
         return stopOrThrow(

@@ -323,6 +323,31 @@ test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key �
   assert.equal(values.get('CUSTOM_GO_KEY'), 'sk-new-2222');
 });
 
+for (const clearing of [false, true]) {
+  test(`并发 pre-step 在${clearing ? '清理' : '写入'}后重新读取指纹，不误报冲突`, async () => {
+    const ref = 'CUSTOM_KEY';
+    const { creds, values } = writableOpenCodeCreds(new Map([[ref, 'old']]));
+    const syncs = [];
+    const { listeners } = makeHarness({
+      creds,
+      routes: { opencode: ref },
+      bridgeHandler: (url, body) => {
+        if (!url.endsWith('/sync')) return { ok: true };
+        syncs.push(body);
+        if (syncs.length > 1) return { ok: true, revision: 2 };
+        return { ok: true, revision: 2, ...(clearing
+          ? { clears: [ref] } : { writes: [{ ref, key: 'new' }] }) };
+      },
+    });
+    const step = () => listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
+    await Promise.all([step(), step()]);
+    assert.deepEqual(syncs.map(s => s.conflict), [undefined, undefined]);
+    assert.deepEqual(syncs.map(s => s.fingerprints), [{ [ref]: sha('old') }, clearing ? {} : { [ref]: sha('new') }]);
+    assert.equal(syncs[1].appliedRevision, 2);
+    assert.equal(values.get(ref), clearing ? undefined : 'new');
+  });
+}
+
 test('外部来源（.env）凭据在写入前被拒绝，不会覆盖', async () => {
   const conflicts = [];
   let setCalls = 0;
