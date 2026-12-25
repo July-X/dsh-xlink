@@ -117,6 +117,7 @@ SwitchState = {
 3. **捕获真实限额错误**：插件在 `agent/request-finish` 只处理 `reason.kind === "error" && failure.code === "QUOTA"` 且 `config.provider` 属于两个受管 provider 的情况；其余全部直接 `next()`。
 4. **上报限额**：插件调 `POST /v1/quotaHit`，传 `{ provider, instance, attemptId, startTime }`。
 5. **broker 在 provider 锁内决策**：
+   - 握手、同步和限额事件都必须匹配桥绑定的实例。握手按服务返回可用性，ChatGPT 要求请求结束钩子和成功握手，OpenCode 还要求 pre-step 与完整凭据接口。插件只上报已就绪服务，壳再按实例核验。
    - 自动切换已关闭 / 该实例缺少必需能力 / `startTime < floor` / `(instance, attemptId)` 已在 `handled` 中 → 返回 `retry=false`；
    - `startTime < activeChangedAt`（说明该请求发出后 active 已被其他并发或手动操作换走）→ 不冷却当前 active，返回 `retry=true` 让本次失败请求在新 active 上重试；
    - 否则将当前 active 标为冷却（有可靠 reset 时间就用，否则 `now + 5h`），按用户顺序循环选**当前账号之后**的下一个非 paused、非冷却、已登录、凭据存在的账号；持久化新 active 与 `activeChangedAt = now`，记 `handled` 和 `lastResult`，返回 `retry=true`；

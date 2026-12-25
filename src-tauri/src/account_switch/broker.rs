@@ -48,6 +48,14 @@ pub(crate) struct InstanceCapability {
     pub(crate) updated_at: u64,
 }
 
+impl InstanceCapability {
+    fn ready(&self, provider: Provider) -> bool {
+        self.kernel_request_finish
+            && self.plugin_handshake
+            && (provider == Provider::Chatgpt || (self.pre_step && self.credentials_ready))
+    }
+}
+
 #[derive(Default)]
 struct RuntimeState {
     capabilities: HashMap<String, InstanceCapability>,
@@ -195,33 +203,28 @@ struct HandshakeCredentials {
     unset: bool,
 }
 
-pub(crate) fn handle_handshake(body: &[u8]) -> serde_json::Value {
+pub(crate) fn handle_handshake(scope: &str, body: &[u8]) -> serde_json::Value {
     let Ok(req) = serde_json::from_slice::<HandshakeRequest>(body) else {
         return serde_json::json!({ "ok": false, "error": "invalid_request" });
     };
-    if req.instance.trim().is_empty() {
-        return serde_json::json!({ "ok": false, "error": "missing_instance" });
+    if req.instance != scope {
+        return serde_json::json!({ "ok": false, "error": "instance_mismatch" });
     }
     let creds = req.credentials.unwrap_or_default();
     let hooks = req.hooks.unwrap_or_default();
     let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    let entry = rt
-        .capabilities
-        .entry(req.instance.clone())
-        .or_insert_with(|| InstanceCapability {
-            instance: req.instance,
-            kernel_version: None,
-            kernel_request_finish: false,
-            plugin_handshake: false,
-            pre_step: false,
-            credentials_ready: false,
-            updated_at: 0,
-        });
+    let Some(entry) = rt.capabilities.get_mut(scope) else {
+        return serde_json::json!({ "ok": false, "error": "unknown_instance" });
+    };
     entry.plugin_handshake = true;
     entry.pre_step = hooks.pre_step;
     entry.credentials_ready = creds.describe && creds.set && creds.resolve && creds.unset;
     entry.updated_at = now_ms();
-    serde_json::json!({ "ok": true, "protocol": 1 })
+    let response = serde_json::json!({ "ok": true, "protocol": 1,
+        "chatgpt": entry.ready(Provider::Chatgpt), "opencode": entry.ready(Provider::Opencode) });
+    drop(rt);
+    emit_changed(None);
+    response
 }
 
 #[derive(Deserialize)]
@@ -229,7 +232,6 @@ pub(crate) fn handle_handshake(body: &[u8]) -> serde_json::Value {
 struct SyncRequest {
     provider: String,
     #[serde(default)]
-    #[allow(dead_code)]
     instance: Option<String>,
     #[serde(default)]
     applied_revision: Option<u64>,
@@ -250,10 +252,13 @@ struct SyncConflict {
     detail: Option<String>,
 }
 
-pub(crate) fn handle_sync(body: &[u8]) -> serde_json::Value {
+pub(crate) fn handle_sync(scope: &str, body: &[u8]) -> serde_json::Value {
     let Ok(req) = serde_json::from_slice::<SyncRequest>(body) else {
         return serde_json::json!({ "ok": false, "error": "invalid_request" });
     };
+    if req.instance.as_deref() != Some(scope) {
+        return serde_json::json!({ "ok": false, "error": "instance_mismatch" });
+    }
     let Some(provider) = Provider::from_route(&req.provider) else {
         return serde_json::json!({ "ok": true, "managed": false });
     };
@@ -645,16 +650,28 @@ fn attempt_key(instance: &str, attempt_id: &str) -> (String, bool) {
     (key, exists)
 }
 
-pub(crate) fn handle_quota_hit(body: &[u8]) -> serde_json::Value {
+pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     let Ok(req) = serde_json::from_slice::<QuotaHitRequest>(body) else {
         return serde_json::json!({ "retry": false, "reason": "invalid-request" });
     };
     let Some(provider) = Provider::from_route(&req.provider) else {
         return serde_json::json!({ "retry": false, "reason": "unmanaged-provider" });
     };
+    if req.instance != scope {
+        return serde_json::json!({ "retry": false, "reason": "instance-mismatch" });
+    }
     let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    if !runtime()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .capabilities
+        .get(scope)
+        .is_some_and(|cap| cap.ready(provider))
+    {
+        return serde_json::json!({ "retry": false, "reason": "missing-capability" });
+    }
     let _state = state::state_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -867,6 +884,41 @@ pub(crate) fn handle_quota_hit(body: &[u8]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capability_is_provider_specific_and_bound_to_bridge() {
+        let mut cap = InstanceCapability {
+            instance: "dsh:a".into(),
+            kernel_version: None,
+            kernel_request_finish: true,
+            plugin_handshake: true,
+            pre_step: true,
+            credentials_ready: false,
+            updated_at: 0,
+        };
+        assert!(cap.ready(Provider::Chatgpt));
+        assert!(!cap.ready(Provider::Opencode));
+        cap.credentials_ready = true;
+        assert!(cap.ready(Provider::Opencode));
+        cap.pre_step = false;
+        assert!(!cap.ready(Provider::Opencode));
+        cap.kernel_request_finish = false;
+        assert!(!cap.ready(Provider::Chatgpt));
+        let body = br#"{"instance":"dsh:a","provider":"opencode","attemptId":"a"}"#;
+        assert_eq!(
+            handle_handshake("dsh:b", body)["error"],
+            "instance_mismatch"
+        );
+        assert_eq!(handle_sync("dsh:b", body)["error"], "instance_mismatch");
+        assert_eq!(
+            handle_quota_hit("dsh:b", body)["reason"],
+            "instance-mismatch"
+        );
+        assert_eq!(
+            handle_quota_hit("dsh:a", body)["reason"],
+            "missing-capability"
+        );
+    }
 
     fn c(id: &str, reauth: bool) -> CandidateInfo {
         CandidateInfo {

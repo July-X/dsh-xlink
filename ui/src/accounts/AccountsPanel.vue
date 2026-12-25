@@ -163,7 +163,8 @@ async function onSubmitOpencode({ label, apiKey }) {
           class="accounts-pill"
           :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
         >
-          {{ cap.instance }} · {{ instanceReady(cap) ? '自动切换就绪' : '当前内核仅支持手动切换' }}
+          {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
+            : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力' }}
         </span>
       </div>
       <el-alert

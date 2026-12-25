@@ -20,7 +20,7 @@ function readBridgeConfig(env = process.env) {
   const rawUrl = env.XLINK_BUILTIN_BRIDGE_URL || env.DSH_XLINK_BUILTIN_BRIDGE_URL || '';
   const token = env.XLINK_BUILTIN_BRIDGE_TOKEN || env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN || '';
   const instance = env.XLINK_ACCOUNT_SWITCH_INSTANCE || '';
-  if (!rawUrl || !token) return null;
+  if (!rawUrl || !token || !instance) return null;
   const base = rawUrl.replace(/\/+$/, '');
   return { base, token, instance };
 }
@@ -104,9 +104,9 @@ export function createAccountSwitchPlugin(deps = {}) {
     const getCredentials = () => getService(ctx, 'credentials');
 
     async function reportHandshake() {
-      const creds = getCredentials();
       try {
-        await postBridge(fetchImpl, bridge, '/v1/account-switch/handshake', {
+        const creds = getCredentials();
+        return await postBridge(fetchImpl, bridge, '/v1/account-switch/handshake', {
           protocol: 1,
           instance: bridge.instance,
           hooks: { preStep: true },
@@ -367,7 +367,7 @@ export function createAccountSwitchPlugin(deps = {}) {
       return true;
     }
 
-    void reportHandshake();
+    const handshake = reportHandshake();
 
     ctx.on('agent/pre-step', async (payload, next) => {
       const provider = payload?.modelSelection?.provider;
@@ -390,6 +390,17 @@ export function createAccountSwitchPlugin(deps = {}) {
       }
       const isOpencode = MANAGED_OPENCODE.has(provider);
       const poolKey = isOpencode ? 'opencode' : 'chatgpt';
+      const ready = await handshake;
+      if (!ready?.ok || ready[poolKey] !== true) return pass();
+      if (isOpencode) {
+        try {
+          const creds = getCredentials();
+          if (!['describe', 'set', 'resolve', 'unset'].every(key => typeof creds?.[key] === 'function')
+              || !configuredOpencodeRefs(ctx)?.refs) return pass();
+        } catch {
+          return pass();
+        }
+      }
       const stepKey = `${payload?.agent?.id ?? 'unknown'}:${payload?.turn ?? 0}:${payload?.step ?? 0}`;
       const used = stepRetries.get(stepKey) ?? 0;
       const cap = knownAccountCounts.get(poolKey);

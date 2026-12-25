@@ -109,7 +109,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
           loading: false,
           busy: false,
           enabled: true,
-          instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true }],
+          instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true, preStep: true, credentialsReady: false }],
           lastResult: { at: Date.now(), provider: 'chatgpt', reason: 'quota-switched' },
           authorizing: false,
           readError: '',
@@ -152,7 +152,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
     })
   );
   assert.match(html, /自动切换账号/);
-  assert.match(html, /自动切换就绪/);
+  assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力/);
   assert.match(html, /额度用尽，已自动切换/);
   assert.match(html, /a\*\*\*@example\.com/);
   assert.match(html, /冷却中/);

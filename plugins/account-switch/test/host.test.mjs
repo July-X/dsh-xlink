@@ -48,7 +48,8 @@ function makeHarness({ creds, bridgeHandler, env, routes } = {}) {
     const out = bridgeHandler ? await bridgeHandler(url, body) : { ok: true };
     return {
       ok: true,
-      text: async () => JSON.stringify(out),
+      text: async () => JSON.stringify(url.endsWith('/handshake')
+        ? { chatgpt: true, opencode: true, ...out } : out),
     };
   };
   const apply = createAccountSwitchPlugin({
@@ -104,6 +105,19 @@ test('启动上报 handshake 能力；缺 bridge 时静默 fail-open', async () 
 
   const empty = makeHarness({ env: {} });
   assert.equal(empty.listeners.size, 0);
+});
+
+test('握手不支持或缺凭据接口时保留原错误，不提交 quotaHit', async () => {
+  for (const [provider, ready] of [['opencode', true], ['xlink-openai-chatgpt', false]]) {
+    const { listeners, requests } = makeHarness({
+      bridgeHandler: () => ({ ok: true, chatgpt: ready, opencode: ready }),
+    });
+    const result = await listeners.get('agent/request-finish')({
+      config: { provider }, reason: { kind: 'error', failure: { code: 'QUOTA' } },
+    }, () => 'pass');
+    assert.equal(result, 'pass');
+    assert.equal(requests.length, 1);
+  }
 });
 
 test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透传 next()', async () => {
