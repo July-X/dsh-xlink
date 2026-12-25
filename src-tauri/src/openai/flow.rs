@@ -410,22 +410,52 @@ pub(crate) fn switch_active(
     let _serial = super::refresh::refresh_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if !paths.vault_file.is_file() {
-        return Err("尚未登录任何 ChatGPT 账号".into());
+    let mut loaded = SwitchVault::load(paths, mode, |service, account| {
+        deps.keyring_get(service, account)
+    })?
+    .ok_or("尚未登录任何 ChatGPT 账号")?;
+    loaded.switch_to(sub)?;
+    Ok(loaded.snapshot())
+}
+
+/// 手动和自动切换共用同一次读取。调用方从加载到提交全程持有 refresh 锁。
+pub(crate) struct SwitchVault {
+    file: PathBuf,
+    key: [u8; 32],
+    accounts: Accounts,
+}
+
+impl SwitchVault {
+    pub(crate) fn load(
+        paths: &FlowPaths,
+        mode: &str,
+        get: impl Fn(&str, &str) -> vault::GetResult,
+    ) -> Result<Option<Self>, String> {
+        if !paths.vault_file.is_file() {
+            return Ok(None);
+        }
+        let key = vault::load_file_key_with(mode, &paths.xlink_home, get, |_, _, _| {
+            Err("切换账号不会创建凭据密钥".to_string())
+        })?;
+        let accounts = vault::load_accounts(&paths.vault_file, &key)?;
+        Ok(Some(Self {
+            file: paths.vault_file.clone(),
+            key,
+            accounts,
+        }))
     }
-    let key = vault::load_file_key_with(
-        mode,
-        &paths.xlink_home,
-        |service, account| deps.keyring_get(service, account),
-        |_, _, _| Err("切换账号不会创建凭据密钥".to_string()),
-    )?;
-    let mut accounts = vault::load_accounts(&paths.vault_file, &key)?;
-    if !accounts.entries.contains_key(sub) {
-        return Err("目标账号不存在或已被移除".into());
+
+    pub(crate) fn snapshot(&self) -> AccountsSnapshot {
+        snapshot_from(&self.accounts)
     }
-    accounts.active = Some(sub.to_string());
-    vault::save_accounts(&paths.vault_file, &key, &accounts)?;
-    Ok(snapshot_from(&accounts))
+
+    pub(crate) fn switch_to(&mut self, sub: &str) -> Result<(), String> {
+        if !self.accounts.entries.contains_key(sub) {
+            return Err("目标账号不存在或已被移除".into());
+        }
+        self.accounts.active = Some(sub.to_string());
+        vault::save_accounts(&self.file, &self.key, &self.accounts)
+    }
 }
 
 /// 移除单个账号；若移除的是当前 active，则自动顺延到剩余首个账号（或置空）。
