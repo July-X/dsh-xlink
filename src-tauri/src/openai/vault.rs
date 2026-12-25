@@ -166,6 +166,25 @@ pub(crate) fn keyring_account(mode: &str, xlink_home: &Path) -> String {
 /// 上抛：宁可让这一轮登录失败，也不能动用户已有的凭据。
 pub(crate) type GetResult = Result<Option<String>, String>;
 
+/// 首次创建文件密钥时串行化（ChatGPT 与 OpenCode 共用钥匙串条目，各自的账号锁拦不住并发首登）。
+static FILE_KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn existing_file_key(existing: &str, account: &str) -> Result<[u8; 32], String> {
+    hex32(existing).map_err(|()| {
+        format!(
+            "系统凭据库里存的文件密钥不是 64 位 hex（条目 {account}）；请手工删除该条目后重试登录"
+        )
+    })
+}
+
+fn file_key_read_error(error: String, account: &str) -> String {
+    format!(
+        "读取系统凭据库失败（条目 {account}）：{error}。\
+         本次登录已中止，未改动任何现有凭据；\
+         请解锁系统钥匙串（或允许本应用访问）后重试"
+    )
+}
+
 /// 取文件密钥：库里有就复用；确实没有（首次）就生成并存入；**读失败上抛**。
 pub(crate) fn load_file_key_with(
     mode: &str,
@@ -174,27 +193,20 @@ pub(crate) fn load_file_key_with(
     put: impl Fn(&str, &str, &str) -> Result<(), String>,
 ) -> Result<[u8; 32], String> {
     let account = keyring_account(mode, xlink_home);
-    // ChatGPT 与 OpenCode 共用钥匙串条目，各自的账号锁无法串行化首次创建。
-    static FILE_KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = FILE_KEY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // 快路径：已有密钥的读取不拿 FILE_KEY_LOCK，避免和对端首次创建/其他读取互相排队。
     match get(KEYRING_SERVICE, &account) {
-        Ok(Some(existing)) => {
-            return hex32(&existing).map_err(|()| {
-                format!(
-                    "系统凭据库里存的文件密钥不是 64 位 hex（条目 {account}）；请手工删除该条目后重试登录"
-                )
-            });
-        }
+        Ok(Some(existing)) => return existing_file_key(&existing, &account),
         // 库里确实没有 → 首次登录，往下生成。
         Ok(None) => {}
         // 读失败 ≠ 不存在：不生成、不覆盖，把底层原因如实带出去。
-        Err(error) => {
-            return Err(format!(
-                "读取系统凭据库失败（条目 {account}）：{error}。\
-                 本次登录已中止，未改动任何现有凭据；\
-                 请解锁系统钥匙串（或允许本应用访问）后重试"
-            ));
-        }
+        Err(error) => return Err(file_key_read_error(error, &account)),
+    }
+    let _guard = FILE_KEY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // 等锁期间另一端可能刚创建：拿锁后再读一次，仍没有才生成，避免覆盖已有密钥。
+    match get(KEYRING_SERVICE, &account) {
+        Ok(Some(existing)) => return existing_file_key(&existing, &account),
+        Ok(None) => {}
+        Err(error) => return Err(file_key_read_error(error, &account)),
     }
     use rand::Rng;
     let mut key = [0u8; 32];
@@ -551,6 +563,49 @@ mod tests {
             .insert((KEYRING_SERVICE.to_string(), account), "zz".into());
         let error = load_file_key_with("release", home, get, put).unwrap_err();
         assert!(error.contains("不是 64 位 hex"), "{error}");
+    }
+
+    #[test]
+    fn existing_file_key_does_not_wait_on_creation_lock_or_regenerate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        let home = Path::new("/home/existing/.dsh-xlink");
+        let account = keyring_account("release", home);
+        let secret = "cd".repeat(32);
+        let expected = hex32(&secret).unwrap();
+        let guard = FILE_KEY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let gets = AtomicUsize::new(0);
+            let puts = AtomicUsize::new(0);
+            let key = load_file_key_with(
+                "release",
+                home,
+                |service, requested| {
+                    assert_eq!(service, KEYRING_SERVICE);
+                    assert_eq!(requested, account);
+                    gets.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(secret.clone()))
+                },
+                |_, _, _| {
+                    puts.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+            );
+            let _ = tx.send(());
+            (
+                key,
+                gets.load(Ordering::SeqCst),
+                puts.load(Ordering::SeqCst),
+            )
+        });
+        let finished = rx.recv_timeout(std::time::Duration::from_secs(1)).is_ok();
+        drop(guard);
+        let (key, gets, puts) = handle.join().unwrap();
+        assert!(finished, "已有密钥的读取不应等待 FILE_KEY_LOCK");
+        assert_eq!(key.unwrap(), expected);
+        assert_eq!(gets, 1, "已有密钥只读取一次，不进入二次生成路径");
+        assert_eq!(puts, 0, "已有密钥不得重新生成/覆盖");
     }
 
     /// **读失败不等于「库里没有」**——这条防的是把用户现有登录改到解不开。

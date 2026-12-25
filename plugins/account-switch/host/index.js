@@ -367,7 +367,17 @@ export function createAccountSwitchPlugin(deps = {}) {
       return true;
     }
 
-    const handshake = reportHandshake();
+    let handshake = reportHandshake();
+    if (typeof ctx.inject === 'function') {
+      try {
+        // 凭据服务可能晚于本插件激活；服务就绪（或重载）后必须重报能力。
+        ctx.inject(['credentials'], () => {
+          handshake = reportHandshake();
+        });
+      } catch {
+        // fail-open：拿不到注入入口时仍保留启动握手。
+      }
+    }
 
     ctx.on('agent/pre-step', async (payload, next) => {
       const provider = payload?.modelSelection?.provider;
@@ -390,7 +400,11 @@ export function createAccountSwitchPlugin(deps = {}) {
       }
       const isOpencode = MANAGED_OPENCODE.has(provider);
       const poolKey = isOpencode ? 'opencode' : 'chatgpt';
-      const ready = await handshake;
+      let ready = await handshake;
+      if (!ready?.ok) {
+        handshake = reportHandshake();
+        ready = await handshake;
+      }
       if (!ready?.ok || ready[poolKey] !== true) return pass();
       if (isOpencode) {
         try {

@@ -437,11 +437,13 @@ pub async fn openai_models_selection_set(
 }
 
 /// 退出登录（清活跃账号与令牌；远端吊销未确认时文案如实说明）。
+///
+/// `expected_account_count` 是用户确认时的账号数；数量已变则拒绝退出，且不取消进行中的登录。
 #[tauri::command]
-pub async fn openai_logout(app: AppHandle) -> Result<AccountStatus, String> {
-    if let Some(pending) = session().lock().unwrap_or_else(|p| p.into_inner()).take() {
-        pending.cancel.store(true, Ordering::SeqCst);
-    }
+pub async fn openai_logout(
+    app: AppHandle,
+    expected_account_count: usize,
+) -> Result<AccountStatus, String> {
     crate::commands::blocking(move || {
         let guard = crate::account_switch::broker::provider_lock(
             crate::account_switch::broker::Provider::Chatgpt,
@@ -451,7 +453,19 @@ pub async fn openai_logout(app: AppHandle) -> Result<AccountStatus, String> {
         let paths = flow_paths();
         let transport = production_transport(&app);
         let mode = settings::current_mode().as_str().to_string();
-        match flow::run_logout(&paths, &transport, &mode) {
+        // 数量最终复核通过后才取消 pending；回调在 provider + refresh 锁内执行，会话锁不反序。
+        let cancel_pending = || {
+            if let Some(pending) = session().lock().unwrap_or_else(|p| p.into_inner()).take() {
+                pending.cancel.store(true, Ordering::SeqCst);
+            }
+        };
+        match flow::run_logout_checked(
+            &paths,
+            &transport,
+            &mode,
+            expected_account_count,
+            cancel_pending,
+        ) {
             Ok(warning) => {
                 *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning;
                 crate::account_switch::broker::note_manual_change_locked(
@@ -461,6 +475,7 @@ pub async fn openai_logout(app: AppHandle) -> Result<AccountStatus, String> {
                 emit_account_changed(&app);
                 Ok(status_payload(&app))
             }
+            Err(error) if error.starts_with(flow::LOGOUT_COUNT_CHANGED) => Err(error),
             Err(error) => {
                 // 退出失败不广播：状态未变。
                 Err(format!("退出失败：{error}；可重试；若持续失败请查看日志"))

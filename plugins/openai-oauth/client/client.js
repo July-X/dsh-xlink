@@ -220,6 +220,7 @@ window.__ModuleLoader__.load({
         setLastCommand(command);
         setError("");
         try {
+          let invokeArgs;
           if (command === "openai_logout") {
             const current = await invokeOrNull()("openai_account_status");
             setStatus(current);
@@ -233,8 +234,9 @@ window.__ModuleLoader__.load({
               return;
             }
             setLogoutCount(null);
+            invokeArgs = { expectedAccountCount: count };
           }
-          setStatus(await invokeOrNull()(command));
+          setStatus(await invokeOrNull()(command, invokeArgs));
           if (command === "openai_catalog_refresh") setCatalogNonce((value) => value + 1);
         } catch (invokeError) {
           setError(String(invokeError));

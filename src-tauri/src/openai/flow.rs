@@ -496,17 +496,53 @@ pub(crate) fn remove_account_with_order(
     Ok((snapshot, warning))
 }
 
+/// 退出时账号数量已变化的错误前缀；命令层据此原样返回而不包装成可重试失败。
+pub(crate) const LOGOUT_COUNT_CHANGED: &str = "账号数量已变化";
+
+fn logout_count_changed(expected: usize, actual: usize) -> String {
+    format!("{LOGOUT_COUNT_CHANGED}（确认时 {expected} 个，当前 {actual} 个），请重新确认后再退出")
+}
+
 /// 先提交本地清理，再尽力吊销；警告与本地存储失败分开返回。
+#[cfg(test)]
 pub(crate) fn run_logout(
     paths: &FlowPaths,
     deps: &impl FlowTransport,
     mode: &str,
+) -> Result<Option<String>, String> {
+    run_logout_with(paths, deps, mode, None, || {})
+}
+
+/// 带账号数量前置条件的退出：在调用方 provider 锁 + 本函数 refresh 锁内复核后才清空；
+/// 数量不一致不调用 `on_commit`（不取消进行中的登录）、不写库、不吊销。
+pub(crate) fn run_logout_checked(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    expected_account_count: usize,
+    on_commit: impl FnOnce(),
+) -> Result<Option<String>, String> {
+    run_logout_with(paths, deps, mode, Some(expected_account_count), on_commit)
+}
+
+fn run_logout_with(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    expected_account_count: Option<usize>,
+    on_commit: impl FnOnce(),
 ) -> Result<Option<String>, String> {
     let entries = {
         let _serial = super::refresh::refresh_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if !paths.vault_file.exists() {
+            if let Some(expected) = expected_account_count {
+                if expected != 0 {
+                    return Err(logout_count_changed(expected, 0));
+                }
+            }
+            on_commit();
             return Ok(None);
         }
         let key = vault::load_file_key_with(
@@ -516,6 +552,12 @@ pub(crate) fn run_logout(
             |service, account, secret| deps.keyring_put(service, account, secret),
         )?;
         let accounts = vault::load_accounts(&paths.vault_file, &key)?;
+        if let Some(expected) = expected_account_count {
+            if accounts.entries.len() != expected {
+                return Err(logout_count_changed(expected, accounts.entries.len()));
+            }
+        }
+        on_commit();
         // 清空历史非活跃条目，不能留下可复用的备用认证。
         vault::save_accounts(&paths.vault_file, &key, &Accounts::default())?;
         accounts.entries
@@ -663,7 +705,7 @@ pub(crate) mod tests {
     use crate::openai::testkeys::{KEY1_N, KEY1_PKCS1};
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     /// **模拟授权服务器**（开发计划 §10：CI 用模拟服务，真实账号令牌
@@ -729,6 +771,7 @@ pub(crate) mod tests {
                 revoke_refresh: Arc::clone(&self.revoke_refresh),
                 deny_in_browser: false,
                 cancel_after_jwks: None,
+                network_calls: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -882,10 +925,12 @@ pub(crate) mod tests {
         revoke_refresh: Arc<AtomicBool>,
         deny_in_browser: bool,
         cancel_after_jwks: Option<Arc<AtomicBool>>,
+        network_calls: Arc<AtomicUsize>,
     }
 
     impl FlowTransport for MockTransport {
         fn get_json(&self, url: &str) -> Result<String, Failure> {
+            self.network_calls.fetch_add(1, Ordering::SeqCst);
             let result = plain_http(url, "GET", "", None);
             if url.ends_with("/jwks") {
                 if let Some(cancel) = &self.cancel_after_jwks {
@@ -895,9 +940,11 @@ pub(crate) mod tests {
             result
         }
         fn post_json(&self, url: &str, body: &str) -> Result<String, Failure> {
+            self.network_calls.fetch_add(1, Ordering::SeqCst);
             plain_http(url, "POST-JSON", body, None)
         }
         fn post_form(&self, url: &str, pairs: &[(&str, &str)]) -> Result<String, Failure> {
+            self.network_calls.fetch_add(1, Ordering::SeqCst);
             let body = pairs
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
@@ -964,6 +1011,7 @@ pub(crate) mod tests {
         }
 
         fn get_json_with_auth(&self, url: &str, bearer: &str) -> Result<String, Failure> {
+            self.network_calls.fetch_add(1, Ordering::SeqCst);
             plain_http(url, "GET", "", Some(bearer))
         }
     }
@@ -1207,6 +1255,91 @@ pub(crate) mod tests {
             .unwrap()
             .active
             .is_some());
+    }
+
+    #[test]
+    fn checked_logout_requires_matching_account_count_before_any_side_effect() {
+        use std::cell::Cell;
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("logout-checked", issuer.port());
+        run_authorize(&paths, &transport, "release", &AtomicBool::new(false)).unwrap();
+        let key = transport.vault_key().unwrap();
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let mut second = accounts.entries["mock-sub-1"].clone();
+        second.sub = "u2".into();
+        second.email = Some("b@example.com".into());
+        second.refresh_token = String::new();
+        accounts.entries.insert("u2".into(), second);
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+        let before = transport.read_vault(&paths.vault_file).unwrap();
+        assert_eq!(before.entries.len(), 2);
+        let keyring_before = transport.keyring.lock().unwrap().clone();
+        let network_before = transport.network_calls.load(Ordering::SeqCst);
+
+        // expected=0 / 更小 / 更大：都必须拒绝，且不取消登录、不写库、不试图吊销。
+        for wrong in [0usize, 1, 3] {
+            let cancelled = Cell::new(false);
+            let error =
+                run_logout_checked(&paths, &transport, "release", wrong, || cancelled.set(true))
+                    .expect_err("账号数量不一致必须拒绝退出");
+            assert!(error.contains("账号数量已变化"), "{error}");
+            assert!(error.contains("请重新确认"), "{error}");
+            assert!(!cancelled.get(), "数量不一致不得取消进行中的登录");
+            assert_eq!(transport.read_vault(&paths.vault_file).unwrap(), before);
+            assert_eq!(transport.keyring.lock().unwrap().clone(), keyring_before);
+            assert_eq!(
+                transport.network_calls.load(Ordering::SeqCst),
+                network_before,
+                "数量不一致不得尝试远端吊销"
+            );
+        }
+
+        // 数量匹配：先回调确认提交，再清空并保留原有吊销警告行为。
+        let commits = Cell::new(0);
+        let warning = run_logout_checked(&paths, &transport, "release", 2, || {
+            commits.set(commits.get() + 1)
+        })
+        .unwrap();
+        assert_eq!(commits.get(), 1);
+        assert!(warning
+            .as_deref()
+            .is_some_and(|text| text.contains("本地已退出")));
+        assert_eq!(
+            transport.read_vault(&paths.vault_file).unwrap(),
+            Accounts::default()
+        );
+
+        // 已清空后 expected=0 匹配：重复退出无警告，仍取消 pending。
+        let cancelled = Cell::new(false);
+        assert!(
+            run_logout_checked(&paths, &transport, "release", 0, || { cancelled.set(true) })
+                .unwrap()
+                .is_none()
+        );
+        assert!(cancelled.get());
+        assert_eq!(
+            transport.read_vault(&paths.vault_file).unwrap(),
+            Accounts::default()
+        );
+        let _ = std::fs::remove_dir_all(paths.mode_dir.parent().unwrap());
+
+        // 空库（文件不存在）：expected 非 0 是不匹配；0 匹配且不创建凭据文件。
+        let missing = flow_test_paths("logout-checked-empty", issuer.port());
+        let cancelled = Cell::new(false);
+        let error = run_logout_checked(&missing, &transport, "release", 1, || cancelled.set(true))
+            .unwrap_err();
+        assert!(error.contains("账号数量已变化"), "{error}");
+        assert!(!cancelled.get());
+        assert!(!missing.vault_file.exists());
+        let cancelled = Cell::new(false);
+        assert!(run_logout_checked(&missing, &transport, "release", 0, || {
+            cancelled.set(true)
+        })
+        .unwrap()
+        .is_none());
+        assert!(cancelled.get());
+        assert!(!missing.vault_file.exists(), "空库退出不创建凭据文件");
     }
 
     /// 浏览器侧拒绝（error=access_denied）：流程如实失败，vault 不落任何账号。

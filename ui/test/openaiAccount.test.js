@@ -19,9 +19,13 @@ const { accountStore, refreshAccount, runAccountAction, accountText, followAccou
 
 test('账号动作复用内核命令，退出失败不能假报未登录', async () => {
   const calls = [];
-  invoke = async (command) => {
+  let logoutArgs;
+  invoke = async (command, args) => {
     calls.push(command);
-    if (command === 'openai_logout') throw new Error('vault unavailable');
+    if (command === 'openai_logout') {
+      logoutArgs = args;
+      throw new Error('vault unavailable');
+    }
     return { phase: 'authorized', email: 'z***@example.com', accountCount: 3 };
   };
   await refreshAccount();
@@ -34,6 +38,7 @@ test('账号动作复用内核命令，退出失败不能假报未登录', async
   assert.equal(accountStore.status.phase, 'authorized');
   assert.match(accountStore.error, /vault unavailable/);
   assert.ok(calls.includes('openai_logout'));
+  assert.deepEqual(logoutArgs, { expectedAccountCount: 3 });
   assert.ok(calls.every((cmd) => ['openai_logout', 'openai_account_status'].includes(cmd)));
 });
 

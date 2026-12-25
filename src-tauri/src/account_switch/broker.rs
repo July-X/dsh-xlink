@@ -653,8 +653,7 @@ struct QuotaHitRequest {
     reset_at_ms: Option<u64>,
 }
 
-fn mark_handled(key: (String, u64, String)) {
-    let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
+fn mark_handled(rt: &mut RuntimeState, key: (String, u64, String)) {
     if rt.generations.get(&key.0) != Some(&key.1) || rt.handled.contains(&key) {
         return;
     }
@@ -662,6 +661,46 @@ fn mark_handled(key: (String, u64, String)) {
         rt.handled.pop_front();
     }
     rt.handled.push_back(key);
+}
+
+/// 一次配额事件的代次凭据：拿 provider 锁前捕获，拿锁后复验，防止旧代在途请求提交状态。
+struct QuotaAttempt {
+    key: (String, u64, String),
+}
+
+impl QuotaAttempt {
+    fn begin(
+        rt: &RuntimeState,
+        scope: &str,
+        attempt_id: &str,
+        provider: Provider,
+    ) -> Result<Self, &'static str> {
+        if !rt
+            .capabilities
+            .get(scope)
+            .is_some_and(|cap| cap.ready(provider))
+        {
+            return Err("missing-capability");
+        }
+        Ok(Self {
+            key: rt.attempt_key(scope, attempt_id),
+        })
+    }
+
+    /// 返回事件是否已处理；代次已变或能力不再就绪时不交给提交路径。
+    fn resume(&self, rt: &RuntimeState, provider: Provider) -> Result<bool, &'static str> {
+        if rt.generations.get(&self.key.0) != Some(&self.key.1) {
+            return Err("stale-generation");
+        }
+        if !rt
+            .capabilities
+            .get(&self.key.0)
+            .is_some_and(|cap| cap.ready(provider))
+        {
+            return Err("missing-capability");
+        }
+        Ok(rt.handled.contains(&self.key))
+    }
 }
 
 pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
@@ -674,20 +713,23 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     if req.instance != scope {
         return serde_json::json!({ "retry": false, "reason": "instance-mismatch" });
     }
+    let attempt = {
+        let rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
+        match QuotaAttempt::begin(&rt, scope, &req.attempt_id, provider) {
+            Ok(attempt) => attempt,
+            Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
+        }
+    };
     let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    if !rt
-        .capabilities
-        .get(scope)
-        .is_some_and(|cap| cap.ready(provider))
-    {
-        return serde_json::json!({ "retry": false, "reason": "missing-capability" });
-    }
-    let key = rt.attempt_key(scope, &req.attempt_id);
-    let already_handled = rt.handled.contains(&key);
-    drop(rt);
+    // 持 runtime 锁到所有状态修改/落盘结束，与 record_kernel_capability 的 restart 串行；
+    // 锁顺序 provider → runtime → state（持锁期间不得再取 runtime）。
+    let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
+    let already_handled = match attempt.resume(&rt, provider) {
+        Ok(already_handled) => already_handled,
+        Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
+    };
     let _state = state::state_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -759,7 +801,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             "disabled" | "before-manual-floor" | "credential-conflict"
         )
     {
-        mark_handled(key);
+        mark_handled(&mut rt, attempt.key.clone());
     }
 
     if let Some((cooled_id, until)) = decision.cooled_account {
@@ -912,6 +954,83 @@ mod tests {
         assert_ne!(old, rt.attempt_key("dsh:a", "turn:1"));
         assert!(!rt.handled.contains(&old));
         assert!(rt.handled.contains(&rt.attempt_key("dsh:b", "turn:1")));
+    }
+
+    fn ready_capability(scope: &str) -> InstanceCapability {
+        InstanceCapability {
+            instance: scope.into(),
+            kernel_version: None,
+            kernel_request_finish: true,
+            plugin_handshake: true,
+            pre_step: true,
+            credentials_ready: true,
+            updated_at: 0,
+        }
+    }
+
+    fn ready_runtime(scope: &str) -> RuntimeState {
+        let mut rt = RuntimeState::default();
+        rt.restart(scope);
+        rt.capabilities
+            .insert(scope.to_string(), ready_capability(scope));
+        rt
+    }
+
+    #[test]
+    fn stale_quota_attempt_rejected_after_restart_while_waiting_for_provider_lock() {
+        let scope = "dsh:quota-wait";
+        let mut rt = ready_runtime(scope);
+        let attempt = QuotaAttempt::begin(&rt, scope, "turn:1", Provider::Chatgpt).unwrap();
+        // 等 provider 锁期间同一实例重启并重新握手。
+        rt.restart(scope);
+        rt.capabilities.get_mut(scope).unwrap().plugin_handshake = true;
+        assert_eq!(
+            attempt.resume(&rt, Provider::Chatgpt),
+            Err("stale-generation")
+        );
+        assert!(rt.handled.is_empty(), "旧代事件不得改写已处理集合");
+        // 重启后的同名 attemptId 是新代事件，不继承旧代的已处理状态。
+        let fresh = QuotaAttempt::begin(&rt, scope, "turn:1", Provider::Chatgpt).unwrap();
+        assert_ne!(attempt.key, fresh.key);
+        assert_eq!(fresh.resume(&rt, Provider::Chatgpt), Ok(false));
+    }
+
+    #[test]
+    fn quota_attempt_requires_ready_capability_before_and_after_waiting() {
+        let scope = "dsh:quota-cap";
+        let mut rt = RuntimeState::default();
+        rt.restart(scope);
+        assert_eq!(
+            QuotaAttempt::begin(&rt, scope, "turn:1", Provider::Opencode).err(),
+            Some("missing-capability")
+        );
+        rt.capabilities
+            .insert(scope.to_string(), ready_capability(scope));
+        let attempt = QuotaAttempt::begin(&rt, scope, "turn:1", Provider::Opencode).unwrap();
+        // 等待 provider 锁期间能力降级（代次不变）也必须拒绝提交。
+        rt.capabilities.get_mut(scope).unwrap().pre_step = false;
+        assert_eq!(
+            attempt.resume(&rt, Provider::Opencode),
+            Err("missing-capability")
+        );
+        assert!(rt.handled.is_empty());
+    }
+
+    #[test]
+    fn stale_generation_cannot_mark_handled_after_restart() {
+        let scope = "dsh:quota-commit";
+        let mut rt = ready_runtime(scope);
+        let old = rt.attempt_key(scope, "turn:1");
+        mark_handled(&mut rt, old.clone());
+        assert!(rt.handled.contains(&old));
+        rt.restart(scope);
+        mark_handled(&mut rt, old.clone());
+        assert!(!rt.handled.contains(&old));
+        assert!(rt.handled.is_empty());
+        let fresh = rt.attempt_key(scope, "turn:1");
+        assert!(!rt.handled.contains(&fresh));
+        mark_handled(&mut rt, fresh.clone());
+        assert!(rt.handled.contains(&fresh));
     }
 
     #[test]

@@ -38,6 +38,7 @@ const {
   setAutoSwitchEnabled,
   addOpencodeAccount,
   switchOpencodeAccount,
+  logoutAllChatgpt,
   openAccountsTab,
   pendingUsageTab,
 } = await import('../src/accounts/accounts.js');
@@ -83,9 +84,14 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', a
 
   await addOpencodeAccount('备用', 'sk-secret-2222');
   await switchOpencodeAccount('oc-1');
+  await logoutAllChatgpt(3);
   assert.ok(calls.some(([cmd]) => cmd === 'account_switch_set_enabled'));
   assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_add'));
   assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_switch'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'openai_logout' && args?.expectedAccountCount === 3));
+  assert.match(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'),
+    /const count = accountsStore\.chatgpt\.accounts\.length[\s\S]*logoutAllChatgpt\(count\)/);
 });
 
 test('动作中卸载并重新挂载，成功和失败都释放忙碌状态且能再次操作', async () => {

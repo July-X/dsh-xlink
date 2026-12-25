@@ -137,8 +137,9 @@ export async function removeChatgptAccount(sub) {
 export const refreshChatgptCatalog = () =>
   runChatgptStatusAction('刷新模型列表', () => invoke('openai_catalog_refresh'));
 
-export async function logoutAllChatgpt() {
-  const res = await runChatgptStatusAction('全部退出', () => invoke('openai_logout'));
+export async function logoutAllChatgpt(expectedAccountCount) {
+  const res = await runChatgptStatusAction('全部退出', () =>
+    invoke('openai_logout', { expectedAccountCount }));
   await loadAccounts();
   return res;
 }

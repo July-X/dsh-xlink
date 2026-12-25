@@ -26,13 +26,14 @@ function modelServices(routes = DEFAULT_ROUTES) {
   };
 }
 
-function makeHarness({ creds, bridgeHandler, env, routes } = {}) {
+function makeHarness({ creds, getCredentials, bridgeHandler, env, routes } = {}) {
   const listeners = new Map();
   const requests = [];
+  const injections = [];
   const services = modelServices(routes);
   const ctx = {
     get: (key) => {
-      if (key === 'credentials') return creds;
+      if (key === 'credentials') return getCredentials ? getCredentials() : creds;
       if (key === 'llm') return services.llm;
       if (key === 'settings') return services.settings;
       return undefined;
@@ -40,6 +41,11 @@ function makeHarness({ creds, bridgeHandler, env, routes } = {}) {
     on: (event, fn) => {
       listeners.set(event, fn);
       return () => listeners.delete(event);
+    },
+    inject: (deps, callback) => {
+      const injection = { deps, callback };
+      injections.push(injection);
+      return { dispose() {} };
     },
   };
   const fetch = async (url, init) => {
@@ -61,7 +67,7 @@ function makeHarness({ creds, bridgeHandler, env, routes } = {}) {
     },
   });
   apply(ctx);
-  return { listeners, requests };
+  return { listeners, requests, injections };
 }
 
 function writableOpenCodeCreds(initial = new Map()) {
@@ -118,6 +124,80 @@ test('握手不支持或缺凭据接口时保留原错误，不提交 quotaHit',
     assert.equal(result, 'pass');
     assert.equal(requests.length, 1);
   }
+});
+
+test('凭据服务晚到时会重新握手并恢复 OpenCode 自动切换', async () => {
+  let creds;
+  const fullCreds = {
+    describe: async () => ({}),
+    set: async () => {},
+    resolve: async () => ({}),
+    unset: async () => {},
+  };
+  const { listeners, requests, injections } = makeHarness({
+    getCredentials: () => creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/handshake')) {
+        const c = body.credentials;
+        return {
+          ok: true,
+          chatgpt: true,
+          opencode: Boolean(c.describe && c.set && c.resolve && c.unset),
+        };
+      }
+      if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2 };
+      return { ok: true };
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(requests.filter((r) => r.url.endsWith('/handshake')).length, 1);
+  assert.equal(requests[0].body.credentials.describe, false);
+
+  creds = fullCreds;
+  const injected = injections.find((entry) => entry.deps.includes('credentials'));
+  assert.ok(injected);
+  await injected.callback();
+  const handshakes = requests.filter((r) => r.url.endsWith('/handshake'));
+  assert.equal(handshakes.length, 2);
+  assert.equal(handshakes[1].body.credentials.unset, true);
+
+  const result = await listeners.get('agent/request-finish')({
+    agent: { id: 'a-late' },
+    turn: 1,
+    step: 1,
+    attemptId: 's:1',
+    startTime: 100,
+    config: { provider: 'opencode' },
+    reason: { kind: 'error', failure: { code: 'QUOTA' } },
+  }, () => 'pass');
+  assert.equal(result.kind, 'retry');
+  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
+});
+
+test('握手临时失败会在下一次额度事件前重试', async () => {
+  let handshakeCalls = 0;
+  const { listeners, requests } = makeHarness({
+    bridgeHandler: (url) => {
+      if (url.endsWith('/handshake')) {
+        handshakeCalls += 1;
+        return handshakeCalls === 1 ? { ok: false, error: 'temporary' } : { ok: true };
+      }
+      if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2 };
+      return { ok: true };
+    },
+  });
+  const result = await listeners.get('agent/request-finish')({
+    agent: { id: 'a-retry' },
+    turn: 1,
+    step: 1,
+    attemptId: 's:1',
+    startTime: 100,
+    config: { provider: 'xlink-openai-chatgpt' },
+    reason: { kind: 'error', failure: { code: 'QUOTA' } },
+  }, () => 'pass');
+  assert.equal(result.kind, 'retry');
+  assert.equal(handshakeCalls, 2);
+  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
 });
 
 test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透传 next()', async () => {

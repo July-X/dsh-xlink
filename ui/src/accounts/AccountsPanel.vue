@@ -94,13 +94,14 @@ async function onRemoveChatgpt(item) {
 }
 
 async function onLogoutAll() {
+  const count = accountsStore.chatgpt.accounts.length;
   const ok = await confirmDialog(
     '全部退出',
-    `确定退出并清空全部 ${accountsStore.chatgpt.accounts.length} 个 ChatGPT 账号的本地凭据？`,
+    `确定退出并清空全部 ${count} 个 ChatGPT 账号的本地凭据，并尝试吊销各账号的远端授权？`,
     '全部退出',
     '取消'
   );
-  if (ok) await logoutAllChatgpt();
+  if (ok) await logoutAllChatgpt(count);
 }
 
 async function onRemoveOpencode(item) {

@@ -237,9 +237,13 @@ test('工作台全部退出须确认，账号数量变化时重新确认', async
   const { loaded, context } = loadClient();
   let count = 2;
   let logouts = 0;
+  let logoutArgs;
   const status = () => ({ phase: 'authorized', accountCount: count });
-  context.window.__TAURI__ = { core: { invoke: async command => {
-    if (command === 'openai_logout') logouts++;
+  context.window.__TAURI__ = { core: { invoke: async (command, args) => {
+    if (command === 'openai_logout') {
+      logouts++;
+      logoutArgs = args;
+    }
     return status();
   } } };
   const runtime = hookRuntime([status()]);
@@ -261,6 +265,7 @@ test('工作台全部退出须确认，账号数量变化时重新确认', async
   assert.equal(logouts, 0);
   await click('confirmLogout');
   assert.equal(logouts, 1);
+  assert.equal(logoutArgs.expectedAccountCount, 3);
 });
 
 test('client: 常用模型默认收起成一行，勾选只改草稿、点保存才落盘', async () => {

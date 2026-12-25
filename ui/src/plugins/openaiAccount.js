@@ -36,6 +36,7 @@ export async function runAccountAction(command, confirmLogout) {
     const ticket = ++revision;
     accountStore.error = '';
     try {
+      let invokeArgs;
       if (command === 'openai_logout') {
         const current = await invoke('openai_account_status');
         if (ticket !== revision) return;
@@ -53,8 +54,9 @@ export async function runAccountAction(command, confirmLogout) {
           accountStore.status = latest;
           throw new Error('账号状态已变化，请重新确认');
         }
+        invokeArgs = { expectedAccountCount: count };
       }
-      const status = await invoke(command);
+      const status = await invoke(command, invokeArgs);
       if (ticket === revision) accountStore.status = status;
     } catch (error) {
       if (ticket === revision) accountStore.error = `账号操作失败：${error}；请重试或查看日志`;
