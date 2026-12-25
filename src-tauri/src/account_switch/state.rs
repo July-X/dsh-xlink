@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_COOLDOWN_MS: u64 = 5 * 60 * 60 * 1000;
+pub(crate) const MAX_OWNED_KEY_HASHES: usize = 64;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -64,6 +65,9 @@ pub(crate) struct SwitchState {
     /// OpenCode 当前全局 active 账号 ID；ChatGPT active 以 `openai::vault::Accounts.active` 为唯一真相。
     #[serde(default)]
     pub(crate) opencode_active: Option<String>,
+    /// 已从 vault 移除的 OpenCode Key 指纹（SHA-256(trim key)，最多 64 个），只用于识别并清理旧凭据。
+    #[serde(default)]
+    pub(crate) opencode_owned_key_hashes: Vec<String>,
     #[serde(default)]
     pub(crate) active_changed_at: ProviderTimestamps,
     #[serde(default)]
@@ -83,6 +87,13 @@ pub(crate) fn state_dir() -> PathBuf {
 
 pub(crate) fn state_file() -> PathBuf {
     state_dir().join("state.json")
+}
+
+/// 两个 provider 共用同一份 `state.json`；所有读改写都必须持有这把锁。
+/// 调用方若同时持有 provider 锁，固定按 provider → state 的顺序获取。
+pub(crate) fn state_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
 }
 
 pub(crate) fn load_state(path: &Path) -> Result<SwitchState, String> {
@@ -139,6 +150,35 @@ pub(crate) fn effective_order(saved: &[String], existing: &[String]) -> Vec<Stri
     out
 }
 
+/// SHA-256(trim(api_key)) 的小写十六进制；空 Key 没有指纹。
+pub(crate) fn key_fingerprint(api_key: &str) -> Option<String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(trimmed.as_bytes());
+    Some(crate::shell::digest::hex(&digest[..]))
+}
+
+/// 记录已纳管 Key 的指纹：去重，超过 64 个时淘汰最旧的。
+pub(crate) fn remember_owned_key_hash(state: &mut SwitchState, api_key: &str) {
+    let Some(hash) = key_fingerprint(api_key) else {
+        return;
+    };
+    if state.opencode_owned_key_hashes.contains(&hash) {
+        return;
+    }
+    state.opencode_owned_key_hashes.push(hash);
+    let overflow = state
+        .opencode_owned_key_hashes
+        .len()
+        .saturating_sub(MAX_OWNED_KEY_HASHES);
+    if overflow > 0 {
+        state.opencode_owned_key_hashes.drain(0..overflow);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,5 +205,65 @@ mod tests {
         let saved = vec!["b".into(), "gone".into(), "a".into(), "b".into()];
         let existing = vec!["c".into(), "a".into(), "b".into()];
         assert_eq!(effective_order(&saved, &existing), vec!["b", "a", "c"]);
+    }
+
+    #[test]
+    fn owned_key_hashes_dedupe_and_cap_at_64() {
+        let mut st = SwitchState::default();
+        let first = key_fingerprint("sk-first").unwrap();
+        remember_owned_key_hash(&mut st, " sk-first ");
+        remember_owned_key_hash(&mut st, "sk-first");
+        assert_eq!(st.opencode_owned_key_hashes, vec![first.clone()]);
+        for i in 0..80 {
+            remember_owned_key_hash(&mut st, &format!("sk-{i}"));
+        }
+        assert_eq!(st.opencode_owned_key_hashes.len(), 64);
+        assert!(!st.opencode_owned_key_hashes.contains(&first));
+    }
+
+    #[test]
+    fn owned_key_hashes_use_camel_case_and_tolerate_old_state() {
+        let mut st = SwitchState::default();
+        remember_owned_key_hash(&mut st, "sk-one");
+        let json = serde_json::to_value(&st).unwrap();
+        assert_eq!(
+            json["opencodeOwnedKeyHashes"][0],
+            serde_json::json!(key_fingerprint("sk-one").unwrap())
+        );
+        let old: SwitchState = serde_json::from_str("{}").unwrap();
+        assert!(old.opencode_owned_key_hashes.is_empty());
+    }
+
+    #[test]
+    fn state_lock_serializes_shared_read_modify_write() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = std::env::temp_dir().join(format!(
+            "xlink-state-lock-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let path = dir.join("state.json");
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..25 {
+                        let _guard = state_lock().lock().unwrap_or_else(|p| p.into_inner());
+                        let mut st = load_state(&path).unwrap();
+                        st.revision += 1;
+                        save_state(&path, &st).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(load_state(&path).unwrap().revision, 50);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

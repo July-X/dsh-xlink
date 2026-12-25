@@ -668,7 +668,6 @@ pub fn run() {
             plugins::builtin::cmd::builtin_check_upstream,
             // 内嵌 openai-oauth 的授权命令面（P2）。
             openai::cmd::openai_account_status,
-            openai::cmd::openai_accounts_list,
             openai::cmd::openai_account_switch,
             openai::cmd::openai_account_remove,
             openai::cmd::openai_account_reauth_start,

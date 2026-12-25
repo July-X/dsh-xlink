@@ -1,14 +1,16 @@
 // AI 账号自动切换（壳内置插件，零 peer 依赖，全程 fail-open）。
 // 只做三件事：
 // 1. 启动时通过回环桥上报 credentials 与 pre-step 能力；
-// 2. agent/pre-step：OpenCode revision 变化时同步 API Key 到 ctx.credentials；
+// 2. OpenCode revision 变化时同步 API Key 到 ctx.credentials；
 // 3. agent/request-finish：仅接管 QUOTA，问壳侧 broker 后返回 { kind: 'retry', beforeResend }。
+
+import { createHash } from 'node:crypto';
 
 export const name = 'xlink-account-switch';
 
 const MANAGED_CHATGPT = new Set(['xlink-openai-chatgpt']);
 const MANAGED_OPENCODE = new Set(['opencode', 'opencode-go']);
-const DEFAULT_OPENCODE_REFS = ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY'];
+const OPENCODE_ROUTES = ['opencode', 'opencode-go'];
 
 function isManaged(provider) {
   return MANAGED_CHATGPT.has(provider) || MANAGED_OPENCODE.has(provider);
@@ -38,6 +40,53 @@ async function postBridge(fetchImpl, bridge, path, payload) {
   return JSON.parse(text);
 }
 
+function getService(ctx, key) {
+  return typeof ctx?.get === 'function' ? ctx.get(key) : ctx?.[key];
+}
+
+function fingerprint(value) {
+  return createHash('sha256').update(value.trim()).digest('hex');
+}
+
+// The credentials live behind the profile's actual apiKeyEnv names. Hard-coded names are
+// wrong for custom model settings and would overwrite unrelated credentials.
+function configuredOpencodeRefs(ctx) {
+  const llm = getService(ctx, 'llm');
+  const settings = getService(ctx, 'settings');
+  if (
+    typeof llm?.listConfigurableProviders !== 'function' ||
+    typeof settings?.describe !== 'function'
+  ) {
+    return null;
+  }
+  let providers;
+  let descriptors;
+  try {
+    providers = llm.listConfigurableProviders();
+    descriptors = settings.describe({ redactSecrets: true });
+  } catch {
+    return { error: '读取 OpenCode 模型配置失败，已拒绝改写凭据' };
+  }
+  if (!Array.isArray(providers) || !Array.isArray(descriptors)) {
+    return { error: 'OpenCode 模型配置格式无法识别，已拒绝改写凭据' };
+  }
+  const refs = new Set();
+  for (const route of OPENCODE_ROUTES) {
+    const entry = providers.find((item) => item?.provider === route);
+    if (!entry) continue;
+    let profile = descriptors.find((item) => item?.ns === entry.settingsNs)?.value;
+    for (const key of Array.isArray(entry.settingsPath) ? entry.settingsPath : []) {
+      profile = profile?.[key];
+    }
+    const ref = profile?.apiKeyEnv;
+    if (typeof ref === 'string' && ref.trim()) refs.add(ref.trim());
+  }
+  if (refs.size === 0) {
+    return { error: '模型设置没有指定 OpenCode 的 apiKeyEnv，无法安全同步' };
+  }
+  return { refs: [...refs] };
+}
+
 export function createAccountSwitchPlugin(deps = {}) {
   const fetchImpl = deps.fetch ?? globalThis.fetch;
   const env = deps.env ?? process.env;
@@ -52,7 +101,7 @@ export function createAccountSwitchPlugin(deps = {}) {
     const knownAccountCounts = new Map();
     const stepRetries = new Map();
 
-    const getCredentials = () => (typeof ctx.get === 'function' ? ctx.get('credentials') : ctx.credentials);
+    const getCredentials = () => getService(ctx, 'credentials');
 
     async function reportHandshake() {
       const creds = getCredentials();
@@ -65,6 +114,7 @@ export function createAccountSwitchPlugin(deps = {}) {
             describe: typeof creds?.describe === 'function',
             set: typeof creds?.set === 'function',
             resolve: typeof creds?.resolve === 'function',
+            unset: typeof creds?.unset === 'function',
           },
         });
       } catch {
@@ -84,58 +134,229 @@ export function createAccountSwitchPlugin(deps = {}) {
       }
     }
 
+    function stopOrThrow(throwOnFailure, detail) {
+      if (throwOnFailure) throw new Error(detail);
+      return false;
+    }
+
+    function credentialProblem(info, { clearing = false } = {}) {
+      if (!info || info.writable !== true) return '不可写';
+      if (clearing) {
+        if (info.configured !== true || info.source !== 'file') return '不存在于工作台凭据文件';
+        return null;
+      }
+      if (info.configured === true && info.source !== 'file') return `来源为 ${info.source ?? 'unknown'}`;
+      return null;
+    }
+
     async function syncOpencode(provider, { force = false, throwOnFailure = false } = {}) {
       const creds = getCredentials();
       const canCreds =
         typeof creds?.describe === 'function' &&
         typeof creds?.set === 'function' &&
-        typeof creds?.resolve === 'function';
+        typeof creds?.resolve === 'function' &&
+        typeof creds?.unset === 'function';
       if (!canCreds) {
-        if (throwOnFailure) {
-          throw new Error('当前内核缺少 ctx.credentials 能力，无法安全同步 OpenCode Key');
+        return stopOrThrow(
+          throwOnFailure,
+          '当前内核缺少 ctx.credentials 能力，无法安全同步 OpenCode Key'
+        );
+      }
+      const config = configuredOpencodeRefs(ctx);
+      if (!config) {
+        return stopOrThrow(
+          throwOnFailure,
+          '当前内核无法读取模型配置，无法安全同步 OpenCode Key'
+        );
+      }
+      if (config.error) {
+        await reportConflict(provider, 'credential-config', config.error);
+        return stopOrThrow(throwOnFailure, config.error);
+      }
+      const refs = config.refs;
+
+      const fingerprints = {};
+      const previousValues = new Map();
+      for (const ref of refs) {
+        let resolved;
+        try {
+          resolved = await creds.resolve(ref);
+        } catch {
+          const detail = `无法读取 ${ref} 的当前值，已拒绝改写`;
+          await reportConflict(provider, 'credential-conflict', detail);
+          return stopOrThrow(throwOnFailure, detail);
         }
+        const raw = typeof resolved?.value === 'string' ? resolved.value : '';
+        previousValues.set(ref, raw);
+        if (raw.trim()) fingerprints[ref] = fingerprint(raw);
+      }
+
+      let data;
+      try {
+        data = await postBridge(fetchImpl, bridge, '/v1/account-switch/sync', {
+          provider,
+          instance: bridge.instance,
+          appliedRevision: force ? null : appliedRevision,
+          refs,
+          fingerprints,
+        });
+      } catch (error) {
+        if (throwOnFailure) throw error;
         return false;
       }
-      const data = await postBridge(fetchImpl, bridge, '/v1/account-switch/sync', {
-        provider,
-        instance: bridge.instance,
-        appliedRevision: force ? null : appliedRevision,
-        refs: DEFAULT_OPENCODE_REFS,
-      });
-      if (!data || data.ok === false) return false;
+      if (!data || data.ok === false) {
+        return stopOrThrow(
+          throwOnFailure,
+          data?.error ? `同步 OpenCode 凭据失败（${data.error}）` : '同步 OpenCode 凭据失败：桥不可用'
+        );
+      }
       if (typeof data.accountCount === 'number') {
         knownAccountCounts.set('opencode', data.accountCount);
       }
-      const writes = Array.isArray(data.writes) ? data.writes : [];
-      if (writes.length === 0) {
+      if (data.conflict) {
+        return stopOrThrow(
+          throwOnFailure,
+          data.conflictDetail || 'OpenCode 凭据不属于当前账号池，已拒绝改写'
+        );
+      }
+
+      const clears = Array.isArray(data.clears)
+        ? data.clears.filter((ref) => typeof ref === 'string' && ref)
+        : [];
+      if (clears.length > 0) {
+        if (clears.length !== new Set(clears).size || clears.some((ref) => !refs.includes(ref))) {
+          return stopOrThrow(throwOnFailure, '同步返回了未请求的 OpenCode 凭据清理引用，未清理');
+        }
+        for (const ref of clears) {
+          let info;
+          try {
+            info = await creds.describe(ref);
+          } catch {
+            const detail = `无法确认 ${ref} 的凭据归属，未清理`;
+            await reportConflict(provider, 'credential-conflict', detail);
+            return stopOrThrow(throwOnFailure, detail);
+          }
+          const problem = credentialProblem(info, { clearing: true });
+          if (problem) {
+            const detail = `${ref} ${problem}，未清理`;
+            await reportConflict(provider, 'credential-conflict', detail);
+            return stopOrThrow(throwOnFailure, detail);
+          }
+        }
+        let conflict = '';
+        for (const ref of clears) {
+          try {
+            await creds.unset(ref);
+          } catch {
+            conflict = `${ref} 清理失败，已暂停自动切换`;
+            break;
+          }
+          let left;
+          try {
+            left = await creds.resolve(ref);
+          } catch {
+            conflict = `${ref} 清理后无法确认是否仍生效，已暂停自动切换`;
+            break;
+          }
+          const raw = typeof left?.value === 'string' ? left.value : '';
+          if (raw.trim() && fingerprint(raw) === fingerprints[ref]) {
+            conflict = `${ref} 在清理后仍由其他来源提供，已暂停自动切换`;
+            break;
+          }
+        }
+        if (typeof data.revision === 'number') appliedRevision = data.revision;
+        if (conflict) {
+          await reportConflict(provider, 'credential-conflict', conflict);
+          return stopOrThrow(throwOnFailure, conflict);
+        }
+        if (throwOnFailure) throw new Error('账号已移除，已清理旧 Key 并中止重试');
+        return true;
+      }
+
+      const rawWrites = Array.isArray(data.writes) ? data.writes : [];
+      if (rawWrites.length === 0) {
+        if (throwOnFailure) throw new Error('同步未返回可写入的 OpenCode Key');
         if (typeof data.revision === 'number') appliedRevision = data.revision;
         return true;
       }
-      // 先全部 describe 校验，任一不可写或来自环境变量则整体中止，避免半写。
-      for (const item of writes) {
+      const writes = [];
+      const writeRefs = new Set();
+      for (const item of rawWrites) {
         const ref = item?.ref;
         const key = item?.key;
-        if (!ref || typeof key !== 'string' || !key) continue;
-        const info = await creds.describe(ref);
-        if (info?.source === 'env' || info?.writable === false) {
-          const detail = `${ref} 来自环境变量或不可写（source=${info?.source ?? 'unknown'}）`;
+        if (typeof ref !== 'string' || !ref || typeof key !== 'string' || !key.trim()) {
+          return stopOrThrow(throwOnFailure, '同步返回了不完整的 OpenCode 凭据，未写入');
+        }
+        if (writeRefs.has(ref) || !refs.includes(ref)) {
+          return stopOrThrow(throwOnFailure, '同步返回了重复或未请求的 OpenCode 凭据引用，未写入');
+        }
+        writeRefs.add(ref);
+        writes.push({ ref, key });
+      }
+      if (writes.length !== refs.length) {
+        return stopOrThrow(throwOnFailure, '同步没有覆盖全部 OpenCode 凭据引用，未写入');
+      }
+
+      // Check every reference before writing any of them. A credential owned by the user
+      // (environment, dotenv, or an edited file value) must never be replaced silently.
+      for (const { ref } of writes) {
+        let info;
+        try {
+          info = await creds.describe(ref);
+        } catch {
+          const detail = `无法确认 ${ref} 的凭据状态，未写入`;
           await reportConflict(provider, 'credential-conflict', detail);
-          if (throwOnFailure) throw new Error(detail);
-          return false;
+          return stopOrThrow(throwOnFailure, detail);
+        }
+        const problem = credentialProblem(info);
+        if (problem) {
+          const detail = `${ref} ${problem}，已拒绝覆盖`;
+          await reportConflict(provider, 'credential-conflict', detail);
+          return stopOrThrow(throwOnFailure, detail);
+        }
+        let resolved;
+        try {
+          resolved = await creds.resolve(ref);
+        } catch {
+          const detail = `无法确认 ${ref} 的当前值，未写入`;
+          await reportConflict(provider, 'credential-conflict', detail);
+          return stopOrThrow(throwOnFailure, detail);
+        }
+        const raw = typeof resolved?.value === 'string' ? resolved.value : '';
+        const current = raw.trim() ? fingerprint(raw) : '';
+        if (current !== (fingerprints[ref] ?? '')) {
+          const detail = `${ref} 的当前值在同步前发生变化，已拒绝覆盖`;
+          await reportConflict(provider, 'credential-conflict', detail);
+          return stopOrThrow(throwOnFailure, detail);
         }
       }
-      for (const item of writes) {
-        const ref = item?.ref;
-        const key = item?.key;
-        if (!ref || typeof key !== 'string' || !key) continue;
-        await creds.set(ref, key);
-        const resolved = await creds.resolve(ref);
-        if (resolved?.value !== key) {
-          const detail = `${ref} 写入后校验不一致，可能被环境变量或外部设置覆盖`;
-          await reportConflict(provider, 'credential-conflict', detail);
-          if (throwOnFailure) throw new Error(detail);
-          return false;
+
+      const written = [];
+      let currentRef = '';
+      try {
+        for (const item of writes) {
+          currentRef = item.ref;
+          await creds.set(item.ref, item.key);
+          const resolved = await creds.resolve(item.ref);
+          if ((typeof resolved?.value === 'string' ? resolved.value : '').trim() !== item.key) {
+            throw new Error('verify-failed');
+          }
+          written.push({ ...item, previous: previousValues.get(item.ref) ?? '' });
         }
+      } catch {
+        for (const item of written.reverse()) {
+          try {
+            const now = await creds.resolve(item.ref);
+            if ((typeof now?.value === 'string' ? now.value : '').trim() !== item.key) continue;
+            if (item.previous) await creds.set(item.ref, item.previous);
+            else await creds.unset(item.ref);
+          } catch {
+            // 回滚尽力而为；下面报告冲突，不伪装成同步成功。
+          }
+        }
+        const detail = `${currentRef || 'OpenCode'} 写入或校验失败，可能被外部设置覆盖`;
+        await reportConflict(provider, 'credential-conflict', detail);
+        return stopOrThrow(throwOnFailure, detail);
       }
       if (typeof data.revision === 'number') appliedRevision = data.revision;
       return true;

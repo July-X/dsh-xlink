@@ -1,12 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createAccountSwitchPlugin } from '../host/index.js';
 
-function makeHarness({ creds, bridgeHandler, env } = {}) {
+const DEFAULT_ROUTES = {
+  opencode: 'OPENCODE_API_KEY',
+  'opencode-go': 'OPENCODE_GO_API_KEY',
+};
+
+function sha(value) {
+  return createHash('sha256').update(value.trim()).digest('hex');
+}
+
+function modelServices(routes = DEFAULT_ROUTES) {
+  const entries = Object.entries(routes);
+  const providers = entries.map(([provider]) => ({
+    provider,
+    settingsNs: 'llm-pi-ai',
+    settingsPath: ['providers', provider],
+  }));
+  const profiles = Object.fromEntries(entries.map(([provider, ref]) => [provider, { apiKeyEnv: ref }]));
+  return {
+    llm: { listConfigurableProviders: () => providers },
+    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: profiles } }] },
+  };
+}
+
+function makeHarness({ creds, bridgeHandler, env, routes } = {}) {
   const listeners = new Map();
   const requests = [];
+  const services = modelServices(routes);
   const ctx = {
-    get: (key) => (key === 'credentials' ? creds : undefined),
+    get: (key) => {
+      if (key === 'credentials') return creds;
+      if (key === 'llm') return services.llm;
+      if (key === 'settings') return services.settings;
+      return undefined;
+    },
     on: (event, fn) => {
       listeners.set(event, fn);
       return () => listeners.delete(event);
@@ -33,14 +63,44 @@ function makeHarness({ creds, bridgeHandler, env } = {}) {
   return { listeners, requests };
 }
 
+function writableOpenCodeCreds(initial = new Map()) {
+  const values = new Map(initial);
+  const unsets = [];
+  return {
+    values,
+    unsets,
+    creds: {
+      describe: async (ref) => values.has(ref)
+        ? { configured: true, source: 'file', writable: true }
+        : { configured: false, writable: true },
+      set: async (ref, value) => { values.set(ref, value); },
+      unset: async (ref) => { unsets.push(ref); values.delete(ref); },
+      resolve: async (ref) => {
+        const value = values.get(ref);
+        return value === undefined ? undefined : { value, source: 'file' };
+      },
+    },
+  };
+}
+
 test('启动上报 handshake 能力；缺 bridge 时静默 fail-open', async () => {
-  const creds = { describe: async () => ({}), set: async () => {}, resolve: async () => ({}) };
+  const creds = {
+    describe: async () => ({}),
+    set: async () => {},
+    resolve: async () => ({}),
+    unset: async () => {},
+  };
   const { requests } = makeHarness({ creds });
   await new Promise((r) => setImmediate(r));
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /\/v1\/account-switch\/handshake$/);
   assert.equal(requests[0].auth, 'Bearer secret-token');
-  assert.deepEqual(requests[0].body.credentials, { describe: true, set: true, resolve: true });
+  assert.deepEqual(requests[0].body.credentials, {
+    describe: true,
+    set: true,
+    resolve: true,
+    unset: true,
+  });
 
   const empty = makeHarness({ env: {} });
   assert.equal(empty.listeners.size, 0);
@@ -48,7 +108,7 @@ test('启动上报 handshake 能力；缺 bridge 时静默 fail-open', async () 
 
 test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透传 next()', async () => {
   const { listeners } = makeHarness({
-    bridgeHandler: (url, body) => {
+    bridgeHandler: (url) => {
       if (url.endsWith('/quotaHit')) {
         return { retry: true, accountCount: 2, activeAccountId: 'u2' };
       }
@@ -62,13 +122,11 @@ test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透
     return { kind: 'next' };
   };
 
-  // RATE_LIMIT / aborted / 其他 provider 都不调 bridge
   await finish({ config: { provider: 'xlink-openai-chatgpt' }, reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } } }, next);
   await finish({ config: { provider: 'xlink-openai-chatgpt' }, reason: { kind: 'aborted', failure: { code: 'QUOTA' } } }, next);
   await finish({ config: { provider: 'other-provider' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } }, next);
   assert.equal(nextCalls, 3);
 
-  // QUOTA 返回 retry
   const res = await finish(
     {
       agent: { id: 'a1' },
@@ -83,7 +141,6 @@ test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透
   );
   assert.deepEqual(res, { kind: 'retry' });
 
-  // 兜底计数器：超过账号数 (2) 后不再返回 retry
   await finish(
     { agent: { id: 'a1' }, turn: 1, step: 1, attemptId: 's:2', startTime: 200, config: { provider: 'xlink-openai-chatgpt' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } },
     next,
@@ -95,13 +152,224 @@ test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透
   assert.deepEqual(capped, { kind: 'next' });
 });
 
+test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key 指纹', async () => {
+  const routes = {
+    opencode: 'CUSTOM_ZEN_KEY',
+    'opencode-go': 'CUSTOM_GO_KEY',
+  };
+  const { creds, values } = writableOpenCodeCreds(new Map([
+    ['CUSTOM_ZEN_KEY', 'sk-old'],
+    ['CUSTOM_GO_KEY', 'sk-old'],
+  ]));
+  let syncRequest;
+  const { listeners } = makeHarness({
+    creds,
+    routes,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync') && !body.conflict) {
+        syncRequest = body;
+        return {
+          ok: true,
+          revision: 3,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-new-2222' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.deepEqual([...syncRequest.refs].sort(), ['CUSTOM_GO_KEY', 'CUSTOM_ZEN_KEY']);
+  assert.deepEqual(syncRequest.fingerprints, {
+    CUSTOM_GO_KEY: sha('sk-old'),
+    CUSTOM_ZEN_KEY: sha('sk-old'),
+  });
+  assert.equal(values.get('CUSTOM_ZEN_KEY'), 'sk-new-2222');
+  assert.equal(values.get('CUSTOM_GO_KEY'), 'sk-new-2222');
+});
+
+test('外部来源（.env）凭据在写入前被拒绝，不会覆盖', async () => {
+  const conflicts = [];
+  let setCalls = 0;
+  const creds = {
+    describe: async () => ({ configured: true, source: 'project-env', writable: true }),
+    set: async () => { setCalls += 1; },
+    unset: async () => { throw new Error('unexpected unset'); },
+    resolve: async () => ({ value: 'sk-user' }),
+  };
+  const { listeners } = makeHarness({
+    creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync') && body.conflict) {
+        conflicts.push(body.conflict);
+        return { ok: true };
+      }
+      if (url.endsWith('/sync')) {
+        return {
+          ok: true,
+          revision: 2,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-pool' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.equal(setCalls, 0);
+  assert.equal(conflicts.length, 1);
+  assert.match(conflicts[0].detail, /project-env|不可写/);
+});
+
+test('broker 的归属冲突不会继续写入', async () => {
+  let setCalls = 0;
+  let conflictReports = 0;
+  const { creds } = writableOpenCodeCreds();
+  const { listeners } = makeHarness({
+    creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync')) {
+        if (body.conflict) {
+          conflictReports += 1;
+          return { ok: true };
+        }
+        return {
+          ok: true,
+          revision: 2,
+          accountCount: 2,
+          conflict: true,
+          conflictDetail: 'OPENCODE_API_KEY 当前值不属于账号池',
+        };
+      }
+      return { ok: true };
+    },
+  });
+  creds.set = async () => { setCalls += 1; };
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.equal(setCalls, 0);
+  assert.equal(conflictReports, 0);
+});
+
+test('移除最后一个账号后按 clears 清理已管理的引用', async () => {
+  const initial = new Map([
+    ['OPENCODE_API_KEY', 'sk-old'],
+    ['OPENCODE_GO_API_KEY', 'sk-old'],
+  ]);
+  const { creds, values, unsets } = writableOpenCodeCreds(initial);
+  const { listeners } = makeHarness({
+    creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync')) {
+        return { ok: true, revision: 4, accountCount: 0, clears: body.refs };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.equal(values.size, 0);
+  assert.deepEqual([...unsets].sort(), ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY']);
+});
+
+test('OpenCode 写入前检查全部引用，发现环境来源就拒绝整次写入', async () => {
+  const conflicts = [];
+  let unsets = 0;
+  const values = new Map([
+    ['OPENCODE_API_KEY', 'sk-byte-mismatch'],
+    ['OPENCODE_GO_API_KEY', 'sk-old'],
+  ]);
+  const creds = {
+    describe: async (ref) => ({ configured: true, source: ref === 'OPENCODE_API_KEY' ? 'env' : 'file', writable: true }),
+    set: async (ref, value) => {
+      if (ref === 'OPENCODE_API_KEY') throw new Error('must not write env');
+      values.set(ref, value);
+    },
+    unset: async (ref) => { unsets += 1; values.delete(ref); },
+    resolve: async (ref) => {
+      const value = values.get(ref);
+      return value === undefined ? undefined : { value, source: 'file' };
+    },
+  };
+  const { listeners } = makeHarness({
+    creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync') && body.conflict) {
+        conflicts.push(body.conflict);
+        return { ok: true };
+      }
+      if (url.endsWith('/sync')) {
+        return {
+          ok: true,
+          revision: 5,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-new' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-old');
+  assert.equal(unsets, 0);
+  assert.equal(conflicts.length, 1);
+  assert.match(conflicts[0].detail, /env/);
+});
+
+test('OpenCode 写入一半失败时恢复已写入的引用并上报冲突', async () => {
+  const conflicts = [];
+  const values = new Map([
+    ['OPENCODE_API_KEY', 'sk-old'],
+    ['OPENCODE_GO_API_KEY', 'sk-old'],
+  ]);
+  let setCalls = 0;
+  const creds = {
+    describe: async () => ({ configured: true, source: 'file', writable: true }),
+    set: async (ref, value) => {
+      setCalls += 1;
+      if (setCalls === 2) throw new Error('disk full');
+      values.set(ref, value);
+    },
+    unset: async (ref) => { values.delete(ref); },
+    resolve: async (ref) => {
+      const value = values.get(ref);
+      return value === undefined ? undefined : { value, source: 'file' };
+    },
+  };
+  const { listeners } = makeHarness({
+    creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync') && body.conflict) {
+        conflicts.push(body.conflict);
+        return { ok: true };
+      }
+      if (url.endsWith('/sync')) {
+        return {
+          ok: true,
+          revision: 5,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-new' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.equal(values.get('OPENCODE_API_KEY'), 'sk-old');
+  assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-old');
+  assert.equal(conflicts.length, 1);
+  assert.match(conflicts[0].detail, /写入或校验失败/);
+});
+
 test('OpenCode beforeResend 校验 describe 与 resolve，失败中止重试并上报冲突', async () => {
   const conflicts = [];
   const written = new Map();
   let mode = 'ok';
+  let unsets = 0;
   const creds = {
-    describe: async () => (mode === 'env' ? { source: 'env', writable: false } : { source: 'file', writable: true }),
+    describe: async () => (mode === 'env'
+      ? { configured: true, source: 'env', writable: true }
+      : { configured: true, source: 'file', writable: true }),
     set: async (ref, val) => written.set(ref, val),
+    unset: async (ref) => { unsets += 1; written.delete(ref); },
     resolve: async (ref) => ({ value: mode === 'mismatch' ? 'wrong-key' : written.get(ref) }),
   };
   const { listeners } = makeHarness({
@@ -116,10 +384,7 @@ test('OpenCode beforeResend 校验 describe 与 resolve，失败中止重试并�
           ok: true,
           revision: 2,
           accountCount: 2,
-          writes: [
-            { ref: 'OPENCODE_API_KEY', key: 'sk-new-2222' },
-            { ref: 'OPENCODE_GO_API_KEY', key: 'sk-new-2222' },
-          ],
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-new-2222' })),
         };
       }
       if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2, revision: 2 };
@@ -134,19 +399,39 @@ test('OpenCode beforeResend 校验 describe 与 resolve，失败中止重试并�
   );
   assert.equal(action.kind, 'retry');
   assert.equal(typeof action.beforeResend, 'function');
-
-  // 正常写入双路由
   await action.beforeResend();
   assert.equal(written.get('OPENCODE_API_KEY'), 'sk-new-2222');
   assert.equal(written.get('OPENCODE_GO_API_KEY'), 'sk-new-2222');
 
-  // env 来源中止重试并上报冲突
   mode = 'env';
-  await assert.rejects(() => action.beforeResend(), /环境变量|不可写/);
+  await assert.rejects(() => action.beforeResend(), /来源为 env|不可写/);
   assert.equal(conflicts.length, 1);
 
-  // resolve 校验不一致中止重试并上报冲突
   mode = 'mismatch';
-  await assert.rejects(() => action.beforeResend(), /校验不一致/);
+  await assert.rejects(() => action.beforeResend(), /校验失败/);
   assert.equal(conflicts.length, 2);
+  assert.equal(unsets, 0);
+});
+
+test('OpenCode beforeResend 在接口失败或强制同步无写入时中止重试', async () => {
+  for (const [syncReply, pattern] of [
+    [{ ok: false, error: 'state_unavailable' }, /state_unavailable/],
+    [{ ok: true, revision: 2, accountCount: 2 }, /未返回可写/],
+  ]) {
+    const { creds } = writableOpenCodeCreds();
+    const { listeners } = makeHarness({
+      creds,
+      bridgeHandler: (url) => {
+        if (url.endsWith('/sync')) return syncReply;
+        if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2 };
+        return { ok: true };
+      },
+    });
+    const finish = listeners.get('agent/request-finish');
+    const action = await finish(
+      { agent: { id: 'a3' }, turn: 1, step: 1, attemptId: 's:1', startTime: 100, config: { provider: 'opencode' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } },
+      async () => undefined,
+    );
+    await assert.rejects(() => action.beforeResend(), pattern);
+  }
 });

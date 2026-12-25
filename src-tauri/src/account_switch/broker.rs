@@ -1,6 +1,6 @@
 //! AI 账号自动切换 broker：能力登记、同步 OpenCode Key、处理真实 `QUOTA` 切换。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -61,7 +61,7 @@ fn runtime() -> &'static Mutex<RuntimeState> {
     STATE.get_or_init(|| Mutex::new(RuntimeState::default()))
 }
 
-fn provider_lock(provider: Provider) -> &'static Mutex<()> {
+pub(crate) fn provider_lock(provider: Provider) -> &'static Mutex<()> {
     static CHATGPT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static OPENCODE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     match provider {
@@ -133,14 +133,21 @@ pub(crate) fn capabilities_snapshot() -> Vec<InstanceCapability> {
 }
 
 /// 手动切换 / 删除 / 登录 / 退出后推进 floor 与 `active_changed_at`，阻止旧事件抢回选择。
-pub(crate) fn note_manual_change(provider: Provider) {
+#[allow(dead_code, reason = "供未持有 provider 锁的调用方使用的持锁包装")]
+pub(crate) fn note_manual_change(provider: Provider) -> Result<(), String> {
     let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    note_manual_change_locked(provider)
+}
+
+/// [`note_manual_change`] 的持锁版本：调用方必须已持有对应 provider 锁。
+pub(crate) fn note_manual_change_locked(provider: Provider) -> Result<(), String> {
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let path = state::state_file();
-    let Ok(mut st) = state::load_state(&path) else {
-        return;
-    };
+    let mut st = state::load_state(&path)?;
     let now = now_ms();
     match provider {
         Provider::Chatgpt => {
@@ -153,8 +160,9 @@ pub(crate) fn note_manual_change(provider: Provider) {
             st.revision = st.revision.wrapping_add(1);
         }
     }
-    let _ = state::save_state(&path, &st);
+    state::save_state(&path, &st)?;
     emit_changed(Some(provider));
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -183,6 +191,8 @@ struct HandshakeCredentials {
     set: bool,
     #[serde(default)]
     resolve: bool,
+    #[serde(default)]
+    unset: bool,
 }
 
 pub(crate) fn handle_handshake(body: &[u8]) -> serde_json::Value {
@@ -209,7 +219,7 @@ pub(crate) fn handle_handshake(body: &[u8]) -> serde_json::Value {
         });
     entry.plugin_handshake = true;
     entry.pre_step = hooks.pre_step;
-    entry.credentials_ready = creds.describe && creds.set && creds.resolve;
+    entry.credentials_ready = creds.describe && creds.set && creds.resolve && creds.unset;
     entry.updated_at = now_ms();
     serde_json::json!({ "ok": true, "protocol": 1 })
 }
@@ -225,6 +235,9 @@ struct SyncRequest {
     applied_revision: Option<u64>,
     #[serde(default)]
     refs: Vec<String>,
+    /// ref -> 当前凭据值 trim 后的 SHA-256 小写 hex；空/未配置不出现。
+    #[serde(default)]
+    fingerprints: HashMap<String, String>,
     #[serde(default)]
     conflict: Option<SyncConflict>,
 }
@@ -250,8 +263,155 @@ pub(crate) fn handle_sync(body: &[u8]) -> serde_json::Value {
     let _serial = provider_lock(Provider::Opencode)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let state_path = state::state_file();
-    let Ok(mut st) = state::load_state(&state_path) else {
+    handle_sync_at(
+        body,
+        &state_path,
+        || {
+            let mode = crate::shell::settings::current_mode().as_str().to_string();
+            let xlink_home = crate::shell::paths::xlink_home();
+            let vault_path = opencode_vault::vault_file();
+            opencode_vault::load_accounts_with(
+                &vault_path,
+                &mode,
+                &xlink_home,
+                crate::openai::vault::keyring_get,
+            )
+        },
+        || emit_changed(Some(Provider::Opencode)),
+    )
+}
+
+struct SyncPlan {
+    response: serde_json::Value,
+    save_state: bool,
+    emit: bool,
+}
+
+/// 计算 OpenCode 同步结果（不读写磁盘）；冲突时更新 `st` 由调用方负责落盘并检查错误。
+fn plan_opencode_sync(
+    st: &mut SwitchState,
+    accounts: &opencode_vault::OpencodeAccounts,
+    refs: &[String],
+    fingerprints: &HashMap<String, String>,
+    applied_revision: Option<u64>,
+    now: u64,
+) -> SyncPlan {
+    let account_count = accounts.entries.len();
+    let reply = |st: &SwitchState| SyncPlan {
+        response: serde_json::json!({
+            "ok": true,
+            "revision": st.revision,
+            "accountCount": account_count,
+        }),
+        save_state: false,
+        emit: false,
+    };
+    if st.opencode_conflict.is_some() {
+        return reply(st);
+    }
+    let vault_hashes: HashSet<String> = accounts
+        .entries
+        .values()
+        .filter_map(|entry| state::key_fingerprint(&entry.api_key))
+        .collect();
+    let owned_hashes: HashSet<String> = st.opencode_owned_key_hashes.iter().cloned().collect();
+    let clean_refs: Vec<&String> = refs.iter().filter(|r| !r.trim().is_empty()).collect();
+
+    let Some(active_id) = st.opencode_active.clone() else {
+        let clears: Vec<String> = clean_refs
+            .iter()
+            .filter(|r| {
+                let Some(fingerprint) = fingerprints
+                    .get(r.as_str())
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty())
+                else {
+                    return false;
+                };
+                owned_hashes.contains(fingerprint) && !vault_hashes.contains(fingerprint)
+            })
+            .map(|r| (*r).clone())
+            .collect();
+        let mut plan = reply(st);
+        if !clears.is_empty() {
+            plan.response["clears"] = serde_json::json!(clears);
+        }
+        return plan;
+    };
+
+    let non_empty: Vec<(&String, &str)> = fingerprints
+        .iter()
+        .filter_map(|(r, value)| {
+            let value = value.trim();
+            (!value.is_empty()).then_some((r, value))
+        })
+        .collect();
+    let bad_refs: Vec<&str> = non_empty
+        .iter()
+        .filter(|(_, value)| !vault_hashes.contains(*value) && !owned_hashes.contains(*value))
+        .map(|(r, _)| r.as_str())
+        .collect();
+    let distinct: HashSet<&str> = non_empty.iter().map(|(_, value)| *value).collect();
+    let conflict_detail = if !bad_refs.is_empty() {
+        Some(format!(
+            "OpenCode 凭据 {} 不属于当前账号池，已暂停自动切换",
+            bad_refs.join("、")
+        ))
+    } else if distinct.len() > 1 {
+        let names: Vec<&str> = non_empty.iter().map(|(r, _)| r.as_str()).collect();
+        Some(format!(
+            "OpenCode 多个凭据引用的当前值不一致（{}），已暂停自动切换",
+            names.join("、")
+        ))
+    } else {
+        None
+    };
+    if let Some(detail) = conflict_detail {
+        st.opencode_conflict = Some(detail.clone());
+        st.floors.opencode = Some(now);
+        return SyncPlan {
+            response: serde_json::json!({
+                "ok": true,
+                "revision": st.revision,
+                "accountCount": account_count,
+                "conflict": true,
+                "conflictDetail": detail,
+            }),
+            save_state: true,
+            emit: true,
+        };
+    }
+    if applied_revision == Some(st.revision) {
+        return reply(st);
+    }
+    let Some(entry) = accounts.entries.get(&active_id) else {
+        return reply(st);
+    };
+    let writes: Vec<serde_json::Value> = clean_refs
+        .iter()
+        .map(|r| serde_json::json!({ "ref": r, "key": entry.api_key }))
+        .collect();
+    let mut plan = reply(st);
+    if !writes.is_empty() {
+        plan.response["writes"] = serde_json::json!(writes);
+    }
+    plan
+}
+
+fn handle_sync_at(
+    body: &[u8],
+    state_path: &Path,
+    load_vault: impl FnOnce() -> Result<opencode_vault::OpencodeAccounts, String>,
+    on_emit: impl FnOnce(),
+) -> serde_json::Value {
+    let Ok(req) = serde_json::from_slice::<SyncRequest>(body) else {
+        return serde_json::json!({ "ok": false, "error": "invalid_request" });
+    };
+    let Ok(mut st) = state::load_state(state_path) else {
         return serde_json::json!({ "ok": false, "error": "state_unavailable" });
     };
     if let Some(conflict) = req.conflict {
@@ -261,61 +421,30 @@ pub(crate) fn handle_sync(body: &[u8]) -> serde_json::Value {
             .unwrap_or_else(|| conflict.code.clone());
         st.opencode_conflict = Some(msg);
         st.floors.opencode = Some(now_ms());
-        let _ = state::save_state(&state_path, &st);
-        emit_changed(Some(Provider::Opencode));
+        if state::save_state(state_path, &st).is_err() {
+            return serde_json::json!({ "ok": false, "error": "state-save-failed" });
+        }
+        on_emit();
         return serde_json::json!({ "ok": true, "revision": st.revision, "conflict": true });
     }
-    let mode = crate::shell::settings::current_mode().as_str().to_string();
-    let xlink_home = crate::shell::paths::xlink_home();
-    let vault_path = opencode_vault::vault_file();
-    let Ok(accounts) = opencode_vault::load_accounts_with(
-        &vault_path,
-        &mode,
-        &xlink_home,
-        crate::openai::vault::keyring_get,
-    ) else {
+    let Ok(accounts) = load_vault() else {
         return serde_json::json!({ "ok": false, "error": "vault_unavailable" });
     };
-    let account_count = accounts.entries.len();
-    if st.opencode_conflict.is_some() || req.applied_revision == Some(st.revision) {
-        return serde_json::json!({
-            "ok": true,
-            "revision": st.revision,
-            "accountCount": account_count,
-        });
+    let plan = plan_opencode_sync(
+        &mut st,
+        &accounts,
+        &req.refs,
+        &req.fingerprints,
+        req.applied_revision,
+        now_ms(),
+    );
+    if plan.save_state && state::save_state(state_path, &st).is_err() {
+        return serde_json::json!({ "ok": false, "error": "state-save-failed" });
     }
-    let Some(active_id) = st.opencode_active.as_deref() else {
-        return serde_json::json!({
-            "ok": true,
-            "revision": st.revision,
-            "accountCount": account_count,
-        });
-    };
-    let Some(entry) = accounts.entries.get(active_id) else {
-        return serde_json::json!({
-            "ok": true,
-            "revision": st.revision,
-            "accountCount": account_count,
-        });
-    };
-    let refs: Vec<String> = if req.refs.is_empty() {
-        vec!["OPENCODE_API_KEY".to_string()]
-    } else {
-        req.refs
-            .into_iter()
-            .filter(|r| !r.trim().is_empty())
-            .collect()
-    };
-    let writes: Vec<serde_json::Value> = refs
-        .into_iter()
-        .map(|r| serde_json::json!({ "ref": r, "key": entry.api_key }))
-        .collect();
-    serde_json::json!({
-        "ok": true,
-        "revision": st.revision,
-        "accountCount": account_count,
-        "writes": writes,
-    })
+    if plan.emit {
+        on_emit();
+    }
+    plan.response
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,6 +463,7 @@ pub(crate) struct Decision {
 }
 
 /// 纯决策逻辑：给定状态、当前 active 与候选集，决定是否重试以及切换到哪个账号。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_quota_hit(
     state: &SwitchState,
     provider: Provider,
@@ -525,6 +655,9 @@ pub(crate) fn handle_quota_hit(body: &[u8]) -> serde_json::Value {
     let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let state_path = state::state_file();
     let Ok(mut st) = state::load_state(&state_path) else {
         return serde_json::json!({ "retry": false, "reason": "state-unavailable" });
@@ -605,50 +738,93 @@ pub(crate) fn handle_quota_hit(body: &[u8]) -> serde_json::Value {
         map.insert(cooled_id, until);
     }
 
+    let previous_revision = st.revision;
     let mut active_out = current_active.clone();
+    let instance = (!req.instance.is_empty()).then_some(req.instance.clone());
     if decision.retry && decision.reason == "switched" {
-        if let Some(target_id) = decision.next_active {
-            let applied = match provider {
+        if let Some(target_id) = decision.next_active.clone() {
+            let mut switch_failed = false;
+            match provider {
                 Provider::Chatgpt => {
                     let paths = crate::openai::flow::shell_flow_paths();
                     let transport = crate::openai::flow::ProductionTransport { open_browser: None };
-                    crate::openai::flow::switch_active(&paths, &transport, &mode, &target_id)
-                        .is_ok()
+                    if crate::openai::flow::switch_active(&paths, &transport, &mode, &target_id)
+                        .is_err()
+                    {
+                        switch_failed = true;
+                    }
                 }
                 Provider::Opencode => {
                     st.opencode_active = Some(target_id.clone());
                     st.revision = st.revision.wrapping_add(1);
-                    true
                 }
-            };
-            if applied {
-                match provider {
-                    Provider::Chatgpt => st.active_changed_at.chatgpt = Some(now),
-                    Provider::Opencode => st.active_changed_at.opencode = Some(now),
-                }
+            }
+            if switch_failed {
                 st.last_result = Some(SwitchResult {
                     at: now,
                     provider: provider.as_str().to_string(),
-                    instance: (!req.instance.is_empty()).then_some(req.instance.clone()),
-                    from: current_active,
-                    to: Some(target_id.clone()),
-                    reason: "quota-switched".to_string(),
+                    instance,
+                    from: current_active.clone(),
+                    to: None,
+                    reason: "switch-failed".to_string(),
                 });
-                active_out = Some(target_id);
-                let _ = state::save_state(&state_path, &st);
-                crate::shell::shell_events::record(
-                    "account-switch",
-                    &format!("{} 自动切换账号成功", provider.as_str()),
-                );
-                emit_changed(Some(provider));
-                return serde_json::json!({
-                    "retry": true,
-                    "activeAccountId": active_out,
+                let mut response = serde_json::json!({
+                    "retry": false,
+                    "activeAccountId": current_active,
                     "revision": st.revision,
                     "accountCount": account_count,
-                    "reason": "switched",
+                    "reason": "switch-failed",
+                });
+                if state::save_state(&state_path, &st).is_err() {
+                    response["error"] = serde_json::json!("state-save-failed");
+                } else {
+                    emit_changed(Some(provider));
+                }
+                return response;
+            }
+            match provider {
+                Provider::Chatgpt => st.active_changed_at.chatgpt = Some(now),
+                Provider::Opencode => st.active_changed_at.opencode = Some(now),
+            }
+            st.last_result = Some(SwitchResult {
+                at: now,
+                provider: provider.as_str().to_string(),
+                instance,
+                from: current_active.clone(),
+                to: Some(target_id.clone()),
+                reason: "quota-switched".to_string(),
+            });
+            active_out = Some(target_id.clone());
+            if state::save_state(&state_path, &st).is_err() {
+                // ChatGPT 的 vault 已切到目标账号；OpenCode 的 active 仍以未落盘的旧状态为准。
+                let actual_active = match provider {
+                    Provider::Chatgpt => Some(target_id),
+                    Provider::Opencode => current_active,
+                };
+                if provider == Provider::Chatgpt {
+                    emit_changed(Some(provider));
+                }
+                return serde_json::json!({
+                    "retry": false,
+                    "activeAccountId": actual_active,
+                    "revision": previous_revision,
+                    "accountCount": account_count,
+                    "reason": "state-save-failed",
+                    "error": "state-save-failed",
                 });
             }
+            crate::shell::shell_events::record(
+                "account-switch",
+                &format!("{} 自动切换账号成功", provider.as_str()),
+            );
+            emit_changed(Some(provider));
+            return serde_json::json!({
+                "retry": true,
+                "activeAccountId": active_out,
+                "revision": st.revision,
+                "accountCount": account_count,
+                "reason": "switched",
+            });
         }
     }
 
@@ -661,12 +837,21 @@ pub(crate) fn handle_quota_hit(body: &[u8]) -> serde_json::Value {
         st.last_result = Some(SwitchResult {
             at: now,
             provider: provider.as_str().to_string(),
-            instance: (!req.instance.is_empty()).then_some(req.instance.clone()),
+            instance,
             from: current_active,
             to: None,
             reason: decision.reason.to_string(),
         });
-        let _ = state::save_state(&state_path, &st);
+        if state::save_state(&state_path, &st).is_err() {
+            return serde_json::json!({
+                "retry": false,
+                "activeAccountId": active_out,
+                "revision": st.revision,
+                "accountCount": account_count,
+                "reason": decision.reason,
+                "error": "state-save-failed",
+            });
+        }
         emit_changed(Some(provider));
     }
 
@@ -829,5 +1014,184 @@ mod tests {
         );
         assert!(!d.retry);
         assert_eq!(d.reason, "credential-conflict");
+    }
+
+    fn oc_account(id: &str, key: &str) -> opencode_vault::OpencodeAccount {
+        opencode_vault::OpencodeAccount {
+            id: id.into(),
+            label: id.into(),
+            api_key: key.into(),
+            added_at: 1,
+        }
+    }
+
+    fn oc_pool(items: &[(&str, &str)]) -> opencode_vault::OpencodeAccounts {
+        let mut accounts = opencode_vault::OpencodeAccounts::default();
+        for (id, key) in items {
+            let entry = oc_account(id, key);
+            accounts.entries.insert((*id).to_string(), entry);
+        }
+        accounts
+    }
+
+    fn fingerprint(key: &str) -> String {
+        state::key_fingerprint(key).unwrap()
+    }
+
+    #[test]
+    fn sync_foreign_fingerprint_conflicts_even_at_current_revision() {
+        let accounts = oc_pool(&[("oc-1", "sk-managed-secret")]);
+        let mut st = SwitchState::default();
+        st.opencode_active = Some("oc-1".into());
+        st.revision = 7;
+        let refs = vec!["OPENCODE_GO_API_KEY".to_string()];
+        let mut fingerprints = HashMap::new();
+        fingerprints.insert(
+            "OPENCODE_GO_API_KEY".into(),
+            fingerprint("sk-user-edited-secret"),
+        );
+        let plan = plan_opencode_sync(&mut st, &accounts, &refs, &fingerprints, Some(7), 1234);
+        assert_eq!(plan.response["ok"], true);
+        assert_eq!(plan.response["conflict"], true);
+        let detail = plan.response["conflictDetail"].as_str().unwrap();
+        assert!(detail.contains("OPENCODE_GO_API_KEY"), "{detail}");
+        let text = plan.response.to_string();
+        assert!(!text.contains("sk-managed-secret"));
+        assert!(!text.contains("sk-user-edited-secret"));
+        assert!(plan.response.get("writes").is_none());
+        assert!(plan.save_state && plan.emit);
+        assert!(st.opencode_conflict.is_some());
+        assert_eq!(st.floors.opencode, Some(1234));
+    }
+
+    #[test]
+    fn sync_writes_all_refs_for_managed_or_owned_fingerprint() {
+        let accounts = oc_pool(&[("oc-1", "sk-managed-secret")]);
+        let mut st = SwitchState::default();
+        st.opencode_active = Some("oc-1".into());
+        st.revision = 3;
+        let refs = vec![
+            "OPENCODE_GO_API_KEY".to_string(),
+            "OPENCODE_ZEN_API_KEY".to_string(),
+        ];
+        let mut fingerprints = HashMap::new();
+        fingerprints.insert(
+            "OPENCODE_GO_API_KEY".into(),
+            fingerprint("sk-managed-secret"),
+        );
+        fingerprints.insert(
+            "OPENCODE_ZEN_API_KEY".into(),
+            fingerprint("sk-managed-secret"),
+        );
+        let plan = plan_opencode_sync(&mut st, &accounts, &refs, &fingerprints, Some(2), 10);
+        let writes = plan.response["writes"].as_array().unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0]["key"], "sk-managed-secret");
+        assert_eq!(writes[1]["key"], "sk-managed-secret");
+
+        let same = plan_opencode_sync(&mut st, &accounts, &refs, &fingerprints, Some(3), 10);
+        assert!(same.response.get("writes").is_none());
+
+        let mut owned = HashMap::new();
+        owned.insert("OPENCODE_GO_API_KEY".into(), fingerprint("sk-old-removed"));
+        st.opencode_owned_key_hashes = vec![fingerprint("sk-old-removed")];
+        let plan = plan_opencode_sync(&mut st, &accounts, &refs[..1], &owned, Some(2), 10);
+        assert_eq!(plan.response["writes"][0]["key"], "sk-managed-secret");
+    }
+
+    #[test]
+    fn sync_different_fingerprints_across_refs_conflict() {
+        let accounts = oc_pool(&[("oc-1", "sk-managed-secret")]);
+        let mut st = SwitchState::default();
+        st.opencode_active = Some("oc-1".into());
+        st.opencode_owned_key_hashes = vec![fingerprint("sk-old-removed")];
+        let refs = vec![
+            "OPENCODE_GO_API_KEY".to_string(),
+            "OPENCODE_ZEN_API_KEY".to_string(),
+        ];
+        let mut fingerprints = HashMap::new();
+        fingerprints.insert(
+            "OPENCODE_GO_API_KEY".into(),
+            fingerprint("sk-managed-secret"),
+        );
+        fingerprints.insert("OPENCODE_ZEN_API_KEY".into(), fingerprint("sk-old-removed"));
+        let plan = plan_opencode_sync(&mut st, &accounts, &refs, &fingerprints, None, 20);
+        assert_eq!(plan.response["conflict"], true);
+        let detail = plan.response["conflictDetail"].as_str().unwrap();
+        assert!(detail.contains("OPENCODE_GO_API_KEY"), "{detail}");
+        assert!(detail.contains("OPENCODE_ZEN_API_KEY"), "{detail}");
+        let text = plan.response.to_string();
+        assert!(!text.contains("sk-managed-secret"));
+        assert!(!text.contains("sk-old-removed"));
+        assert!(plan.response.get("writes").is_none());
+    }
+
+    #[test]
+    fn sync_without_active_clears_only_owned_keys_missing_from_vault() {
+        let accounts = oc_pool(&[("oc-2", "sk-still-in-vault")]);
+        let mut st = SwitchState::default();
+        st.opencode_owned_key_hashes =
+            vec![fingerprint("sk-removed"), fingerprint("sk-still-in-vault")];
+        let refs = vec![
+            "OPENCODE_GO_API_KEY".to_string(),
+            "OPENCODE_ZEN_API_KEY".to_string(),
+            "OPENCODE_THIRD_KEY".to_string(),
+        ];
+        let mut fingerprints = HashMap::new();
+        fingerprints.insert("OPENCODE_GO_API_KEY".into(), fingerprint("sk-removed"));
+        fingerprints.insert(
+            "OPENCODE_ZEN_API_KEY".into(),
+            fingerprint("sk-still-in-vault"),
+        );
+        fingerprints.insert("OPENCODE_THIRD_KEY".into(), fingerprint("sk-user-unknown"));
+        let plan = plan_opencode_sync(&mut st, &accounts, &refs, &fingerprints, None, 30);
+        assert_eq!(
+            plan.response["clears"],
+            serde_json::json!(["OPENCODE_GO_API_KEY"])
+        );
+        assert!(plan.response.get("writes").is_none());
+        assert!(!plan.save_state && !plan.emit);
+    }
+
+    #[test]
+    fn sync_existing_conflict_short_circuits_and_persisted_conflict_blocks() {
+        let accounts = oc_pool(&[("oc-1", "sk-managed-secret")]);
+        let mut st = SwitchState::default();
+        st.opencode_active = Some("oc-1".into());
+        st.opencode_conflict = Some("已暂停".into());
+        let refs = vec!["OPENCODE_GO_API_KEY".to_string()];
+        let mut foreign = HashMap::new();
+        foreign.insert("OPENCODE_GO_API_KEY".into(), fingerprint("sk-foreign"));
+        let plan = plan_opencode_sync(&mut st, &accounts, &refs, &foreign, None, 40);
+        assert!(plan.response.get("conflict").is_none());
+        assert!(plan.response.get("writes").is_none());
+        assert!(!plan.save_state);
+
+        let dir = std::env::temp_dir().join(format!("xlink-acct-sync-{}", now_ms()));
+        let path = dir.join("state.json");
+        let mut initial = SwitchState::default();
+        initial.opencode_active = Some("oc-1".into());
+        initial.revision = 2;
+        state::save_state(&path, &initial).unwrap();
+        let body = serde_json::json!({
+            "provider": "opencode",
+            "appliedRevision": 2,
+            "refs": ["OPENCODE_GO_API_KEY"],
+            "fingerprints": { "OPENCODE_GO_API_KEY": fingerprint("sk-foreign") },
+        })
+        .to_string();
+        let emitted = std::cell::Cell::new(false);
+        let response = handle_sync_at(
+            body.as_bytes(),
+            &path,
+            || Ok(accounts.clone()),
+            || emitted.set(true),
+        );
+        assert_eq!(response["conflict"], true);
+        assert!(emitted.get());
+        let saved = state::load_state(&path).unwrap();
+        assert!(saved.opencode_conflict.is_some());
+        assert!(saved.floors.opencode.is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

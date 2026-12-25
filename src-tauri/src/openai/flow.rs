@@ -86,22 +86,25 @@ fn registration_file(mode_dir: &Path) -> PathBuf {
 }
 
 /// 一次完整登录。`expected_sub` 为 `None` 时允许添加新账号或更新已有账号。
+#[allow(dead_code, reason = "授权编排入口，测试与生产共用")]
 pub(crate) fn run_authorize(
     paths: &FlowPaths,
     deps: &impl FlowTransport,
     mode: &str,
     cancellation: &AtomicBool,
 ) -> Result<AccountView, String> {
-    run_authorize_for(paths, deps, mode, None, cancellation)
+    run_authorize_for(paths, deps, mode, None, cancellation, false)
 }
 
 /// 一次完整登录（可选校验返回账号的 `sub`，用于单账号重新登录）。
+/// `managed` 仅生产路径为 true：写 vault 时持 ChatGPT provider 锁并推进手动 floor；测试为 false。
 pub(crate) fn run_authorize_for(
     paths: &FlowPaths,
     deps: &impl FlowTransport,
     mode: &str,
     expected_sub: Option<&str>,
     cancellation: &AtomicBool,
+    managed: bool,
 ) -> Result<AccountView, String> {
     let discovery = deps
         .get_json(&discovery_url(&paths.issuer_base))
@@ -198,6 +201,7 @@ pub(crate) fn run_authorize_for(
                 &nonce,
                 expected_sub,
                 cancellation,
+                managed,
             )
         }
         Outcome::Error(error) => Err(format!("授权未完成（{error}）；可重试登录")),
@@ -218,6 +222,7 @@ fn exchange_and_store(
     nonce: &str,
     expected_sub: Option<&str>,
     cancellation: &AtomicBool,
+    managed: bool,
 ) -> Result<AccountView, String> {
     let token_json = deps
         .post_form(
@@ -258,6 +263,17 @@ fn exchange_and_store(
         }
     }
 
+    let _provider_guard = if managed {
+        Some(
+            crate::account_switch::broker::provider_lock(
+                crate::account_switch::broker::Provider::Chatgpt,
+            )
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()),
+        )
+    } else {
+        None
+    };
     let _serial = super::refresh::refresh_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -286,8 +302,21 @@ fn exchange_and_store(
             reauth_required: false,
         },
     );
-    accounts.active = Some(claims.subject.clone());
+    // 重登备用账号保留原 active；普通登录或重登当前账号/无 active 才切换。
+    let keep_active = expected_sub.is_some()
+        && accounts
+            .active
+            .as_deref()
+            .is_some_and(|active| active != claims.subject.as_str());
+    if !keep_active {
+        accounts.active = Some(claims.subject.clone());
+    }
     vault::save_accounts(&paths.vault_file, &key, &accounts)?;
+    if managed {
+        crate::account_switch::broker::note_manual_change_locked(
+            crate::account_switch::broker::Provider::Chatgpt,
+        )?;
+    }
     Ok(AccountView {
         sub: claims.subject,
         email: claims.email,
@@ -401,11 +430,24 @@ pub(crate) fn switch_active(
 
 /// 移除单个账号；若移除的是当前 active，则自动顺延到剩余首个账号（或置空）。
 /// 先提交本地删除，再尽力吊销被移除账号的 refresh token。
+#[allow(dead_code, reason = "兼容现有删除 API；命令层使用带顺序的版本")]
 pub(crate) fn remove_account(
     paths: &FlowPaths,
     deps: &impl FlowTransport,
     mode: &str,
     sub: &str,
+) -> Result<(AccountsSnapshot, Option<String>), String> {
+    remove_account_with_order(paths, deps, mode, sub, None)
+}
+
+/// 移除单个账号；`preferred_order` 为保存的账号顺序（缺失项按 id 字典序补齐），
+/// `None` 时沿用按邮箱字典序选择下一个 active。
+pub(crate) fn remove_account_with_order(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    sub: &str,
+    preferred_order: Option<&[String]>,
 ) -> Result<(AccountsSnapshot, Option<String>), String> {
     let (removed, snapshot) = {
         let _serial = super::refresh::refresh_lock()
@@ -425,15 +467,25 @@ pub(crate) fn remove_account(
             return Err("目标账号不存在或已被移除".into());
         };
         if accounts.active.as_deref() == Some(sub) {
-            let mut next_ids: Vec<_> = accounts.entries.values().collect();
-            next_ids.sort_by(|a, b| {
-                a.email
-                    .as_deref()
-                    .unwrap_or("")
-                    .cmp(b.email.as_deref().unwrap_or(""))
-                    .then_with(|| a.sub.cmp(&b.sub))
-            });
-            accounts.active = next_ids.first().map(|entry| entry.sub.clone());
+            let ids: Vec<String> = accounts.entries.keys().cloned().collect();
+            let ordered = match preferred_order {
+                Some(saved) => crate::account_switch::state::effective_order(saved, &ids),
+                None => {
+                    let mut next_ids: Vec<&AccountTokens> = accounts.entries.values().collect();
+                    next_ids.sort_by(|a, b| {
+                        a.email
+                            .as_deref()
+                            .unwrap_or("")
+                            .cmp(b.email.as_deref().unwrap_or(""))
+                            .then_with(|| a.sub.cmp(&b.sub))
+                    });
+                    next_ids
+                        .into_iter()
+                        .map(|entry| entry.sub.clone())
+                        .collect()
+                }
+            };
+            accounts.active = ordered.into_iter().next();
         }
         vault::save_accounts(&paths.vault_file, &key, &accounts)?;
         (removed, snapshot_from(&accounts))
@@ -1273,8 +1325,8 @@ mod reauth_tests {
         assert!(switch_active(&paths, &transport, "release", "missing").is_err());
 
         // 单账号重登：expected_sub 与返回的 mock-sub-1 不一致必须拒绝且不改 vault。
-        let err =
-            run_authorize_for(&paths, &transport, "release", Some("u2"), &cancel).unwrap_err();
+        let err = run_authorize_for(&paths, &transport, "release", Some("u2"), &cancel, false)
+            .unwrap_err();
         assert!(err.contains("不同的 ChatGPT 账号"), "{err}");
         let after_mismatch = list_accounts(&paths, &transport, "release").unwrap();
         assert_eq!(after_mismatch.active.as_deref(), Some("u2"));
@@ -1285,5 +1337,98 @@ mod reauth_tests {
         assert_eq!(after_remove.active.as_deref(), Some("mock-sub-1"));
         assert_eq!(after_remove.accounts.len(), 1);
         assert_eq!(after_remove.accounts[0].sub, "mock-sub-1");
+    }
+
+    #[test]
+    fn relogin_backup_account_keeps_other_active() {
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("relogin-backup", issuer.port());
+        let cancel = AtomicBool::new(false);
+        run_authorize(&paths, &transport, "release", &cancel).unwrap();
+        let key = transport.vault_key().unwrap();
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let mut backup = accounts.entries["mock-sub-1"].clone();
+        backup.sub = "other-active".into();
+        backup.email = Some("other@example.com".into());
+        backup.refresh_token = String::new();
+        accounts.entries.insert("other-active".into(), backup);
+        accounts.active = Some("other-active".into());
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+
+        run_authorize_for(
+            &paths,
+            &transport,
+            "release",
+            Some("mock-sub-1"),
+            &cancel,
+            false,
+        )
+        .unwrap();
+        let after = transport.read_vault(&paths.vault_file).unwrap();
+        assert_eq!(after.active.as_deref(), Some("other-active"));
+        assert!(after.entries.contains_key("mock-sub-1"));
+        assert!(after.entries.contains_key("other-active"));
+
+        accounts.active = None;
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+        run_authorize_for(
+            &paths,
+            &transport,
+            "release",
+            Some("mock-sub-1"),
+            &cancel,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            transport
+                .read_vault(&paths.vault_file)
+                .unwrap()
+                .active
+                .as_deref(),
+            Some("mock-sub-1")
+        );
+
+        accounts.active = Some("other-active".into());
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+        run_authorize(&paths, &transport, "release", &cancel).unwrap();
+        assert_eq!(
+            transport
+                .read_vault(&paths.vault_file)
+                .unwrap()
+                .active
+                .as_deref(),
+            Some("mock-sub-1")
+        );
+        let _ = std::fs::remove_dir_all(paths.mode_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn remove_active_uses_preferred_order_when_given() {
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("remove-order", issuer.port());
+        let cancel = AtomicBool::new(false);
+        run_authorize(&paths, &transport, "release", &cancel).unwrap();
+        let key = transport.vault_key().unwrap();
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let template = accounts.entries["mock-sub-1"].clone();
+        for (sub, email) in [("u2", "z@example.com"), ("u3", "a@example.com")] {
+            let mut entry = template.clone();
+            entry.sub = sub.into();
+            entry.email = Some(email.into());
+            entry.refresh_token = String::new();
+            accounts.entries.insert(sub.into(), entry);
+        }
+        accounts.active = Some("u2".into());
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+
+        let saved_order = vec!["mock-sub-1".to_string(), "u3".to_string()];
+        let (after, _) =
+            remove_account_with_order(&paths, &transport, "release", "u2", Some(&saved_order))
+                .unwrap();
+        assert_eq!(after.active.as_deref(), Some("mock-sub-1"));
+        let _ = std::fs::remove_dir_all(paths.mode_dir.parent().unwrap());
     }
 }

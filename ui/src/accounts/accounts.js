@@ -21,9 +21,6 @@ export const accountsStore = reactive({
   lastError: '',
   chatgpt: { activeId: null, accounts: [] },
   opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
-  // 兼容旧断言读取 accountsStore.activeId / accountsStore.accounts
-  activeId: null,
-  accounts: [],
 });
 
 let revision = 0;
@@ -42,8 +39,6 @@ function applyDashboard(data) {
     unmanagedKeyPresent: Boolean(data?.opencode?.unmanagedKeyPresent),
     accounts: Array.isArray(data?.opencode?.accounts) ? data.opencode.accounts : [],
   };
-  accountsStore.activeId = accountsStore.chatgpt.activeId;
-  accountsStore.accounts = accountsStore.chatgpt.accounts;
 }
 
 function applyStatus(status) {

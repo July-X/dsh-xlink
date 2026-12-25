@@ -274,7 +274,6 @@
           "builtin_set_enabled",
           "builtin_check_upstream",
           "openai_account_status",
-          "openai_accounts_list",
           "openai_account_switch",
           "openai_account_remove",
           "openai_account_reauth_start",

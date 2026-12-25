@@ -37,6 +37,8 @@ const REASON_LABELS = {
   'all-cooling-down': '其余账号均在冷却中',
   'all-reauth-required': '其余账号需要重新登录',
   'credential-conflict': 'OpenCode 凭据冲突，已暂停自动切换',
+  'switch-failed': '切换账号失败，保留原账号',
+  'state-save-failed': '状态保存失败，切换未完成',
 };
 
 const addOpencodeOpen = ref(false);
@@ -263,14 +265,14 @@ async function onSubmitOpencode({ label, apiKey }) {
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
           </div>
           <div class="accounts-row__actions">
-            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" aria-label="上移" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
-            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" aria-label="下移" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
+            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.email || 'ChatGPT 账号'} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
+            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.email || 'ChatGPT 账号'} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
             <el-switch
               :model-value="!item.paused"
               size="small"
               :disabled="accountsStore.busy"
               title="是否参与自动切换"
-              aria-label="参与自动切换"
+              :aria-label="`允许 ${item.email || 'ChatGPT 账号'} 参与自动切换`"
               @change="(val) => setAccountPaused('chatgpt', item.id, !val)"
             />
             <el-button
@@ -363,14 +365,14 @@ async function onSubmitOpencode({ label, apiKey }) {
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
           </div>
           <div class="accounts-row__actions">
-            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" aria-label="上移" @click="moveRow('opencode', accountsStore.opencode.accounts, index, -1)" />
-            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.opencode.accounts.length - 1 || accountsStore.busy" title="下移" aria-label="下移" @click="moveRow('opencode', accountsStore.opencode.accounts, index, 1)" />
+            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.label} 上移`" @click="moveRow('opencode', accountsStore.opencode.accounts, index, -1)" />
+            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.opencode.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.label} 下移`" @click="moveRow('opencode', accountsStore.opencode.accounts, index, 1)" />
             <el-switch
               :model-value="!item.paused"
               size="small"
               :disabled="accountsStore.busy"
               title="是否参与自动切换"
-              aria-label="参与自动切换"
+              :aria-label="`允许 ${item.label} 参与自动切换`"
               @change="(val) => setAccountPaused('opencode', item.id, !val)"
             />
             <el-button

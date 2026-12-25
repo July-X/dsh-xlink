@@ -158,6 +158,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
   assert.match(html, /冷却中/);
   assert.match(html, /解除冷却/);
   assert.match(html, /sk-…a9f2/);
+  assert.match(html, /aria-label="将 a\*\*\*@example\.com 上移"/);
+  assert.match(html, /aria-label="允许 主号 参与自动切换"/);
   assert.match(html, /导入为首个账号/);
   assert.match(html, /凭据冲突已暂停自动切换/);
 });

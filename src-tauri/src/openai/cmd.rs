@@ -91,7 +91,6 @@ fn flow_paths() -> FlowPaths {
 }
 
 fn accounts_view_from(
-    app: &AppHandle,
     snapshot: flow::AccountsSnapshot,
     override_error: Option<String>,
 ) -> AccountsView {
@@ -105,7 +104,6 @@ fn accounts_view_from(
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     });
-    let _ = app;
     let active_id = snapshot.active;
     let accounts = snapshot
         .accounts
@@ -215,15 +213,13 @@ fn start_authorize_thread(
                 &mode,
                 expected_sub.as_deref(),
                 &cancel_for_thread,
+                true,
             );
             // 结局必须落日志：失败原因此前只在内存（lastError），卡片不渲染
             // 它时用户完全看不见，也没法事后排查（2026-10-09 实测：发现文档
             // 403 后静默回到未登录）。
             match &result {
                 Ok(_) => {
-                    crate::account_switch::broker::note_manual_change(
-                        crate::account_switch::broker::Provider::Chatgpt,
-                    );
                     crate::shell::shell_events::record("openai-authorize", "登录流程完成");
                 }
                 Err(error) => crate::shell::shell_events::record(
@@ -267,33 +263,26 @@ pub async fn openai_account_reauth_start(
     start_authorize_thread(app, Some(sub))
 }
 
-/// 列出 vault 中的全部脱敏账号（只读）。
-#[tauri::command]
-pub async fn openai_accounts_list(app: AppHandle) -> Result<AccountsView, String> {
-    crate::commands::blocking(move || {
-        let paths = flow_paths();
-        let transport = production_transport(&app);
-        let mode = settings::current_mode().as_str().to_string();
-        let snapshot = flow::list_accounts(&paths, &transport, &mode)?;
-        Ok::<_, String>(accounts_view_from(&app, snapshot, None))
-    })
-    .await
-}
-
 /// 手动切换全局 active 账号。
 #[tauri::command]
 pub async fn openai_account_switch(app: AppHandle, sub: String) -> Result<AccountsView, String> {
     crate::commands::blocking(move || {
+        let guard = crate::account_switch::broker::provider_lock(
+            crate::account_switch::broker::Provider::Chatgpt,
+        )
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
         let paths = flow_paths();
         let transport = production_transport(&app);
         let mode = settings::current_mode().as_str().to_string();
         let snapshot = flow::switch_active(&paths, &transport, &mode, &sub)?;
         *last_error().lock().unwrap_or_else(|p| p.into_inner()) = None;
-        crate::account_switch::broker::note_manual_change(
+        crate::account_switch::broker::note_manual_change_locked(
             crate::account_switch::broker::Provider::Chatgpt,
-        );
+        )?;
+        drop(guard);
         emit_account_changed(&app);
-        Ok::<_, String>(accounts_view_from(&app, snapshot, None))
+        Ok::<_, String>(accounts_view_from(snapshot, None))
     })
     .await
 }
@@ -302,16 +291,30 @@ pub async fn openai_account_switch(app: AppHandle, sub: String) -> Result<Accoun
 #[tauri::command]
 pub async fn openai_account_remove(app: AppHandle, sub: String) -> Result<AccountsView, String> {
     crate::commands::blocking(move || {
+        let guard = crate::account_switch::broker::provider_lock(
+            crate::account_switch::broker::Provider::Chatgpt,
+        )
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
         let paths = flow_paths();
         let transport = production_transport(&app);
         let mode = settings::current_mode().as_str().to_string();
-        let (snapshot, warning) = flow::remove_account(&paths, &transport, &mode, &sub)?;
+        let st =
+            crate::account_switch::state::load_state(&crate::account_switch::state::state_file())?;
+        let (snapshot, warning) = flow::remove_account_with_order(
+            &paths,
+            &transport,
+            &mode,
+            &sub,
+            Some(&st.order.chatgpt),
+        )?;
         *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning.clone();
-        crate::account_switch::broker::note_manual_change(
+        crate::account_switch::broker::note_manual_change_locked(
             crate::account_switch::broker::Provider::Chatgpt,
-        );
+        )?;
+        drop(guard);
         emit_account_changed(&app);
-        Ok::<_, String>(accounts_view_from(&app, snapshot, warning))
+        Ok::<_, String>(accounts_view_from(snapshot, warning))
     })
     .await
 }
@@ -431,15 +434,21 @@ pub async fn openai_logout(app: AppHandle) -> Result<AccountStatus, String> {
         pending.cancel.store(true, Ordering::SeqCst);
     }
     crate::commands::blocking(move || {
+        let guard = crate::account_switch::broker::provider_lock(
+            crate::account_switch::broker::Provider::Chatgpt,
+        )
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
         let paths = flow_paths();
         let transport = production_transport(&app);
         let mode = settings::current_mode().as_str().to_string();
         match flow::run_logout(&paths, &transport, &mode) {
             Ok(warning) => {
                 *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning;
-                crate::account_switch::broker::note_manual_change(
+                crate::account_switch::broker::note_manual_change_locked(
                     crate::account_switch::broker::Provider::Chatgpt,
-                );
+                )?;
+                drop(guard);
                 emit_account_changed(&app);
                 Ok(status_payload(&app))
             }

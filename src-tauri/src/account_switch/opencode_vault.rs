@@ -148,7 +148,7 @@ pub(crate) fn remove_account_with(
     xlink_home: &Path,
     id: &str,
     get: impl Fn(&str, &str) -> GetResult,
-) -> Result<(), String> {
+) -> Result<(OpencodeAccount, OpencodeAccounts), String> {
     if !path.is_file() {
         return Err("OpenCode 账号不存在".into());
     }
@@ -156,9 +156,26 @@ pub(crate) fn remove_account_with(
         Err("移除 OpenCode 账号不会创建密钥".to_string())
     })?;
     let mut accounts = load_accounts(path, &file_key)?;
-    if accounts.entries.remove(id).is_none() {
+    let Some(removed) = accounts.entries.remove(id) else {
         return Err("目标 OpenCode 账号不存在或已被移除".into());
-    }
+    };
+    save_accounts(path, &file_key, &accounts)?;
+    Ok((removed, accounts))
+}
+
+/// 把已移除的账号写回 vault（state 保存失败时的补偿）。
+pub(crate) fn restore_account_with(
+    path: &Path,
+    mode: &str,
+    xlink_home: &Path,
+    entry: &OpencodeAccount,
+    get: impl Fn(&str, &str) -> GetResult,
+) -> Result<(), String> {
+    let file_key = vault::load_file_key_with(mode, xlink_home, get, |_, _, _| {
+        Err("恢复 OpenCode 账号不会创建密钥".to_string())
+    })?;
+    let mut accounts = load_accounts(path, &file_key)?;
+    accounts.entries.insert(entry.id.clone(), entry.clone());
     save_accounts(path, &file_key, &accounts)
 }
 
@@ -196,9 +213,41 @@ mod tests {
         let loaded = load_accounts_with(&path, "dev", &dir, get).unwrap();
         assert_eq!(loaded.entries[&added.id].api_key, "sk-secret-1111");
 
-        remove_account_with(&path, "dev", &dir, &added.id, get).unwrap();
+        let (removed, remaining) = remove_account_with(&path, "dev", &dir, &added.id, get).unwrap();
+        assert_eq!(removed.id, added.id);
+        assert!(remaining.entries.is_empty());
         let after = load_accounts_with(&path, "dev", &dir, get).unwrap();
         assert!(after.entries.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_account_puts_removed_entry_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "xlink-oc-restore-{}",
+            super::super::state::now_ms()
+        ));
+        let path = dir.join("opencode-keys.bin");
+        let store: RefCell<Option<String>> = RefCell::new(None);
+        let get = |_: &str, _: &str| Ok(store.borrow().clone());
+        let put = |_: &str, _: &str, val: &str| {
+            *store.borrow_mut() = Some(val.to_string());
+            Ok(())
+        };
+
+        let first =
+            add_account_with(&path, "dev", &dir, "主号", "sk-secret-1111", get, put).unwrap();
+        let second =
+            add_account_with(&path, "dev", &dir, "备用", "sk-secret-2222", get, put).unwrap();
+        let (removed, remaining) =
+            remove_account_with(&path, "dev", &dir, &second.id, get).unwrap();
+        assert_eq!(remaining.entries.len(), 1);
+        assert!(!remaining.entries.contains_key(&second.id));
+        restore_account_with(&path, "dev", &dir, &removed, get).unwrap();
+        let after = load_accounts_with(&path, "dev", &dir, get).unwrap();
+        assert_eq!(after.entries.len(), 2);
+        assert_eq!(after.entries[&second.id].api_key, "sk-secret-2222");
+        assert!(after.entries.contains_key(&first.id));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
