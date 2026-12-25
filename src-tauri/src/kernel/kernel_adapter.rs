@@ -569,14 +569,17 @@ impl KernelAdapter for DshAdapter {
                 crate::plugins::builtin::upstream::state_dir(&dsh_home, spec),
             );
         }
-        // 内置插件的回环桥（`/ponytail-update` 用它请求立即同步）。**起不来不阻断
+        // 内置插件的回环桥（`/ponytail-update` 与账号自动切换共用）。**起不来不阻断
         // 启动**：面板上的「检查更新」不依赖它，少一个能力不该让工作台起不来。
-        if let Some((url, token)) = crate::plugins::builtin::bridge::launch(
-            &dsh_home,
-            &crate::plugins::builtin::bridge::scope_key(&record.kernel_family, &record.id),
-        ) {
+        let bridge_scope =
+            crate::plugins::builtin::bridge::scope_key(&record.kernel_family, &record.id);
+        crate::account_switch::broker::record_kernel_capability(&bridge_scope, install_root);
+        if let Some((url, token)) =
+            crate::plugins::builtin::bridge::launch(&dsh_home, &bridge_scope)
+        {
             cmd.env(crate::plugins::builtin::bridge::URL_ENV, url);
             cmd.env(crate::plugins::builtin::bridge::TOKEN_ENV, token);
+            cmd.env("XLINK_ACCOUNT_SWITCH_INSTANCE", &bridge_scope);
         }
         for (key, value) in crate::openai::bridge::launch_env(
             &dsh_home,

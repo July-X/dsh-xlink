@@ -17,6 +17,7 @@ pub(crate) fn configure(app: &tauri::AppHandle) {
         .iter()
         .chain(std::iter::once(&super::builtins::SHELL_NAVIGATION))
         .chain(std::iter::once(&super::builtins::HOOK_ANALYSIS))
+        .chain(std::iter::once(&super::builtins::ACCOUNT_SWITCH))
         .chain(std::iter::once(&super::builtins::SIDE_CHAT_PRESET))
         .chain(std::iter::once(&super::builtins::ANTIGRAVITY_NATIVE))
         .filter_map(|spec| super::cmd::resolve_plugin_source(app, spec).map(|path| (spec.id, path)))
@@ -112,6 +113,14 @@ fn refresh_with_sources(
             "dsh-client-ui-conversation",
             "dsh-api-session-controller",
         ],
+        sources,
+        home,
+        profile,
+        kernel,
+    )?;
+    wire_internal(
+        &super::builtins::ACCOUNT_SWITCH,
+        &[],
         sources,
         home,
         profile,

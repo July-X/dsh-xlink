@@ -32,6 +32,7 @@ const ROOT_CONFIG_FILES = new Set(['package.json', 'pnpm-lock.yaml', 'pnpm-works
 const BUILTIN_PLUGIN_IDS_FALLBACK = [
   'shell-navigation',
   'hook-analysis',
+  'account-switch',
   'side-chat-preset',
   'antigravity-native',
   'openai-oauth',

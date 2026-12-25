@@ -15,7 +15,9 @@
 // 内核状态。
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { InfoFilled } from '@element-plus/icons-vue';
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
+import AccountsPanel from '../accounts/AccountsPanel.vue';
+import { pendingUsageTab } from '../accounts/accounts.js';
 import SubscriptionUsageCard from '../subscription/SubscriptionUsageCard.vue';
 import ExternalCoverage from './ExternalCoverage.vue';
 import UsageWindow from './UsageWindow.vue';
@@ -29,6 +31,7 @@ const PAGE_DESC =
 const PAGE_TABS = [
   { id: 'workbench', label: '套餐与工作台' },
   { id: 'external', label: '三方工具' },
+  { id: 'accounts', label: 'AI 账号' },
 ];
 
 const activeTab = ref(PAGE_TABS[0].id);
@@ -40,6 +43,16 @@ function selectTab(id) {
   if (!PAGE_TABS.some((tab) => tab.id === id)) return;
   activeTab.value = id;
 }
+
+watch(
+  pendingUsageTab,
+  (target) => {
+    if (!target) return;
+    selectTab(target);
+    pendingUsageTab.value = null;
+  },
+  { immediate: true }
+);
 
 // WAI-ARIA tabs 的 roving tabindex：左右循环，Home / End 到首尾。焦点先移过去，
 // 再按自动激活语义切页签；与外部来源子页签共用 `usage.js` 的键位表。
@@ -122,6 +135,17 @@ onMounted(() => {
       <div class="card usage-model-card">
         <UsageWindow inline part="external" :auto-refresh="false" />
       </div>
+    </div>
+
+    <!-- AI 账号：多账号管理与切换。 -->
+    <div
+      id="usage-page-panel-accounts"
+      class="usage-page-panel"
+      role="tabpanel"
+      aria-labelledby="usage-page-tab-accounts"
+      v-show="activeTab === 'accounts'"
+    >
+      <AccountsPanel />
     </div>
   </section>
 </template>

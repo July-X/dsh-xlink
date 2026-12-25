@@ -43,6 +43,7 @@ const BUILTINS = [
   // 壳内部 Hook 分析交接（自动接线，无用户开关）。host 是客户端模块的加载
   // 锚点；client 在工作台里完成「找/建工作空间 → 建会话 → 追加材料引用块」。
   { id: 'hook-analysis', entries: ['host', 'client', 'package.json'] },
+  { id: 'account-switch', entries: ['host', 'package.json'] },
   { id: 'side-chat-preset', entries: ['host', 'package.json'] },
   { id: 'antigravity-native', entries: ['host', 'client', 'package.json'] },
   {

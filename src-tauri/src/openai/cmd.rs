@@ -38,6 +38,26 @@ pub struct AccountStatus {
     pub email: Option<String>,
     /// 后台授权流的最近一次失败原因（成功后清空）。
     pub last_error: Option<String>,
+    /// vault 中已保存的账号数量。
+    pub account_count: usize,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountItem {
+    pub id: String,
+    pub email: Option<String>,
+    pub active: bool,
+    pub reauth_required: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountsView {
+    pub authorizing: bool,
+    pub last_error: Option<String>,
+    pub active_id: Option<String>,
+    pub accounts: Vec<AccountItem>,
 }
 
 struct Session {
@@ -70,11 +90,54 @@ fn flow_paths() -> FlowPaths {
     flow::shell_flow_paths()
 }
 
+fn accounts_view_from(
+    app: &AppHandle,
+    snapshot: flow::AccountsSnapshot,
+    override_error: Option<String>,
+) -> AccountsView {
+    let authorizing = session()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .is_some();
+    let error = override_error.or_else(|| {
+        last_error()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    });
+    let _ = app;
+    let active_id = snapshot.active;
+    let accounts = snapshot
+        .accounts
+        .into_iter()
+        .map(|view| {
+            let active = active_id.as_deref() == Some(view.sub.as_str());
+            AccountItem {
+                id: view.sub,
+                email: view.email.map(|email| mask_email(&email)),
+                active,
+                reauth_required: view.reauth_required,
+            }
+        })
+        .collect();
+    AccountsView {
+        authorizing,
+        last_error: if authorizing { None } else { error },
+        active_id,
+        accounts,
+    }
+}
+
 fn status_payload(app: &AppHandle) -> AccountStatus {
     let paths = flow_paths();
     let transport = production_transport(app);
     let mode = settings::current_mode().as_str().to_string();
-    let account = flow::account_view(&paths, &transport, &mode).ok().flatten();
+    let snapshot = flow::list_accounts(&paths, &transport, &mode).ok();
+    let account_count = snapshot.as_ref().map_or(0, |s| s.accounts.len());
+    let account = snapshot.and_then(|s| {
+        let active = s.active?;
+        s.accounts.into_iter().find(|view| view.sub == active)
+    });
     let authorizing = session()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -95,6 +158,7 @@ fn status_payload(app: &AppHandle) -> AccountStatus {
         },
         email: account.and_then(|view| view.email.map(|email| mask_email(&email))),
         last_error: if authorizing { None } else { error },
+        account_count,
     }
 }
 
@@ -121,12 +185,10 @@ pub async fn openai_account_status(app: AppHandle) -> Result<AccountStatus, Stri
     crate::commands::blocking(move || Ok::<_, String>(status_payload(&app))).await
 }
 
-/// 开始登录（后台线程跑完整授权流；命令立即返回，结束广播事件）。
-///
-/// 已有登录流程在进行时拒绝再次开始——双开两个回调监听除了把用户搞糊涂
-/// 没有任何收益。
-#[tauri::command]
-pub async fn openai_authorize_start(app: AppHandle) -> Result<AccountStatus, String> {
+fn start_authorize_thread(
+    app: AppHandle,
+    expected_sub: Option<String>,
+) -> Result<AccountStatus, String> {
     let mut guard = session()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -147,12 +209,23 @@ pub async fn openai_authorize_start(app: AppHandle) -> Result<AccountStatus, Str
             let paths = flow_paths();
             let transport = production_transport(&handle);
             let mode = settings::current_mode().as_str().to_string();
-            let result = flow::run_authorize(&paths, &transport, &mode, &cancel_for_thread);
+            let result = flow::run_authorize_for(
+                &paths,
+                &transport,
+                &mode,
+                expected_sub.as_deref(),
+                &cancel_for_thread,
+            );
             // 结局必须落日志：失败原因此前只在内存（lastError），卡片不渲染
             // 它时用户完全看不见，也没法事后排查（2026-10-09 实测：发现文档
             // 403 后静默回到未登录）。
             match &result {
-                Ok(_) => crate::shell::shell_events::record("openai-authorize", "登录流程完成"),
+                Ok(_) => {
+                    crate::account_switch::broker::note_manual_change(
+                        crate::account_switch::broker::Provider::Chatgpt,
+                    );
+                    crate::shell::shell_events::record("openai-authorize", "登录流程完成");
+                }
                 Err(error) => crate::shell::shell_events::record(
                     "openai-authorize",
                     &format!("登录流程失败：{error}"),
@@ -174,6 +247,73 @@ pub async fn openai_authorize_start(app: AppHandle) -> Result<AccountStatus, Str
         })
         .map_err(|error| format!("启动登录线程失败：{error}"))?;
     Ok(status_payload(&app))
+}
+
+/// 开始登录（后台线程跑完整授权流；命令立即返回，结束广播事件）。
+///
+/// 已有登录流程在进行时拒绝再次开始——双开两个回调监听除了把用户搞糊涂
+/// 没有任何收益。
+#[tauri::command]
+pub async fn openai_authorize_start(app: AppHandle) -> Result<AccountStatus, String> {
+    start_authorize_thread(app, None)
+}
+
+/// 单账号重新登录（校验回调账号 `sub` 与目标一致）。
+#[tauri::command]
+pub async fn openai_account_reauth_start(
+    app: AppHandle,
+    sub: String,
+) -> Result<AccountStatus, String> {
+    start_authorize_thread(app, Some(sub))
+}
+
+/// 列出 vault 中的全部脱敏账号（只读）。
+#[tauri::command]
+pub async fn openai_accounts_list(app: AppHandle) -> Result<AccountsView, String> {
+    crate::commands::blocking(move || {
+        let paths = flow_paths();
+        let transport = production_transport(&app);
+        let mode = settings::current_mode().as_str().to_string();
+        let snapshot = flow::list_accounts(&paths, &transport, &mode)?;
+        Ok::<_, String>(accounts_view_from(&app, snapshot, None))
+    })
+    .await
+}
+
+/// 手动切换全局 active 账号。
+#[tauri::command]
+pub async fn openai_account_switch(app: AppHandle, sub: String) -> Result<AccountsView, String> {
+    crate::commands::blocking(move || {
+        let paths = flow_paths();
+        let transport = production_transport(&app);
+        let mode = settings::current_mode().as_str().to_string();
+        let snapshot = flow::switch_active(&paths, &transport, &mode, &sub)?;
+        *last_error().lock().unwrap_or_else(|p| p.into_inner()) = None;
+        crate::account_switch::broker::note_manual_change(
+            crate::account_switch::broker::Provider::Chatgpt,
+        );
+        emit_account_changed(&app);
+        Ok::<_, String>(accounts_view_from(&app, snapshot, None))
+    })
+    .await
+}
+
+/// 移除单个账号（不清空其他账号）。
+#[tauri::command]
+pub async fn openai_account_remove(app: AppHandle, sub: String) -> Result<AccountsView, String> {
+    crate::commands::blocking(move || {
+        let paths = flow_paths();
+        let transport = production_transport(&app);
+        let mode = settings::current_mode().as_str().to_string();
+        let (snapshot, warning) = flow::remove_account(&paths, &transport, &mode, &sub)?;
+        *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning.clone();
+        crate::account_switch::broker::note_manual_change(
+            crate::account_switch::broker::Provider::Chatgpt,
+        );
+        emit_account_changed(&app);
+        Ok::<_, String>(accounts_view_from(&app, snapshot, warning))
+    })
+    .await
 }
 
 /// 取消登录（等待循环 1 秒切片内生效）。
@@ -297,6 +437,9 @@ pub async fn openai_logout(app: AppHandle) -> Result<AccountStatus, String> {
         match flow::run_logout(&paths, &transport, &mode) {
             Ok(warning) => {
                 *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning;
+                crate::account_switch::broker::note_manual_change(
+                    crate::account_switch::broker::Provider::Chatgpt,
+                );
                 emit_account_changed(&app);
                 Ok(status_payload(&app))
             }

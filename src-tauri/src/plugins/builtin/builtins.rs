@@ -174,6 +174,21 @@ pub(crate) const HOOK_ANALYSIS: BuiltinSpec = BuiltinSpec {
     upstream: None,
 };
 
+/// 壳内部 AI 账号自动切换薄接线，自动接线，不加入用户插件列表。
+/// 零 peer 依赖，缺 hook / 缺桥时自动 fail-open 放行原错误路径。
+pub(crate) const ACCOUNT_SWITCH: BuiltinSpec = BuiltinSpec {
+    id: "account-switch",
+    row_id: "xlink-account-switch",
+    entries: &["host", "package.json"],
+    peers: &[],
+    entry: "host/index.js",
+    display_name: "",
+    summary: "",
+    note: "",
+    has_account_card: false,
+    upstream: None,
+};
+
 /// 全部内置插件。**新增内置插件只改这一处**，其余模块都从这里读。
 pub(crate) const BUILTINS: &[BuiltinSpec] = &[
     BuiltinSpec {

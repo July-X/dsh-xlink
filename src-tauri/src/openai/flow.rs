@@ -64,8 +64,15 @@ pub(crate) trait FlowTransport {
     }
 }
 
+/// vault 多账号脱敏快照（按 active 优先、email/sub 字典序稳定排列）。
+#[derive(Debug, Clone)]
+pub(crate) struct AccountsSnapshot {
+    pub(crate) active: Option<String>,
+    pub(crate) accounts: Vec<AccountView>,
+}
+
 /// 账号脱敏视图（索引与 UI 用；完整令牌只在 vault 里）。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct AccountView {
     pub(crate) sub: String,
     pub(crate) email: Option<String>,
@@ -78,11 +85,22 @@ fn registration_file(mode_dir: &Path) -> PathBuf {
     mode_dir.join("registration.json")
 }
 
-/// 一次完整登录。取消旗子由命令层持有（`openai_authorize_cancel` 置位）。
+/// 一次完整登录。`expected_sub` 为 `None` 时允许添加新账号或更新已有账号。
 pub(crate) fn run_authorize(
     paths: &FlowPaths,
     deps: &impl FlowTransport,
     mode: &str,
+    cancellation: &AtomicBool,
+) -> Result<AccountView, String> {
+    run_authorize_for(paths, deps, mode, None, cancellation)
+}
+
+/// 一次完整登录（可选校验返回账号的 `sub`，用于单账号重新登录）。
+pub(crate) fn run_authorize_for(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    expected_sub: Option<&str>,
     cancellation: &AtomicBool,
 ) -> Result<AccountView, String> {
     let discovery = deps
@@ -95,17 +113,6 @@ pub(crate) fn run_authorize(
     // 已签发的 client_id（设计 §8「再次登录复用对应注册」）。
     let saved_client_id = auth::load_registration(&paths.mode_dir)?;
     let first_registration = saved_client_id.is_none();
-    let expected_sub = if first_registration {
-        None
-    } else {
-        let key = vault::load_file_key_with(
-            mode,
-            &paths.xlink_home,
-            |service, account| deps.keyring_get(service, account),
-            |service, account, secret| deps.keyring_put(service, account, secret),
-        )?;
-        vault::load_accounts(&paths.vault_file, &key)?.active
-    };
     let client_id = saved_client_id
         .clone()
         .unwrap_or_else(|| auth::DYNAMIC_CLIENT_ID.to_string());
@@ -189,7 +196,7 @@ pub(crate) fn run_authorize(
                 &listener.redirect_uri(),
                 &pkce.verifier,
                 &nonce,
-                expected_sub.as_deref(),
+                expected_sub,
                 cancellation,
             )
         }
@@ -288,6 +295,155 @@ fn exchange_and_store(
     })
 }
 
+fn snapshot_from(accounts: &Accounts) -> AccountsSnapshot {
+    let active = accounts.active.clone();
+    let mut items: Vec<AccountView> = accounts
+        .entries
+        .values()
+        .map(|entry| AccountView {
+            sub: entry.sub.clone(),
+            email: entry.email.clone(),
+            reauth_required: entry.reauth_required,
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let a_active = active.as_deref() == Some(a.sub.as_str());
+        let b_active = active.as_deref() == Some(b.sub.as_str());
+        b_active
+            .cmp(&a_active)
+            .then_with(|| {
+                a.email
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.email.as_deref().unwrap_or(""))
+            })
+            .then_with(|| a.sub.cmp(&b.sub))
+    });
+    AccountsSnapshot {
+        active,
+        accounts: items,
+    }
+}
+
+fn revoke_entry(paths: &FlowPaths, deps: &impl FlowTransport, entry: &AccountTokens) -> bool {
+    if entry.refresh_token.is_empty() {
+        return true;
+    }
+    let revoke = || -> Result<(), String> {
+        let discovery = deps
+            .get_json(&discovery_url(&paths.issuer_base))
+            .map_err(|failure| failure.message(&[]))?;
+        let metadata = parse_metadata(&discovery)?;
+        let endpoint = metadata.revocation_endpoint.ok_or("未提供吊销端点")?;
+        deps.post_form(
+            &endpoint,
+            &[
+                ("token", entry.refresh_token.as_str()),
+                ("token_type_hint", "refresh_token"),
+                ("client_id", entry.client_id.as_str()),
+            ],
+        )
+        .map_err(|failure| failure.message(std::slice::from_ref(&entry.refresh_token)))?;
+        Ok(())
+    };
+    revoke().is_ok()
+}
+
+/// 读取 vault 多账号列表（只读；凭据文件不存在直接返回空，不碰钥匙串）。
+pub(crate) fn list_accounts(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+) -> Result<AccountsSnapshot, String> {
+    if !paths.vault_file.is_file() {
+        return Ok(AccountsSnapshot {
+            active: None,
+            accounts: Vec::new(),
+        });
+    }
+    let key = vault::load_file_key_with(
+        mode,
+        &paths.xlink_home,
+        |service, account| deps.keyring_get(service, account),
+        |_, _, _| Err("读取账号列表不会创建凭据密钥".to_string()),
+    )?;
+    let accounts = vault::load_accounts(&paths.vault_file, &key)?;
+    Ok(snapshot_from(&accounts))
+}
+
+/// 手动切换全局 active 账号（在 `refresh_lock()` 内原子读-改-写）。
+pub(crate) fn switch_active(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    sub: &str,
+) -> Result<AccountsSnapshot, String> {
+    let _serial = super::refresh::refresh_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !paths.vault_file.is_file() {
+        return Err("尚未登录任何 ChatGPT 账号".into());
+    }
+    let key = vault::load_file_key_with(
+        mode,
+        &paths.xlink_home,
+        |service, account| deps.keyring_get(service, account),
+        |_, _, _| Err("切换账号不会创建凭据密钥".to_string()),
+    )?;
+    let mut accounts = vault::load_accounts(&paths.vault_file, &key)?;
+    if !accounts.entries.contains_key(sub) {
+        return Err("目标账号不存在或已被移除".into());
+    }
+    accounts.active = Some(sub.to_string());
+    vault::save_accounts(&paths.vault_file, &key, &accounts)?;
+    Ok(snapshot_from(&accounts))
+}
+
+/// 移除单个账号；若移除的是当前 active，则自动顺延到剩余首个账号（或置空）。
+/// 先提交本地删除，再尽力吊销被移除账号的 refresh token。
+pub(crate) fn remove_account(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    sub: &str,
+) -> Result<(AccountsSnapshot, Option<String>), String> {
+    let (removed, snapshot) = {
+        let _serial = super::refresh::refresh_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !paths.vault_file.is_file() {
+            return Err("尚未登录任何 ChatGPT 账号".into());
+        }
+        let key = vault::load_file_key_with(
+            mode,
+            &paths.xlink_home,
+            |service, account| deps.keyring_get(service, account),
+            |_, _, _| Err("移除账号不会创建凭据密钥".to_string()),
+        )?;
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key)?;
+        let Some(removed) = accounts.entries.remove(sub) else {
+            return Err("目标账号不存在或已被移除".into());
+        };
+        if accounts.active.as_deref() == Some(sub) {
+            let mut next_ids: Vec<_> = accounts.entries.values().collect();
+            next_ids.sort_by(|a, b| {
+                a.email
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.email.as_deref().unwrap_or(""))
+                    .then_with(|| a.sub.cmp(&b.sub))
+            });
+            accounts.active = next_ids.first().map(|entry| entry.sub.clone());
+        }
+        vault::save_accounts(&paths.vault_file, &key, &accounts)?;
+        (removed, snapshot_from(&accounts))
+    };
+    let ok = revoke_entry(paths, deps, &removed);
+    let warning =
+        (!ok).then(|| "本地已移除该账号，远端吊销未确认；可在 ChatGPT 设置中断开应用".into());
+    Ok((snapshot, warning))
+}
+
 /// 先提交本地清理，再尽力吊销；警告与本地存储失败分开返回。
 pub(crate) fn run_logout(
     paths: &FlowPaths,
@@ -314,24 +470,7 @@ pub(crate) fn run_logout(
     };
     let mut warning = false;
     for entry in entries.values().filter(|e| !e.refresh_token.is_empty()) {
-        let revoke = || -> Result<(), String> {
-            let discovery = deps
-                .get_json(&discovery_url(&paths.issuer_base))
-                .map_err(|failure| failure.message(&[]))?;
-            let metadata = parse_metadata(&discovery)?;
-            let endpoint = metadata.revocation_endpoint.ok_or("未提供吊销端点")?;
-            deps.post_form(
-                &endpoint,
-                &[
-                    ("token", entry.refresh_token.as_str()),
-                    ("token_type_hint", "refresh_token"),
-                    ("client_id", entry.client_id.as_str()),
-                ],
-            )
-            .map_err(|failure| failure.message(std::slice::from_ref(&entry.refresh_token)))?;
-            Ok(())
-        };
-        warning |= revoke().is_err();
+        warning |= !revoke_entry(paths, deps, entry);
     }
     Ok(warning.then(|| "本地已退出，远端吊销未确认；可在 ChatGPT 设置中断开应用".into()))
 }
@@ -1086,5 +1225,65 @@ mod reauth_tests {
             .unwrap()
             .unwrap();
         assert!(!view.reauth_required);
+    }
+
+    #[test]
+    fn list_accounts_on_missing_vault_returns_empty() {
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("list-empty", issuer.port());
+        let snap = list_accounts(&paths, &transport, "release").unwrap();
+        assert!(snap.active.is_none());
+        assert!(snap.accounts.is_empty());
+        assert!(!paths.vault_file.exists());
+    }
+
+    #[test]
+    fn multi_account_switch_remove_and_reauth_mismatch() {
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("multi-acct", issuer.port());
+        let cancel = AtomicBool::new(false);
+
+        run_authorize(&paths, &transport, "release", &cancel).unwrap();
+        let key = vault::load_file_key_with(
+            "release",
+            &paths.xlink_home,
+            |service, account| transport.keyring_get(service, account),
+            |service, account, secret| transport.keyring_put(service, account, secret),
+        )
+        .unwrap();
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let mut second = accounts.entries["mock-sub-1"].clone();
+        second.sub = "u2".into();
+        second.email = Some("b@example.com".into());
+        second.refresh_token = String::new();
+        accounts.entries.insert("u2".into(), second);
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+
+        let listed = list_accounts(&paths, &transport, "release").unwrap();
+        assert_eq!(listed.active.as_deref(), Some("mock-sub-1"));
+        assert_eq!(listed.accounts.len(), 2);
+        assert_eq!(listed.accounts[0].sub, "mock-sub-1");
+
+        // 切换 active 到 u2；未知 sub 拒绝。
+        let switched = switch_active(&paths, &transport, "release", "u2").unwrap();
+        assert_eq!(switched.active.as_deref(), Some("u2"));
+        assert_eq!(switched.accounts[0].sub, "u2");
+        assert!(switch_active(&paths, &transport, "release", "missing").is_err());
+
+        // 单账号重登：expected_sub 与返回的 mock-sub-1 不一致必须拒绝且不改 vault。
+        let err =
+            run_authorize_for(&paths, &transport, "release", Some("u2"), &cancel).unwrap_err();
+        assert!(err.contains("不同的 ChatGPT 账号"), "{err}");
+        let after_mismatch = list_accounts(&paths, &transport, "release").unwrap();
+        assert_eq!(after_mismatch.active.as_deref(), Some("u2"));
+        assert_eq!(after_mismatch.accounts.len(), 2);
+
+        // 移除当前 active (u2) 自动顺延到 mock-sub-1。
+        let (after_remove, _warning) = remove_account(&paths, &transport, "release", "u2").unwrap();
+        assert_eq!(after_remove.active.as_deref(), Some("mock-sub-1"));
+        assert_eq!(after_remove.accounts.len(), 1);
+        assert_eq!(after_remove.accounts[0].sub, "mock-sub-1");
     }
 }

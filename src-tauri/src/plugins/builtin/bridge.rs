@@ -610,6 +610,42 @@ fn serve(
                 &payload.to_string(),
             );
         }
+        ("POST", "/v1/account-switch/handshake") => {
+            let payload = match crate::openai::http::read_body(stream, &request, 16 * 1024) {
+                Ok(body) => crate::account_switch::broker::handle_handshake(&body),
+                Err(_) => serde_json::json!({"ok": false, "error": "invalid_request"}),
+            };
+            let _ = crate::openai::http::write_response(
+                stream,
+                200,
+                "application/json",
+                &payload.to_string(),
+            );
+        }
+        ("POST", "/v1/account-switch/sync") => {
+            let payload = match crate::openai::http::read_body(stream, &request, 16 * 1024) {
+                Ok(body) => crate::account_switch::broker::handle_sync(&body),
+                Err(_) => serde_json::json!({"ok": false, "error": "invalid_request"}),
+            };
+            let _ = crate::openai::http::write_response(
+                stream,
+                200,
+                "application/json",
+                &payload.to_string(),
+            );
+        }
+        ("POST", "/v1/account-switch/quotaHit") => {
+            let payload = match crate::openai::http::read_body(stream, &request, 16 * 1024) {
+                Ok(body) => crate::account_switch::broker::handle_quota_hit(&body),
+                Err(_) => serde_json::json!({"retry": false, "reason": "invalid-request"}),
+            };
+            let _ = crate::openai::http::write_response(
+                stream,
+                200,
+                "application/json",
+                &payload.to_string(),
+            );
+        }
         ("POST", "/v1/official-chat/account-identity") => {
             let payload = match crate::openai::http::read_body(stream, &request, 1024) {
                 Ok(body) => crate::official_chat::account::handle_request(&body),

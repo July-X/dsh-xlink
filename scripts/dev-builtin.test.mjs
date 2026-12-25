@@ -168,13 +168,17 @@ test('内置插件恰好六个可选 + 四个内部模块（再新增时这条�
   const js = jsRegistry();
   assert.equal(
     rust.length,
-    10,
-    '应交付六个可选内置插件和四个内部模块',
+    11,
+    '应交付六个可选内置插件和五个内部模块',
   );
   assert.equal(
     js.length,
-    10,
-    'prep 必须包含六个可选内置插件和四个内部模块',
+    11,
+    'prep 必须包含六个可选内置插件和五个内部模块',
+  );
+  assert.ok(
+    js.some((entry) => entry.id === 'account-switch') && rust.some((entry) => entry.id === 'account-switch'),
+    'account-switch 必须同时登记进 prep 与 Rust 登记表',
   );
   assert.ok(
     js.some((entry) => entry.id === 'side-chat') && rust.some((entry) => entry.id === 'side-chat'),

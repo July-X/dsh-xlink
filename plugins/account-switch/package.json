@@ -1,0 +1,10 @@
+{
+  "name": "xlink-account-switch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./host/index.js",
+  "exports": {
+    ".": "./host/index.js"
+  }
+}

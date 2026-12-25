@@ -52,6 +52,17 @@ pub(crate) fn ensure_fresh_access(
     deps: &impl FlowTransport,
     mode: &str,
 ) -> Result<Option<AccountTokens>, RefreshError> {
+    ensure_fresh_access_for(paths, deps, mode, None)
+}
+
+/// 按指定 `sub`（`None` 时取 `accounts.active`）确保访问令牌新鲜。
+/// 写回时**不覆盖 `accounts.active`**，避免刷新备用账号时抢走当前活跃选择。
+pub(crate) fn ensure_fresh_access_for(
+    paths: &FlowPaths,
+    deps: &impl FlowTransport,
+    mode: &str,
+    target_sub: Option<&str>,
+) -> Result<Option<AccountTokens>, RefreshError> {
     let _serial = refresh_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -64,11 +75,14 @@ pub(crate) fn ensure_fresh_access(
     .map_err(RefreshError::Message)?;
     let mut accounts =
         vault::load_accounts(&paths.vault_file, &key).map_err(RefreshError::Message)?;
-    let Some(sub) = accounts.active.clone() else {
+    let Some(sub) = target_sub
+        .map(str::to_string)
+        .or_else(|| accounts.active.clone())
+    else {
         return Ok(None);
     };
     let entry = accounts.entries.get(&sub).cloned().ok_or_else(|| {
-        RefreshError::Message("活跃账号的凭据条目缺失（vault 数据不一致）；请重新登录".into())
+        RefreshError::Message("目标账号的凭据条目缺失（vault 数据不一致）；请重新登录".into())
     })?;
 
     if entry.reauth_required {
@@ -81,8 +95,7 @@ pub(crate) fn ensure_fresh_access(
     let refreshed = refresh_once(paths, deps, &entry)?;
     match refreshed {
         Some(tokens) => {
-            accounts.entries.insert(sub.clone(), tokens.clone());
-            accounts.active = Some(sub);
+            accounts.entries.insert(sub, tokens.clone());
             vault::save_accounts(&paths.vault_file, &key, &accounts).map_err(|error| {
                 RefreshError::Message(format!(
                     "刷新后写入凭据失败（新令牌未生效，稍后重试）：{error}"
@@ -231,5 +244,40 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(fresh.access_token, "at-1");
+    }
+
+    /// 刷新非活跃账号时，不得覆盖 `accounts.active`。
+    #[test]
+    fn refreshing_non_active_account_does_not_overwrite_active() {
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("refresh-non-active", issuer.port());
+        let cancel = AtomicBool::new(false);
+        crate::openai::flow::run_authorize(&paths, &transport, "release", &cancel).unwrap();
+
+        let key = vault::load_file_key_with(
+            "release",
+            &paths.xlink_home,
+            |service, account| transport.keyring_get(service, account),
+            |service, account, secret| transport.keyring_put(service, account, secret),
+        )
+        .unwrap();
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let mut second = accounts.entries["mock-sub-1"].clone();
+        second.sub = "u2".into();
+        second.email = Some("u2@example.com".into());
+        second.access_expires_at = 1;
+        accounts.entries.insert("u2".into(), second);
+        accounts.active = Some("mock-sub-1".into());
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+
+        let fresh = ensure_fresh_access_for(&paths, &transport, "release", Some("u2"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(fresh.access_token, "at-2");
+
+        let stored = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        assert_eq!(stored.active.as_deref(), Some("mock-sub-1"));
+        assert_eq!(stored.entries["u2"].access_token, "at-2");
     }
 }

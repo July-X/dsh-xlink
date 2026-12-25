@@ -1,0 +1,194 @@
+// AI 账号管理与自动切换状态。这里不读取、保存或返回任何令牌 / 明文 Key。
+import { reactive, ref } from 'vue';
+import { invoke, listen } from '../shell/bridge.js';
+
+export const pendingUsageTab = ref(null);
+
+export function openAccountsTab(store) {
+  pendingUsageTab.value = 'accounts';
+  if (store) store.activePanel = 'usage';
+}
+
+export const accountsStore = reactive({
+  loading: false,
+  busy: false,
+  error: '',
+  readError: '',
+  enabled: false,
+  instances: [],
+  lastResult: null,
+  authorizing: false,
+  lastError: '',
+  chatgpt: { activeId: null, accounts: [] },
+  opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
+  // 兼容旧断言读取 accountsStore.activeId / accountsStore.accounts
+  activeId: null,
+  accounts: [],
+});
+
+let revision = 0;
+
+function applyDashboard(data) {
+  accountsStore.enabled = Boolean(data?.enabled);
+  accountsStore.instances = Array.isArray(data?.instances) ? data.instances : [];
+  accountsStore.lastResult = data?.lastResult ?? null;
+  accountsStore.chatgpt = {
+    activeId: data?.chatgpt?.activeId ?? null,
+    accounts: Array.isArray(data?.chatgpt?.accounts) ? data.chatgpt.accounts : [],
+  };
+  accountsStore.opencode = {
+    activeId: data?.opencode?.activeId ?? null,
+    conflict: data?.opencode?.conflict ?? null,
+    unmanagedKeyPresent: Boolean(data?.opencode?.unmanagedKeyPresent),
+    accounts: Array.isArray(data?.opencode?.accounts) ? data.opencode.accounts : [],
+  };
+  accountsStore.activeId = accountsStore.chatgpt.activeId;
+  accountsStore.accounts = accountsStore.chatgpt.accounts;
+}
+
+function applyStatus(status) {
+  if (!status) return;
+  accountsStore.authorizing = status.phase === 'authorizing';
+  accountsStore.lastError = status.lastError || '';
+}
+
+export async function loadAccounts() {
+  const ticket = ++revision;
+  accountsStore.loading = true;
+  try {
+    const [dashboard, status] = await Promise.all([
+      invoke('account_switch_state_get'),
+      invoke('openai_account_status').catch(() => null),
+    ]);
+    if (ticket !== revision) return;
+    applyDashboard(dashboard);
+    if (status) applyStatus(status);
+    accountsStore.readError = '';
+  } catch (error) {
+    if (ticket === revision) {
+      accountsStore.readError = `读取账号状态失败：${error}；请重试或查看日志`;
+    }
+  } finally {
+    if (ticket === revision) accountsStore.loading = false;
+  }
+}
+
+async function runDashboardAction(label, fn) {
+  if (accountsStore.busy) return;
+  accountsStore.busy = true;
+  accountsStore.error = '';
+  const ticket = ++revision;
+  try {
+    const data = await fn();
+    if (ticket !== revision) return data;
+    if (data) applyDashboard(data);
+    return data;
+  } catch (error) {
+    if (ticket === revision) {
+      accountsStore.error = `${label}失败：${error}；请重试或查看日志`;
+    }
+  } finally {
+    if (ticket === revision) accountsStore.busy = false;
+  }
+}
+
+async function runChatgptStatusAction(label, fn) {
+  if (accountsStore.busy) return;
+  accountsStore.busy = true;
+  accountsStore.error = '';
+  const ticket = ++revision;
+  try {
+    const status = await fn();
+    if (ticket !== revision) return status;
+    if (status) applyStatus(status);
+    return status;
+  } catch (error) {
+    if (ticket === revision) {
+      accountsStore.error = `${label}失败：${error}；请重试或查看日志`;
+    }
+  } finally {
+    if (ticket === revision) accountsStore.busy = false;
+  }
+}
+
+export const setAutoSwitchEnabled = (enabled) =>
+  runDashboardAction('切换自动开关', () => invoke('account_switch_set_enabled', { enabled }));
+
+export const setProviderOrder = (provider, ids) =>
+  runDashboardAction('调整顺序', () => invoke('account_switch_set_order', { provider, ids }));
+
+export const setAccountPaused = (provider, id, paused) =>
+  runDashboardAction('更新暂停状态', () => invoke('account_switch_set_paused', { provider, id, paused }));
+
+export const clearAccountCooldown = (provider, id) =>
+  runDashboardAction('解除冷却', () => invoke('account_switch_clear_cooldown', { provider, id }));
+
+export const clearOpencodeConflict = () =>
+  runDashboardAction('重新检测', () => invoke('account_switch_clear_conflict'));
+
+export const addChatgptAccount = () =>
+  runChatgptStatusAction('添加账号', () => invoke('openai_authorize_start'));
+
+export const cancelChatgptAuthorize = () =>
+  runChatgptStatusAction('取消登录', () => invoke('openai_authorize_cancel'));
+
+export const reauthChatgptAccount = (sub) =>
+  runChatgptStatusAction('重新登录', () => invoke('openai_account_reauth_start', { sub }));
+
+export async function switchChatgptAccount(sub) {
+  const res = await runChatgptStatusAction('切换账号', () => invoke('openai_account_switch', { sub }));
+  await loadAccounts();
+  return res;
+}
+
+export async function removeChatgptAccount(sub) {
+  const res = await runChatgptStatusAction('移除账号', () => invoke('openai_account_remove', { sub }));
+  await loadAccounts();
+  return res;
+}
+
+export const refreshChatgptCatalog = () =>
+  runChatgptStatusAction('刷新模型列表', () => invoke('openai_catalog_refresh'));
+
+export async function logoutAllChatgpt() {
+  const res = await runChatgptStatusAction('全部退出', () => invoke('openai_logout'));
+  await loadAccounts();
+  return res;
+}
+
+export const addOpencodeAccount = (label, apiKey) =>
+  runDashboardAction('添加 OpenCode Key', () => invoke('opencode_account_add', { label, apiKey }));
+
+export const switchOpencodeAccount = (id) =>
+  runDashboardAction('切换 OpenCode 账号', () => invoke('opencode_account_switch', { id }));
+
+export const removeOpencodeAccount = (id) =>
+  runDashboardAction('移除 OpenCode 账号', () => invoke('opencode_account_remove', { id }));
+
+export const importCurrentOpencodeKey = () =>
+  runDashboardAction('导入当前 Key', () => invoke('opencode_account_import_current'));
+
+export function followAccounts() {
+  let disposed = false;
+  const offs = [];
+  const refresh = () => {
+    if (!disposed && !accountsStore.busy) return loadAccounts();
+  };
+  for (const event of ['openai-account-changed', 'account-switch-changed']) {
+    listen(event, refresh)
+      .then((off) => {
+        if (disposed) off?.();
+        else offs.push(off);
+      })
+      .catch(() => {
+        // 监听异常不阻断面板展示，用户可点刷新。
+      });
+  }
+  loadAccounts();
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    for (const off of offs) off?.();
+    ++revision;
+  };
+}

@@ -1,0 +1,163 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import * as Vue from 'vue';
+
+const require = createRequire(import.meta.url);
+const { parse } = require(require.resolve('@vue/compiler-sfc', { paths: [require.resolve('vue')] }));
+const { compile } = require(require.resolve('@vue/compiler-dom', { paths: [require.resolve('vue')] }));
+const { renderToString } = require(require.resolve('@vue/server-renderer', { paths: [require.resolve('vue')] }));
+
+const emptyDashboard = () => ({
+  enabled: false,
+  instances: [],
+  lastResult: null,
+  chatgpt: { activeId: null, accounts: [] },
+  opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
+});
+
+let invoke = async (command) => {
+  if (command === 'openai_account_status') return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+  return emptyDashboard();
+};
+let listen = async () => () => {};
+globalThis.window = {
+  __TAURI__: {
+    core: { invoke: (...args) => invoke(...args) },
+    event: { listen: (...args) => listen(...args) },
+  },
+};
+globalThis.document = { createElement: () => ({}), body: { classList: { toggle() {} } } };
+
+const {
+  accountsStore,
+  loadAccounts,
+  setAutoSwitchEnabled,
+  addOpencodeAccount,
+  switchOpencodeAccount,
+  openAccountsTab,
+  pendingUsageTab,
+} = await import('../src/accounts/accounts.js');
+
+test('openAccountsTab 切到用量页并标记 accounts 目标页签', () => {
+  const store = { activePanel: 'plugins' };
+  openAccountsTab(store);
+  assert.equal(store.activePanel, 'usage');
+  assert.equal(pendingUsageTab.value, 'accounts');
+  pendingUsageTab.value = null;
+});
+
+test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', async () => {
+  const calls = [];
+  invoke = async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'openai_account_status') {
+      return { phase: 'authorized', email: 'a***@example.com', lastError: null, accountCount: 1 };
+    }
+    return {
+      enabled: command === 'account_switch_set_enabled' ? args.enabled : false,
+      instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true }],
+      lastResult: null,
+      chatgpt: {
+        activeId: 'u1',
+        accounts: [{ id: 'u1', email: 'a***@example.com', active: true, paused: false, cooldownUntil: null, reauthRequired: false }],
+      },
+      opencode: {
+        activeId: command === 'opencode_account_switch' ? args.id : 'oc-1',
+        conflict: null,
+        unmanagedKeyPresent: false,
+        accounts: [{ id: 'oc-1', label: '主号', maskedKey: 'sk-…1111', active: true, paused: false, cooldownUntil: null }],
+      },
+    };
+  };
+
+  await loadAccounts();
+  assert.equal(accountsStore.chatgpt.accounts.length, 1);
+  assert.equal(accountsStore.opencode.accounts.length, 1);
+
+  await setAutoSwitchEnabled(true);
+  assert.equal(accountsStore.enabled, true);
+
+  await addOpencodeAccount('备用', 'sk-secret-2222');
+  await switchOpencodeAccount('oc-1');
+  assert.ok(calls.some(([cmd]) => cmd === 'account_switch_set_enabled'));
+  assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_add'));
+  assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_switch'));
+});
+
+test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常态', async () => {
+  const { descriptor } = parse(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'));
+  const { code } = compile(descriptor.template.content, {
+    mode: 'function',
+    prefixIdentifiers: true,
+    isCustomElement: () => true,
+  });
+  const render = new Function('Vue', code)(Vue);
+
+  const html = await renderToString(
+    Vue.createSSRApp({
+      render,
+      data: () => ({
+        POLICY_TIP: 'tip',
+        Refresh: 'Refresh',
+        Plus: 'Plus',
+        ArrowUp: 'ArrowUp',
+        ArrowDown: 'ArrowDown',
+        addOpencodeOpen: false,
+        accountsStore: {
+          loading: false,
+          busy: false,
+          enabled: true,
+          instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true }],
+          lastResult: { at: Date.now(), provider: 'chatgpt', reason: 'quota-switched' },
+          authorizing: false,
+          readError: '',
+          error: '',
+          lastError: '',
+          chatgpt: {
+            accounts: [
+              { id: 'u1', email: 'a***@example.com', active: true, paused: false, cooldownUntil: null, reauthRequired: false },
+              { id: 'u2', email: 'b***@example.com', active: false, paused: false, cooldownUntil: Date.now() + 3600_000, reauthRequired: false },
+            ],
+          },
+          opencode: {
+            conflict: 'OPENCODE_API_KEY env override',
+            unmanagedKeyPresent: true,
+            accounts: [{ id: 'oc-1', label: '主号', maskedKey: 'sk-…a9f2', active: true, paused: false, cooldownUntil: null }],
+          },
+        },
+        instanceReady: (cap) => Boolean(cap.kernelRequestFinish && cap.pluginHandshake),
+        formatResult: () => '14:22 · ChatGPT · 额度用尽，已自动切换',
+        formatCooldown: () => '约 1h 后恢复',
+        loadAccounts() {},
+        setAutoSwitchEnabled() {},
+        addChatgptAccount() {},
+        cancelChatgptAuthorize() {},
+        refreshChatgptCatalog() {},
+        onLogoutAll() {},
+        reauthChatgptAccount() {},
+        switchChatgptAccount() {},
+        onRemoveChatgpt() {},
+        clearAccountCooldown() {},
+        moveRow() {},
+        setAccountPaused() {},
+        importCurrentOpencodeKey() {},
+        openHarnessWindow() {},
+        clearOpencodeConflict() {},
+        switchOpencodeAccount() {},
+        onRemoveOpencode() {},
+        onSubmitOpencode() {},
+      }),
+    })
+  );
+  assert.match(html, /自动切换账号/);
+  assert.match(html, /自动切换就绪/);
+  assert.match(html, /额度用尽，已自动切换/);
+  assert.match(html, /a\*\*\*@example\.com/);
+  assert.match(html, /冷却中/);
+  assert.match(html, /解除冷却/);
+  assert.match(html, /sk-…a9f2/);
+  assert.match(html, /导入为首个账号/);
+  assert.match(html, /凭据冲突已暂停自动切换/);
+});

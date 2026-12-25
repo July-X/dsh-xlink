@@ -58,7 +58,9 @@ function pagePanel(tpl, id) {
   assert.ok(start >= 0, `找不到 ${id} 页签正文`);
   const next = id === 'workbench'
     ? tpl.indexOf('id="usage-page-panel-external"', start)
-    : tpl.indexOf('</section>', start);
+    : id === 'external'
+      ? tpl.indexOf('id="usage-page-panel-accounts"', start)
+      : tpl.indexOf('</section>', start);
   assert.ok(next > start, `${id} 页签正文没有收尾`);
   return tpl.slice(start, next);
 }
@@ -175,15 +177,15 @@ test('用量分析页：「套餐与工作台」在上、模型用量以 inline 
 
 // --- ②b 页面级页签：语义、默认值、键盘与内容分离 -----------------------------
 
-test('页面级两页签：默认「套餐与工作台」，tab/tabpanel 语义与键盘导航齐全', () => {
+test('页面级三页签：默认「套餐与工作台」，tab/tabpanel 语义与键盘导航齐全', () => {
   const src = read('usage/UsageAnalysisPanel.vue');
   const tpl = templateOf(src);
   const script = src.slice(src.indexOf('<script setup>'), src.indexOf('</script>'));
   // 顺序即页签顺序；默认第一个（不是靠模板里写死 v-show 的值碰巧一致）。
   assert.match(
     script,
-    /const PAGE_TABS = \[\s*\{ id: 'workbench', label: '套餐与工作台' \},\s*\{ id: 'external', label: '三方工具' \},\s*\];/,
-    '两个页面级页签的名字与顺序固定为「套餐与工作台」→「三方工具」',
+    /const PAGE_TABS = \[\s*\{ id: 'workbench', label: '套餐与工作台' \},\s*\{ id: 'external', label: '三方工具' \},\s*\{ id: 'accounts', label: 'AI 账号' \},\s*\];/,
+    '三个页面级页签的名字与顺序固定为「套餐与工作台」→「三方工具」→「AI 账号」',
   );
   assert.match(script, /const activeTab = ref\(PAGE_TABS\[0\]\.id\)/, '默认打开第一个页签');
   // 页签条在页头之后、两个正文之前：页面级页签，不是卡片内子页签。
@@ -204,12 +206,12 @@ test('页面级两页签：默认「套餐与工作台」，tab/tabpanel 语义�
     /tabKeyTarget\(event\.key, index, PAGE_TABS\.length\)/,
     '键盘处理走可单测的键位映射（与外部来源页签同一份）',
   );
-  // 两个 tabpanel 都要有稳定 id、由对应页签命名，并且各挂一次。
-  for (const id of ['workbench', 'external']) {
+  // 三个 tabpanel 都要有稳定 id、由对应页签命名，并且各挂一次。
+  for (const id of ['workbench', 'external', 'accounts']) {
     assert.match(tpl, new RegExp(`id="usage-page-panel-${id}"`));
     assert.match(tpl, new RegExp(`aria-labelledby="usage-page-tab-${id}"`));
   }
-  assert.equal((tpl.match(/role="tabpanel"/g) || []).length, 2, '两个页面级页签各一个 tabpanel');
+  assert.equal((tpl.match(/role="tabpanel"/g) || []).length, 3, '三个页面级页签各一个 tabpanel');
 });
 
 test('页面级页签条复用全局 .page-tabs 原语，不与 Hook 页各写一份', () => {

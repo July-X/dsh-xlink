@@ -63,7 +63,7 @@ pub(crate) struct Accounts {
 
 // ── 文件加密 ─────────────────────────────────────────────────────────────
 
-fn seal(key: &LessSafeKey, plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn seal(key: &LessSafeKey, plaintext: &[u8]) -> Vec<u8> {
     use rand::Rng;
     let mut nonce_bytes = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce_bytes);
@@ -83,7 +83,7 @@ fn seal(key: &LessSafeKey, plaintext: &[u8]) -> Vec<u8> {
     out
 }
 
-fn open(key: &LessSafeKey, bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn open(key: &LessSafeKey, bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() < MAGIC.len() + 12 + 16 || &bytes[..4] != MAGIC {
         return Err("凭据文件格式不正确（魔数不符或过短）；请退出登录后重新登录".into());
     }
@@ -96,7 +96,7 @@ fn open(key: &LessSafeKey, bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(plain.to_vec())
 }
 
-fn key_from(bytes: &[u8; 32]) -> LessSafeKey {
+pub(crate) fn key_from(bytes: &[u8; 32]) -> LessSafeKey {
     let unbound = UnboundKey::new(&AES_256_GCM, bytes).expect("32 字节是 AES-256 合法密钥长度");
     LessSafeKey::new(unbound)
 }

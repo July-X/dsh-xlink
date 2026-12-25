@@ -1,6 +1,8 @@
 <script setup>
 import { computed, onMounted, onUnmounted } from 'vue';
 import { accountStore, accountText, followAccount, refreshAccount, runAccountAction } from './openaiAccount.js';
+import { openAccountsTab } from '../accounts/accounts.js';
+import { store } from '../store.js';
 import { isLoading } from '../shell/loading.js';
 
 defineProps({ pluginView: { type: Object, required: true } });
@@ -30,6 +32,7 @@ onUnmounted(() => dispose?.());
         <el-button v-if="phase !== 'authorized'" size="small" :loading="busy" :disabled="!!accountStore.readError || !pluginView.pluginSourceAvailable || !!pluginView.stateError" @click="runAccountAction('openai_authorize_start')">登录 ChatGPT</el-button>
         <el-button v-if="phase === 'authorized'" size="small" :loading="busy" :disabled="!!accountStore.readError" @click="runAccountAction('openai_catalog_refresh')">刷新模型列表</el-button>
         <el-button v-if="phase === 'authorized' || phase === 'reauth-required'" size="small" :loading="busy" :disabled="!!accountStore.readError" @click="runAccountAction('openai_logout')">退出登录</el-button>
+        <el-button size="small" :disabled="busy" @click="openAccountsTab(store)">管理账号</el-button>
       </template>
     </span>
     <span v-if="accountStore.readError || accountStore.error || accountStore.status?.lastError" class="account-error" role="alert">{{ accountStore.readError || accountStore.error || accountStore.status.lastError }}</span>

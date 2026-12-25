@@ -46,6 +46,7 @@
 // 就是生产那套白名单与拷贝逻辑，不是「另写一份差不多的」。
 pub mod cold_profile;
 
+mod account_switch;
 mod acp;
 mod commands;
 mod diagnostics;
@@ -156,6 +157,7 @@ pub fn run() {
             // 是在**启动内核**时起的（`kernel/kernel_adapter.rs`）——那一刻**拿不到**
             // `AppHandle` ⇒ 这里登记一份，取数模块才拿得到壳。
             official_chat::session_structure::bind_app(app.handle());
+            account_switch::broker::bind_app(app.handle());
             // 激活通道监听：接收「点通知横幅回到工作台」的交接请求。排在
             // setup 最前面，让它与 `claim_or_handoff` 之间只隔一个建窗过程。
             notify::activate::serve(app.handle());
@@ -666,6 +668,20 @@ pub fn run() {
             plugins::builtin::cmd::builtin_check_upstream,
             // 内嵌 openai-oauth 的授权命令面（P2）。
             openai::cmd::openai_account_status,
+            openai::cmd::openai_accounts_list,
+            openai::cmd::openai_account_switch,
+            openai::cmd::openai_account_remove,
+            openai::cmd::openai_account_reauth_start,
+            account_switch::cmd::account_switch_state_get,
+            account_switch::cmd::account_switch_set_enabled,
+            account_switch::cmd::account_switch_set_order,
+            account_switch::cmd::account_switch_set_paused,
+            account_switch::cmd::account_switch_clear_cooldown,
+            account_switch::cmd::account_switch_clear_conflict,
+            account_switch::cmd::opencode_account_add,
+            account_switch::cmd::opencode_account_switch,
+            account_switch::cmd::opencode_account_remove,
+            account_switch::cmd::opencode_account_import_current,
             openai::cmd::openai_authorize_start,
             openai::cmd::openai_authorize_cancel,
             openai::cmd::openai_logout,
