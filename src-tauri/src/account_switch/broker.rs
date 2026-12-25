@@ -59,9 +59,24 @@ impl InstanceCapability {
 #[derive(Default)]
 struct RuntimeState {
     capabilities: HashMap<String, InstanceCapability>,
-    /// 仅内存态防重入（含内核重启不碰撞）：键为 `{gen}:{instance}:{attemptId}`。
-    handled: VecDeque<String>,
-    generation: u64,
+    handled: VecDeque<(String, u64, String)>,
+    generations: HashMap<String, u64>,
+}
+
+impl RuntimeState {
+    fn restart(&mut self, instance: &str) {
+        let generation = self.generations.entry(instance.to_owned()).or_default();
+        *generation = generation.wrapping_add(1);
+        self.handled.retain(|(scope, _, _)| scope != instance);
+    }
+
+    fn attempt_key(&self, instance: &str, attempt_id: &str) -> (String, u64, String) {
+        (
+            instance.to_owned(),
+            self.generations[instance],
+            attempt_id.to_owned(),
+        )
+    }
 }
 
 fn runtime() -> &'static Mutex<RuntimeState> {
@@ -113,8 +128,7 @@ pub(crate) fn record_kernel_capability(instance: &str, kernel_dir: &Path) {
             .unwrap_or(false)
     });
     let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    rt.generation = rt.generation.wrapping_add(1);
-    rt.handled.clear();
+    rt.restart(instance);
     let entry = rt
         .capabilities
         .entry(instance.to_string())
@@ -632,22 +646,15 @@ struct QuotaHitRequest {
     reset_at_ms: Option<u64>,
 }
 
-fn mark_handled(key: String) {
+fn mark_handled(key: (String, u64, String)) {
     let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    if rt.handled.contains(&key) {
+    if rt.generations.get(&key.0) != Some(&key.1) || rt.handled.contains(&key) {
         return;
     }
     if rt.handled.len() >= MAX_HANDLED {
         rt.handled.pop_front();
     }
     rt.handled.push_back(key);
-}
-
-fn attempt_key(instance: &str, attempt_id: &str) -> (String, bool) {
-    let rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    let key = format!("{}:{instance}:{attempt_id}", rt.generation);
-    let exists = rt.handled.contains(&key);
-    (key, exists)
 }
 
 pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
@@ -663,15 +670,17 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if !runtime()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+    let rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
+    if !rt
         .capabilities
         .get(scope)
         .is_some_and(|cap| cap.ready(provider))
     {
         return serde_json::json!({ "retry": false, "reason": "missing-capability" });
     }
+    let key = rt.attempt_key(scope, &req.attempt_id);
+    let already_handled = rt.handled.contains(&key);
+    drop(rt);
     let _state = state::state_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -680,7 +689,6 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
         return serde_json::json!({ "retry": false, "reason": "state-unavailable" });
     };
 
-    let (key, already_handled) = attempt_key(&req.instance, &req.attempt_id);
     let mode = crate::shell::settings::current_mode().as_str().to_string();
     let now = now_ms();
 
@@ -884,6 +892,20 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restarting_one_instance_preserves_other_attempts() {
+        let mut rt = RuntimeState::default();
+        for scope in ["dsh:a", "dsh:b"] {
+            rt.restart(scope);
+            rt.handled.push_back(rt.attempt_key(scope, "turn:1"));
+        }
+        let old = rt.attempt_key("dsh:a", "turn:1");
+        rt.restart("dsh:a");
+        assert_ne!(old, rt.attempt_key("dsh:a", "turn:1"));
+        assert!(!rt.handled.contains(&old));
+        assert!(rt.handled.contains(&rt.attempt_key("dsh:b", "turn:1")));
+    }
 
     #[test]
     fn capability_is_provider_specific_and_bound_to_bridge() {
