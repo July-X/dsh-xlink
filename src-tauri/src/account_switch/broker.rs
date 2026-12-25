@@ -404,12 +404,19 @@ fn plan_opencode_sync(
             emit: true,
         };
     }
-    if applied_revision == Some(st.revision) {
-        return reply(st);
-    }
     let Some(entry) = accounts.entries.get(&active_id) else {
         return reply(st);
     };
+    if applied_revision == Some(st.revision) {
+        if let Some(active_hash) = state::key_fingerprint(&entry.api_key) {
+            if clean_refs
+                .iter()
+                .all(|r| fingerprints.get(r.as_str()) == Some(&active_hash))
+            {
+                return reply(st);
+            }
+        }
+    }
     let writes: Vec<serde_json::Value> = clean_refs
         .iter()
         .map(|r| serde_json::json!({ "ref": r, "key": entry.api_key }))
@@ -1136,6 +1143,24 @@ mod tests {
         assert!(plan.save_state && plan.emit);
         assert!(st.opencode_conflict.is_some());
         assert_eq!(st.floors.opencode, Some(1234));
+    }
+
+    #[test]
+    fn unchanged_revision_repairs_new_ref_or_another_pool_key() {
+        let accounts = oc_pool(&[("oc-1", "active"), ("oc-2", "other")]);
+        let mut st = SwitchState {
+            opencode_active: Some("oc-1".into()),
+            ..Default::default()
+        };
+        let refs = vec!["CUSTOM_KEY".to_string()];
+        for hashes in [
+            HashMap::new(),
+            HashMap::from([(refs[0].clone(), fingerprint("other"))]),
+        ] {
+            let plan = plan_opencode_sync(&mut st, &accounts, &refs, &hashes, Some(0), 10);
+            assert_eq!(plan.response["writes"][0]["key"], "active");
+            assert!(st.opencode_conflict.is_none());
+        }
     }
 
     #[test]

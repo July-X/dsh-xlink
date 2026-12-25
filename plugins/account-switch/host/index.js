@@ -1,7 +1,7 @@
 // AI 账号自动切换（壳内置插件，零 peer 依赖，全程 fail-open）。
 // 只做三件事：
 // 1. 启动时通过回环桥上报 credentials 与 pre-step 能力；
-// 2. OpenCode revision 变化时同步 API Key 到 ctx.credentials；
+// 2. OpenCode 版本变化或引用指纹偏离当前账号时同步 API Key 到 ctx.credentials；
 // 3. agent/request-finish：仅接管 QUOTA，问壳侧 broker 后返回 { kind: 'retry', beforeResend }。
 
 import { createHash } from 'node:crypto';
