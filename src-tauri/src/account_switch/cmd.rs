@@ -283,7 +283,7 @@ fn rollback_added_accounts(
 
 const MAX_ACCOUNT_ALIAS_CHARS: usize = 40;
 
-fn normalized_alias(alias: &str) -> Result<String, String> {
+pub(crate) fn normalized_alias(alias: &str) -> Result<String, String> {
     let trimmed = alias.trim();
     if trimmed.chars().count() > MAX_ACCOUNT_ALIAS_CHARS {
         return Err(format!("账号别名最多 {MAX_ACCOUNT_ALIAS_CHARS} 个字符"));

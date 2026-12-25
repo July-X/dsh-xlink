@@ -563,7 +563,7 @@ pub(crate) fn decide_quota_hit(
         Provider::Opencode => state.floors.opencode,
     };
     if let Some(floor_ms) = floor {
-        if start_time_ms > 0 && start_time_ms < floor_ms {
+        if start_time_ms < floor_ms {
             return Decision {
                 retry: false,
                 next_active: None,
@@ -585,7 +585,7 @@ pub(crate) fn decide_quota_hit(
         Provider::Opencode => state.active_changed_at.opencode,
     };
     if let Some(changed) = changed_at {
-        if start_time_ms > 0 && start_time_ms < changed {
+        if start_time_ms <= changed {
             return Decision {
                 retry: true,
                 next_active: current_active.map(str::to_string),
@@ -638,9 +638,6 @@ fn next_switch_candidate(
         Provider::Opencode => &state.order.opencode,
     };
     let ordered = effective_order(saved_order, &ids);
-    if ordered.len() <= 1 {
-        return Err("no-other-account");
-    }
     let paused = match provider {
         Provider::Chatgpt => &state.paused.chatgpt,
         Provider::Opencode => &state.paused.opencode,
@@ -649,12 +646,16 @@ fn next_switch_candidate(
         Provider::Chatgpt => &state.cooldowns.chatgpt,
         Provider::Opencode => &state.cooldowns.opencode,
     };
-    let start_idx = ordered.iter().position(|id| id == active).unwrap_or(0);
+    // active 不在候选集时不跳过首项，从索引 0 开始遍历全部候选。
+    let (start_idx, first_offset) = match ordered.iter().position(|id| id == active) {
+        Some(idx) => (idx, 1),
+        None => (0, 0),
+    };
 
     let mut saw_paused = false;
     let mut saw_cooling = false;
     let mut saw_reauth = false;
-    for offset in 1..ordered.len() {
+    for offset in first_offset..ordered.len() {
         let candidate_id = &ordered[(start_idx + offset) % ordered.len()];
         let Some(info) = candidates.iter().find(|c| &c.id == candidate_id) else {
             continue;
@@ -1370,6 +1371,8 @@ pub(crate) fn handle_usage_guard(scope: &str, body: &[u8]) -> serde_json::Value 
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
+
     use super::*;
     use crate::usage::subscription::CacheTier;
 
@@ -1502,14 +1505,11 @@ mod tests {
     #[test]
     fn removing_chatgpt_account_clears_alias_pause_cooldown_and_order_only_for_target() {
         let mut st = SwitchState::default();
+        st.enabled = true;
         st.order.chatgpt = vec!["sub-a".into(), "sub-b".into()];
         st.paused.chatgpt = vec!["sub-a".into(), "sub-b".into()];
-        st.cooldowns
-            .chatgpt
-            .insert("sub-a".into(), 99_999);
-        st.cooldowns
-            .chatgpt
-            .insert("sub-b".into(), 88_888);
+        st.cooldowns.chatgpt.insert("sub-a".into(), 99_999);
+        st.cooldowns.chatgpt.insert("sub-b".into(), 88_888);
         st.chatgpt_aliases.insert("sub-a".into(), "主号".into());
         st.chatgpt_aliases.insert("sub-b".into(), "备用".into());
 
@@ -1610,6 +1610,97 @@ mod tests {
         assert!(d.retry);
         assert_eq!(d.reason, "already-switched");
         assert!(d.cooled_account.is_none());
+    }
+
+    #[test]
+    fn zero_start_time_cannot_bypass_manual_floor() {
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.floors.chatgpt = Some(5000);
+        let d = decide_quota_hit(
+            &st,
+            Provider::Chatgpt,
+            Some("a"),
+            &[c("a", false), c("b", false)],
+            false,
+            0,
+            None,
+            6000,
+        );
+        assert!(!d.retry);
+        assert_eq!(d.reason, "before-manual-floor");
+        assert!(d.cooled_account.is_none());
+    }
+
+    #[test]
+    fn same_millisecond_as_active_changed_at_retries_without_cooling_new_active() {
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.active_changed_at.chatgpt = Some(5000);
+        for start_time in [5000, 0] {
+            let d = decide_quota_hit(
+                &st,
+                Provider::Chatgpt,
+                Some("b"),
+                &[c("a", false), c("b", false)],
+                false,
+                start_time,
+                None,
+                6000,
+            );
+            assert!(d.retry, "start_time={start_time}");
+            assert_eq!(d.reason, "already-switched");
+            assert_eq!(d.next_active.as_deref(), Some("b"));
+            assert!(d.cooled_account.is_none());
+        }
+    }
+
+    #[test]
+    fn active_missing_from_candidates_starts_with_first_ordered_candidate() {
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.order.chatgpt = vec!["a".into(), "b".into(), "c".into()];
+        let d = decide_quota_hit(
+            &st,
+            Provider::Chatgpt,
+            Some("removed-active"),
+            &[c("a", false), c("b", false), c("c", false)],
+            false,
+            1000,
+            None,
+            2000,
+        );
+        assert!(d.retry);
+        assert_eq!(d.next_active.as_deref(), Some("a"));
+
+        st.paused.chatgpt = vec!["a".into()];
+        let next = decide_quota_hit(
+            &st,
+            Provider::Chatgpt,
+            Some("removed-active"),
+            &[c("a", false), c("b", false), c("c", false)],
+            false,
+            1000,
+            None,
+            2000,
+        );
+        assert_eq!(next.next_active.as_deref(), Some("b"));
+
+        let solo = decide_quota_hit(
+            &SwitchState {
+                enabled: true,
+                ..Default::default()
+            },
+            Provider::Chatgpt,
+            Some("removed-active"),
+            &[c("only", false)],
+            false,
+            1000,
+            None,
+            2000,
+        );
+        assert!(solo.retry);
+        assert_eq!(solo.next_active.as_deref(), Some("only"));
     }
 
     #[test]

@@ -124,10 +124,11 @@ pub(crate) fn add_account_with(
     if key_trimmed.is_empty() {
         return Err("API Key 不能为空".into());
     }
-    let clean_label = if label.trim().is_empty() {
+    let normalized = super::cmd::normalized_alias(label)?;
+    let clean_label = if normalized.is_empty() {
         mask_api_key(key_trimmed)
     } else {
-        label.trim().to_string()
+        normalized
     };
     let file_key = vault::load_file_key_with(mode, xlink_home, get, put)?;
     let mut accounts = load_accounts(path, &file_key)?;
@@ -278,6 +279,35 @@ mod tests {
         assert_eq!(after.entries.len(), 2);
         assert_eq!(after.entries[&second.id].api_key, "sk-secret-2222");
         assert!(after.entries.contains_key(&first.id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn add_account_reuses_alias_length_limit_and_trims_label() {
+        let dir = std::env::temp_dir().join(format!(
+            "xlink-oc-label-limit-{}-{}",
+            std::process::id(),
+            super::super::state::now_ms()
+        ));
+        let path = dir.join("opencode-keys.bin");
+        let store: RefCell<Option<String>> = RefCell::new(None);
+        let get = |_: &str, _: &str| Ok(store.borrow().clone());
+        let put = |_: &str, _: &str, val: &str| {
+            *store.borrow_mut() = Some(val.to_string());
+            Ok(())
+        };
+
+        let trimmed =
+            add_account_with(&path, "dev", &dir, "  主号  ", "sk-secret-1111", get, put).unwrap();
+        assert_eq!(trimmed.label, "主号");
+
+        let too_long = "界".repeat(41);
+        let error = add_account_with(&path, "dev", &dir, &too_long, "sk-secret-2222", get, put)
+            .unwrap_err();
+        assert!(error.contains("40"), "{error}");
+        let loaded = load_accounts_with(&path, "dev", &dir, get).unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[&trimmed.id].api_key, "sk-secret-1111");
         let _ = std::fs::remove_dir_all(dir);
     }
 

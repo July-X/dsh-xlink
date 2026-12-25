@@ -215,6 +215,8 @@ pub(crate) fn remember_owned_key_hash(state: &mut SwitchState, api_key: &str) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::field_reassign_with_default)]
+
     use super::*;
 
     #[test]
