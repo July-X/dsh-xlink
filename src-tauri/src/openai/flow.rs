@@ -549,7 +549,7 @@ fn run_logout_with(
             mode,
             &paths.xlink_home,
             |service, account| deps.keyring_get(service, account),
-            |service, account, secret| deps.keyring_put(service, account, secret),
+            |_, _, _| Err("退出账号不会创建凭据密钥".to_string()),
         )?;
         let accounts = vault::load_accounts(&paths.vault_file, &key)?;
         if let Some(expected) = expected_account_count {
@@ -557,9 +557,10 @@ fn run_logout_with(
                 return Err(logout_count_changed(expected, accounts.entries.len()));
             }
         }
-        on_commit();
         // 清空历史非活跃条目，不能留下可复用的备用认证。
         vault::save_accounts(&paths.vault_file, &key, &Accounts::default())?;
+        // 授权线程在同一把 refresh 锁内检查取消旗，落盘失败则保留进行中的登录。
+        on_commit();
         accounts.entries
     };
     let mut warning = false;
@@ -1295,9 +1296,36 @@ pub(crate) mod tests {
             );
         }
 
-        // 数量匹配：先回调确认提交，再清空并保留原有吊销警告行为。
+        // 文件名本身合法，但同目录原子写的临时文件名会超过 255 字符。
+        let mut unwritable = paths.clone();
+        unwritable.vault_file = paths.mode_dir.join("a".repeat(250));
+        std::fs::copy(&paths.vault_file, &unwritable.vault_file).unwrap();
+        let error = run_logout_checked(&unwritable, &transport, "release", 2, || {
+            panic!("落盘失败不得取消登录")
+        })
+        .unwrap_err();
+        assert!(error.contains("写凭据文件失败"), "{error}");
+        assert_eq!(
+            transport.read_vault(&unwritable.vault_file).unwrap(),
+            before
+        );
+
+        transport.keyring.lock().unwrap().clear();
+        let error = run_logout_checked(&paths, &transport, "release", 2, || {
+            panic!("丢失密钥不得取消登录")
+        })
+        .unwrap_err();
+        assert!(error.contains("退出账号不会创建凭据密钥"), "{error}");
+        assert!(transport.keyring.lock().unwrap().is_empty());
+        *transport.keyring.lock().unwrap() = keyring_before;
+
+        // 数量匹配：先清空再回调确认提交，保留原有吊销警告行为。
         let commits = Cell::new(0);
         let warning = run_logout_checked(&paths, &transport, "release", 2, || {
+            assert_eq!(
+                transport.read_vault(&paths.vault_file).unwrap(),
+                Accounts::default()
+            );
             commits.set(commits.get() + 1)
         })
         .unwrap();
