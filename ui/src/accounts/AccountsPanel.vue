@@ -609,7 +609,7 @@ async function onSubmitOpencode({ label, apiKey }) {
 }
 
 .accounts-guard__hint {
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   color: var(--text-muted, var(--text-secondary));
 }
 
@@ -620,7 +620,7 @@ async function onSubmitOpencode({ label, apiKey }) {
 }
 
 .accounts-pill {
-  font-size: var(--fs-5);
+  font-size: var(--fs-3);
   color: var(--text-secondary);
   background: transparent;
   border: 1px solid var(--border);
@@ -632,11 +632,25 @@ async function onSubmitOpencode({ label, apiKey }) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 12px;
   border-radius: 6px;
   font-size: var(--fs-5);
   border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.accounts-alert-bar.is-warning {
+  color: var(--warning);
+  background: var(--warning-fill);
+  border-color: var(--warning-line);
+}
+
+.accounts-alert-bar.is-info {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 
 .accounts-alert-bar__actions {
@@ -649,18 +663,25 @@ async function onSubmitOpencode({ label, apiKey }) {
 .accounts-pill.is-ready {
   color: var(--success, #2a7b4c);
   border-color: var(--success, #2a7b4c);
+  background: var(--success-fill);
+}
+
+.accounts-pill.is-unsupported {
+  color: var(--warning);
+  border-color: var(--warning-line);
+  background: var(--warning-fill);
 }
 
 .accounts-count {
   margin-left: 6px;
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   font-weight: 400;
   color: var(--text-secondary);
 }
 
 .accounts-hint {
   margin-left: 10px;
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   font-weight: 400;
   color: var(--text-muted, var(--text-secondary));
 }
@@ -699,6 +720,7 @@ async function onSubmitOpencode({ label, apiKey }) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 12px 4px;
   border-top: 1px solid var(--border);
@@ -709,18 +731,28 @@ async function onSubmitOpencode({ label, apiKey }) {
   border-top: none;
 }
 
+.accounts-row.is-active {
+  background: var(--accent-soft);
+  border-radius: var(--radius-control);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.accounts-row.is-active .accounts-row__label {
+  font-weight: 600;
+}
+
 .accounts-row__main {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 240px;
   flex-wrap: wrap;
 }
 
 .accounts-row__index {
   flex: 0 0 auto;
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -730,20 +762,24 @@ async function onSubmitOpencode({ label, apiKey }) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-4);
+  font-size: var(--fs-5);
   font-weight: 500;
 }
 
 .accounts-row__mask {
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 .accounts-row__sub {
-  font-size: var(--fs-5);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--fs-4);
   color: var(--text-secondary);
   white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .accounts-row__edit {
@@ -772,9 +808,11 @@ async function onSubmitOpencode({ label, apiKey }) {
 
 .accounts-row__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .accounts-row__actions :deep(.el-button + .el-button) {

@@ -425,6 +425,32 @@ test('switch/remove 返回 AccountsView 时保留 authorizing，busy 跳过动�
   };
 });
 
+test('账号面板字号层级、语义状态样式与窄窗换行规则保持完整', () => {
+  const panel = readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8');
+  const style = panel.slice(panel.indexOf('<style scoped>'));
+  const rule = (selector) => {
+    const match = new RegExp(`(?:^|\\n)\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`).exec(style);
+    assert.ok(match, `找不到规则 ${selector}`);
+    return match[1];
+  };
+  assert.match(rule('.accounts-row__label'), /font-size:\s*var\(--fs-5\)/);
+  assert.match(rule('.accounts-row__sub'), /font-size:\s*var\(--fs-4\)/);
+  assert.match(rule('.accounts-row__sub'), /min-width:\s*0;/);
+  assert.match(rule('.accounts-row__sub'), /max-width:\s*100%;/);
+  assert.match(rule('.accounts-row__sub'), /overflow:\s*hidden;/);
+  assert.match(rule('.accounts-row__sub'), /text-overflow:\s*ellipsis;/);
+  assert.match(rule('.accounts-row__index'), /font-size:\s*var\(--fs-4\)/);
+  assert.match(rule('.accounts-row__mask'), /font-size:\s*var\(--fs-4\)/);
+  assert.match(rule('.accounts-pill'), /font-size:\s*var\(--fs-3\)/);
+  assert.match(rule('.accounts-row'), /flex-wrap:\s*wrap;/);
+  assert.match(rule('.accounts-alert-bar'), /flex-wrap:\s*wrap;/);
+  assert.match(rule('.accounts-alert-bar'), /overflow-wrap:\s*anywhere;/);
+  assert.match(rule('.accounts-alert-bar.is-warning'), /background:\s*var\(--warning-fill\)/);
+  assert.match(rule('.accounts-alert-bar.is-info'), /background:\s*var\(--accent-soft\)/);
+  assert.match(rule('.accounts-pill.is-unsupported'), /color:\s*var\(--warning\)/);
+  assert.match(rule('.accounts-row.is-active'), /background:\s*var\(--accent-soft\)/);
+});
+
 test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常态', async () => {
   const { descriptor } = parse(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'));
   const { code } = compile(descriptor.template.content, {
