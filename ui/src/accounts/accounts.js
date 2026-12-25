@@ -19,6 +19,7 @@ export const accountsStore = reactive({
   lastResult: null,
   authorizing: false,
   lastError: '',
+  usageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
   chatgpt: { activeId: null, accounts: [] },
   opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
 });
@@ -30,6 +31,11 @@ function applyDashboard(data) {
   accountsStore.enabled = Boolean(data?.enabled);
   accountsStore.instances = Array.isArray(data?.instances) ? data.instances : [];
   accountsStore.lastResult = data?.lastResult ?? null;
+  accountsStore.usageGuard = {
+    enabled: data?.usageGuard?.enabled === true,
+    fiveHourPercent: Number.isInteger(data?.usageGuard?.fiveHourPercent) ? data.usageGuard.fiveHourPercent : 80,
+    sevenDayPercent: Number.isInteger(data?.usageGuard?.sevenDayPercent) ? data.usageGuard.sevenDayPercent : 80,
+  };
   accountsStore.chatgpt = {
     readError: data?.chatgpt?.readError ?? null,
     activeId: data?.chatgpt?.activeId ?? null,
@@ -112,6 +118,13 @@ export const clearAccountCooldown = (provider, id) =>
 
 export const clearOpencodeConflict = () =>
   runDashboardAction('重新检测', () => invoke('account_switch_clear_conflict'));
+
+export const setUsageGuard = (enabled, fiveHourPercent, sevenDayPercent) =>
+  runDashboardAction('更新用量切换阈值', () =>
+    invoke('account_switch_set_usage_guard', { enabled, fiveHourPercent, sevenDayPercent }));
+
+export const setAccountAlias = (provider, id, alias) =>
+  runDashboardAction('修改别名', () => invoke('account_switch_set_alias', { provider, id, alias }));
 
 export const addChatgptAccount = () =>
   runChatgptStatusAction('添加账号', () => invoke('openai_authorize_start'));

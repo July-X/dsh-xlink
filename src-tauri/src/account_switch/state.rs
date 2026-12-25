@@ -9,6 +9,35 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const DEFAULT_COOLDOWN_MS: u64 = 5 * 60 * 60 * 1000;
 pub(crate) const MAX_OWNED_KEY_HASHES: usize = 64;
+pub(crate) const USAGE_GUARD_DEFAULT_PERCENT: u8 = 80;
+pub(crate) const USAGE_GUARD_5H_MS: u64 = 5 * 60 * 60 * 1000;
+pub(crate) const USAGE_GUARD_7D_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub(crate) const USAGE_GUARD_CACHE_TTL_MS: u64 = 60 * 1000;
+
+fn default_usage_guard_percent() -> u8 {
+    USAGE_GUARD_DEFAULT_PERCENT
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UsageGuard {
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    #[serde(default = "default_usage_guard_percent")]
+    pub(crate) five_hour_percent: u8,
+    #[serde(default = "default_usage_guard_percent")]
+    pub(crate) seven_day_percent: u8,
+}
+
+impl Default for UsageGuard {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            five_hour_percent: USAGE_GUARD_DEFAULT_PERCENT,
+            seven_day_percent: USAGE_GUARD_DEFAULT_PERCENT,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +85,11 @@ pub(crate) struct SwitchResult {
 pub(crate) struct SwitchState {
     #[serde(default)]
     pub(crate) enabled: bool,
+    #[serde(default)]
+    pub(crate) usage_guard: UsageGuard,
+    /// ChatGPT 账号自定义别名（sub -> 别名）；空别名不写入，恢复默认。
+    #[serde(default)]
+    pub(crate) chatgpt_aliases: HashMap<String, String>,
     #[serde(default)]
     pub(crate) order: ProviderLists,
     #[serde(default)]
@@ -265,5 +299,32 @@ mod tests {
         }
         assert_eq!(load_state(&path).unwrap().revision, 50);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn usage_guard_defaults_and_old_state_are_compatible() {
+        let old: SwitchState = serde_json::from_str("{}").unwrap();
+        assert!(!old.usage_guard.enabled);
+        assert_eq!(old.usage_guard.five_hour_percent, 80);
+        assert_eq!(old.usage_guard.seven_day_percent, 80);
+        assert!(old.chatgpt_aliases.is_empty());
+
+        let partial: SwitchState =
+            serde_json::from_str(r#"{"usageGuard":{"enabled":true}}"#).unwrap();
+        assert!(partial.usage_guard.enabled);
+        assert_eq!(partial.usage_guard.five_hour_percent, 80);
+        assert_eq!(partial.usage_guard.seven_day_percent, 80);
+
+        let mut state = SwitchState::default();
+        state.usage_guard.enabled = true;
+        state.usage_guard.five_hour_percent = 70;
+        state.usage_guard.seven_day_percent = 90;
+        state.chatgpt_aliases.insert("sub-1".into(), "主号".into());
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["usageGuard"]["enabled"], true);
+        assert_eq!(json["usageGuard"]["fiveHourPercent"], 70);
+        assert_eq!(json["usageGuard"]["sevenDayPercent"], 90);
+        assert_eq!(json["chatgptAliases"]["sub-1"], "主号");
+        assert_eq!(serde_json::from_value::<SwitchState>(json).unwrap(), state);
     }
 }

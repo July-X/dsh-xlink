@@ -309,8 +309,9 @@ pub async fn openai_account_remove(app: AppHandle, sub: String) -> Result<Accoun
             Some(&st.order.chatgpt),
         )?;
         *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning.clone();
-        crate::account_switch::broker::note_manual_change_locked(
+        crate::account_switch::broker::note_manual_change_forgetting_locked(
             crate::account_switch::broker::Provider::Chatgpt,
+            std::slice::from_ref(&sub),
         )?;
         drop(guard);
         emit_account_changed(&app);
@@ -468,8 +469,9 @@ pub async fn openai_logout(
         ) {
             Ok(warning) => {
                 *last_error().lock().unwrap_or_else(|p| p.into_inner()) = warning;
-                crate::account_switch::broker::note_manual_change_locked(
+                crate::account_switch::broker::note_manual_change_forgetting_locked(
                     crate::account_switch::broker::Provider::Chatgpt,
+                    &[],
                 )?;
                 drop(guard);
                 emit_account_changed(&app);

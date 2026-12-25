@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter};
 
 use super::broker::{self, InstanceCapability, Provider, EVENT_CHANGED};
 use super::opencode_vault;
-use super::state::{self, effective_order, now_ms, SwitchResult, SwitchState};
+use super::state::{self, effective_order, now_ms, SwitchResult, SwitchState, UsageGuard};
 use crate::openai::cmd::mask_email;
 use crate::openai::flow::{self, ProductionTransport};
 use crate::openai::vault;
@@ -20,6 +20,7 @@ use crate::usage::credentials;
 pub struct ChatgptAccountRow {
     pub id: String,
     pub email: Option<String>,
+    pub alias: Option<String>,
     pub active: bool,
     pub paused: bool,
     pub cooldown_until: Option<u64>,
@@ -59,6 +60,7 @@ pub struct OpencodeSection {
 #[serde(rename_all = "camelCase")]
 pub struct AccountSwitchDashboard {
     pub enabled: bool,
+    pub usage_guard: UsageGuard,
     pub instances: Vec<InstanceCapability>,
     pub last_result: Option<SwitchResult>,
     pub chatgpt: ChatgptSection,
@@ -156,6 +158,7 @@ fn dashboard_from_vaults(
                 cooldown_until,
                 reauth_required: view.reauth_required,
                 email: view.email.as_deref().map(mask_email),
+                alias: st.chatgpt_aliases.get(&id).cloned(),
                 id,
             })
         })
@@ -198,6 +201,7 @@ fn dashboard_from_vaults(
 
     AccountSwitchDashboard {
         enabled: st.enabled,
+        usage_guard: st.usage_guard.clone(),
         instances: broker::capabilities_snapshot(),
         last_result: st.last_result,
         chatgpt: ChatgptSection {
@@ -277,6 +281,16 @@ fn rollback_added_accounts(
     (!errors.is_empty()).then(|| errors.join("；"))
 }
 
+const MAX_ACCOUNT_ALIAS_CHARS: usize = 40;
+
+fn normalized_alias(alias: &str) -> Result<String, String> {
+    let trimmed = alias.trim();
+    if trimmed.chars().count() > MAX_ACCOUNT_ALIAS_CHARS {
+        return Err(format!("账号别名最多 {MAX_ACCOUNT_ALIAS_CHARS} 个字符"));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[tauri::command]
 pub async fn account_switch_state_get() -> Result<AccountSwitchDashboard, String> {
     crate::commands::blocking(build_dashboard).await
@@ -295,6 +309,79 @@ pub async fn account_switch_set_enabled(
                 st.floors.chatgpt = Some(now);
                 st.floors.opencode = Some(now);
             }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn account_switch_set_alias(
+    app: AppHandle,
+    provider: String,
+    id: String,
+    alias: String,
+) -> Result<AccountSwitchDashboard, String> {
+    crate::commands::blocking(move || {
+        let p = Provider::from_route(&provider).ok_or_else(|| "不支持的 provider".to_string())?;
+        let alias = normalized_alias(&alias)?;
+        match p {
+            Provider::Chatgpt => {
+                let _guards = lock_providers(&[Provider::Chatgpt]);
+                let mode = settings::current_mode().as_str().to_string();
+                let paths = flow::shell_flow_paths();
+                let transport = ProductionTransport { open_browser: None };
+                let snapshot = flow::list_accounts(&paths, &transport, &mode)?;
+                if !snapshot.accounts.iter().any(|account| account.sub == id) {
+                    return Err("目标 ChatGPT 账号不存在或已被移除".into());
+                }
+                mutate_state_unlocked(&app, |st| {
+                    if alias.is_empty() {
+                        st.chatgpt_aliases.remove(&id);
+                    } else {
+                        st.chatgpt_aliases.insert(id.clone(), alias);
+                    }
+                })?;
+                drop(_guards);
+                build_dashboard()
+            }
+            Provider::Opencode => {
+                let _guards = lock_providers(&[Provider::Opencode]);
+                let mode = settings::current_mode().as_str().to_string();
+                let xlink_home = crate::shell::paths::xlink_home();
+                opencode_vault::set_label_with(
+                    &opencode_vault::vault_file(),
+                    &mode,
+                    &xlink_home,
+                    &id,
+                    &alias,
+                    vault::keyring_get,
+                )?;
+                drop(_guards);
+                emit_dashboard_changed(&app);
+                build_dashboard()
+            }
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn account_switch_set_usage_guard(
+    app: AppHandle,
+    enabled: bool,
+    five_hour_percent: u8,
+    seven_day_percent: u8,
+) -> Result<AccountSwitchDashboard, String> {
+    if !(1..=100).contains(&five_hour_percent) || !(1..=100).contains(&seven_day_percent) {
+        return Err("用量阈值必须在 1 到 100 之间".into());
+    }
+    crate::commands::blocking(move || {
+        mutate_state(&app, &[Provider::Opencode], |st| {
+            st.usage_guard = UsageGuard {
+                enabled,
+                five_hour_percent,
+                seven_day_percent,
+            };
         })
     })
     .await
@@ -620,5 +707,41 @@ mod dashboard_tests {
         let json = serde_json::to_value(both).unwrap();
         assert_eq!(json["chatgpt"]["readError"], "读取失败");
         assert_eq!(json["opencode"]["readError"], "解密失败");
+    }
+
+    #[test]
+    fn alias_trims_and_rejects_more_than_40_unicode_chars_without_truncating() {
+        assert_eq!(normalized_alias("  主号  ").unwrap(), "主号");
+        assert_eq!(normalized_alias("   ").unwrap(), "");
+        let forty = "界".repeat(40);
+        assert_eq!(normalized_alias(&forty).unwrap(), forty);
+        let forty_one = "界".repeat(41);
+        assert!(normalized_alias(&forty_one).is_err());
+    }
+
+    #[test]
+    fn dashboard_exposes_chatgpt_alias_and_usage_guard() {
+        let mut st = SwitchState::default();
+        st.chatgpt_aliases.insert("sub-1".into(), "主号".into());
+        st.usage_guard.enabled = true;
+        st.usage_guard.five_hour_percent = 70;
+        st.usage_guard.seven_day_percent = 90;
+        let dashboard = dashboard_from_vaults(
+            st,
+            Ok(flow::AccountsSnapshot {
+                active: Some("sub-1".into()),
+                accounts: vec![flow::AccountView {
+                    sub: "sub-1".into(),
+                    email: Some("someone@example.com".into()),
+                    reauth_required: false,
+                }],
+            }),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+        );
+        let json = serde_json::to_value(dashboard).unwrap();
+        assert_eq!(json["chatgpt"]["accounts"][0]["alias"], "主号");
+        assert_eq!(json["usageGuard"]["enabled"], true);
+        assert_eq!(json["usageGuard"]["fiveHourPercent"], 70);
+        assert_eq!(json["usageGuard"]["sevenDayPercent"], 90);
     }
 }

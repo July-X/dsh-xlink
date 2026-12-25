@@ -570,3 +570,36 @@ test('OpenCode beforeResend 在接口失败或强制同步无写入时中止重�
     await assert.rejects(() => action.beforeResend(), pattern);
   }
 });
+
+test('OpenCode pre-step 先循环处理用量阈值切换，再同步最终账号', async () => {
+  const { creds, values } = writableOpenCodeCreds(new Map([
+    ['OPENCODE_API_KEY', 'sk-old'],
+    ['OPENCODE_GO_API_KEY', 'sk-old'],
+  ]));
+  let guardCalls = 0;
+  let syncCalls = 0;
+  const { listeners } = makeHarness({
+    creds,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/usageGuard')) {
+        guardCalls += 1;
+        return { switched: guardCalls <= 3, accountCount: 3, revision: guardCalls };
+      }
+      if (url.endsWith('/sync')) {
+        syncCalls += 1;
+        return {
+          ok: true,
+          revision: guardCalls,
+          accountCount: 3,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-final' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  assert.equal(guardCalls, 4);
+  assert.equal(syncCalls, 1);
+  assert.equal(values.get('OPENCODE_API_KEY'), 'sk-final');
+  assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-final');
+});

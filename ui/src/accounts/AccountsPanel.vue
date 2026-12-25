@@ -1,6 +1,6 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue';
-import { ArrowDown, ArrowUp, InfoFilled, Plus, Refresh, User } from '@element-plus/icons-vue';
+import { ArrowDown, ArrowUp, EditPen, InfoFilled, Plus, Refresh, User } from '@element-plus/icons-vue';
 import { confirmDialog } from '../shell/notify.js';
 import { openHarnessWindow } from '../store.js';
 import AddOpencodeKeyDialog from './AddOpencodeKeyDialog.vue';
@@ -19,15 +19,17 @@ import {
   refreshChatgptCatalog,
   removeChatgptAccount,
   removeOpencodeAccount,
+  setAccountAlias,
   setAccountPaused,
   setAutoSwitchEnabled,
   setProviderOrder,
+  setUsageGuard,
   switchChatgptAccount,
   switchOpencodeAccount,
 } from './accounts.js';
 
 const POLICY_TIP =
-  '仅在真实模型请求返回 QUOTA 错误时切换，不跨服务商、不自动改模型。' +
+  '默认只在真实模型请求返回 QUOTA 错误时切换；开启“按用量提前切换”后，OpenCode 的 5h/7d 任一窗口达到阈值也会在下一次请求前切换。不跨服务商、不自动改模型。' +
   '若工作台将 llm-retry 设为 always 模式且已无可用候选账号，内核仍会在原账号上退避重试。';
 
 const REASON_LABELS = {
@@ -39,9 +41,13 @@ const REASON_LABELS = {
   'credential-conflict': 'OpenCode 凭据冲突，已暂停自动切换',
   'switch-failed': '切换账号失败，保留原账号',
   'state-save-failed': '状态保存失败，切换未完成',
+  'usage-threshold-switched': '用量达到阈值，已提前切换',
 };
 
 const addOpencodeOpen = ref(false);
+const renameOpen = ref(false);
+const renameTarget = ref(null);
+const renameAlias = ref('');
 
 let dispose;
 onMounted(() => {
@@ -74,6 +80,45 @@ function formatResult(res) {
   return `${time} · ${provider} · ${reason}`;
 }
 
+function chatLabel(item) {
+  return item.alias || item.email || 'ChatGPT 账号';
+}
+
+function openRename(provider, item) {
+  renameTarget.value = {
+    provider,
+    id: item.id,
+    title: provider === 'chatgpt' ? '修改 ChatGPT 账号别名' : '修改 OpenCode 账号别名',
+    placeholder: provider === 'chatgpt' ? (item.email || '输入别名') : item.maskedKey,
+  };
+  renameAlias.value = provider === 'chatgpt' ? (item.alias || '') : (item.label || '');
+  renameOpen.value = true;
+}
+
+function resetRename() {
+  renameTarget.value = null;
+  renameAlias.value = '';
+}
+
+async function submitRename() {
+  const target = renameTarget.value;
+  if (!target) return;
+  const data = await setAccountAlias(target.provider, target.id, renameAlias.value);
+  if (data) renameOpen.value = false;
+}
+
+async function onUsageGuardToggle(enabled) {
+  const guard = accountsStore.usageGuard;
+  await setUsageGuard(Boolean(enabled), guard.fiveHourPercent, guard.sevenDayPercent);
+}
+
+async function onThresholdChange(key, value) {
+  if (!Number.isInteger(value) || value < 1 || value > 100) return;
+  const guard = accountsStore.usageGuard;
+  const next = { ...guard, [key]: value };
+  await setUsageGuard(next.enabled, next.fiveHourPercent, next.sevenDayPercent);
+}
+
 async function moveRow(provider, list, index, delta) {
   const target = index + delta;
   if (target < 0 || target >= list.length) return;
@@ -84,7 +129,7 @@ async function moveRow(provider, list, index, delta) {
 }
 
 async function onRemoveChatgpt(item) {
-  const label = item.email || 'ChatGPT 账号';
+  const label = chatLabel(item);
   const hint = item.active
     ? '移除当前生效账号后，将自动顺延到下一个剩余账号（若无剩余账号则变为未登录）。'
     : '只会移除该账号的本地凭据，不影响其他账号。';
@@ -152,8 +197,50 @@ async function onSubmitOpencode({ label, apiKey }) {
         </div>
       </div>
       <p class="accounts-banner__desc">
-        仅在真实请求返回额度耗尽（QUOTA）时按下方顺序循环切换，不跨服务商、不自动改模型。
+        默认在真实请求返回额度耗尽（QUOTA）时按下方顺序循环切换。开启「按用量提前切换」后，OpenCode 的 5h/7d 任一窗口达到阈值，也会在下一次请求前切换。
       </p>
+      <div class="accounts-guard">
+        <div class="accounts-guard__line">
+          <span class="accounts-guard__title">按用量提前切换 <span class="accounts-hint">仅 OpenCode · 需开启上方自动切换</span></span>
+          <el-switch
+            :model-value="accountsStore.usageGuard.enabled"
+            :disabled="accountsStore.busy"
+            aria-label="按用量提前切换 OpenCode 账号"
+            @change="onUsageGuardToggle"
+          />
+        </div>
+        <div class="accounts-guard__thresholds">
+          <label>
+            <span>5h 已用达到</span>
+            <el-input-number
+              :model-value="accountsStore.usageGuard.fiveHourPercent"
+              :min="1"
+              :max="100"
+              :step="5"
+              :disabled="!accountsStore.usageGuard.enabled || accountsStore.busy"
+              controls-position="right"
+              aria-label="5 小时额度已用百分比阈值"
+              @change="value => onThresholdChange('fiveHourPercent', value)"
+            />
+            <span>%</span>
+          </label>
+          <label>
+            <span>7d 已用达到</span>
+            <el-input-number
+              :model-value="accountsStore.usageGuard.sevenDayPercent"
+              :min="1"
+              :max="100"
+              :step="5"
+              :disabled="!accountsStore.usageGuard.enabled || accountsStore.busy"
+              controls-position="right"
+              aria-label="7 天额度已用百分比阈值"
+              @change="value => onThresholdChange('sevenDayPercent', value)"
+            />
+            <span>%</span>
+          </label>
+        </div>
+        <span class="accounts-guard__hint">默认 80%。只读已用百分比，不做 1mo 阈值；查询失败或数据不可用时保留原账号，仍由 QUOTA 兜底。</span>
+      </div>
       <div class="accounts-instances">
         <span v-if="accountsStore.instances.length === 0" class="accounts-pill">
           工作台未运行，配置将在下次启动生效
@@ -170,7 +257,7 @@ async function onSubmitOpencode({ label, apiKey }) {
       </div>
       <el-alert
         v-if="accountsStore.lastResult"
-        :type="accountsStore.lastResult.reason === 'quota-switched' ? 'info' : 'warning'"
+        :type="['quota-switched', 'usage-threshold-switched'].includes(accountsStore.lastResult.reason) ? 'info' : 'warning'"
         :closable="false"
         show-icon
         :title="`最近结果：${formatResult(accountsStore.lastResult)}`"
@@ -261,7 +348,18 @@ async function onSubmitOpencode({ label, apiKey }) {
         >
           <div class="accounts-row__main">
             <span class="accounts-row__index">#{{ index + 1 }}</span>
-            <span class="accounts-row__label" :title="item.email || 'ChatGPT 账号'">{{ item.email || 'ChatGPT 账号' }}</span>
+            <span class="accounts-row__label" :title="chatLabel(item)">{{ chatLabel(item) }}</span>
+            <span v-if="item.alias && item.email" class="accounts-row__sub" :title="item.email">{{ item.email }}</span>
+            <el-button
+              class="accounts-row__edit"
+              size="small"
+              text
+              :icon="EditPen"
+              :disabled="accountsStore.busy || accountsStore.authorizing"
+              title="修改别名"
+              :aria-label="`修改 ${chatLabel(item)} 的别名`"
+              @click="openRename('chatgpt', item)"
+            />
             <el-tag v-if="item.reauthRequired" size="small" type="danger" effect="light">需重新登录</el-tag>
             <template v-else-if="item.cooldownUntil">
               <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
@@ -271,14 +369,14 @@ async function onSubmitOpencode({ label, apiKey }) {
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
           </div>
           <div class="accounts-row__actions">
-            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.email || 'ChatGPT 账号'} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
-            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.email || 'ChatGPT 账号'} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
+            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${chatLabel(item)} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
+            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${chatLabel(item)} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
             <el-switch
               :model-value="!item.paused"
               size="small"
               :disabled="accountsStore.busy"
               title="是否参与自动切换"
-              :aria-label="`允许 ${item.email || 'ChatGPT 账号'} 参与自动切换`"
+              :aria-label="`允许 ${chatLabel(item)} 参与自动切换`"
               @change="(val) => setAccountPaused('chatgpt', item.id, !val)"
             />
             <el-button
@@ -365,6 +463,16 @@ async function onSubmitOpencode({ label, apiKey }) {
           <div class="accounts-row__main">
             <span class="accounts-row__index">#{{ index + 1 }}</span>
             <span class="accounts-row__label" :title="item.label">{{ item.label }}</span>
+            <el-button
+              class="accounts-row__edit"
+              size="small"
+              text
+              :icon="EditPen"
+              :disabled="accountsStore.busy"
+              title="修改别名"
+              :aria-label="`修改 ${item.label} 的别名`"
+              @click="openRename('opencode', item)"
+            />
             <span class="accounts-row__mask">{{ item.maskedKey }}</span>
             <template v-if="item.cooldownUntil">
               <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
@@ -410,6 +518,30 @@ async function onSubmitOpencode({ label, apiKey }) {
       :busy="accountsStore.busy"
       @submit="onSubmitOpencode"
     />
+    <el-dialog
+      v-model="renameOpen"
+      :title="renameTarget?.title || '修改别名'"
+      width="420px"
+      :close-on-click-modal="false"
+      @closed="resetRename"
+    >
+      <div class="accounts-dialog-body">
+        <label class="accounts-field">
+          <span>别名（最多 40 字，留空恢复默认显示）</span>
+          <el-input
+            v-model="renameAlias"
+            maxlength="40"
+            show-word-limit
+            :placeholder="renameTarget?.placeholder || '输入别名'"
+            @keydown.enter.prevent="submitRename"
+          />
+        </label>
+        <div class="accounts-dialog-actions">
+          <el-button @click="renameOpen = false">取消</el-button>
+          <el-button type="primary" :loading="accountsStore.busy" :disabled="accountsStore.busy" @click="submitRename">保存</el-button>
+        </div>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -432,6 +564,52 @@ async function onSubmitOpencode({ label, apiKey }) {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.accounts-guard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.accounts-guard__line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.accounts-guard__title {
+  font-size: var(--fs-4);
+  font-weight: 600;
+}
+
+.accounts-guard__thresholds {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px;
+  font-size: var(--fs-4);
+  color: var(--text-secondary);
+}
+
+.accounts-guard__thresholds label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.accounts-guard :deep(.el-input-number) {
+  width: 92px;
+}
+
+.accounts-guard__hint {
+  font-size: var(--fs-5);
+  color: var(--text-muted, var(--text-secondary));
 }
 
 .accounts-instances {
@@ -559,6 +737,36 @@ async function onSubmitOpencode({ label, apiKey }) {
   font-size: var(--fs-5);
   color: var(--text-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.accounts-row__sub {
+  font-size: var(--fs-5);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.accounts-row__edit {
+  padding: 0;
+}
+
+.accounts-dialog-body,
+.accounts-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.accounts-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.accounts-field {
+  gap: 6px;
+  font-size: var(--fs-4);
+  color: var(--text-secondary);
 }
 
 .accounts-row__actions {

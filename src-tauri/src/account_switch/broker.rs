@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
 use super::opencode_vault;
-use super::state::{self, effective_order, now_ms, SwitchResult, SwitchState, DEFAULT_COOLDOWN_MS};
+use super::state::{
+    self, effective_order, now_ms, SwitchResult, SwitchState, UsageGuard, DEFAULT_COOLDOWN_MS,
+    USAGE_GUARD_5H_MS, USAGE_GUARD_7D_MS, USAGE_GUARD_CACHE_TTL_MS,
+};
+use crate::usage::subscription::{FetchOutcome, ProviderData};
 
 pub(crate) const EVENT_CHANGED: &str = "account-switch-changed";
 const MAX_HANDLED: usize = 512;
@@ -165,6 +169,21 @@ pub(crate) fn note_manual_change(provider: Provider) -> Result<(), String> {
 
 /// [`note_manual_change`] 的持锁版本：调用方必须已持有对应 provider 锁。
 pub(crate) fn note_manual_change_locked(provider: Provider) -> Result<(), String> {
+    note_manual_change_with_locked(provider, None)
+}
+
+/// 账号移除 / 全部退出时顺带清理 ChatGPT 别名；空切片表示清空全部。
+pub(crate) fn note_manual_change_forgetting_locked(
+    provider: Provider,
+    forget_chatgpt_aliases: &[String],
+) -> Result<(), String> {
+    note_manual_change_with_locked(provider, Some(forget_chatgpt_aliases))
+}
+
+fn note_manual_change_with_locked(
+    provider: Provider,
+    forget_chatgpt_aliases: Option<&[String]>,
+) -> Result<(), String> {
     let _state = state::state_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -180,6 +199,15 @@ pub(crate) fn note_manual_change_locked(provider: Provider) -> Result<(), String
             st.floors.opencode = Some(now);
             st.active_changed_at.opencode = Some(now);
             st.revision = st.revision.wrapping_add(1);
+        }
+    }
+    if let Some(ids) = forget_chatgpt_aliases {
+        if ids.is_empty() {
+            st.chatgpt_aliases.clear();
+        } else {
+            for id in ids {
+                st.chatgpt_aliases.remove(id);
+            }
         }
     }
     state::save_state(&path, &st)?;
@@ -566,6 +594,30 @@ pub(crate) fn decide_quota_hit(
         .unwrap_or_else(|| now.saturating_add(DEFAULT_COOLDOWN_MS));
     let cooled_account = Some((active.to_string(), cooldown_until));
 
+    match next_switch_candidate(state, provider, active, candidates, now) {
+        Ok(next_active) => Decision {
+            retry: true,
+            next_active: Some(next_active),
+            reason: "switched",
+            cooled_account,
+        },
+        Err(reason) => Decision {
+            retry: false,
+            next_active: None,
+            reason,
+            cooled_account,
+        },
+    }
+}
+
+/// 按保存顺序从 active 之后找下一个可用且未暂停 / 未冷却 / 无需重登的账号。
+fn next_switch_candidate(
+    state: &SwitchState,
+    provider: Provider,
+    active: &str,
+    candidates: &[CandidateInfo],
+    now: u64,
+) -> Result<String, &'static str> {
     let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
     let saved_order = match provider {
         Provider::Chatgpt => &state.order.chatgpt,
@@ -573,12 +625,7 @@ pub(crate) fn decide_quota_hit(
     };
     let ordered = effective_order(saved_order, &ids);
     if ordered.len() <= 1 {
-        return Decision {
-            retry: false,
-            next_active: None,
-            reason: "no-other-account",
-            cooled_account,
-        };
+        return Err("no-other-account");
     }
     let paused = match provider {
         Provider::Chatgpt => &state.paused.chatgpt,
@@ -616,14 +663,9 @@ pub(crate) fn decide_quota_hit(
             saw_cooling = true;
             continue;
         }
-        return Decision {
-            retry: true,
-            next_active: Some(candidate_id.clone()),
-            reason: "switched",
-            cooled_account,
-        };
+        return Ok(candidate_id.clone());
     }
-    let reason = if saw_cooling {
+    Err(if saw_cooling {
         "all-cooling-down"
     } else if saw_paused {
         "all-paused"
@@ -631,13 +673,7 @@ pub(crate) fn decide_quota_hit(
         "all-reauth-required"
     } else {
         "no-other-account"
-    };
-    Decision {
-        retry: false,
-        next_active: None,
-        reason,
-        cooled_account,
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -770,15 +806,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             ) else {
                 return serde_json::json!({ "retry": false, "reason": "vault-unavailable" });
             };
-            let list = accounts
-                .entries
-                .values()
-                .map(|a| CandidateInfo {
-                    id: a.id.clone(),
-                    available: !a.api_key.is_empty(),
-                    reauth_required: false,
-                })
-                .collect();
+            let list = opencode_candidates(&accounts);
             (st.opencode_active.clone(), list)
         }
     };
@@ -938,9 +966,398 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     })
 }
 
+fn opencode_candidates(accounts: &opencode_vault::OpencodeAccounts) -> Vec<CandidateInfo> {
+    accounts
+        .entries
+        .values()
+        .map(|account| CandidateInfo {
+            id: account.id.clone(),
+            available: state::key_fingerprint(&account.api_key).is_some(),
+            reauth_required: false,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageGuardRequest {
+    provider: String,
+    #[serde(default)]
+    instance: String,
+}
+
+fn usage_guard_reply(switched: bool, reason: &str) -> serde_json::Value {
+    serde_json::json!({ "switched": switched, "reason": reason })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct WindowReading {
+    used_percent: f64,
+    resets_at_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct UsageReading {
+    five_hour: Option<WindowReading>,
+    seven_day: Option<WindowReading>,
+}
+
+fn usage_reading_from_outcome(outcome: FetchOutcome) -> Option<UsageReading> {
+    let FetchOutcome::Success(ProviderData::Plan { tiers }) = outcome else {
+        return None;
+    };
+    let mut reading = UsageReading::default();
+    let mut reliable = false;
+    for tier in tiers {
+        if tier.unlimited || !tier.remaining_percent.is_finite() {
+            continue;
+        }
+        let window = WindowReading {
+            used_percent: 100.0 - tier.remaining_percent,
+            resets_at_ms: tier.resets_at_ms,
+        };
+        match tier.name.as_str() {
+            "5h" => {
+                reading.five_hour = Some(window);
+                reliable = true;
+            }
+            "7d" => {
+                reading.seven_day = Some(window);
+                reliable = true;
+            }
+            _ => {}
+        }
+    }
+    reliable.then_some(reading)
+}
+
+/// 命中任一已启用窗口时返回旧账号应冷却到的时刻（重置时间优先，两个都命中取较晚）。
+fn usage_guard_reset_at(reading: &UsageReading, guard: &UsageGuard, now: u64) -> Option<u64> {
+    let hit_until = |window: &Option<WindowReading>, threshold: u8, fallback_ms: u64| {
+        let window = window.as_ref()?;
+        if window.used_percent < threshold as f64 {
+            return None;
+        }
+        Some(
+            window
+                .resets_at_ms
+                .filter(|reset| *reset > now)
+                .unwrap_or_else(|| now.saturating_add(fallback_ms)),
+        )
+    };
+    let five = hit_until(
+        &reading.five_hour,
+        guard.five_hour_percent,
+        USAGE_GUARD_5H_MS,
+    );
+    let seven = hit_until(
+        &reading.seven_day,
+        guard.seven_day_percent,
+        USAGE_GUARD_7D_MS,
+    );
+    match (five, seven) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[derive(Clone)]
+struct CachedUsageReading {
+    fetched_at_ms: u64,
+    reading: UsageReading,
+}
+
+fn usage_guard_cache() -> &'static Mutex<HashMap<String, CachedUsageReading>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedUsageReading>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn usage_guard_failures() -> &'static Mutex<HashMap<String, u64>> {
+    static FAILURES: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    FAILURES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn usage_guard_failure_cached(fingerprint: &str, now: u64) -> bool {
+    usage_guard_failures()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(fingerprint)
+        .is_some_and(|failed_at| now.saturating_sub(*failed_at) < USAGE_GUARD_CACHE_TTL_MS)
+}
+
+fn store_usage_guard_failure(fingerprint: &str, now: u64) {
+    let mut failures = usage_guard_failures()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    failures.retain(|_, failed_at| now.saturating_sub(*failed_at) < USAGE_GUARD_CACHE_TTL_MS);
+    failures.insert(fingerprint.to_string(), now);
+}
+
+fn clear_usage_guard_failure(fingerprint: &str) {
+    usage_guard_failures()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(fingerprint);
+}
+
+fn cached_usage_reading(fingerprint: &str, now: u64) -> Option<UsageReading> {
+    let cache = usage_guard_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cache
+        .get(fingerprint)
+        .filter(|cached| now.saturating_sub(cached.fetched_at_ms) < USAGE_GUARD_CACHE_TTL_MS)
+        .map(|cached| cached.reading.clone())
+}
+
+fn store_usage_reading(fingerprint: &str, now: u64, reading: UsageReading) {
+    let mut cache = usage_guard_cache()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cache.retain(|_, cached| now.saturating_sub(cached.fetched_at_ms) < USAGE_GUARD_CACHE_TTL_MS);
+    cache.insert(
+        fingerprint.to_string(),
+        CachedUsageReading {
+            fetched_at_ms: now,
+            reading,
+        },
+    );
+}
+
+/// 缓存按 Key 指纹（不含明文）绑定 60 秒；过期后必须重新查询，失败时不退回旧读数。
+fn load_usage_reading(
+    fingerprint: &str,
+    api_key: &str,
+    now: &dyn Fn() -> u64,
+    fetch: &dyn Fn(&str) -> FetchOutcome,
+) -> Option<UsageReading> {
+    let checked_at = now();
+    if let Some(reading) = cached_usage_reading(fingerprint, checked_at) {
+        return Some(reading);
+    }
+    if usage_guard_failure_cached(fingerprint, checked_at) {
+        return None;
+    }
+    let Some(reading) = usage_reading_from_outcome(fetch(api_key)) else {
+        store_usage_guard_failure(fingerprint, now());
+        return None;
+    };
+    clear_usage_guard_failure(fingerprint);
+    store_usage_reading(fingerprint, now(), reading.clone());
+    Some(reading)
+}
+
+#[derive(Clone)]
+struct UsageGuardSnapshot {
+    active_id: String,
+    api_key: String,
+    fingerprint: String,
+    revision: u64,
+    guard: UsageGuard,
+}
+
+fn usage_guard_snapshot(
+    st: &SwitchState,
+    accounts: &opencode_vault::OpencodeAccounts,
+    now: u64,
+) -> Result<UsageGuardSnapshot, &'static str> {
+    if !st.enabled {
+        return Err("disabled");
+    }
+    if !st.usage_guard.enabled {
+        return Err("usage-guard-disabled");
+    }
+    if st.opencode_conflict.is_some() {
+        return Err("credential-conflict");
+    }
+    let Some(active_id) = st.opencode_active.clone() else {
+        return Err("not-signed-in");
+    };
+    let Some(entry) = accounts.entries.get(&active_id) else {
+        return Err("active-key-unavailable");
+    };
+    let Some(fingerprint) = state::key_fingerprint(&entry.api_key) else {
+        return Err("active-key-unavailable");
+    };
+    next_switch_candidate(
+        st,
+        Provider::Opencode,
+        &active_id,
+        &opencode_candidates(accounts),
+        now,
+    )?;
+    Ok(UsageGuardSnapshot {
+        active_id,
+        api_key: entry.api_key.trim().to_string(),
+        fingerprint,
+        revision: st.revision,
+        guard: st.usage_guard.clone(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_usage_guard_at(
+    scope: &str,
+    body: &[u8],
+    state_path: &Path,
+    load_vault: &dyn Fn() -> Result<opencode_vault::OpencodeAccounts, String>,
+    fetch: &dyn Fn(&str) -> FetchOutcome,
+    now: &dyn Fn() -> u64,
+    save_state: &dyn Fn(&Path, &SwitchState) -> Result<(), String>,
+    on_emit: &dyn Fn(),
+) -> serde_json::Value {
+    let Ok(req) = serde_json::from_slice::<UsageGuardRequest>(body) else {
+        return usage_guard_reply(false, "invalid-request");
+    };
+    if req.instance != scope {
+        return usage_guard_reply(false, "instance-mismatch");
+    }
+    if Provider::from_route(&req.provider) != Some(Provider::Opencode) {
+        return usage_guard_reply(false, "unsupported-provider");
+    }
+
+    let snapshot = {
+        let _serial = provider_lock(Provider::Opencode)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _state = state::state_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Ok(st) = state::load_state(state_path) else {
+            return usage_guard_reply(false, "state-unavailable");
+        };
+        if !st.enabled || !st.usage_guard.enabled {
+            return usage_guard_reply(false, "disabled");
+        }
+        let Ok(accounts) = load_vault() else {
+            return usage_guard_reply(false, "vault-unavailable");
+        };
+        match usage_guard_snapshot(&st, &accounts, now()) {
+            Ok(snapshot) => snapshot,
+            Err(reason) => return usage_guard_reply(false, reason),
+        }
+    };
+
+    let Some(reading) = load_usage_reading(&snapshot.fingerprint, &snapshot.api_key, now, fetch)
+    else {
+        return usage_guard_reply(false, "usage-unavailable");
+    };
+    let Some(until) = usage_guard_reset_at(&reading, &snapshot.guard, now()) else {
+        return usage_guard_reply(false, "below-threshold");
+    };
+
+    let _serial = provider_lock(Provider::Opencode)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Ok(mut st) = state::load_state(state_path) else {
+        return usage_guard_reply(false, "state-unavailable");
+    };
+    if !st.enabled || !st.usage_guard.enabled {
+        return usage_guard_reply(false, "disabled");
+    }
+    let Ok(accounts) = load_vault() else {
+        return usage_guard_reply(false, "vault-unavailable");
+    };
+    if st.usage_guard != snapshot.guard
+        || st.revision != snapshot.revision
+        || st.opencode_active.as_deref() != Some(snapshot.active_id.as_str())
+    {
+        return usage_guard_reply(false, "state-changed");
+    }
+    let Some(entry) = accounts.entries.get(&snapshot.active_id) else {
+        return usage_guard_reply(false, "state-changed");
+    };
+    if state::key_fingerprint(&entry.api_key).as_deref() != Some(snapshot.fingerprint.as_str()) {
+        return usage_guard_reply(false, "state-changed");
+    }
+
+    let now = now();
+    let decision = decide_quota_hit(
+        &st,
+        Provider::Opencode,
+        Some(&snapshot.active_id),
+        &opencode_candidates(&accounts),
+        false,
+        now,
+        Some(until),
+        now,
+    );
+    if !decision.retry || decision.reason != "switched" {
+        return usage_guard_reply(false, decision.reason);
+    }
+    let Some(next_active) = decision.next_active else {
+        return usage_guard_reply(false, "no-other-account");
+    };
+    if next_active == snapshot.active_id {
+        return usage_guard_reply(false, "no-other-account");
+    }
+
+    let previous_revision = st.revision;
+    st.opencode_active = Some(next_active.clone());
+    st.revision = st.revision.wrapping_add(1);
+    st.active_changed_at.opencode = Some(now);
+    st.cooldowns
+        .opencode
+        .insert(snapshot.active_id.clone(), until);
+    st.last_result = Some(SwitchResult {
+        at: now,
+        provider: Provider::Opencode.as_str().to_string(),
+        instance: (!req.instance.is_empty()).then(|| req.instance.clone()),
+        from: Some(snapshot.active_id.clone()),
+        to: Some(next_active.clone()),
+        reason: "usage-threshold-switched".to_string(),
+    });
+    if save_state(state_path, &st).is_err() {
+        return serde_json::json!({
+            "switched": false,
+            "activeAccountId": snapshot.active_id,
+            "revision": previous_revision,
+            "reason": "state-save-failed",
+            "error": "state-save-failed",
+        });
+    }
+    on_emit();
+    serde_json::json!({
+        "switched": true,
+        "activeAccountId": next_active,
+        "revision": st.revision,
+        "reason": "usage-threshold-switched",
+    })
+}
+
+pub(crate) fn handle_usage_guard(scope: &str, body: &[u8]) -> serde_json::Value {
+    let mode = crate::shell::settings::current_mode().as_str().to_string();
+    let xlink_home = crate::shell::paths::xlink_home();
+    let vault_path = opencode_vault::vault_file();
+    let state_path = state::state_file();
+    handle_usage_guard_at(
+        scope,
+        body,
+        &state_path,
+        &|| {
+            opencode_vault::load_accounts_with(
+                &vault_path,
+                &mode,
+                &xlink_home,
+                crate::openai::vault::keyring_get,
+            )
+        },
+        &|key| crate::usage::subscription_opencode::fetch(key),
+        &|| now_ms(),
+        &|path, st| state::save_state(path, st),
+        &|| emit_changed(Some(Provider::Opencode)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::subscription::CacheTier;
 
     #[test]
     fn restarting_one_instance_preserves_other_attempts() {
@@ -1411,5 +1828,483 @@ mod tests {
         assert!(saved.opencode_conflict.is_some());
         assert!(saved.floors.opencode.is_some());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn usage_tier(name: &str, remaining_percent: f64, resets_at_ms: Option<u64>) -> CacheTier {
+        CacheTier {
+            name: name.to_string(),
+            remaining_percent,
+            resets_at_ms,
+            unlimited: false,
+        }
+    }
+
+    fn plan_outcome(tiers: Vec<CacheTier>) -> FetchOutcome {
+        FetchOutcome::Success(ProviderData::Plan { tiers })
+    }
+
+    fn usage_guard_state(active: &str, ids: &[&str]) -> SwitchState {
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.usage_guard.enabled = true;
+        st.opencode_active = Some(active.to_string());
+        st.order.opencode = ids.iter().map(|id| id.to_string()).collect();
+        st
+    }
+
+    fn usage_test_state_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!(
+                "xlink-usage-guard-{name}-{}-{}",
+                std::process::id(),
+                now_ms()
+            ))
+            .join("state.json")
+    }
+
+    fn unique_usage_key(label: &str) -> String {
+        format!("sk-usage-{label}-{}-{}", std::process::id(), now_ms())
+    }
+
+    fn run_usage_guard(
+        state_path: &Path,
+        st: &SwitchState,
+        accounts: &opencode_vault::OpencodeAccounts,
+        fetch: &dyn Fn(&str) -> FetchOutcome,
+        now: u64,
+        save_fails: bool,
+    ) -> (serde_json::Value, SwitchState, usize) {
+        state::save_state(state_path, st).unwrap();
+        let emitted = std::cell::Cell::new(0usize);
+        let scope = "dsh:usage-test";
+        let body = serde_json::json!({ "provider": "opencode", "instance": scope }).to_string();
+        let response = handle_usage_guard_at(
+            scope,
+            body.as_bytes(),
+            state_path,
+            &|| Ok(accounts.clone()),
+            fetch,
+            &|| now,
+            &|path, state| {
+                if save_fails {
+                    Err("disk full".into())
+                } else {
+                    state::save_state(path, state)
+                }
+            },
+            &|| emitted.set(emitted.get() + 1),
+        );
+        let saved = state::load_state(state_path).unwrap();
+        let _ = std::fs::remove_dir_all(state_path.parent().unwrap());
+        (response, saved, emitted.get())
+    }
+
+    #[test]
+    fn usage_guard_threshold_boundaries_and_window_fallbacks() {
+        let now = 1_000_000u64;
+        let guard = UsageGuard {
+            enabled: true,
+            five_hour_percent: 80,
+            seven_day_percent: 80,
+        };
+        let reading = |five: Option<WindowReading>, seven: Option<WindowReading>| UsageReading {
+            five_hour: five,
+            seven_day: seven,
+        };
+        let w = |used: f64, reset: Option<u64>| {
+            Some(WindowReading {
+                used_percent: used,
+                resets_at_ms: reset,
+            })
+        };
+        assert_eq!(
+            usage_guard_reset_at(&reading(w(79.0, Some(now + 10)), None), &guard, now),
+            None
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(w(80.0, Some(now + 10)), None), &guard, now),
+            Some(now + 10)
+        );
+        let mut at_100 = guard.clone();
+        at_100.five_hour_percent = 100;
+        assert_eq!(
+            usage_guard_reset_at(&reading(w(99.0, Some(now + 10)), None), &at_100, now),
+            None
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(w(100.0, Some(now + 10)), None), &at_100, now),
+            Some(now + 10)
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(None, w(79.0, Some(now + 20))), &guard, now),
+            None
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(None, w(80.0, Some(now + 20))), &guard, now),
+            Some(now + 20)
+        );
+        assert_eq!(
+            usage_guard_reset_at(
+                &reading(w(90.0, Some(now + 5_000)), w(90.0, Some(now + 7_000))),
+                &guard,
+                now
+            ),
+            Some(now + 7_000)
+        );
+        assert_eq!(
+            usage_guard_reset_at(
+                &reading(w(90.0, Some(now + 9_000)), w(90.0, Some(now + 7_000))),
+                &guard,
+                now
+            ),
+            Some(now + 9_000)
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(w(90.0, None), None), &guard, now),
+            Some(now + USAGE_GUARD_5H_MS)
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(w(90.0, Some(now)), None), &guard, now),
+            Some(now + USAGE_GUARD_5H_MS)
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(None, w(90.0, None)), &guard, now),
+            Some(now + USAGE_GUARD_7D_MS)
+        );
+        assert_eq!(
+            usage_guard_reset_at(&reading(None, w(90.0, Some(now - 1))), &guard, now),
+            Some(now + USAGE_GUARD_7D_MS)
+        );
+        assert_eq!(
+            usage_guard_reset_at(
+                &reading(w(90.0, None), w(90.0, Some(now + 1_000))),
+                &guard,
+                now
+            ),
+            Some(now + USAGE_GUARD_5H_MS)
+        );
+        let default = UsageGuard::default();
+        assert!(!default.enabled);
+        assert_eq!(default.five_hour_percent, 80);
+        assert_eq!(default.seven_day_percent, 80);
+    }
+
+    #[test]
+    fn usage_reading_ignores_monthly_unlimited_and_unreliable_results() {
+        let reading = usage_reading_from_outcome(plan_outcome(vec![
+            usage_tier("1mo", 0.0, Some(100)),
+            usage_tier("5h", 0.0, Some(100)),
+            CacheTier {
+                unlimited: true,
+                ..usage_tier("7d", 0.0, None)
+            },
+        ]))
+        .unwrap();
+        assert_eq!(reading.five_hour.unwrap().used_percent, 100.0);
+        assert!(reading.seven_day.is_none());
+        assert!(
+            usage_reading_from_outcome(plan_outcome(vec![usage_tier("1mo", 0.0, None)])).is_none()
+        );
+        assert!(usage_reading_from_outcome(plan_outcome(vec![])).is_none());
+        assert!(usage_reading_from_outcome(FetchOutcome::Transient("offline".into())).is_none());
+        assert!(
+            usage_reading_from_outcome(FetchOutcome::Deterministic("bad".into(), false)).is_none()
+        );
+    }
+
+    #[test]
+    fn usage_guard_cache_reuses_fresh_success_and_refetches_after_expiry() {
+        let fingerprint = format!("test-usage-cache-{}-{}", std::process::id(), now_ms());
+        let calls = std::cell::Cell::new(0usize);
+        let ok = |_: &str| {
+            calls.set(calls.get() + 1);
+            plan_outcome(vec![usage_tier("5h", 20.0, Some(123))])
+        };
+        let at = 1_000u64;
+        let first = load_usage_reading(&fingerprint, "sk-cache-value", &|| at, &ok).unwrap();
+        assert_eq!(calls.get(), 1);
+        let second = load_usage_reading(
+            &fingerprint,
+            "sk-cache-value",
+            &|| at + USAGE_GUARD_CACHE_TTL_MS - 1,
+            &ok,
+        )
+        .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(calls.get(), 1);
+        {
+            let cache = usage_guard_cache().lock().unwrap();
+            assert!(!cache.contains_key("sk-cache-value"));
+        }
+        let expired = |_: &str| {
+            calls.set(calls.get() + 1);
+            FetchOutcome::Transient("offline".into())
+        };
+        assert!(load_usage_reading(
+            &fingerprint,
+            "sk-cache-value",
+            &|| at + USAGE_GUARD_CACHE_TTL_MS,
+            &expired
+        )
+        .is_none());
+        assert_eq!(calls.get(), 2);
+
+        let no_tier_fp = format!("{fingerprint}-no-tier");
+        let no_tier_calls = std::cell::Cell::new(0usize);
+        let no_tier = |_: &str| {
+            no_tier_calls.set(no_tier_calls.get() + 1);
+            plan_outcome(vec![usage_tier("1mo", 50.0, None)])
+        };
+        assert!(load_usage_reading(&no_tier_fp, "sk-no-tier", &|| at, &no_tier).is_none());
+        assert!(load_usage_reading(
+            &no_tier_fp,
+            "sk-no-tier",
+            &|| at + USAGE_GUARD_CACHE_TTL_MS - 1,
+            &no_tier
+        )
+        .is_none());
+        assert_eq!(no_tier_calls.get(), 1, "无可靠读数在 TTL 内不重复查询");
+        assert!(load_usage_reading(
+            &no_tier_fp,
+            "sk-no-tier",
+            &|| at + USAGE_GUARD_CACHE_TTL_MS,
+            &no_tier
+        )
+        .is_none());
+        assert_eq!(no_tier_calls.get(), 2);
+    }
+
+    #[test]
+    fn usage_guard_switches_to_next_eligible_account_and_records_state() {
+        let now = 50_000u64;
+        let key_a = unique_usage_key("success-a");
+        let key_b = unique_usage_key("success-b");
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b", "oc-c", "oc-d"]);
+        st.revision = 3;
+        st.paused.opencode = vec!["oc-b".into()];
+        st.cooldowns.opencode.insert("oc-c".into(), now + 1_000);
+        let accounts = oc_pool(&[
+            ("oc-a", key_a.as_str()),
+            ("oc-b", "sk-paused"),
+            ("oc-c", "sk-cooling"),
+            ("oc-d", key_b.as_str()),
+        ]);
+        let fetched = std::cell::Cell::new(0usize);
+        let fetch = |key: &str| {
+            fetched.set(fetched.get() + 1);
+            assert_eq!(key, key_a.trim());
+            plan_outcome(vec![
+                usage_tier("5h", 20.0, Some(now + 7_000)),
+                usage_tier("7d", 20.0, Some(now + 70_000)),
+            ])
+        };
+        let state_path = usage_test_state_path("success");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
+        assert_eq!(fetched.get(), 1);
+        assert_eq!(response["switched"], true);
+        assert_eq!(response["activeAccountId"], "oc-d");
+        assert_eq!(response["revision"], 4);
+        assert_eq!(saved.opencode_active.as_deref(), Some("oc-d"));
+        assert_eq!(saved.revision, 4);
+        assert_eq!(saved.active_changed_at.opencode, Some(now));
+        assert_eq!(saved.cooldowns.opencode.get("oc-a"), Some(&(now + 70_000)));
+        assert!(!saved.cooldowns.opencode.contains_key("oc-d"));
+        let result = saved.last_result.expect("last result");
+        assert_eq!(result.at, now);
+        assert_eq!(result.provider, "opencode");
+        assert_eq!(result.instance.as_deref(), Some("dsh:usage-test"));
+        assert_eq!(result.from.as_deref(), Some("oc-a"));
+        assert_eq!(result.to.as_deref(), Some("oc-d"));
+        assert_eq!(result.reason, "usage-threshold-switched");
+        assert_eq!(emitted, 1);
+    }
+
+    #[test]
+    fn usage_guard_no_other_account_does_not_fetch_or_cool_down() {
+        let now = 60_000u64;
+        let key = unique_usage_key("solo");
+        let mut st = usage_guard_state("oc-a", &["oc-a"]);
+        st.revision = 2;
+        let accounts = oc_pool(&[("oc-a", key.as_str())]);
+        let fetched = std::cell::Cell::new(0usize);
+        let fetch = |_: &str| {
+            fetched.set(fetched.get() + 1);
+            plan_outcome(vec![usage_tier("5h", 0.0, Some(now + 1_000))])
+        };
+        let state_path = usage_test_state_path("solo");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["reason"], "no-other-account");
+        assert_eq!(fetched.get(), 0);
+        assert_eq!(saved, st);
+        assert!(!saved.cooldowns.opencode.contains_key("oc-a"));
+        assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn usage_guard_below_threshold_or_disabled_is_noop() {
+        let now = 70_000u64;
+        let key = unique_usage_key("below");
+        let accounts = oc_pool(&[("oc-a", key.as_str()), ("oc-b", "sk-other-below")]);
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
+        st.revision = 2;
+        let fetched = std::cell::Cell::new(0usize);
+        let below = |_: &str| {
+            fetched.set(fetched.get() + 1);
+            plan_outcome(vec![
+                usage_tier("5h", 21.0, Some(now + 1_000)),
+                usage_tier("7d", 21.0, Some(now + 2_000)),
+            ])
+        };
+        let state_path = usage_test_state_path("below");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &below, now, false);
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["reason"], "below-threshold");
+        assert_eq!(fetched.get(), 1);
+        assert_eq!(saved, st);
+        assert_eq!(emitted, 0);
+
+        let mut global_off = st.clone();
+        global_off.enabled = false;
+        let mut guard_off = st.clone();
+        guard_off.usage_guard.enabled = false;
+        let never = |_: &str| -> FetchOutcome { panic!("disabled guard must not fetch") };
+        let state_path = usage_test_state_path("global-off");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &global_off, &accounts, &never, now, false);
+        assert_eq!(response["switched"], false);
+        assert_eq!(saved, global_off);
+        assert_eq!(emitted, 0);
+        let state_path = usage_test_state_path("guard-off");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &guard_off, &accounts, &never, now, false);
+        assert_eq!(response["switched"], false);
+        assert_eq!(saved, guard_off);
+        assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn usage_guard_query_failure_keeps_state_and_ignores_expired_cache() {
+        let now = 80_000u64;
+        let key = unique_usage_key("failure");
+        let accounts = oc_pool(&[("oc-a", key.as_str()), ("oc-b", "sk-other-failure")]);
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
+        st.revision = 5;
+        let fingerprint = state::key_fingerprint(&key).unwrap();
+        store_usage_reading(
+            &fingerprint,
+            now - USAGE_GUARD_CACHE_TTL_MS,
+            UsageReading {
+                five_hour: Some(WindowReading {
+                    used_percent: 100.0,
+                    resets_at_ms: Some(now + 1_000),
+                }),
+                seven_day: None,
+            },
+        );
+        let fetched = std::cell::Cell::new(0usize);
+        let fail = |_: &str| {
+            fetched.set(fetched.get() + 1);
+            FetchOutcome::Transient("offline".into())
+        };
+        let state_path = usage_test_state_path("failure");
+        let (response, saved, emitted) = run_usage_guard(
+            &state_path,
+            &st,
+            &accounts,
+            &fail,
+            now + USAGE_GUARD_CACHE_TTL_MS,
+            false,
+        );
+        assert_eq!(fetched.get(), 1, "过期的旧读数必须重新查询");
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["reason"], "usage-unavailable");
+        assert_eq!(saved, st);
+        assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn usage_guard_query_failure_is_cached_then_retried_after_ttl() {
+        let now = 85_000u64;
+        let key = unique_usage_key("failure-backoff");
+        let accounts = oc_pool(&[("oc-a", key.as_str()), ("oc-b", "sk-other-backoff")]);
+        let st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
+        let state_path = usage_test_state_path("failure-backoff");
+        let fetched = std::cell::Cell::new(0usize);
+        let fail = |_: &str| {
+            fetched.set(fetched.get() + 1);
+            FetchOutcome::Transient("offline".into())
+        };
+
+        let (response, _, _) = run_usage_guard(&state_path, &st, &accounts, &fail, now, false);
+        assert_eq!(response["reason"], "usage-unavailable");
+        assert_eq!(fetched.get(), 1);
+
+        let (response, _, _) = run_usage_guard(
+            &state_path,
+            &st,
+            &accounts,
+            &fail,
+            now + USAGE_GUARD_CACHE_TTL_MS - 1,
+            false,
+        );
+        assert_eq!(response["reason"], "usage-unavailable");
+        assert_eq!(fetched.get(), 1, "失败在 TTL 内不应每个模型步骤重试");
+
+        let (response, _, _) = run_usage_guard(
+            &state_path,
+            &st,
+            &accounts,
+            &fail,
+            now + USAGE_GUARD_CACHE_TTL_MS,
+            false,
+        );
+        assert_eq!(response["reason"], "usage-unavailable");
+        assert_eq!(fetched.get(), 2, "失败缓存过期后应重新查询");
+    }
+
+    #[test]
+    fn usage_guard_save_failure_reports_false_without_emitting() {
+        let now = 90_000u64;
+        let key = unique_usage_key("save-fail");
+        let accounts = oc_pool(&[("oc-a", key.as_str()), ("oc-b", "sk-other-save-fail")]);
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
+        st.revision = 7;
+        let fetch = |_: &str| plan_outcome(vec![usage_tier("5h", 0.0, Some(now + 5_000))]);
+        let state_path = usage_test_state_path("save-fail");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &fetch, now, true);
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["error"], "state-save-failed");
+        assert_eq!(response["reason"], "state-save-failed");
+        assert_eq!(saved, st);
+        assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn usage_guard_state_change_during_fetch_aborts_switch() {
+        let now = 95_000u64;
+        let key = unique_usage_key("state-change");
+        let accounts = oc_pool(&[("oc-a", key.as_str()), ("oc-b", "sk-other-state-change")]);
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
+        st.revision = 2;
+        let mut changed = st.clone();
+        changed.revision = 3;
+        let state_path = usage_test_state_path("state-change");
+        let changed_path = state_path.clone();
+        let fetch = move |_: &str| {
+            state::save_state(&changed_path, &changed).unwrap();
+            plan_outcome(vec![usage_tier("5h", 0.0, Some(now + 5_000))])
+        };
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["reason"], "state-changed");
+        assert_eq!(saved.revision, 3);
+        assert_eq!(saved.opencode_active.as_deref(), Some("oc-a"));
+        assert_eq!(emitted, 0);
     }
 }

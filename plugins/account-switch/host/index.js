@@ -134,6 +134,21 @@ export function createAccountSwitchPlugin(deps = {}) {
       }
     }
 
+    async function checkUsageGuard(provider) {
+      for (let i = 0; i < 32; i += 1) {
+        let decision;
+        try {
+          decision = await postBridge(fetchImpl, bridge, '/v1/account-switch/usageGuard', {
+            provider,
+            instance: bridge.instance,
+          });
+        } catch {
+          return;
+        }
+        if (decision?.switched !== true) return;
+      }
+    }
+
     function stopOrThrow(throwOnFailure, detail) {
       if (throwOnFailure) throw new Error(detail);
       return false;
@@ -383,6 +398,7 @@ export function createAccountSwitchPlugin(deps = {}) {
       const provider = payload?.modelSelection?.provider;
       if (MANAGED_OPENCODE.has(provider)) {
         try {
+          await checkUsageGuard(provider);
           await syncOpencode(provider);
         } catch {
           // fail-open：预同步异常不阻断用户发送。

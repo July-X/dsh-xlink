@@ -163,6 +163,36 @@ pub(crate) fn remove_account_with(
     Ok((removed, accounts))
 }
 
+/// 修改账号显示名；空别名恢复默认脱敏 Key。与其他 vault 操作共用同一文件密钥与读改写。
+pub(crate) fn set_label_with(
+    path: &Path,
+    mode: &str,
+    xlink_home: &Path,
+    id: &str,
+    label: &str,
+    get: impl Fn(&str, &str) -> GetResult,
+) -> Result<OpencodeAccount, String> {
+    if !path.is_file() {
+        return Err("OpenCode 账号不存在".into());
+    }
+    let file_key = vault::load_file_key_with(mode, xlink_home, get, |_, _, _| {
+        Err("修改 OpenCode 账号别名不会创建密钥".to_string())
+    })?;
+    let mut accounts = load_accounts(path, &file_key)?;
+    let Some(entry) = accounts.entries.get_mut(id) else {
+        return Err("目标 OpenCode 账号不存在或已被移除".into());
+    };
+    let trimmed = label.trim();
+    entry.label = if trimmed.is_empty() {
+        mask_api_key(&entry.api_key)
+    } else {
+        trimmed.to_string()
+    };
+    let updated = entry.clone();
+    save_accounts(path, &file_key, &accounts)?;
+    Ok(updated)
+}
+
 /// 把已移除的账号写回 vault（state 保存失败时的补偿）。
 pub(crate) fn restore_account_with(
     path: &Path,
@@ -248,6 +278,37 @@ mod tests {
         assert_eq!(after.entries.len(), 2);
         assert_eq!(after.entries[&second.id].api_key, "sk-secret-2222");
         assert!(after.entries.contains_key(&first.id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn set_label_persists_trimmed_alias_and_empty_restores_masked_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "xlink-oc-label-{}-{}",
+            std::process::id(),
+            super::super::state::now_ms()
+        ));
+        let path = dir.join("opencode-keys.bin");
+        let store: RefCell<Option<String>> = RefCell::new(None);
+        let get = |_: &str, _: &str| Ok(store.borrow().clone());
+        let put = |_: &str, _: &str, val: &str| {
+            *store.borrow_mut() = Some(val.to_string());
+            Ok(())
+        };
+        let added =
+            add_account_with(&path, "dev", &dir, "主号", "sk-secret-1111", get, put).unwrap();
+
+        let renamed = set_label_with(&path, "dev", &dir, &added.id, "  备用  ", get).unwrap();
+        assert_eq!(renamed.label, "备用");
+        let loaded = load_accounts_with(&path, "dev", &dir, get).unwrap();
+        assert_eq!(loaded.entries[&added.id].label, "备用");
+        assert_eq!(loaded.entries[&added.id].api_key, "sk-secret-1111");
+
+        let reset = set_label_with(&path, "dev", &dir, &added.id, "   ", get).unwrap();
+        assert_eq!(reset.label, mask_api_key("sk-secret-1111"));
+        let loaded = load_accounts_with(&path, "dev", &dir, get).unwrap();
+        assert_eq!(loaded.entries[&added.id].label, "sk-…1111");
+        assert!(set_label_with(&path, "dev", &dir, "missing", "x", get).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

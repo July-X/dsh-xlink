@@ -673,6 +673,8 @@ pub fn run() {
             openai::cmd::openai_account_reauth_start,
             account_switch::cmd::account_switch_state_get,
             account_switch::cmd::account_switch_set_enabled,
+            account_switch::cmd::account_switch_set_alias,
+            account_switch::cmd::account_switch_set_usage_guard,
             account_switch::cmd::account_switch_set_order,
             account_switch::cmd::account_switch_set_paused,
             account_switch::cmd::account_switch_clear_cooldown,

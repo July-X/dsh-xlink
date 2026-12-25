@@ -101,6 +101,8 @@ SwitchState = {
   activeChangedAt: { chatgpt?: atMs, opencode?: atMs },
   floors: { chatgpt?: atMs, opencode?: atMs },
   handled: attemptKey[], // 有上限的 LRU，键为 instanceId+attemptId
+  usageGuard: { enabled, fiveHourPercent, sevenDayPercent }, // 默认关闭，阈值默认 80
+  chatgptAliases: { [sub]: string }, // 仅用户起的显示名；OpenCode 别名在 vault label
   lastResult?: { at, provider, instance, from?, to?, reason? }
 }
 ```
@@ -114,6 +116,7 @@ SwitchState = {
 
 1. **能力握手**：插件启动时调 `POST /v1/handshake`，上报 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`。`requestFinish` 由壳扫描内核包登记；broker 合并两者记录该实例的能力。凭据服务晚于插件激活或重载时，插件通过 `ctx.inject(['credentials'], …)` 重发握手并更新缓存结果；握手临时失败会在下一次限额事件前重试。缺 `requestFinish`（或 OpenCode 缺 `credentials` 能力）时，UI 显示自动切换不可用。
 2. **`agent/pre-step` 同步（仅 OpenCode）**：插件先从 DSH 的 `llm` 与 `settings` 服务读取当前实例 `opencode` / `opencode-go` 实际使用的 `apiKeyEnv`，再调 `POST /v1/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
+2b. **用量阈值提前切换（默认关闭，仅 OpenCode）**：每次 `pre-step` 在同步凭据前循环调 `POST /v1/usageGuard`，每次最多切换一个账号，直到没有命中；随后再同步最终 active 的 Key。只有全局自动切换与用量提前切换都开启时生效。比较 OpenCode Go 的 `5h` / `7d` **已用**百分比（`100 - remaining_percent`），默认阈值均为 80%，不做 `1mo`。用量按 Key 指纹在内存缓存 60 秒；查询失败或无可靠读数也在 60 秒内不重复查询、不切换，不拿过期旧读数猜。旧账号冷却到命中窗口中较晚的重置时刻（缺失时 5h/7d 各自回退）；没有其他可用候选时保持原账号且不冷却它。成功后更新 `activeChangedAt` / `revision` / `lastResult`（`usage-threshold-switched`）；`QUOTA` 切换与重试兜底不变。
 3. **捕获真实限额错误**：插件在 `agent/request-finish` 只处理 `reason.kind === "error" && failure.code === "QUOTA"` 且 `config.provider` 属于两个受管 provider 的情况；其余全部直接 `next()`。
 4. **上报限额**：插件调 `POST /v1/quotaHit`，传 `{ provider, instance, attemptId, startTime }`。
 5. **broker 在 provider 锁内决策**：
@@ -137,6 +140,7 @@ SwitchState = {
 - 复用 [openai/vault.rs](../../../src-tauri/src/openai/vault.rs) 的 entries，不新增第二套 OAuth token 存储。
 - 补命令：列出脱敏账号、切全局 active、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。三个入口都在退出前显示账号数量，并把确认的数量作为 `expectedAccountCount` 传给 `openai_logout`；后端在 provider 锁与 `refresh_lock` 内、清空前核对数量，不一致就拒绝且不取消正在进行的登录，匹配后才清除本地凭据并尝试吊销远端授权。
 - 修改 [openai/refresh.rs](../../../src-tauri/src/openai/refresh.rs) 的 `ensure_fresh_access`，支持按传入 `sub` 刷新且**不回写覆盖 `accounts.active`**；切 active、刷新、登录回写都在 `refresh_lock()` 内做完整的读-改-写。令牌不进状态文件、日志或不必要的 bridge 响应字段。
+- ChatGPT 账号别名只存 `state.chatgptAliases`（按 `sub`，脱敏邮箱仍用于识别）；移除/全部退出时清掉对应别名。OpenCode 别名复用 vault 中的 `label`，留空恢复为脱敏 Key 尾号。
 - [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的推理源按 vault `active` 取令牌；目录按 `sub` 缓存。切换后插件现有 409 逻辑刷新新账号目录；若新账号没有当前模型，显示模型错误，不悄悄换模型。
 - ChatGPT OAuth 无法查订阅额度；首期不显示剩余额度，只显示当前账号、冷却到何时、上次切换原因。若用户另有 Codex 本地用量许可，现有用量读数保持原样。
 
@@ -147,7 +151,7 @@ SwitchState = {
 - 只处理 `opencode` / `opencode-go` 两个已知路由（不按名字前缀猜自定义 route）。两个引用当前指纹不一致时上报 `credential-conflict`，不覆盖任何一边。
 - 用 `ctx.credentials.describe(ref)` 判断 `source` 与 `writable`：已配置但来源不是 `file`（含环境变量与 `.env`）或不可写时上报 `credential-conflict` 并暂停该 provider 的自动切号。
 - 写入前把当前值的 SHA-256 发给壳；只有空值、池内已有 Key、或历史已管理的 Key 才允许覆盖。写入后用 `resolve(ref)` 校验生效；若写入被覆盖、或当前值已变，报 `credential-conflict`，绝不静默改回去。移除最后一个账号时，壳只对仍匹配历史管理指纹的引用返回 `clears`，插件用 `unset` 清理，不碰未纳管 Key。
-- 用量接口按账号 Key 可查 5h/周/月三窗口，但只用于展示；触发仍只看真实请求返回的 `QUOTA`。
+- 用量接口按账号 Key 可查 5h/周/月三窗口。默认只展示；开启用量阈值后只用 5h/7d 已用百分比做提前切换，查询失败仍保留真实请求返回的 `QUOTA` 兜底。
 
 ## 8. 壳-内核 bridge 与插件接线
 
@@ -156,6 +160,7 @@ SwitchState = {
 - `POST /v1/handshake` — 入参 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`；返回 `{ ok, protocol }`。
 - `POST /v1/sync` — 入参 `{ provider, instance, appliedRevision?, refs, fingerprints }`；返回 `{ revision, accountCount, writes?, clears?, conflict?, conflictDetail? }`。`writes` 仅在 OpenCode 版本变化、强制同步或引用指纹不匹配当前账号并通过归属校验时返回；`clears` 仅用于清理移除后仍属于已管理指纹的引用。
 - `POST /v1/quotaHit` — 入参 `{ provider, instance, attemptId, startTime }`；返回 `{ retry, activeAccountId?, revision?, accountCount?, reason? }`。
+- `POST /v1/usageGuard` — 入参 `{ provider: "opencode", instance }`；每次最多判断并切换一个账号，返回 `{ switched, activeAccountId?, revision?, reason? }`。
 
 内置插件目录为 `plugins/account-switch/`，登记名为 `xlink-account-switch`（host）：启动时上报能力，注册 `agent/pre-step` 与 `agent/request-finish`，读取 bridge 环境变量；无 bridge、hook 不存在或请求格式不合规时直接放行原流程。
 
@@ -167,7 +172,9 @@ SwitchState = {
 
 - 账号库读取失败时仅在对应分区显示原因，暂停添加和导入，其他分区仍可使用。恢复后点击“刷新”重新读取。
 - 全局（host-owned）开关：**自动切换账号（Beta）**，默认关闭；旁边显示各运行中实例的握手能力状态（自动切换可用 / 当前内核不支持）。下面按 ChatGPT / OpenCode 分组。
+- 顶部增加默认关闭的「按用量提前切换（仅 OpenCode）」，5h / 7d 已用阈值默认 80%；任一窗口达到阈值就在下一次 OpenCode 请求前换号。
 - 每个账号行：脱敏身份/标签、全局 active 标记、暂停自动切换开关、状态（可用 / 冷却至… / 需要重新登录 / 凭据冲突）、手动「切换」、移除；拖拽调整顺序。
+- ChatGPT 与 OpenCode 每行都可编辑别名（最多 40 字，留空恢复默认显示）；ChatGPT 有别名时仍显示脱敏邮箱作为副标题。
 - 管理操作：ChatGPT 复用现有 `openai_authorize_start` 登录流程增加账号；OpenCode 提供只写输入框添加 Key，不展示明文；首次接管提示见 §7。
 - 文案提示：在 `llm-retry` 的 `always` 模式下，若已无可用候选账号，内核仍会在原账号上退避重试。
 - 不显示“剩余额度”的地方不要伪造：ChatGPT OAuth 无法查额度；OpenCode 读数可展示但明确不是切换触发器。

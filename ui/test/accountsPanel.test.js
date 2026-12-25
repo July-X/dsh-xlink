@@ -11,6 +11,7 @@ const { renderToString } = require(require.resolve('@vue/server-renderer', { pat
 
 const emptyDashboard = () => ({
   enabled: false,
+  usageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
   instances: [],
   lastResult: null,
   chatgpt: { activeId: null, accounts: [] },
@@ -38,6 +39,8 @@ const {
   setAutoSwitchEnabled,
   addOpencodeAccount,
   switchOpencodeAccount,
+  setAccountAlias,
+  setUsageGuard,
   logoutAllChatgpt,
   openAccountsTab,
   pendingUsageTab,
@@ -60,6 +63,9 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', a
     }
     return {
       enabled: command === 'account_switch_set_enabled' ? args.enabled : false,
+      usageGuard: command === 'account_switch_set_usage_guard'
+        ? args
+        : { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
       instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true }],
       lastResult: null,
       chatgpt: {
@@ -85,11 +91,20 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', a
   await addOpencodeAccount('备用', 'sk-secret-2222');
   await switchOpencodeAccount('oc-1');
   await logoutAllChatgpt(3);
+  await setUsageGuard(true, 75, 85);
+  assert.deepEqual(accountsStore.usageGuard, { enabled: true, fiveHourPercent: 75, sevenDayPercent: 85 });
+  await setAccountAlias('chatgpt', 'u1', '工作号');
   assert.ok(calls.some(([cmd]) => cmd === 'account_switch_set_enabled'));
   assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_add'));
   assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_switch'));
   assert.ok(calls.some(([cmd, args]) =>
     cmd === 'openai_logout' && args?.expectedAccountCount === 3));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'account_switch_set_usage_guard'
+      && args?.enabled === true && args.fiveHourPercent === 75 && args.sevenDayPercent === 85));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'account_switch_set_alias'
+      && args?.provider === 'chatgpt' && args.id === 'u1' && args.alias === '工作号'));
   assert.match(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'),
     /const count = accountsStore\.chatgpt\.accounts\.length[\s\S]*logoutAllChatgpt\(count\)/);
 });
@@ -147,6 +162,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
           loading: false,
           busy: false,
           enabled: true,
+          usageGuard: { enabled: true, fiveHourPercent: 80, sevenDayPercent: 80 },
           instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true, preStep: true, credentialsReady: false }],
           lastResult: { at: Date.now(), provider: 'chatgpt', reason: 'quota-switched' },
           authorizing: false,
@@ -156,7 +172,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
           chatgpt: {
             accounts: [
               { id: 'u1', email: 'a***@example.com', active: true, paused: false, cooldownUntil: null, reauthRequired: false },
-              { id: 'u2', email: 'b***@example.com', active: false, paused: false, cooldownUntil: Date.now() + 3600_000, reauthRequired: false },
+              { id: 'u2', email: 'b***@example.com', alias: '备用号', active: false, paused: false, cooldownUntil: Date.now() + 3600_000, reauthRequired: false },
             ],
           },
           opencode: {
@@ -187,6 +203,16 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
         switchOpencodeAccount() {},
         onRemoveOpencode() {},
         onSubmitOpencode() {},
+        EditPen: 'EditPen',
+        renameOpen: false,
+        renameTarget: null,
+        renameAlias: '',
+        chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
+        openRename() {},
+        resetRename() {},
+        submitRename() {},
+        onUsageGuardToggle() {},
+        onThresholdChange() {},
       }),
     })
   );
@@ -202,6 +228,10 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
   assert.match(html, /aria-label="允许 主号 参与自动切换"/);
   assert.match(html, /导入为首个账号/);
   assert.match(html, /凭据冲突已暂停自动切换/);
+  assert.match(html, /按用量提前切换/);
+  assert.match(html, /默认 80%/);
+  assert.match(html, /备用号/);
+  assert.match(html, /aria-label="修改 备用号 的别名"/);
   for (const provider of ['chatgpt', 'opencode']) {
     const data = emptyDashboard();
     data[provider].readError = '钥匙串不可用';
