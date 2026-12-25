@@ -70,15 +70,16 @@
 Rust account-switch broker（新模块）
   ├─ ChatGPT    复用 openai::vault 多账号（active 以 vault 为准）
   ├─ OpenCode   独立加密 vault；按版本与当前凭据指纹决定是否同步
-  ├─ state.json enabled / order / paused / cooldowns / floors /
-  │             active / activeChangedAt / handled / lastResult
-  └─ 每实例 loopback bridge（127.0.0.1:0 + 仅经子进程环境传入的令牌）
+  ├─ state.json enabled / usageGuard / chatgptAliases / order / paused /
+  │             cooldowns / opencodeActive / opencodeOwnedKeyHashes /
+  │             opencodeConflict / revision / activeChangedAt / floors / lastResult
+  └─ 复用内置插件共享 loopback bridge（127.0.0.1:0 + 按实例绑定 Bearer 令牌）
         ▲
-        │ handshake / sync / quotaHit
+        │ /v1/account-switch/{handshake,sync,quotaHit,usageGuard}
 DSH 内置插件 xlink-account-switch（目录 plugins/account-switch/，host）
-  ├─ 启动：POST /v1/handshake 上报 hook 与 credentials 能力
+  ├─ 启动：POST /v1/account-switch/handshake 上报 hook 与 credentials 能力
   ├─ agent/pre-step：OpenCode 版本变化或引用指纹偏离当前账号时同步 Key 到 ctx.credentials
-  └─ agent/request-finish：QUOTA → quotaHit → retry + beforeResend(同步 Key)
+  └─ agent/request-finish：QUOTA → /v1/account-switch/quotaHit → retry + beforeResend(同步 Key)
 ```
 
 职责边界：
@@ -92,33 +93,36 @@ DSH 内置插件 xlink-account-switch（目录 plugins/account-switch/，host）
 每个 provider 只有一个全局 active，不再按实例维护 active 或 floor：
 
 ```text
-SwitchState = {
+SwitchState（state.json，字段按 camelCase 序列化） = {
   enabled: boolean,
   order: { chatgpt: accountId[], opencode: accountId[] },
   paused: { chatgpt: accountId[], opencode: accountId[] },
   cooldowns: { chatgpt: { accountId: untilMs }, opencode: { accountId: untilMs } },
-  active: { opencode?: accountId },
+  opencodeActive?: accountId,
+  opencodeOwnedKeyHashes: sha256Hex[], // 已纳管 / 已移除 Key 指纹，最多 64 个
+  opencodeConflict?: string,
   activeChangedAt: { chatgpt?: atMs, opencode?: atMs },
   floors: { chatgpt?: atMs, opencode?: atMs },
-  handled: attemptKey[], // 有上限的 LRU，键为 instanceId+attemptId
+  revision: number, // OpenCode 状态版本号，同步与切换时递增
   usageGuard: { enabled, fiveHourPercent, sevenDayPercent }, // 默认关闭，阈值默认 80
   chatgptAliases: { [sub]: string }, // 仅用户起的显示名；OpenCode 别名在 vault label
-  lastResult?: { at, provider, instance, from?, to?, reason? }
+  lastResult?: { at, provider, instance?, from?, to?, reason }
 }
 ```
 
 - 状态文件：`shell/<mode>/account-switch/state.json`，原子写、容错读。只存非敏感元数据，不放 token/Key。
-- **ChatGPT active 以 vault 的 `Accounts.active` 为唯一真相**，所有修改在 `refresh_lock()` 内完成，`state.active` 只存 `opencode`。`activeChangedAt.chatgpt` 在每次切号（手动或自动）后更新。
+- **ChatGPT active 以 vault 的 `Accounts.active` 为唯一真相**，所有修改在 `refresh_lock()` 内完成，`state` 只持久化 `opencodeActive`。`activeChangedAt.chatgpt` 在每次切号（手动或自动）后更新。
+- **`handled` 不进入 `state.json`**：它保存在壳进程内存的 `RuntimeState` 中，是有上限（512）的 LRU，键为 `instanceId + 重启代次 + attemptId`，并与实例能力表、代次表同处运行时状态。实例重启时推进该实例的重启代次并清掉它的 `handled` 记录；等待 provider 锁后再次核对代次与能力，旧代事件直接中止，不继承已处理状态。
 - 账号 ID：ChatGPT 用 vault 的 `sub`；OpenCode 用 vault 内生成的不透明 ID（不要拿 Key 本身作 ID 或写日志）。
 - OpenCode 的 Key 存独立的加密文件（复用现有 XOV1 / AES-256-GCM / 系统钥匙串文件密钥做法）；DSH 的凭据文件仍保存当前生效引用值，二者都不得进 `state.json`。
 
 ## 6. 一次自动切换的时序
 
-1. **能力握手**：插件启动时调 `POST /v1/handshake`，上报 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`。`requestFinish` 由壳扫描内核包登记；broker 合并两者记录该实例的能力。凭据服务晚于插件激活或重载时，插件通过 `ctx.inject(['credentials'], …)` 重发握手并更新缓存结果；握手临时失败会在下一次限额事件前重试。缺 `requestFinish`（或 OpenCode 缺 `credentials` 能力）时，UI 显示自动切换不可用。
-2. **`agent/pre-step` 同步（仅 OpenCode）**：插件先从 DSH 的 `llm` 与 `settings` 服务读取当前实例 `opencode` / `opencode-go` 实际使用的 `apiKeyEnv`，再调 `POST /v1/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
-2b. **用量阈值提前切换（默认关闭，仅 OpenCode）**：每次 `pre-step` 在同步凭据前循环调 `POST /v1/usageGuard`，每次最多切换一个账号，直到没有命中；随后再同步最终 active 的 Key。只有全局自动切换与用量提前切换都开启时生效。比较 OpenCode Go 的 `5h` / `7d` **已用**百分比（`100 - remaining_percent`），默认阈值均为 80%，不做 `1mo`。用量按 Key 指纹在内存缓存 60 秒；查询失败或无可靠读数也在 60 秒内不重复查询、不切换，不拿过期旧读数猜。旧账号冷却到命中窗口中较晚的重置时刻（缺失时 5h/7d 各自回退）；没有其他可用候选时保持原账号且不冷却它。成功后更新 `activeChangedAt` / `revision` / `lastResult`（`usage-threshold-switched`）；`QUOTA` 切换与重试兜底不变。
+1. **能力握手**：插件启动时调 `POST /v1/account-switch/handshake`，上报 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`。`requestFinish` 由壳扫描内核包登记；broker 合并两者记录该实例的能力。凭据服务晚于插件激活或重载时，插件通过 `ctx.inject(['credentials'], …)` 重发握手并更新缓存结果；握手临时失败会在下一次限额事件前重试。缺 `requestFinish`（或 OpenCode 缺 `credentials` 能力）时，UI 显示自动切换不可用。
+2. **`agent/pre-step` 同步（仅 OpenCode）**：插件先从 DSH 的 `llm` 与 `settings` 服务读取当前实例 `opencode` / `opencode-go` 实际使用的 `apiKeyEnv`，再调 `POST /v1/account-switch/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
+2b. **用量阈值提前切换（默认关闭，仅 OpenCode）**：每次 `pre-step` 在同步凭据前循环调 `POST /v1/account-switch/usageGuard`，每次最多切换一个账号，直到没有命中；随后再同步最终 active 的 Key。只有全局自动切换与用量提前切换都开启时生效。比较 OpenCode Go 的 `5h` / `7d` **已用**百分比（`100 - remaining_percent`），默认阈值均为 80%，不做 `1mo`。用量按 Key 指纹在内存缓存 60 秒；查询失败或无可靠读数也在 60 秒内不重复查询、不切换，不拿过期旧读数猜。旧账号冷却到命中窗口中较晚的重置时刻（缺失时 5h/7d 各自回退）；没有其他可用候选时保持原账号且不冷却它。成功后更新 `activeChangedAt` / `revision` / `lastResult`（`usage-threshold-switched`）；`QUOTA` 切换与重试兜底不变。
 3. **捕获真实限额错误**：插件在 `agent/request-finish` 只处理 `reason.kind === "error" && failure.code === "QUOTA"` 且 `config.provider` 属于两个受管 provider 的情况；其余全部直接 `next()`。
-4. **上报限额**：插件调 `POST /v1/quotaHit`，传 `{ provider, instance, attemptId, startTime }`。
+4. **上报限额**：插件调 `POST /v1/account-switch/quotaHit`，传 `{ provider, instance, attemptId, startTime }`。
 5. **broker 在 provider 锁内决策**：
    - 握手、同步和限额事件都必须匹配桥绑定的实例。握手按服务返回可用性，ChatGPT 要求请求结束钩子和成功握手，OpenCode 还要求 pre-step 与完整凭据接口。插件只上报已就绪服务，壳再按实例核验。
    - 自动切换已关闭 / 该实例缺少必需能力 / `startTime < floor` / `(instance, attemptId)` 已在 `handled` 中 → 返回 `retry=false`；
@@ -155,16 +159,16 @@ SwitchState = {
 
 ## 8. 壳-内核 bridge 与插件接线
 
-沿用 [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的本地桥模式，做一个独立、可单独为账号切换服务的 per-instance bridge（不要让 OpenCode 依赖 openai-oauth 插件是否启用）。bridge 只监听 `127.0.0.1:0`，令牌只经内核子进程环境传入；所有请求先验 Bearer 令牌。最小接口：
+复用 [plugins/builtin/bridge.rs](../../../src-tauri/src/plugins/builtin/bridge.rs) 的内置插件共享回环桥，不为账号切换单独起桥，也不依赖 openai-oauth 插件是否启用。每个内核实例起一代只监听 `127.0.0.1:0` 的共享桥（作用域键为 `family:instance`）；所有请求先校验 Bearer 令牌，令牌与地址经内核子进程环境变量 `DSH_XLINK_BUILTIN_BRIDGE_URL` / `DSH_XLINK_BUILTIN_BRIDGE_TOKEN` 传入，实例标识经 `XLINK_ACCOUNT_SWITCH_INSTANCE` 传入。壳还会把同一份地址与令牌以 0600 权限写入各已物化插件根目录的 `.xlink-bridge.json`（当前只写给自带 `adapter/update.mjs` 的物化插件），桥换代时按令牌归属清理；令牌不写入 `state.json`。所有账号切换路由的 handler 都会在桥作用域内校验 `req.instance == bridge scope`，不匹配时返回 `instance_mismatch` / `instance-mismatch`。最小接口：
 
-- `POST /v1/handshake` — 入参 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`；返回 `{ ok, protocol }`。
-- `POST /v1/sync` — 入参 `{ provider, instance, appliedRevision?, refs, fingerprints }`；返回 `{ revision, accountCount, writes?, clears?, conflict?, conflictDetail? }`。`writes` 仅在 OpenCode 版本变化、强制同步或引用指纹不匹配当前账号并通过归属校验时返回；`clears` 仅用于清理移除后仍属于已管理指纹的引用。
-- `POST /v1/quotaHit` — 入参 `{ provider, instance, attemptId, startTime }`；返回 `{ retry, activeAccountId?, revision?, accountCount?, reason? }`。
-- `POST /v1/usageGuard` — 入参 `{ provider: "opencode", instance }`；每次最多判断并切换一个账号，返回 `{ switched, activeAccountId?, revision?, reason? }`。
+- `POST /v1/account-switch/handshake` — 入参 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`；返回 `{ ok, protocol, chatgpt, opencode }`。
+- `POST /v1/account-switch/sync` — 入参 `{ provider, instance, appliedRevision?, refs, fingerprints }`；返回 `{ revision, accountCount, writes?, clears?, conflict?, conflictDetail? }`。`writes` 仅在 OpenCode 版本变化、强制同步或引用指纹不匹配当前账号并通过归属校验时返回；`clears` 仅用于清理移除后仍属于已管理指纹的引用。
+- `POST /v1/account-switch/quotaHit` — 入参 `{ provider, instance, attemptId, startTime }`；返回 `{ retry, activeAccountId?, revision?, accountCount?, reason? }`。
+- `POST /v1/account-switch/usageGuard` — 入参 `{ provider: "opencode", instance }`；每次最多判断并切换一个账号，返回 `{ switched, activeAccountId?, revision?, reason? }`。
 
-内置插件目录为 `plugins/account-switch/`，登记名为 `xlink-account-switch`（host）：启动时上报能力，注册 `agent/pre-step` 与 `agent/request-finish`，读取 bridge 环境变量；无 bridge、hook 不存在或请求格式不合规时直接放行原流程。
+内置插件目录为 `plugins/account-switch/`，登记名为 `xlink-account-switch`（host）：启动时上报能力，注册 `agent/pre-step` 与 `agent/request-finish`，从上述环境变量读取共享桥地址、令牌与实例标识；无 bridge、hook 不存在或请求格式不合规时直接放行原流程。
 
-需要登记到 [scripts/prepare-builtin-plugins.mjs](../../../scripts/prepare-builtin-plugins.mjs) 和 [plugins/builtin/builtins.rs](../../../src-tauri/src/plugins/builtin/builtins.rs)，并在启动 DSH 时参照 `openai::bridge::launch_env` 的“仅接线时注入”模式注入 bridge 的 URL/token/instance 环境变量。UI 命令接入 [src-tauri/src/lib.rs](../../../src-tauri/src/lib.rs)、capability 白名单和前端 [ui/src/shell/bridge.js](../../../ui/src/shell/bridge.js)。**自动切换开关默认关闭**。
+需要登记到 [scripts/prepare-builtin-plugins.mjs](../../../scripts/prepare-builtin-plugins.mjs) 和 [plugins/builtin/builtins.rs](../../../src-tauri/src/plugins/builtin/builtins.rs)，并在启动内核时复用 `plugins::builtin::bridge::launch` 注入 URL/token/instance 环境变量。UI 命令接入 [src-tauri/src/lib.rs](../../../src-tauri/src/lib.rs)、capability 白名单和前端 [ui/src/shell/bridge.js](../../../ui/src/shell/bridge.js)。**自动切换开关默认关闭**。
 
 ## 9. UI 最小形态
 
@@ -183,7 +187,7 @@ SwitchState = {
 ## 10. 安全与一致性
 
 - 不把 token/Key 写进日志、Tauri 事件、`state.json` 或错误信息；错误只给引用名/原因码。
-- OpenCode Key 只通过 `POST /v1/sync` 响应传输，在版本变化、强制同步或引用指纹偏离当前账号时按归属校验结果返回。
+- OpenCode Key 只通过 `POST /v1/account-switch/sync` 响应传输，在版本变化、强制同步或引用指纹偏离当前账号时按归属校验结果返回。
 - 写 ChatGPT vault、切 active、刷新 token 共用 `refresh_lock()`；OpenCode 状态与引用写入在 provider 锁内串行，写完校验。
 - bridge 只接受 loopback 和有效令牌；不新增对外监听端口。
 - 不接管 `RATE_LIMIT`、超时、5xx、401/403、用户取消/停止；不重新登录；不跨 provider。
@@ -196,7 +200,7 @@ SwitchState = {
 
 1. **ChatGPT 手动多账号**（不依赖内核 hook）：扩展 `openai/{vault,flow,refresh,cmd}.rs`（列表、切全局 active、按账号移除、单账号重登；修复 `ensure_fresh_access` 覆盖 `active` 的问题）与管理面板账号列表 UI。*验收*：不影响现有登录、模型目录、令牌刷新，刷新非 active 账号不改写 active。
 2. **`request-finish` 插件 + 能力握手 + ChatGPT 自动切换**：新增 `src-tauri/src/account_switch/`（state 原子读写、冷却、floor、`activeChangedAt`、loopback bridge、`quotaHit`）和 `plugins/account-switch/`（`xlink-account-switch` 握手与 `agent/request-finish`）；接通 `lib.rs`、builtins 和前端桥。*验收*：双账号切换、并发不误冷却、三种 `llm-retry` 策略均符合预期。
-3. **OpenCode 自动切换**：补 OpenCode 加密 vault、`POST /v1/sync`、`agent/pre-step` + `beforeResend`、`ctx.credentials.describe` 检查、首次接管与 `credential-conflict`。*验收*：已知双路由、环境变量来源、不同 Key 与外部覆盖均进入预期分支。
+3. **OpenCode 自动切换**：补 OpenCode 加密 vault、`POST /v1/account-switch/sync`、`agent/pre-step` + `beforeResend`、`ctx.credentials.describe` 检查、首次接管与 `credential-conflict`。*验收*：已知双路由、环境变量来源、不同 Key 与外部覆盖均进入预期分支。
 4. **收口**：更新 `docs/README.md` 和架构入口摘要，补运行时诊断日志，做旧内核（`0.3.0-rc.5`）降级检查与实机验收。
 
 预计改动面：新增 `src-tauri/src/account_switch/` 和 `plugins/account-switch/`；修改 `src-tauri/src/openai/{vault,flow,refresh,cmd}.rs`、`src-tauri/src/usage/{credentials,subscription_openai,subscription_opencode}.rs`（只读展示接入 active 账号时）、`src-tauri/src/lib.rs`、capability 白名单、`scripts/prepare-builtin-plugins.mjs`、`src-tauri/src/plugins/builtin/builtins.rs`、`src-tauri/src/plugins/builtin/mod.rs`，以及管理面板用量页和 `ui/src/shell/bridge.js`。
