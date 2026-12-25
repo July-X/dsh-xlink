@@ -172,24 +172,20 @@ pub(crate) fn note_manual_change_locked(provider: Provider) -> Result<(), String
     note_manual_change_with_locked(provider, None)
 }
 
-/// 账号移除 / 全部退出时顺带清理 ChatGPT 别名；空切片表示清空全部。
+/// 账号移除 / 全部退出时顺带清理 ChatGPT 别名、暂停、冷却与顺序；空切片表示清空全部。
 pub(crate) fn note_manual_change_forgetting_locked(
     provider: Provider,
-    forget_chatgpt_aliases: &[String],
+    forget_chatgpt_accounts: &[String],
 ) -> Result<(), String> {
-    note_manual_change_with_locked(provider, Some(forget_chatgpt_aliases))
+    note_manual_change_with_locked(provider, Some(forget_chatgpt_accounts))
 }
 
-fn note_manual_change_with_locked(
+fn apply_manual_change(
+    st: &mut SwitchState,
     provider: Provider,
-    forget_chatgpt_aliases: Option<&[String]>,
-) -> Result<(), String> {
-    let _state = state::state_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let path = state::state_file();
-    let mut st = state::load_state(&path)?;
-    let now = now_ms();
+    forget_chatgpt_accounts: Option<&[String]>,
+    now: u64,
+) {
     match provider {
         Provider::Chatgpt => {
             st.floors.chatgpt = Some(now);
@@ -201,15 +197,33 @@ fn note_manual_change_with_locked(
             st.revision = st.revision.wrapping_add(1);
         }
     }
-    if let Some(ids) = forget_chatgpt_aliases {
+    if let Some(ids) = forget_chatgpt_accounts {
         if ids.is_empty() {
+            st.order.chatgpt.clear();
+            st.paused.chatgpt.clear();
+            st.cooldowns.chatgpt.clear();
             st.chatgpt_aliases.clear();
         } else {
             for id in ids {
+                st.order.chatgpt.retain(|entry| entry != id);
+                st.paused.chatgpt.retain(|entry| entry != id);
+                st.cooldowns.chatgpt.remove(id);
                 st.chatgpt_aliases.remove(id);
             }
         }
     }
+}
+
+fn note_manual_change_with_locked(
+    provider: Provider,
+    forget_chatgpt_accounts: Option<&[String]>,
+) -> Result<(), String> {
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let path = state::state_file();
+    let mut st = state::load_state(&path)?;
+    apply_manual_change(&mut st, provider, forget_chatgpt_accounts, now_ms());
     state::save_state(&path, &st)?;
     emit_changed(Some(provider));
     Ok(())
@@ -1483,6 +1497,68 @@ mod tests {
             handle_quota_hit("dsh:a", body)["reason"],
             "missing-capability"
         );
+    }
+
+    #[test]
+    fn removing_chatgpt_account_clears_alias_pause_cooldown_and_order_only_for_target() {
+        let mut st = SwitchState::default();
+        st.order.chatgpt = vec!["sub-a".into(), "sub-b".into()];
+        st.paused.chatgpt = vec!["sub-a".into(), "sub-b".into()];
+        st.cooldowns
+            .chatgpt
+            .insert("sub-a".into(), 99_999);
+        st.cooldowns
+            .chatgpt
+            .insert("sub-b".into(), 88_888);
+        st.chatgpt_aliases.insert("sub-a".into(), "主号".into());
+        st.chatgpt_aliases.insert("sub-b".into(), "备用".into());
+
+        apply_manual_change(&mut st, Provider::Chatgpt, Some(&["sub-a".into()]), 5000);
+
+        assert_eq!(st.floors.chatgpt, Some(5000));
+        assert_eq!(st.active_changed_at.chatgpt, Some(5000));
+        assert_eq!(st.order.chatgpt, vec!["sub-b"]);
+        assert_eq!(st.paused.chatgpt, vec!["sub-b"]);
+        assert_eq!(st.cooldowns.chatgpt.get("sub-a"), None);
+        assert_eq!(st.cooldowns.chatgpt.get("sub-b"), Some(&88_888));
+        assert_eq!(st.chatgpt_aliases.get("sub-a"), None);
+        assert_eq!(
+            st.chatgpt_aliases.get("sub-b").map(String::as_str),
+            Some("备用")
+        );
+
+        // 同一 sub 重新登录：旧的暂停、冷却、顺序和别名都不能被继承。
+        let relogged = st.clone();
+        let decision = decide_quota_hit(
+            &relogged,
+            Provider::Chatgpt,
+            Some("sub-b"),
+            &[c("sub-b", false), c("sub-a", false)],
+            false,
+            10_000,
+            None,
+            10_000,
+        );
+        assert!(decision.retry);
+        assert_eq!(decision.next_active.as_deref(), Some("sub-a"));
+    }
+
+    #[test]
+    fn logout_all_clears_all_chatgpt_account_metadata() {
+        let mut st = SwitchState::default();
+        st.order.chatgpt = vec!["sub-a".into(), "sub-b".into()];
+        st.paused.chatgpt = vec!["sub-a".into()];
+        st.cooldowns.chatgpt.insert("sub-b".into(), 77_777);
+        st.chatgpt_aliases.insert("sub-b".into(), "备用".into());
+
+        apply_manual_change(&mut st, Provider::Chatgpt, Some(&[]), 7000);
+
+        assert_eq!(st.floors.chatgpt, Some(7000));
+        assert_eq!(st.active_changed_at.chatgpt, Some(7000));
+        assert!(st.order.chatgpt.is_empty());
+        assert!(st.paused.chatgpt.is_empty());
+        assert!(st.cooldowns.chatgpt.is_empty());
+        assert!(st.chatgpt_aliases.is_empty());
     }
 
     fn c(id: &str, reauth: bool) -> CandidateInfo {
