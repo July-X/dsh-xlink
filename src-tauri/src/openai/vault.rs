@@ -174,6 +174,9 @@ pub(crate) fn load_file_key_with(
     put: impl Fn(&str, &str, &str) -> Result<(), String>,
 ) -> Result<[u8; 32], String> {
     let account = keyring_account(mode, xlink_home);
+    // ChatGPT 与 OpenCode 共用钥匙串条目，各自的账号锁无法串行化首次创建。
+    static FILE_KEY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = FILE_KEY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     match get(KEYRING_SERVICE, &account) {
         Ok(Some(existing)) => {
             return hex32(&existing).map_err(|()| {
@@ -484,6 +487,37 @@ mod tests {
     }
 
     /// 密钥装载：注入的 get/put 闭包驱动（不碰真实系统凭据库）。
+    #[test]
+    fn concurrent_first_use_shares_one_file_key() {
+        use std::sync::{Barrier, Mutex};
+        let start = Barrier::new(2);
+        let stored = Mutex::new(None::<String>);
+        std::thread::scope(|scope| {
+            let load = || {
+                start.wait();
+                load_file_key_with(
+                    "release",
+                    Path::new("shared-home"),
+                    |_, _| {
+                        let value = stored.lock().unwrap().clone();
+                        if value.is_none() {
+                            // 放大两个提供方同时首次读取的窗口。
+                            std::thread::sleep(std::time::Duration::from_millis(30));
+                        }
+                        Ok(value)
+                    },
+                    |_, _, secret| {
+                        assert!(stored.lock().unwrap().replace(secret.to_owned()).is_none());
+                        Ok(())
+                    },
+                )
+                .unwrap()
+            };
+            let other = scope.spawn(load);
+            assert_eq!(load(), other.join().unwrap());
+        });
+    }
+
     #[test]
     fn file_key_generation_and_reuse() {
         use std::cell::RefCell;
