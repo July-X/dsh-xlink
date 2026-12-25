@@ -26,6 +26,23 @@ export const accountsStore = reactive({
 
 let readRevision = 0;
 let pendingAction = null;
+const accountFollowers = new Set();
+
+function flushPendingAccountRefresh() {
+  if (accountsStore.busy) return;
+  let pending = false;
+  for (const follower of accountFollowers) {
+    if (follower.disposed) {
+      accountFollowers.delete(follower);
+      continue;
+    }
+    if (follower.pendingRefresh) {
+      follower.pendingRefresh = false;
+      pending = true;
+    }
+  }
+  if (pending) void loadAccounts();
+}
 
 function applyDashboard(data) {
   accountsStore.enabled = Boolean(data?.enabled);
@@ -96,6 +113,7 @@ function runAction(label, fn, apply) {
     } finally {
       pendingAction = null;
       accountsStore.busy = false;
+      flushPendingAccountRefresh();
     }
   })();
   return pendingAction;
@@ -170,15 +188,21 @@ export const importCurrentOpencodeKey = () =>
   runDashboardAction('导入当前 Key', () => invoke('opencode_account_import_current'));
 
 export function followAccounts() {
-  let disposed = false;
+  const follower = { disposed: false, pendingRefresh: false };
+  accountFollowers.add(follower);
   const offs = [];
   const refresh = () => {
-    if (!disposed && !accountsStore.busy) return loadAccounts();
+    if (follower.disposed) return;
+    if (accountsStore.busy) {
+      follower.pendingRefresh = true;
+      return;
+    }
+    return loadAccounts();
   };
   for (const event of ['openai-account-changed', 'account-switch-changed']) {
     listen(event, refresh)
       .then((off) => {
-        if (disposed) off?.();
+        if (follower.disposed) off?.();
         else offs.push(off);
       })
       .catch(() => {
@@ -187,8 +211,9 @@ export function followAccounts() {
   }
   loadAccounts();
   return () => {
-    if (disposed) return;
-    disposed = true;
+    if (follower.disposed) return;
+    follower.disposed = true;
+    accountFollowers.delete(follower);
     for (const off of offs) off?.();
     ++readRevision;
     accountsStore.loading = false;

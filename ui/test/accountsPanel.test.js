@@ -139,6 +139,70 @@ test('动作中卸载并重新挂载，成功和失败都释放忙碌状态且�
   }
 });
 
+test('busy 期间到达的账号变更事件在动作结束后补刷一次，已卸载时不补刷', async () => {
+  const handlers = new Map();
+  listen = async (event, callback) => {
+    handlers.set(event, callback);
+    return () => {};
+  };
+  let calls = [];
+  let finishAction;
+  invoke = async (command) => {
+    calls.push(command);
+    if (command === 'account_switch_set_enabled') {
+      return new Promise((resolve) => {
+        finishAction = () => resolve(emptyDashboard());
+      });
+    }
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return emptyDashboard();
+  };
+
+  const dispose = followAccounts();
+  await new Promise((resolve) => setImmediate(resolve));
+  calls = [];
+
+  const pending = setAutoSwitchEnabled(true);
+  assert.equal(accountsStore.busy, true);
+  await handlers.get('openai-account-changed')();
+  await handlers.get('account-switch-changed')();
+  assert.deepEqual(calls, ['account_switch_set_enabled'], 'busy 期间不能立即读取');
+  finishAction();
+  await pending;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter((command) => command === 'account_switch_state_get').length, 1,
+    '动作结束后应补刷一次权威状态');
+  assert.equal(calls.filter((command) => command === 'openai_account_status').length, 1);
+
+  calls = [];
+  let finishSecond;
+  invoke = async (command) => {
+    calls.push(command);
+    if (command === 'account_switch_set_enabled') {
+      return new Promise((resolve) => {
+        finishSecond = () => resolve(emptyDashboard());
+      });
+    }
+    return emptyDashboard();
+  };
+  const pendingSecond = setAutoSwitchEnabled(true);
+  await handlers.get('openai-account-changed')();
+  dispose();
+  finishSecond();
+  await pendingSecond;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ['account_switch_set_enabled'], '已卸载的面板不再补刷');
+  listen = async () => () => {};
+  invoke = async (command) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return emptyDashboard();
+  };
+});
+
 test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常态', async () => {
   const { descriptor } = parse(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'));
   const { code } = compile(descriptor.template.content, {
