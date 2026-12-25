@@ -250,6 +250,25 @@ test('broker 的归属冲突不会继续写入', async () => {
   assert.equal(conflictReports, 0);
 });
 
+test('清理第二个引用前复核指纹，保留清理期间用户换入的 Key', async () => {
+  const first = 'OPENCODE_API_KEY';
+  const second = 'OPENCODE_GO_API_KEY';
+  const { creds, values, unsets } = writableOpenCodeCreds(new Map([[first, 'old'], [second, 'old']]));
+  const unset = creds.unset;
+  creds.unset = async (ref) => {
+    await unset(ref);
+    if (ref === first) values.set(second, 'user-edited');
+  };
+  const { listeners, requests } = makeHarness({
+    creds,
+    bridgeHandler: (_, body) => ({ ok: true, clears: body.refs }),
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
+  assert.deepEqual(unsets, [first]);
+  assert.equal(values.get(second), 'user-edited');
+  assert.equal(requests.at(-1).body.conflict.code, 'credential-conflict');
+});
+
 test('移除最后一个账号后按 clears 清理已管理的引用', async () => {
   const initial = new Map([
     ['OPENCODE_API_KEY', 'sk-old'],

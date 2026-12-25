@@ -246,6 +246,11 @@ export function createAccountSwitchPlugin(deps = {}) {
         let conflict = '';
         for (const ref of clears) {
           try {
+            const current = await creds.resolve(ref);
+            if (!current?.value?.trim() || fingerprint(current.value) !== fingerprints[ref]) {
+              conflict = `${ref} 的当前值在清理前发生变化，已拒绝清理`;
+              break;
+            }
             await creds.unset(ref);
           } catch {
             conflict = `${ref} 清理失败，已暂停自动切换`;
