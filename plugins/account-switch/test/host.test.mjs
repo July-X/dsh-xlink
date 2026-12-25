@@ -333,6 +333,28 @@ test('OpenCode 写入前检查全部引用，发现环境来源就拒绝整次�
   assert.match(conflicts[0].detail, /env/);
 });
 
+test('第二项写入成功但回读抛错时，两项都恢复原值', async () => {
+  const initial = new Map([['OPENCODE_API_KEY', 'old'], ['OPENCODE_GO_API_KEY', 'old']]);
+  const { creds, values } = writableOpenCodeCreds(initial);
+  const resolve = creds.resolve;
+  let failed = false;
+  creds.resolve = async (ref) => {
+    if (!failed && ref === 'OPENCODE_GO_API_KEY' && values.get(ref) === 'new') {
+      failed = true;
+      throw new Error('read failed');
+    }
+    return resolve(ref);
+  };
+  const { listeners, requests } = makeHarness({
+    creds,
+    bridgeHandler: (_, body) => ({ ok: true, writes: body.refs?.map(ref => ({ ref, key: 'new' })) }),
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
+  assert.ok(failed);
+  assert.deepEqual(values, initial);
+  assert.equal(requests.at(-1).body.conflict.code, 'credential-conflict');
+});
+
 test('OpenCode 写入一半失败时恢复已写入的引用并上报冲突', async () => {
   const conflicts = [];
   const values = new Map([

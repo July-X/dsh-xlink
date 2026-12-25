@@ -342,11 +342,11 @@ export function createAccountSwitchPlugin(deps = {}) {
         for (const item of writes) {
           currentRef = item.ref;
           await creds.set(item.ref, item.key);
+          written.push({ ...item, previous: previousValues.get(item.ref) ?? '' });
           const resolved = await creds.resolve(item.ref);
           if ((typeof resolved?.value === 'string' ? resolved.value : '').trim() !== item.key) {
             throw new Error('verify-failed');
           }
-          written.push({ ...item, previous: previousValues.get(item.ref) ?? '' });
         }
       } catch {
         for (const item of written.reverse()) {
