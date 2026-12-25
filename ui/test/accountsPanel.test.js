@@ -43,6 +43,8 @@ const {
   setAccountAlias,
   setUsageGuard,
   logoutAllChatgpt,
+  switchChatgptAccount,
+  removeChatgptAccount,
   openAccountsTab,
   pendingUsageTab,
 } = await import('../src/accounts/accounts.js');
@@ -355,6 +357,66 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   assert.equal(reopened[0].props.modelValue, '', '关闭后清空备注');
   assert.equal(reopened[1].props.modelValue, '', '关闭后清空 API Key');
   listen = async () => () => {};
+  invoke = async (command) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return emptyDashboard();
+  };
+});
+
+test('switch/remove 返回 AccountsView 时保留 authorizing，busy 跳过动作不额外读取', async () => {
+  const accountsView = {
+    authorizing: true,
+    lastError: null,
+    activeId: 'u2',
+    accounts: [{ id: 'u2', email: 'b***@example.com', active: true, reauthRequired: false }],
+  };
+  for (const [command, action] of [
+    ['openai_account_switch', switchChatgptAccount],
+    ['openai_account_remove', removeChatgptAccount],
+  ]) {
+    let releaseLoad = null;
+    invoke = async (name) => {
+      if (name === command) return accountsView;
+      if (name === 'account_switch_state_get') return emptyDashboard();
+      if (name === 'openai_account_status') {
+        return new Promise((resolve) => {
+          releaseLoad = () => resolve({ phase: 'authorizing', email: null, lastError: null, accountCount: 1 });
+        });
+      }
+      return emptyDashboard();
+    };
+    accountsStore.authorizing = false;
+    const pending = action('u2');
+    for (let i = 0; i < 4 && !releaseLoad; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(accountsStore.authorizing, true, `${command} 的 AccountsView 不得把 authorizing 覆盖成 false`);
+    releaseLoad();
+    await pending;
+    assert.equal(accountsStore.authorizing, true);
+  }
+
+  const calls = [];
+  let finishAction;
+  invoke = async (command) => {
+    calls.push(command);
+    if (command === 'account_switch_set_enabled') {
+      return new Promise((resolve) => { finishAction = () => resolve(emptyDashboard()); });
+    }
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return emptyDashboard();
+  };
+  const pending = setAutoSwitchEnabled(true);
+  calls.length = 0;
+  assert.equal(accountsStore.busy, true);
+  await switchChatgptAccount('u2');
+  await removeChatgptAccount('u2');
+  await logoutAllChatgpt(1);
+  assert.deepEqual(calls, [], 'busy 跳过时不得再发动作或后续 loadAccounts()');
+  finishAction();
+  await pending;
   invoke = async (command) => {
     if (command === 'openai_account_status') {
       return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };

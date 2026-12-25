@@ -69,7 +69,10 @@ function applyDashboard(data) {
 
 function applyStatus(status) {
   if (!status) return;
-  accountsStore.authorizing = status.phase === 'authorizing';
+  // AccountsView 用 authorizing 布尔字段，AccountStatus 用 phase 字符串。
+  accountsStore.authorizing = typeof status.authorizing === 'boolean'
+    ? status.authorizing
+    : status.phase === 'authorizing';
   accountsStore.lastError = status.lastError || '';
 }
 
@@ -153,27 +156,25 @@ export const cancelChatgptAuthorize = () =>
 export const reauthChatgptAccount = (sub) =>
   runChatgptStatusAction('重新登录', () => invoke('openai_account_reauth_start', { sub }));
 
-export async function switchChatgptAccount(sub) {
-  const res = await runChatgptStatusAction('切换账号', () => invoke('openai_account_switch', { sub }));
+async function runChatgptStatusActionAndReload(label, fn) {
+  if (accountsStore.busy) return;
+  const res = await runChatgptStatusAction(label, fn);
   await loadAccounts();
   return res;
 }
 
-export async function removeChatgptAccount(sub) {
-  const res = await runChatgptStatusAction('移除账号', () => invoke('openai_account_remove', { sub }));
-  await loadAccounts();
-  return res;
-}
+export const switchChatgptAccount = (sub) =>
+  runChatgptStatusActionAndReload('切换账号', () => invoke('openai_account_switch', { sub }));
+
+export const removeChatgptAccount = (sub) =>
+  runChatgptStatusActionAndReload('移除账号', () => invoke('openai_account_remove', { sub }));
 
 export const refreshChatgptCatalog = () =>
   runChatgptStatusAction('刷新模型列表', () => invoke('openai_catalog_refresh'));
 
-export async function logoutAllChatgpt(expectedAccountCount) {
-  const res = await runChatgptStatusAction('全部退出', () =>
+export const logoutAllChatgpt = (expectedAccountCount) =>
+  runChatgptStatusActionAndReload('全部退出', () =>
     invoke('openai_logout', { expectedAccountCount }));
-  await loadAccounts();
-  return res;
-}
 
 export const addOpencodeAccount = (label, apiKey) =>
   runDashboardAction('添加 OpenCode Key', () => invoke('opencode_account_add', { label, apiKey }));
