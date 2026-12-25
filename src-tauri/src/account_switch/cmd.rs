@@ -40,6 +40,7 @@ pub struct OpencodeAccountRow {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatgptSection {
+    pub read_error: Option<String>,
     pub active_id: Option<String>,
     pub accounts: Vec<ChatgptAccountRow>,
 }
@@ -47,6 +48,7 @@ pub struct ChatgptSection {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct OpencodeSection {
+    pub read_error: Option<String>,
     pub active_id: Option<String>,
     pub conflict: Option<String>,
     pub unmanaged_key_present: bool,
@@ -104,18 +106,38 @@ fn opencode_key_sources() -> Vec<(String, String)> {
 
 fn build_dashboard() -> Result<AccountSwitchDashboard, String> {
     let st = state::load_state(&state::state_file())?;
-    let now = now_ms();
     let mode = settings::current_mode().as_str().to_string();
     let xlink_home = crate::shell::paths::xlink_home();
 
     // ChatGPT
     let paths = flow::shell_flow_paths();
     let transport = ProductionTransport { open_browser: None };
-    let cg_snap =
-        flow::list_accounts(&paths, &transport, &mode).unwrap_or(flow::AccountsSnapshot {
-            active: None,
-            accounts: Vec::new(),
-        });
+    let chatgpt = flow::list_accounts(&paths, &transport, &mode);
+    let opencode = opencode_vault::load_accounts_with(
+        &opencode_vault::vault_file(),
+        &mode,
+        &xlink_home,
+        vault::keyring_get,
+    );
+    Ok(dashboard_from_vaults(st, chatgpt, opencode))
+}
+
+fn dashboard_from_vaults(
+    st: SwitchState,
+    chatgpt: Result<flow::AccountsSnapshot, String>,
+    opencode: Result<opencode_vault::OpencodeAccounts, String>,
+) -> AccountSwitchDashboard {
+    let now = now_ms();
+    let (cg_snap, cg_error) = match chatgpt {
+        Ok(snapshot) => (snapshot, None),
+        Err(error) => (
+            flow::AccountsSnapshot {
+                active: None,
+                accounts: Vec::new(),
+            },
+            Some(error),
+        ),
+    };
     let cg_ids: Vec<String> = cg_snap.accounts.iter().map(|a| a.sub.clone()).collect();
     let cg_order = effective_order(&st.order.chatgpt, &cg_ids);
     let chatgpt_accounts: Vec<ChatgptAccountRow> = cg_order
@@ -140,25 +162,19 @@ fn build_dashboard() -> Result<AccountSwitchDashboard, String> {
         .collect();
 
     // OpenCode
-    let oc_accounts = opencode_vault::load_accounts_with(
-        &opencode_vault::vault_file(),
-        &mode,
-        &xlink_home,
-        vault::keyring_get,
-    )
-    .unwrap_or_default();
+    let (oc_accounts, oc_error) = match opencode {
+        Ok(accounts) => (accounts, None),
+        Err(error) => (opencode_vault::OpencodeAccounts::default(), Some(error)),
+    };
     let oc_ids: Vec<String> = oc_accounts.entries.keys().cloned().collect();
     let oc_order = effective_order(&st.order.opencode, &oc_ids);
-    let current_oc_keys: Vec<String> = opencode_key_sources()
-        .into_iter()
-        .map(|(_, key)| key)
-        .collect();
-    let unmanaged_key_present = current_oc_keys.iter().any(|key| {
-        !oc_accounts
-            .entries
-            .values()
-            .any(|entry| entry.api_key.trim() == key.trim())
-    });
+    let unmanaged_key_present = oc_error.is_none()
+        && opencode_key_sources().iter().any(|(_, key)| {
+            !oc_accounts
+                .entries
+                .values()
+                .any(|entry| entry.api_key.trim() == key.trim())
+        });
     let opencode_accounts: Vec<OpencodeAccountRow> = oc_order
         .into_iter()
         .filter_map(|id| {
@@ -180,21 +196,23 @@ fn build_dashboard() -> Result<AccountSwitchDashboard, String> {
         })
         .collect();
 
-    Ok(AccountSwitchDashboard {
+    AccountSwitchDashboard {
         enabled: st.enabled,
         instances: broker::capabilities_snapshot(),
         last_result: st.last_result,
         chatgpt: ChatgptSection {
+            read_error: cg_error,
             active_id: cg_snap.active,
             accounts: chatgpt_accounts,
         },
         opencode: OpencodeSection {
+            read_error: oc_error,
             active_id: st.opencode_active,
             conflict: st.opencode_conflict,
             unmanaged_key_present,
             accounts: opencode_accounts,
         },
-    })
+    }
 }
 
 fn emit_dashboard_changed(app: &AppHandle) {
@@ -572,4 +590,35 @@ pub async fn opencode_account_import_current(
         build_dashboard()
     })
     .await
+}
+
+#[cfg(test)]
+mod dashboard_tests {
+    use super::*;
+
+    #[test]
+    fn vault_errors_are_distinct_from_empty_accounts() {
+        let dashboard = dashboard_from_vaults(
+            SwitchState::default(),
+            Ok(flow::AccountsSnapshot {
+                active: None,
+                accounts: vec![],
+            }),
+            Err("钥匙串不可用".into()),
+        );
+        assert!(dashboard.chatgpt.read_error.is_none());
+        assert_eq!(
+            dashboard.opencode.read_error.as_deref(),
+            Some("钥匙串不可用")
+        );
+        assert!(!dashboard.opencode.unmanaged_key_present);
+        let both = dashboard_from_vaults(
+            SwitchState::default(),
+            Err("读取失败".into()),
+            Err("解密失败".into()),
+        );
+        let json = serde_json::to_value(both).unwrap();
+        assert_eq!(json["chatgpt"]["readError"], "读取失败");
+        assert_eq!(json["opencode"]["readError"], "解密失败");
+    }
 }

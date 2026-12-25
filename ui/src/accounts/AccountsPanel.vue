@@ -190,7 +190,7 @@ async function onSubmitOpencode({ label, apiKey }) {
       <div class="card-head">
         <h2>
           ChatGPT
-          <span class="accounts-count">{{ accountsStore.chatgpt.accounts.length }} 个账号</span>
+          <span v-if="!accountsStore.chatgpt.readError" class="accounts-count">{{ accountsStore.chatgpt.accounts.length }} 个账号</span>
           <span class="accounts-hint">下一次模型请求生效</span>
         </h2>
         <div class="accounts-head-actions">
@@ -209,6 +209,7 @@ async function onSubmitOpencode({ label, apiKey }) {
             type="primary"
             :icon="Plus"
             :loading="accountsStore.busy"
+            :disabled="!!accountsStore.chatgpt.readError"
             @click="addChatgptAccount"
           >
             添加账号
@@ -243,7 +244,10 @@ async function onSubmitOpencode({ label, apiKey }) {
         class="accounts-alert"
       />
 
-      <div v-if="accountsStore.chatgpt.accounts.length === 0 && !accountsStore.loading" class="accounts-empty">
+      <div v-if="accountsStore.chatgpt.readError" class="accounts-alert-bar is-warning" role="alert">
+        ChatGPT 凭据库读取失败，请刷新重试。{{ accountsStore.chatgpt.readError }}
+      </div>
+      <div v-else-if="accountsStore.chatgpt.accounts.length === 0 && !accountsStore.loading" class="accounts-empty">
         尚未添加 ChatGPT 账号。点击「添加账号」在系统浏览器完成授权。
       </div>
 
@@ -312,7 +316,7 @@ async function onSubmitOpencode({ label, apiKey }) {
       <div class="card-head">
         <h2>
           OpenCode
-          <span class="accounts-count">{{ accountsStore.opencode.accounts.length }} 个账号</span>
+          <span v-if="!accountsStore.opencode.readError" class="accounts-count">{{ accountsStore.opencode.accounts.length }} 个账号</span>
           <span class="accounts-hint">opencode / opencode-go 共用</span>
         </h2>
         <div class="accounts-head-actions">
@@ -320,7 +324,7 @@ async function onSubmitOpencode({ label, apiKey }) {
             size="small"
             type="primary"
             :icon="Plus"
-            :disabled="accountsStore.busy"
+            :disabled="accountsStore.busy || !!accountsStore.opencode.readError"
             @click="addOpencodeOpen = true"
           >
             添加 Key
@@ -328,7 +332,7 @@ async function onSubmitOpencode({ label, apiKey }) {
         </div>
       </div>
 
-      <div v-if="accountsStore.opencode.unmanagedKeyPresent" class="accounts-alert-bar is-info">
+      <div v-if="!accountsStore.opencode.readError && accountsStore.opencode.unmanagedKeyPresent" class="accounts-alert-bar is-info">
         <span>检测到工作台当前正在使用未纳管的 OpenCode Key</span>
         <el-button size="small" type="primary" text :disabled="accountsStore.busy" @click="importCurrentOpencodeKey">
           导入为首个账号
@@ -343,7 +347,10 @@ async function onSubmitOpencode({ label, apiKey }) {
         </div>
       </div>
 
-      <div v-if="accountsStore.opencode.accounts.length === 0 && !accountsStore.loading" class="accounts-empty">
+      <div v-if="accountsStore.opencode.readError" class="accounts-alert-bar is-warning" role="alert">
+        OpenCode 凭据库读取失败，请刷新重试。{{ accountsStore.opencode.readError }}
+      </div>
+      <div v-else-if="accountsStore.opencode.accounts.length === 0 && !accountsStore.loading" class="accounts-empty">
         尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。
       </div>
 

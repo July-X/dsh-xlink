@@ -127,7 +127,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
   });
   const render = new Function('Vue', code)(Vue);
 
-  const html = await renderToString(
+  const renderPanel = (sections = {}) => renderToString(
     Vue.createSSRApp({
       render,
       data: () => ({
@@ -158,6 +158,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
             unmanagedKeyPresent: true,
             accounts: [{ id: 'oc-1', label: '主号', maskedKey: 'sk-…a9f2', active: true, paused: false, cooldownUntil: null }],
           },
+          ...sections,
         },
         instanceReady: (cap) => Boolean(cap.kernelRequestFinish && cap.pluginHandshake),
         formatResult: () => '14:22 · ChatGPT · 额度用尽，已自动切换',
@@ -183,6 +184,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
       }),
     })
   );
+  const html = await renderPanel();
   assert.match(html, /自动切换账号/);
   assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力/);
   assert.match(html, /额度用尽，已自动切换/);
@@ -194,4 +196,17 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
   assert.match(html, /aria-label="允许 主号 参与自动切换"/);
   assert.match(html, /导入为首个账号/);
   assert.match(html, /凭据冲突已暂停自动切换/);
+  for (const provider of ['chatgpt', 'opencode']) {
+    const data = emptyDashboard();
+    data[provider].readError = '钥匙串不可用';
+    invoke = async () => data;
+    await loadAccounts();
+    const failed = await renderPanel({ [provider]: accountsStore[provider] });
+    assert.match(failed, /凭据库读取失败.*钥匙串不可用/);
+    assert.doesNotMatch(failed, /尚未添加|0 个账号/);
+    assert.match(failed, provider === 'chatgpt' ? /sk-…a9f2/ : /example\.com/);
+  }
+  invoke = async () => emptyDashboard();
+  await loadAccounts();
+  assert.equal(accountsStore.opencode.readError, null);
 });

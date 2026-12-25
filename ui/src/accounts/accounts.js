@@ -31,10 +31,12 @@ function applyDashboard(data) {
   accountsStore.instances = Array.isArray(data?.instances) ? data.instances : [];
   accountsStore.lastResult = data?.lastResult ?? null;
   accountsStore.chatgpt = {
+    readError: data?.chatgpt?.readError ?? null,
     activeId: data?.chatgpt?.activeId ?? null,
     accounts: Array.isArray(data?.chatgpt?.accounts) ? data.chatgpt.accounts : [],
   };
   accountsStore.opencode = {
+    readError: data?.opencode?.readError ?? null,
     activeId: data?.opencode?.activeId ?? null,
     conflict: data?.opencode?.conflict ?? null,
     unmanagedKeyPresent: Boolean(data?.opencode?.unmanagedKeyPresent),
