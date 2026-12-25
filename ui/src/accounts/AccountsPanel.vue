@@ -107,6 +107,12 @@ async function submitRename() {
   if (data) renameOpen.value = false;
 }
 
+function onRenameEnter(event) {
+  if (event.isComposing) return;
+  event.preventDefault();
+  submitRename();
+}
+
 async function onUsageGuardToggle(enabled) {
   const guard = accountsStore.usageGuard;
   await setUsageGuard(Boolean(enabled), guard.fiveHourPercent, guard.sevenDayPercent);
@@ -132,7 +138,7 @@ async function onRemoveChatgpt(item) {
   const label = chatLabel(item);
   const hint = item.active
     ? '移除当前生效账号后，将自动顺延到下一个剩余账号（若无剩余账号则变为未登录）。'
-    : '只会移除该账号的本地凭据，不影响其他账号。';
+    : '会移除该账号的本地凭据并尝试吊销其远端授权，不影响其他账号。';
   if (await confirmDialog('移除账号', `确定移除 ${label}？${hint}`, '移除', '取消')) {
     await removeChatgptAccount(item.id);
   }
@@ -218,6 +224,7 @@ async function onSubmitOpencode({ label, apiKey }) {
               :min="1"
               :max="100"
               :step="5"
+              :precision="0"
               :disabled="!accountsStore.usageGuard.enabled || accountsStore.busy"
               controls-position="right"
               aria-label="5 小时额度已用百分比阈值"
@@ -232,6 +239,7 @@ async function onSubmitOpencode({ label, apiKey }) {
               :min="1"
               :max="100"
               :step="5"
+              :precision="0"
               :disabled="!accountsStore.usageGuard.enabled || accountsStore.busy"
               controls-position="right"
               aria-label="7 天额度已用百分比阈值"
@@ -439,7 +447,7 @@ async function onSubmitOpencode({ label, apiKey }) {
         </el-button>
       </div>
 
-      <div v-if="accountsStore.opencode.conflict" class="accounts-alert-bar is-warning">
+      <div v-if="accountsStore.opencode.conflict" class="accounts-alert-bar is-warning" role="alert">
         <span>凭据冲突已暂停自动切换：{{ accountsStore.opencode.conflict }}</span>
         <div class="accounts-alert-bar__actions">
           <el-button size="small" text type="primary" @click="openHarnessWindow">前往模型设置</el-button>
@@ -534,7 +542,7 @@ async function onSubmitOpencode({ label, apiKey }) {
             maxlength="40"
             show-word-limit
             :placeholder="renameTarget?.placeholder || '输入别名'"
-            @keydown.enter.prevent="submitRename"
+            @keydown.enter="onRenameEnter"
           />
         </label>
         <div class="accounts-dialog-actions">
@@ -661,8 +669,8 @@ async function onSubmitOpencode({ label, apiKey }) {
 }
 
 .accounts-pill.is-ready {
-  color: var(--success, #2a7b4c);
-  border-color: var(--success, #2a7b4c);
+  color: var(--success);
+  border-color: var(--success);
   background: var(--success-fill);
 }
 
@@ -769,7 +777,7 @@ async function onSubmitOpencode({ label, apiKey }) {
 .accounts-row__mask {
   font-size: var(--fs-4);
   color: var(--text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .accounts-row__sub {

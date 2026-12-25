@@ -451,6 +451,22 @@ test('账号面板字号层级、语义状态样式与窄窗换行规则保持�
   assert.match(rule('.accounts-row.is-active'), /background:\s*var\(--accent-soft\)/);
 });
 
+test('账号面板细节保持冲突告警、IME 回车忽略、整数阈值与远端吊销口径', () => {
+  const panel = readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8');
+  assert.match(panel, /class="accounts-alert-bar is-warning" role="alert"/);
+  assert.match(panel, /function onRenameEnter\(event\) \{\s*if \(event\.isComposing\) return;\s*event\.preventDefault\(\);\s*submitRename\(\);\s*\}/);
+  assert.match(panel, /@keydown\.enter="onRenameEnter"/);
+  assert.doesNotMatch(panel, /@keydown\.enter\.prevent="submitRename"/);
+  assert.equal((panel.match(/:precision="0"/g) || []).length, 2);
+  assert.match(panel, /会移除该账号的本地凭据并尝试吊销其远端授权，不影响其他账号。/);
+  const mask = /\.accounts-row__mask\s*\{([^}]*)\}/.exec(panel);
+  assert.ok(mask);
+  assert.match(mask[1], /font-family:\s*var\(--font-mono\)/);
+  const ready = /\.accounts-pill\.is-ready\s*\{([^}]*)\}/.exec(panel);
+  assert.ok(ready);
+  assert.doesNotMatch(ready[1], /#[0-9a-f]{3,8}/i, 'is-ready 不应再带回退色值');
+});
+
 test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常态', async () => {
   const { descriptor } = parse(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'));
   const { code } = compile(descriptor.template.content, {
@@ -523,6 +539,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
         openRename() {},
         resetRename() {},
         submitRename() {},
+        onRenameEnter() {},
         onUsageGuardToggle() {},
         onThresholdChange() {},
       }),

@@ -16,9 +16,11 @@ function isManaged(provider) {
   return MANAGED_CHATGPT.has(provider) || MANAGED_OPENCODE.has(provider);
 }
 
+const BRIDGE_TIMEOUT_MS = 10_000;
+
 function readBridgeConfig(env = process.env) {
-  const rawUrl = env.XLINK_BUILTIN_BRIDGE_URL || env.DSH_XLINK_BUILTIN_BRIDGE_URL || '';
-  const token = env.XLINK_BUILTIN_BRIDGE_TOKEN || env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN || '';
+  const rawUrl = env.DSH_XLINK_BUILTIN_BRIDGE_URL || '';
+  const token = env.DSH_XLINK_BUILTIN_BRIDGE_TOKEN || '';
   const instance = env.XLINK_ACCOUNT_SWITCH_INSTANCE || '';
   if (!rawUrl || !token || !instance) return null;
   const base = rawUrl.replace(/\/+$/, '');
@@ -33,6 +35,7 @@ async function postBridge(fetchImpl, bridge, path, payload) {
       authorization: `Bearer ${bridge.token}`,
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(BRIDGE_TIMEOUT_MS),
   });
   if (!res.ok) return null;
   const text = await res.text();

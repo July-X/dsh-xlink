@@ -50,7 +50,7 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes } = {})
   };
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body);
-    requests.push({ url, auth: init.headers.authorization, body });
+    requests.push({ url, auth: init.headers.authorization, body, signal: init.signal });
     const out = bridgeHandler ? await bridgeHandler(url, body) : { ok: true };
     return {
       ok: true,
@@ -61,8 +61,8 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes } = {})
   const apply = createAccountSwitchPlugin({
     fetch,
     env: env ?? {
-      XLINK_BUILTIN_BRIDGE_URL: 'http://127.0.0.1:45678/',
-      XLINK_BUILTIN_BRIDGE_TOKEN: 'secret-token',
+      DSH_XLINK_BUILTIN_BRIDGE_URL: 'http://127.0.0.1:45678/',
+      DSH_XLINK_BUILTIN_BRIDGE_TOKEN: 'secret-token',
       XLINK_ACCOUNT_SWITCH_INSTANCE: 'dsh/default',
     },
   });
@@ -102,6 +102,8 @@ test('启动上报 handshake 能力；缺 bridge 时静默 fail-open', async () 
   assert.equal(requests.length, 1);
   assert.match(requests[0].url, /\/v1\/account-switch\/handshake$/);
   assert.equal(requests[0].auth, 'Bearer secret-token');
+  assert.ok(requests[0].signal instanceof AbortSignal, '桥请求必须带超时 AbortSignal');
+  assert.equal(requests[0].signal.aborted, false);
   assert.deepEqual(requests[0].body.credentials, {
     describe: true,
     set: true,
@@ -111,6 +113,14 @@ test('启动上报 handshake 能力；缺 bridge 时静默 fail-open', async () 
 
   const empty = makeHarness({ env: {} });
   assert.equal(empty.listeners.size, 0);
+  const legacy = makeHarness({
+    env: {
+      XLINK_BUILTIN_BRIDGE_URL: 'http://127.0.0.1:45678/',
+      XLINK_BUILTIN_BRIDGE_TOKEN: 'secret-token',
+      XLINK_ACCOUNT_SWITCH_INSTANCE: 'dsh/default',
+    },
+  });
+  assert.equal(legacy.listeners.size, 0, '只认生产环境变量 DSH_XLINK_BUILTIN_BRIDGE_*');
 });
 
 test('握手不支持或缺凭据接口时保留原错误，不提交 quotaHit', async () => {
