@@ -30,8 +30,10 @@ import {
   switchKeyAccount,
 } from './accounts.js';
 
+const MAX_ACCOUNTS_PER_PROVIDER = 2;
+
 const POLICY_TIP =
-  '默认只在真实模型请求返回 QUOTA 错误时切换；开启“按用量提前切换”后，OpenCode 与 MiniMax 国内站的 5h/7d（周）任一窗口达到阈值也会在下一次请求前切换。不跨服务商、不自动改模型。' +
+  '每个厂商最多配置 2 个账号。默认只在真实模型请求返回 QUOTA 错误时切换；开启“按用量提前切换”后，OpenCode 与 MiniMax 国内站的 5h/7d（周）任一窗口达到阈值也会在下一次请求前切换。不跨服务商、不自动改模型。' +
   '若工作台将 llm-retry 设为 always 模式且已无可用候选账号，内核仍会在原账号上退避重试。';
 
 const REASON_LABELS = {
@@ -123,11 +125,15 @@ onUnmounted(() => {
 function accountQuotaText(subscriptionId, item) {
   const provider = subscription.data?.providers?.find((entry) => entry.id === subscriptionId);
   if (!provider) return '';
+  let raw = '';
   if (Array.isArray(provider.accounts) && provider.accounts.length > 0) {
     const matched = provider.accounts.find((entry) => entry.id === item.id);
-    return formatAccountQuotaInline(subscriptionId, matched);
+    raw = formatAccountQuotaInline(subscriptionId, matched);
+  } else {
+    raw = item.active ? formatProviderQuotaInline(provider) : '';
   }
-  return item.active ? formatProviderQuotaInline(provider) : '';
+  if (!raw || !raw.includes(' 已用 ')) return raw;
+  return `已用 ${raw.replaceAll(' 已用 ', ' ')}`;
 }
 
 function formatCooldown(untilMs) {
@@ -255,16 +261,35 @@ async function onSubmitAdd({ label, apiKey }) {
 <template>
   <div class="accounts-panel">
     <!-- 顶部策略卡 -->
-    <div class="card accounts-banner">
+    <div
+      class="card accounts-banner"
+      :class="{ 'is-compact': !accountsStore.lastResult && !accountsStore.readError && !accountsStore.error && !accountsStore.lastError }"
+    >
       <div class="card-head">
-        <h2>
-          <span class="card-title-icon" aria-hidden="true"><el-icon><User /></el-icon></span>
-          自动切换账号
-          <el-tag size="small" type="info" effect="plain">Beta</el-tag>
-          <el-tooltip placement="bottom-start" :show-after="80" :content="POLICY_TIP">
-            <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="POLICY_TIP"><InfoFilled /></el-icon>
-          </el-tooltip>
-        </h2>
+        <div class="accounts-policy-left">
+          <h2>
+            <span class="card-title-icon" aria-hidden="true"><el-icon><User /></el-icon></span>
+            自动切换账号
+            <el-tag size="small" type="info" effect="plain">Beta</el-tag>
+            <el-tooltip placement="bottom-start" :show-after="80" :content="POLICY_TIP">
+              <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="POLICY_TIP"><InfoFilled /></el-icon>
+            </el-tooltip>
+          </h2>
+          <div class="accounts-instances">
+            <span v-if="accountsStore.instances.length === 0" class="accounts-pill">
+              工作台未运行，配置将在下次启动生效
+            </span>
+            <span
+              v-for="cap in accountsStore.instances"
+              :key="cap.instance"
+              class="accounts-pill"
+              :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
+            >
+              {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
+                : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力' }}
+            </span>
+          </div>
+        </div>
         <div class="accounts-policy-right">
           <el-button
             size="small"
@@ -281,25 +306,6 @@ async function onSubmitAdd({ label, apiKey }) {
             aria-label="自动切换账号"
             @change="setAutoSwitchEnabled"
           />
-        </div>
-      </div>
-      <div class="accounts-banner__meta">
-        <p class="accounts-banner__desc">
-          额度耗尽（QUOTA）或达到提前切换阈值时，按下方顺序自动轮换。
-        </p>
-        <div class="accounts-instances">
-          <span v-if="accountsStore.instances.length === 0" class="accounts-pill">
-            工作台未运行，配置将在下次启动生效
-          </span>
-          <span
-            v-for="cap in accountsStore.instances"
-            :key="cap.instance"
-            class="accounts-pill"
-            :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
-          >
-            {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
-              : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力' }}
-          </span>
         </div>
       </div>
       <el-alert
@@ -328,30 +334,10 @@ async function onSubmitAdd({ label, apiKey }) {
             <img class="accounts-provider-mark" :src="providerLogo('openai_codex')" alt="" />
           </span>
           ChatGPT
-          <span v-if="!accountsStore.chatgpt.readError" class="accounts-count">{{ accountsStore.chatgpt.accounts.length }} 个账号</span>
+          <span v-if="!accountsStore.chatgpt.readError" class="accounts-count">{{ accountsStore.chatgpt.accounts.length }}/{{ MAX_ACCOUNTS_PER_PROVIDER }} 个账号</span>
           <span class="accounts-hint">下一次模型请求生效</span>
         </h2>
         <div class="accounts-head-actions">
-          <el-button
-            v-if="accountsStore.authorizing"
-            size="small"
-            type="warning"
-            :loading="accountsStore.busy"
-            @click="cancelChatgptAuthorize"
-          >
-            取消登录
-          </el-button>
-          <el-button
-            v-else
-            size="small"
-            type="primary"
-            :icon="Plus"
-            :loading="accountsStore.busy"
-            :disabled="!!accountsStore.chatgpt.readError"
-            @click="addChatgptAccount"
-          >
-            添加账号
-          </el-button>
           <el-button
             v-if="accountsStore.chatgpt.accounts.length > 0 && !accountsStore.authorizing"
             size="small"
@@ -370,6 +356,27 @@ async function onSubmitAdd({ label, apiKey }) {
             @click="onLogoutAll"
           >
             全部退出
+          </el-button>
+          <el-button
+            v-if="accountsStore.authorizing"
+            size="small"
+            type="warning"
+            :loading="accountsStore.busy"
+            @click="cancelChatgptAuthorize"
+          >
+            取消登录
+          </el-button>
+          <el-button
+            v-else
+            size="small"
+            type="primary"
+            :icon="Plus"
+            :loading="accountsStore.busy"
+            :disabled="!!accountsStore.chatgpt.readError || accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
+            :title="accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
+            @click="addChatgptAccount"
+          >
+            添加账号
           </el-button>
         </div>
       </div>
@@ -418,21 +425,9 @@ async function onSubmitAdd({ label, apiKey }) {
             </template>
             <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
-            <span v-if="item.active && accountQuotaText('openai_codex', item)" class="accounts-row__quota">{{ accountQuotaText('openai_codex', item) }}</span>
+            <span v-if="item.active && accountQuotaText('openai_codex', item)" class="accounts-row__quota" title="当前窗口已用百分比">{{ accountQuotaText('openai_codex', item) }}</span>
           </div>
           <div class="accounts-row__actions">
-            <span class="accounts-row__reorder">
-              <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${chatLabel(item)} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
-              <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${chatLabel(item)} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
-            </span>
-            <el-switch
-              :model-value="!item.paused"
-              size="small"
-              :disabled="accountsStore.busy"
-              title="是否参与自动切换"
-              :aria-label="`允许 ${chatLabel(item)} 参与自动切换`"
-              @change="(val) => setAccountPaused('chatgpt', item.id, !val)"
-            />
             <el-button
               v-if="item.reauthRequired"
               size="small"
@@ -444,15 +439,28 @@ async function onSubmitAdd({ label, apiKey }) {
               重新登录
             </el-button>
             <el-button
+              v-if="!item.active"
               class="accounts-row__switch"
-              :class="{ 'is-current': item.active }"
               size="small"
-              :text="item.active"
-              :disabled="item.active || accountsStore.busy || accountsStore.authorizing"
+              :disabled="accountsStore.busy || accountsStore.authorizing"
               @click="switchChatgptAccount(item.id)"
             >
-              {{ item.active ? '使用中' : '切换' }}
+              切换
             </el-button>
+            <label class="accounts-row__auto" title="参与自动切换；关闭后仅支持手动切换">
+              <span class="accounts-row__auto-label">自动</span>
+              <el-switch
+                :model-value="!item.paused"
+                size="small"
+                :disabled="accountsStore.busy"
+                :aria-label="`允许 ${chatLabel(item)} 参与自动切换`"
+                @change="(val) => setAccountPaused('chatgpt', item.id, !val)"
+              />
+            </label>
+            <span v-if="accountsStore.chatgpt.accounts.length > 1" class="accounts-row__reorder">
+              <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${chatLabel(item)} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
+              <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${chatLabel(item)} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
+            </span>
             <el-button
               class="accounts-row__remove"
               size="small"
@@ -479,7 +487,7 @@ async function onSubmitAdd({ label, apiKey }) {
             <img class="accounts-provider-mark" :src="providerLogo(section.subscriptionId)" alt="" />
           </span>
           {{ section.title }}
-          <span v-if="!accountsStore[section.key].readError" class="accounts-count">{{ accountsStore[section.key].accounts.length }} 个账号</span>
+          <span v-if="!accountsStore[section.key].readError" class="accounts-count">{{ accountsStore[section.key].accounts.length }}/{{ MAX_ACCOUNTS_PER_PROVIDER }} 个账号</span>
           <span class="accounts-hint">{{ section.hint }}</span>
         </h2>
         <div class="accounts-head-actions">
@@ -487,7 +495,8 @@ async function onSubmitAdd({ label, apiKey }) {
             size="small"
             type="primary"
             :icon="Plus"
-            :disabled="accountsStore.busy || !!accountsStore[section.key].readError"
+            :disabled="accountsStore.busy || !!accountsStore[section.key].readError || accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
+            :title="accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
             @click="openAdd(section)"
           >
             {{ section.addLabel }}
@@ -555,7 +564,13 @@ async function onSubmitAdd({ label, apiKey }) {
         class="accounts-alert-bar is-info"
       >
         <span>{{ section.unmanagedText }}</span>
-        <el-button size="small" type="primary" text :disabled="accountsStore.busy" @click="importCurrentKey(section.provider)">
+        <el-button
+          size="small"
+          type="primary"
+          text
+          :disabled="accountsStore.busy || accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
+          @click="importCurrentKey(section.provider)"
+        >
           导入为首个账号
         </el-button>
       </div>
@@ -602,31 +617,32 @@ async function onSubmitAdd({ label, apiKey }) {
             </template>
             <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
-            <span v-if="accountQuotaText(section.subscriptionId, item)" class="accounts-row__quota">{{ accountQuotaText(section.subscriptionId, item) }}</span>
+            <span v-if="accountQuotaText(section.subscriptionId, item)" class="accounts-row__quota" title="当前窗口已用百分比">{{ accountQuotaText(section.subscriptionId, item) }}</span>
           </div>
           <div class="accounts-row__actions">
-            <span class="accounts-row__reorder">
+            <el-button
+              v-if="!item.active"
+              class="accounts-row__switch"
+              size="small"
+              :disabled="accountsStore.busy"
+              @click="switchKeyAccount(section.provider, item.id)"
+            >
+              切换
+            </el-button>
+            <label class="accounts-row__auto" title="参与自动切换；关闭后仅支持手动切换">
+              <span class="accounts-row__auto-label">自动</span>
+              <el-switch
+                :model-value="!item.paused"
+                size="small"
+                :disabled="accountsStore.busy"
+                :aria-label="`允许 ${item.label} 参与自动切换`"
+                @change="(val) => setAccountPaused(section.provider, item.id, !val)"
+              />
+            </label>
+            <span v-if="accountsStore[section.key].accounts.length > 1" class="accounts-row__reorder">
               <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.label} 上移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, -1)" />
               <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore[section.key].accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.label} 下移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, 1)" />
             </span>
-            <el-switch
-              :model-value="!item.paused"
-              size="small"
-              :disabled="accountsStore.busy"
-              title="是否参与自动切换"
-              :aria-label="`允许 ${item.label} 参与自动切换`"
-              @change="(val) => setAccountPaused(section.provider, item.id, !val)"
-            />
-            <el-button
-              class="accounts-row__switch"
-              :class="{ 'is-current': item.active }"
-              size="small"
-              :text="item.active"
-              :disabled="item.active || accountsStore.busy"
-              @click="switchKeyAccount(section.provider, item.id)"
-            >
-              {{ item.active ? '使用中' : '切换' }}
-            </el-button>
             <el-button
               class="accounts-row__remove"
               size="small"
@@ -681,25 +697,26 @@ async function onSubmitAdd({ label, apiKey }) {
 .accounts-panel {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
   max-width: 1120px;
   min-width: 0;
 }
 
-.accounts-banner__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 16px;
+.accounts-banner.is-compact .card-head {
+  padding-bottom: 0;
 }
 
-.accounts-banner__desc {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--fs-4);
-  line-height: 1.5;
+.accounts-banner.is-compact .card-head::before {
+  display: none;
+}
+
+.accounts-policy-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
 }
 
 .accounts-policy-right {
@@ -736,7 +753,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 .accounts-guard {
   display: flex;
   flex-direction: column;
-  padding: 7px 12px;
+  padding: 6px 10px;
   background: var(--overlay-faint);
   border-radius: var(--radius-control);
 }
@@ -792,7 +809,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-guard__thresholds.is-disabled {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .accounts-guard__thresholds label {
@@ -803,7 +820,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-guard :deep(.el-input-number) {
-  width: 76px;
+  width: 72px;
 }
 
 .accounts-instances {
@@ -933,8 +950,8 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 10px 12px;
+  gap: 8px 12px;
+  padding: 9px 12px;
   border-top: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
   min-width: 0;
@@ -1016,8 +1033,22 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-row__edit {
+  width: 22px;
+  height: 22px;
   padding: 0;
-  opacity: 0;
+  color: var(--text-muted);
+  opacity: 0.35;
+}
+
+.accounts-row__auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
 }
 
 .accounts-row__reorder {
@@ -1028,7 +1059,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 
 .accounts-row__edit,
 .accounts-row__reorder {
-  transition: opacity 0.14s ease;
+  transition: opacity 0.14s ease, color 0.14s ease;
 }
 
 .accounts-row:hover .accounts-row__edit,
@@ -1039,13 +1070,13 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   opacity: 1;
 }
 
-.accounts-row__reorder :deep(.el-button) {
-  padding: 4px;
+.accounts-row__edit:hover,
+.accounts-row__edit:focus-visible {
+  color: var(--text);
 }
 
-.accounts-row__switch.is-current {
-  color: var(--text-muted);
-  cursor: default;
+.accounts-row__reorder :deep(.el-button) {
+  padding: 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1079,7 +1110,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex: 0 0 auto;
   margin-left: auto;
 }

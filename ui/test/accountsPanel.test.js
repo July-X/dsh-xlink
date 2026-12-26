@@ -585,6 +585,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
       render,
       data: () => ({
         POLICY_TIP: 'tip',
+        MAX_ACCOUNTS_PER_PROVIDER: 2,
         Refresh: 'Refresh',
         Plus: 'Plus',
         ArrowUp: 'ArrowUp',
@@ -664,6 +665,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   );
   const html = await renderPanel();
   assert.match(html, /自动切换账号/);
+  assert.doesNotMatch(html, /accounts-banner__desc/, '顶部策略栏不应再重复常驻说明段落');
   assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力/);
   assert.match(html, /额度用尽，已自动切换/);
   assert.match(html, /a\*\*\*@example\.com/);
@@ -672,6 +674,9 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /sk-…a9f2/);
   assert.match(html, /aria-label="将 a\*\*\*@example\.com 上移"/);
   assert.match(html, /aria-label="允许 主号 参与自动切换"/);
+  assert.doesNotMatch(html, /aria-label="将 主号 上移"/, '单账号不应渲染无效排序箭头');
+  assert.match(html, /accounts-row__auto-label[^>]*>自动</, '行内自动切换开关应带「自动」文字标签');
+  assert.doesNotMatch(html, /使用中/, '激活行已展示「当前生效」标签，右侧不再重复渲染禁用态「使用中」按钮');
   assert.match(html, /导入为首个账号/);
   assert.match(html, /凭据冲突已暂停自动切换/);
   assert.match(html, /按用量提前切换/);
@@ -687,6 +692,15 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /MiniMax Token Plan 5h \/ 周限额，按量 Key 自动跳过/);
   assert.match(html, /检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key/);
   assert.match(html, /凭据冲突已暂停自动切换：MINIMAX_CN_API_KEY 冲突/);
+  assert.match(html, /2\/2 个账号/);
+  assert.match(html, /1\/2 个账号/);
+  assert.match(html, /title="每个厂商最多配置 2 个账号，请先移除现有账号后再添加"/);
+
+  const compactHtml = await renderPanel({ lastResult: null, readError: '', error: '', lastError: '' });
+  assert.match(compactHtml, /accounts-banner is-compact/, '无结果与告警时策略栏应进入紧凑单行模式');
+  assert.match(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'),
+    /return `已用 \$\{raw\.replaceAll\(' 已用 ', ' '\)\}`/,
+    '行内额度文本应精简重复的「已用」');
   for (const provider of ['chatgpt', 'opencode', 'minimaxCn']) {
     const data = emptyDashboard();
     data[provider].readError = '钥匙串不可用';
