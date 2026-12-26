@@ -29,6 +29,16 @@ const UPDATE_EVENT: &str = "session-quota-popover-update";
 const HIDDEN_EVENT: &str = "session-quota-popover-hidden";
 const POPOVER_BACKDROP_LIGHT: tauri::webview::Color = tauri::webview::Color(0xff, 0xfd, 0xf7, 0xff);
 const POPOVER_BACKDROP_DARK: tauri::webview::Color = tauri::webview::Color(0x29, 0x32, 0x3e, 0xff);
+const POPOVER_OPACITY: f64 = 0.86;
+
+fn opacity_to_alpha_byte(opacity: f64) -> u8 {
+    let clamped = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    (clamped * 255.0).round() as u8
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -327,6 +337,41 @@ fn hide_native(pop: &WebviewWindow) {
 }
 
 #[cfg(target_os = "windows")]
+fn apply_window_opacity(pop: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
+        WS_EX_LAYERED,
+    };
+    let Ok(tauri_hwnd) = pop.hwnd() else {
+        return;
+    };
+    let hwnd = tauri_hwnd.0 as isize as *mut core::ffi::c_void;
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as i32));
+        SetLayeredWindowAttributes(hwnd, 0, opacity_to_alpha_byte(POPOVER_OPACITY), LWA_ALPHA);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_window_opacity(pop: &WebviewWindow) {
+    use objc2::{msg_send, runtime::AnyObject};
+    if let Ok(ns_window) = pop.ns_window() {
+        let ns_window = ns_window.cast::<AnyObject>();
+        unsafe {
+            if let Some(win) = ns_window.as_ref() {
+                let _: () = msg_send![win, setAlphaValue: POPOVER_OPACITY];
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn apply_window_opacity(pop: &WebviewWindow) {
+    let _ = pop;
+}
+
+#[cfg(target_os = "windows")]
 fn ensure_cursor_watchdog(app: AppHandle) {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -428,6 +473,7 @@ fn ensure_window(
         shell_events::record("session-quota-popover", &msg);
         msg
     })?;
+    apply_window_opacity(&pop);
     *crate::lock(&LAST_BACKDROP) = Some(backdrop);
     let handle = app.clone();
     pop.on_window_event(move |event| match event {
@@ -742,5 +788,15 @@ mod tests {
     fn backdrop_matches_requested_theme() {
         assert_eq!(backdrop_for_theme(Some("light")), POPOVER_BACKDROP_LIGHT);
         assert_eq!(backdrop_for_theme(Some("dark")), POPOVER_BACKDROP_DARK);
+    }
+
+    #[test]
+    fn opacity_to_alpha_byte_clamps_and_rounds() {
+        assert_eq!(opacity_to_alpha_byte(0.86), 219);
+        assert_eq!(opacity_to_alpha_byte(0.0), 0);
+        assert_eq!(opacity_to_alpha_byte(1.0), 255);
+        assert_eq!(opacity_to_alpha_byte(1.5), 255);
+        assert_eq!(opacity_to_alpha_byte(-0.2), 0);
+        assert_eq!(opacity_to_alpha_byte(f64::NAN), 255);
     }
 }
