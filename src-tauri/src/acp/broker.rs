@@ -1632,7 +1632,7 @@ pub(crate) fn open(
     session_id: Option<String>,
 ) -> Result<SessionView, String> {
     if session_id.as_deref().is_some_and(is_native) {
-        return Err("此会话只由 DSH 工作台管理".into());
+        return Err("此会话只由 DeepSeek 工作台管理".into());
     }
     start_open(app, project, session_id, None, false, None, None).map_err(OpenError::into_message)
 }

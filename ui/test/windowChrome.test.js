@@ -413,6 +413,23 @@ test('Windows 浅色标题栏颜色取自 theme.css 的 chrome / border token', 
   }
 });
 
+test('官网页签栏与内容页签的首帧 / 切主题底色跟壳明暗，不再固定深色', () => {
+  const commands = read('../../src-tauri/src/commands.rs');
+  assert.match(commands, /initial_view_backdrop\(&label, window\)/, '内容页签建窗前按当前主题挑底色');
+  assert.match(
+    commands,
+    /initial_view_backdrop\(\s*OFFICIAL_CHAT_STRIP_LABEL,\s*&host,?\s*\)/,
+    '官网页签栏建窗前按当前主题挑底色'
+  );
+  assert.doesNotMatch(commands, /background_color\(CHROME_BACKDROP\)/, '官网页签栏 / 内容页签不再钉死深色底');
+  const appearance = read('../../src-tauri/src/shell/appearance.rs');
+  assert.match(
+    appearance,
+    /session_view_backdrop\(view\.label\(\), theme\)/,
+    '切主题时同步官网页签栏与内容页签的底色'
+  );
+});
+
 test('弹出宿主按文档标签选主题，两个工作台都注入外观镜像', () => {
   const surface = stripRs(read('../../src-tauri/src/harness/session_surface.rs'));
   assert.match(surface, /\.theme\(crate::shell::appearance::initial_theme\(kind\.label\(\)\)\)/);

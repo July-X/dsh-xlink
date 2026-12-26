@@ -885,7 +885,7 @@ fn incompatible_bundles_warning(names: &[String], kernel_version: Option<&str>) 
         .map(|version| format!("当前内核 {version}"))
         .unwrap_or_else(|| String::from("当前内核"));
     Some(format!(
-        "检测到 {} 个用户安装的插件与{kernel}不兼容，内核已跳过它们：{listed}{more}。请在 DSH 工作台左侧「插件」页手动升级这些插件，重启工作台后生效。",
+        "检测到 {} 个用户安装的插件与{kernel}不兼容，内核已跳过它们：{listed}{more}。请在 DeepSeek 工作台左侧「插件」页手动升级这些插件，重启工作台后生效。",
         names.len()
     ))
 }

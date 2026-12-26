@@ -879,8 +879,8 @@ function refresh() {
           text
           :icon="Refresh"
           :loading="isLoading('memoryEffect')"
-          title="刷新（重新扫描 DSH 工作台会话日志）"
-          aria-label="刷新（重新扫描 DSH 工作台会话日志）"
+          title="刷新（重新扫描 DeepSeek 工作台会话日志）"
+          aria-label="刷新（重新扫描 DeepSeek 工作台会话日志）"
           @click="refresh"
         />
       </div>

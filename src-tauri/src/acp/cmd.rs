@@ -11,7 +11,7 @@ use crate::plugins::builtin::antigravity_preset::{self, PresetPreferences, Prese
 
 fn panel_session(id: &str) -> Result<(), String> {
     if broker::is_native(id) {
-        return Err("此会话只由 DSH 工作台管理".into());
+        return Err("此会话只由 DeepSeek 工作台管理".into());
     }
     Ok(())
 }
@@ -205,7 +205,7 @@ pub async fn acp_workbench_confirmation(
     decision: String,
 ) -> Result<Value, String> {
     if webview.label() != "harness" {
-        return Err("仅 DSH 工作台可确认 Antigravity 请求".into());
+        return Err("仅 DeepSeek 工作台可确认 Antigravity 请求".into());
     }
     let id = super::native::workbench_binding(&session_id)?;
     blocking(move || match decision.as_str() {

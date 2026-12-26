@@ -137,6 +137,13 @@ pub const CHROME_BACKDROP: tauri::webview::Color = tauri::webview::Color(0x16, 0
 pub const CHROME_BACKDROP_LIGHT: tauri::webview::Color =
     tauri::webview::Color(0xff, 0xff, 0xff, 0xff);
 
+/// 官网页签栏（`.chat-strip`）首帧底色：与 `ui/src/theme.css` 的 `--el-bg-color` 同值，
+/// 页面挂载后自己铺的也是这层底色，加载期间不再闪深色。
+pub const OFFICIAL_CHAT_STRIP_BACKDROP_LIGHT: tauri::webview::Color =
+    tauri::webview::Color(0xfa, 0xf9, 0xf5, 0xff);
+pub const OFFICIAL_CHAT_STRIP_BACKDROP_DARK: tauri::webview::Color =
+    tauri::webview::Color(0x22, 0x2b, 0x34, 0xff);
+
 /// 三扇查看器共用系统装饰；主窗由 Tauri 配置声明同一套属性。
 pub fn decorate_native<R: tauri::Runtime, M: tauri::Manager<R>>(
     builder: tauri::WebviewWindowBuilder<'_, R, M>,

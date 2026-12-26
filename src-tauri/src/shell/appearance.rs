@@ -20,7 +20,10 @@ use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Manager, Theme, Window};
 
-use crate::shell::window::{CHROME_BACKDROP, CHROME_BACKDROP_LIGHT};
+use crate::shell::window::{
+    CHROME_BACKDROP, CHROME_BACKDROP_LIGHT, OFFICIAL_CHAT_STRIP_BACKDROP_DARK,
+    OFFICIAL_CHAT_STRIP_BACKDROP_LIGHT,
+};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::Graphics::Dwm::DWMWA_COLOR_DEFAULT;
 
@@ -340,6 +343,50 @@ fn workbench_backdrop(theme: Theme) -> tauri::webview::Color {
     } else {
         CHROME_BACKDROP
     }
+}
+
+fn official_chat_strip_backdrop(theme: Theme) -> tauri::webview::Color {
+    if theme == Theme::Light {
+        OFFICIAL_CHAT_STRIP_BACKDROP_LIGHT
+    } else {
+        OFFICIAL_CHAT_STRIP_BACKDROP_DARK
+    }
+}
+
+/// 会话视图的 WebView 底色：官网页签栏跟 `--el-bg-color`，内容页签跟页面主背景，
+/// 工作台仍用白 / 深色建窗底。其它视图不归这里管。
+fn session_view_backdrop(label: &str, theme: Theme) -> Option<tauri::webview::Color> {
+    if label == "official-chat-strip" {
+        Some(official_chat_strip_backdrop(theme))
+    } else if label.starts_with("official-chat-tab-")
+        || matches!(label, WORKBENCH_LABEL | MCODE_WORKBENCH_LABEL)
+    {
+        Some(workbench_backdrop(theme))
+    } else {
+        None
+    }
+}
+
+fn system_theme_now(window: &Window) -> Theme {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window;
+        windows_system_theme()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.theme().unwrap_or(Theme::Dark)
+    }
+}
+
+/// 建窗 / 页面首次绘制前的初始底色：按壳当前明暗挑，不再让浅色模式先闪深色。
+pub(crate) fn initial_view_backdrop(label: &str, window: &Window) -> tauri::webview::Color {
+    let theme = match shell_theme_preference() {
+        Some(Some(theme)) => theme,
+        Some(None) => system_theme_now(window),
+        None => Theme::Dark,
+    };
+    session_view_backdrop(label, theme).unwrap_or(CHROME_BACKDROP)
 }
 
 #[tauri::command]
@@ -722,9 +769,9 @@ pub(crate) async fn apply_view_theme(view: &tauri::Webview, theme: Theme) -> Res
     apply_workbench_view(view, theme).await?;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = theme;
-    if matches!(view.label(), WORKBENCH_LABEL | MCODE_WORKBENCH_LABEL) {
-        view.set_background_color(Some(workbench_backdrop(theme)))
-            .map_err(|error| format!("设置工作台底色失败：{error}"))?;
+    if let Some(backdrop) = session_view_backdrop(view.label(), theme) {
+        view.set_background_color(Some(backdrop))
+            .map_err(|error| format!("设置会话视图底色失败：{error}"))?;
     }
     sync_detached_caption(view, theme).await?;
     Ok(())
@@ -883,6 +930,40 @@ mod tests {
             caption_colors(false, false),
             (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
         );
+    }
+
+    /// 官网页签栏与内容页签的首帧 / 切主题底色都要跟壳主题，不能固定在深色。
+    #[test]
+    fn official_chat_backdrops_follow_the_shell_theme() {
+        assert_eq!(
+            session_view_backdrop("official-chat-strip", Theme::Light),
+            Some(OFFICIAL_CHAT_STRIP_BACKDROP_LIGHT)
+        );
+        assert_eq!(
+            session_view_backdrop("official-chat-strip", Theme::Dark),
+            Some(OFFICIAL_CHAT_STRIP_BACKDROP_DARK)
+        );
+        assert_eq!(
+            OFFICIAL_CHAT_STRIP_BACKDROP_LIGHT,
+            tauri::webview::Color(0xfa, 0xf9, 0xf5, 0xff)
+        );
+        assert_eq!(
+            OFFICIAL_CHAT_STRIP_BACKDROP_DARK,
+            tauri::webview::Color(0x22, 0x2b, 0x34, 0xff)
+        );
+        assert_eq!(
+            session_view_backdrop("official-chat-tab-0", Theme::Light),
+            Some(CHROME_BACKDROP_LIGHT)
+        );
+        assert_eq!(
+            session_view_backdrop("official-chat-tab-0", Theme::Dark),
+            Some(CHROME_BACKDROP)
+        );
+        assert_eq!(
+            session_view_backdrop(WORKBENCH_LABEL, Theme::Light),
+            Some(CHROME_BACKDROP_LIGHT)
+        );
+        assert_eq!(session_view_backdrop("main", Theme::Light), None);
     }
 
     /// 内核 `window.open` 弹窗同理：页面是授权站点 / 内核回调页，外观由页面与系统决定。

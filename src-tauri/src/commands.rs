@@ -1879,17 +1879,17 @@ fn add_official_chat_tab(
     profile_dir: &Path,
     tabs: &[(&'static str, &'static str)],
 ) -> Result<(), String> {
-    use crate::shell::window::CHROME_BACKDROP;
     let (_, url_text) = tabs
         .get(index)
         .ok_or_else(|| format!("官网网页版页签不存在：{index}"))?;
     let label = format!("official-chat-tab-{index}");
+    let backdrop = crate::shell::appearance::initial_view_backdrop(&label, window);
     let url = Url::parse(url_text).map_err(|e| format!("非法页签地址：{e}"))?;
     let popup_app = window.app_handle().clone();
     // 托管弹窗要用的档案：与内容页签**同一份**（见下面 `on_new_window` 的注释）。
     let popup_profile_dir = profile_dir.to_path_buf();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
-        .background_color(CHROME_BACKDROP)
+        .background_color(backdrop)
         .data_directory(profile_dir.to_path_buf())
         .additional_browser_args(OFFICIAL_CHAT_BROWSER_ARGS)
         // **不再注入 `titlebar-pulse.js`**（2026-10-24 用户拍板「移除下方的彩
@@ -2156,8 +2156,6 @@ fn ensure_official_chat_tab(
 /// Open the official chat in the main shell, or focus its existing popout.
 #[tauri::command]
 pub async fn open_official_chat(app: AppHandle) -> Result<(), String> {
-    use crate::shell::window::CHROME_BACKDROP;
-
     // On Windows add_child must run off the event-loop thread.
     blocking(move || {
         let _guard = official_chat_mutation_lock()
@@ -2190,11 +2188,13 @@ pub async fn open_official_chat(app: AppHandle) -> Result<(), String> {
             OFFICIAL_CHAT_GENERATION.fetch_add(1, Ordering::Relaxed) + 1
         };
 
+        let strip_backdrop =
+            crate::shell::appearance::initial_view_backdrop(OFFICIAL_CHAT_STRIP_LABEL, &host);
         let strip_builder = WebviewBuilder::new(
             OFFICIAL_CHAT_STRIP_LABEL,
             WebviewUrl::App("index.html?chatstrip=1".into()),
         )
-        .background_color(CHROME_BACKDROP)
+        .background_color(strip_backdrop)
         .initialization_script(include_str!("harness/pullstring-launcher.js"));
         let result = (|| {
             add_official_chat_tab(&host, 0, &profile_dir, &tabs)?;

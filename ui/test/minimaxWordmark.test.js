@@ -93,7 +93,7 @@ test('DeepSeek 品牌字样挂在这些位置，且组件不自己拼字族', ()
 test('会话页签的内核标题复用品牌手写字样，中文后缀保持正文', () => {
   const panel = read('ui/src/shell/SessionSurfacePanel.vue');
   const surfaces = read('ui/src/shell/sessionSurfaces.js');
-  assert.match(surfaces, /wordmark: 'DSH', wordmarkClass: 'deepseek-wordmark'/);
+  assert.match(surfaces, /label: 'DeepSeek 工作台', wordmark: 'DeepSeek', wordmarkClass: 'deepseek-wordmark'/);
   assert.match(surfaces, /wordmark: 'MiniMax', wordmarkClass: 'minimax-wordmark'/);
   assert.match(panel, /:class="session\.wordmarkClass"/);
   assert.match(panel, /session\.label\.slice\(session\.wordmark\.length\)/);
