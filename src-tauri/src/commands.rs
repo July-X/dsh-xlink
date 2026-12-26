@@ -2900,6 +2900,9 @@ fn confirm_close_shell_blocking(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_window("log-viewer") {
         let _ = window.destroy();
     }
+    if let Some(window) = app.get_window(crate::harness::session_quota_popover::LABEL) {
+        let _ = window.destroy();
+    }
     if let Some(main) = main {
         main.destroy().map_err(|e| {
             shell::shutdown::cancel();

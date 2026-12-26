@@ -12,7 +12,7 @@
 
 ## 外部工具来源与展示
 
-「用量分析」页顶部是「套餐与工作台」和「三方工具」两个页面级页签（默认前者；切换不重置已加载数据与时间范围）。三方工具页签里是**三个单选来源页签**：ChatGPT、MiniMax、Orca，映射为后端来源 `codex` / `minimax` / `orca`。默认选中第一个来源页签 ChatGPT；切换只换来源，不叠加展示。选中来源按壳模式持久化（`shell/<mode>/usage-external-sources.json`），未选中来源的完整账**一个字节都不读**。ChatGPT 与 Orca 共用 Codex 会话文件扫描：选中其中之一就按需扫描 / 复用 Codex 逐文件账（Orca 从中取 `originator=orca_desktop` 的会话），Orca 的 OpenCode 账只在选中 Orca 时读取；Orca 的 `orca-codex-usage.json` 不再读取。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好；选中与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
+「用量分析」页顶部是「套餐额度」「工作台用量」「三方工具」「AI 账号」四个页面级页签（默认「套餐额度」；切换不重置已加载数据与时间范围）。三方工具页签里是**三个单选来源页签**：ChatGPT、MiniMax、Orca，映射为后端来源 `codex` / `minimax` / `orca`。默认选中第一个来源页签 ChatGPT；切换只换来源，不叠加展示。选中来源按壳模式持久化（`shell/<mode>/usage-external-sources.json`），未选中来源的完整账**一个字节都不读**。ChatGPT 与 Orca 共用 Codex 会话文件扫描：选中其中之一就按需扫描 / 复用 Codex 逐文件账（Orca 从中取 `originator=orca_desktop` 的会话），Orca 的 OpenCode 账只在选中 Orca 时读取；Orca 的 `orca-codex-usage.json` 不再读取。所有外部数据只读，`set_usage_external_sources` 只写本壳偏好；选中与缓存按 dev / release 壳模式隔离，不按实例分家，因为外部工具数据属于本机用户。
 
 三个来源页签的文字用与品牌字标同一手写体，并按厂商品牌色显示：ChatGPT 与 MiniMax 各有亮 / 暗两套文本色 token，Orca 复用 `--brand-wordmark`。选中态是品牌色淡底加同色描边，亮暗两套主题下文字对比度都不低于 4.5:1；只作用于这三个页签，页面级页签不换字体与颜色。
 

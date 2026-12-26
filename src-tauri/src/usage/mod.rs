@@ -8,6 +8,7 @@ pub(crate) mod attribution;
 pub(crate) mod credentials;
 pub(crate) mod local;
 pub(crate) mod subscription;
+pub(crate) mod subscription_accounts;
 // 外部 agent 工具（ChatGPT 页签的 Codex、MiniMax 页签的本机运行时库、Orca 的
 // OpenCode 账）留在本机的对话 token 用量。与 local.rs 那份**不混进同一份日
 // 序列**：provider 命名空间不同、总量口径也不同（Codex 的 cached 是 input

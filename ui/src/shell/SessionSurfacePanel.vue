@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { AppWindow as AppWindowIcon, ArrowUpRight as ArrowUpRightIcon } from '@lucide/vue';
 import { isLoading } from './loading.js';
 import { setToastHost } from './notify.js';
+import SessionQuotaStrip from '../subscription/SessionQuotaStrip.vue';
 import {
   activeSession, activeSessionPoppedOut, visibleSessions,
   hideSessionSlot, selectSessionSurface, syncSessionSlot, toggleSessionPlacement, SESSION_PLACEMENT_LOADING,
@@ -83,6 +84,7 @@ onBeforeUnmount(() => {
         </button>
         <span v-if="!activeSession" class="session-toolbar__label">会话</span>
       </div>
+      <SessionQuotaStrip v-if="activeSession" />
       <!-- 用原生 title 提示动作，避免 DOM 浮层遮挡并隐藏会话子 WebView。 -->
       <el-button
         v-if="activeSession"

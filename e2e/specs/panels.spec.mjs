@@ -48,6 +48,14 @@ describe('面板切换与真实 IPC', function () {
         '用量分析',
       { timeout: 30_000, timeoutMsg: '切到用量分析后页面标题没有挂载' }
     );
+    const workbenchTab = await runAsync(
+      "const btn = document.getElementById('usage-page-tab-workbench');" +
+        'if (!btn) return { missing: true };' +
+        'btn.click();' +
+        'return { ok: true };'
+    );
+    expect(workbenchTab?.__error).toBeUndefined();
+    expect(workbenchTab?.ok).toBe(true);
     await browser.waitUntil(
       async () =>
         (await runAsync('return !!document.querySelector(".usage-analysis-panel .usagewin");')) ===

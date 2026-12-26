@@ -158,8 +158,8 @@ test('主壳偏好上报：setTheme 每次报、启动由主壳报一次、副�
   );
   assert.match(
     main,
-    /const isMainShell = !isLogViewer && !isChatStrip && !isUsageViewer && !isSubscriptionViewer;/,
-    '副窗 / 页签栏不许上报：它们的真值来自主壳广播，报了也是同一个值',
+    /const isMainShell = !isLogViewer && !isChatStrip && !isUsageViewer && !isSubscriptionViewer && !isQuotaPopover;/,
+    '副窗 / 页签栏 / 额度浮窗不许上报：它们的真值来自主壳广播，报了也是同一个值',
   );
 });
 
@@ -372,7 +372,7 @@ test('emit 封装存在且不吞调用方的判断（纯浏览器调试下 resol
 test('壳自有副窗与工作台拿到窗口外观权限，官网页签窗不拿', () => {
   // 壳自有：内容就是本应用的 SPA，主题由 localStorage 决定；工作台由
   // workbench-appearance.js 镜像外观——内核固定档听内核，内核 system 听壳上报的偏好。
-  for (const cap of ['default', 'log-viewer', 'usage-viewer', 'subscription-viewer']) {
+  for (const cap of ['default', 'log-viewer', 'usage-viewer', 'subscription-viewer', 'session-quota-popover']) {
     const perms = JSON.parse(read(`../../src-tauri/capabilities/${cap}.json`)).permissions;
     assert.ok(
       perms.includes(cap === 'default' ? 'allow-local-commands' : 'allow-window-appearance'),

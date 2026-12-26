@@ -171,7 +171,7 @@ pub fn redact_key(key: &str) -> String {
 
 /// 缓存条目绑定凭据的指纹（SHA-256 前 16 个 hex 字符）：只用于判断「这条
 /// 缓存属不属于当前凭据」，不可逆、不含原文。
-fn credential_fingerprint(value: &str) -> String {
+pub(super) fn credential_fingerprint(value: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(value.trim().as_bytes());
     let hex = crate::shell::digest::hex(&digest[..]);
@@ -200,6 +200,10 @@ impl InstanceScope {
 
     fn dsh_home(&self) -> PathBuf {
         paths::instance_dsh_home(&self.family, &self.id)
+    }
+
+    pub(super) fn resolve_dsh_home() -> PathBuf {
+        Self::resolve().dsh_home()
     }
 
     fn cache_path(&self) -> PathBuf {
@@ -279,6 +283,8 @@ pub struct SubscriptionCacheDoc {
     pub instance: Option<CacheInstanceBinding>,
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderCacheEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_quotas: BTreeMap<String, ProviderCacheEntry>,
 }
 
 fn cache_ctx() -> StateCtx {
@@ -296,7 +302,7 @@ fn cache_ctx() -> StateCtx {
 // --- 视图 ---------------------------------------------------------------------
 
 /// 一个额度层的前端视图。
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 pub struct TierView {
     pub name: String,
     pub remaining_percent: f64,
@@ -331,6 +337,8 @@ pub struct ProviderView {
     pub is_available: Option<bool>,
     pub tiers: Vec<TierView>,
     pub balances: Vec<BalanceView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<super::subscription_accounts::AccountQuotaView>,
 }
 
 /// 视图携带的当前实例 / profile：独立窗口与主面板都展示它，避免用户误解
@@ -387,8 +395,11 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
         profile: scope.profile.clone(),
     };
     let mut doc_dirty = false;
-    if doc.instance.as_ref() != Some(&binding) && !doc.providers.is_empty() {
+    if doc.instance.as_ref() != Some(&binding)
+        && (!doc.providers.is_empty() || !doc.account_quotas.is_empty())
+    {
         doc.providers.clear();
+        doc.account_quotas.clear();
         doc_dirty = true;
     }
     doc.instance = Some(binding);
@@ -456,6 +467,20 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
         if id == PROVIDER_OPENAI && codex_usage_enabled {
             view.label = "Codex 额度";
         }
+        let primary_snapshot = doc.providers.get(id).cloned();
+        let (pool_accounts, pool_dirty) = super::subscription_accounts::resolve_pool_quotas(
+            id,
+            &mut doc,
+            primary_snapshot.as_ref(),
+            force,
+            now_ms,
+        );
+        if !pool_accounts.is_empty() {
+            view.configured = true;
+            view.kind = Some(provider_kind(id));
+            view.accounts = pool_accounts;
+        }
+        doc_dirty |= pool_dirty;
         providers.push(view);
         doc_dirty |= dirty;
         // 失败落现有 Shell 日志（设计稿「错误文案口径」）：provider + 错误文案 +
@@ -489,7 +514,7 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
 /// 返回 `(新条目, 本次瞬时错误, 缓存是否需要写盘)`。`新条目 = None` 表示该
 /// provider 不应再留有缓存条目（未配置凭据，或换凭据后旧条目作废且尚未
 /// 查到新数据）。
-fn refresh_provider_entry(
+pub(super) fn refresh_provider_entry(
     id: &str,
     credential: Option<ResolvedCredential>,
     cached: Option<ProviderCacheEntry>,
@@ -635,6 +660,7 @@ pub(crate) fn build_provider_view(
                 topped_up: balance.topped_up.clone(),
             })
             .collect(),
+        accounts: Vec::new(),
     }
 }
 
@@ -676,6 +702,14 @@ fn entry_from_data(id: &str, data: ProviderData) -> ProviderCacheEntry {
         }
     }
     entry
+}
+
+pub(super) fn fetch_provider_for_pool(
+    id: &str,
+    key: &str,
+    dsh_home: &std::path::Path,
+) -> FetchOutcome {
+    fetch_provider(id, key, dsh_home, None)
 }
 
 fn fetch_provider(
@@ -2029,6 +2063,7 @@ mod cache_tests {
                 profile: scope.profile.clone(),
             }),
             providers: BTreeMap::new(),
+            account_quotas: BTreeMap::new(),
         };
         doc.providers.insert(
             PROVIDER_DEEPSEEK.to_string(),
@@ -2087,6 +2122,7 @@ mod cache_tests {
                 profile: scope.profile.clone(),
             }),
             providers: BTreeMap::new(),
+            account_quotas: BTreeMap::new(),
         };
         doc.providers.insert(
             PROVIDER_ZAI_CODING_CN.to_string(),
@@ -2154,6 +2190,7 @@ mod cache_tests {
                     ..ProviderCacheEntry::default()
                 },
             )]),
+            account_quotas: BTreeMap::new(),
         };
 
         // 门禁关闭（从未启用过插件，状态文件不存在）：离线即返回，分区无错。
@@ -2254,6 +2291,7 @@ mod cache_tests {
                 profile: scope.profile.clone(),
             }),
             providers: BTreeMap::new(),
+            account_quotas: BTreeMap::new(),
         };
         doc.providers.insert(
             PROVIDER_DEEPSEEK.to_string(),
@@ -2317,6 +2355,7 @@ mod cache_tests {
                 profile: scope.profile.clone(),
             }),
             providers: BTreeMap::new(),
+            account_quotas: BTreeMap::new(),
         };
         doc.providers.insert(
             PROVIDER_DEEPSEEK.to_string(),
@@ -2371,6 +2410,7 @@ mod cache_tests {
                 profile: "other-profile".to_string(),
             }),
             providers: BTreeMap::new(),
+            account_quotas: BTreeMap::new(),
         };
         doc.providers.insert(
             PROVIDER_DEEPSEEK.to_string(),

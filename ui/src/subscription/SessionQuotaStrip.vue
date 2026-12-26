@@ -1,0 +1,552 @@
+<script setup>
+// 工作台顶栏 compact token 剩余用量条（Orca 风格）：
+// 复用 subscription.js 与 accounts.js 状态；hover 详情走独立无边框浮窗，
+// 避免原生子 WebView 遮挡或触发 hideSessionSlot() 把工作台清空。
+import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
+import { RefreshCw } from '@lucide/vue';
+import { invoke, listen } from '../shell/bridge.js';
+import { resolvedTheme } from '../shell/theme.js';
+import { store } from '../store.js';
+import {
+  accountsStore,
+  clearAccountCooldown,
+  followAccounts,
+  openAccountsTab,
+  pendingUsageTab,
+  switchChatgptAccount,
+  switchKeyAccount,
+} from '../accounts/accounts.js';
+import {
+  isProviderRefreshing,
+  loadSubscriptionSummary,
+  refreshSubscription,
+  refreshSubscriptionProvider,
+  subscription,
+  syncSubscriptionAfterAccountChange,
+} from './subscription.js';
+import {
+  buildSessionQuotaItems,
+  subscriptionProviderForSwitchProvider,
+} from './sessionQuotaStrip.js';
+
+const OPEN_DELAY_MS = 100;
+const CLOSE_DELAY_MS = 180;
+const POLL_INTERVAL_MS = 5 * 60_000;
+const SWITCH_PULSE_MS = 2200;
+
+const stripEl = useTemplateRef('stripEl');
+const hoveredProviderId = shallowRef(null);
+const justSwitchedId = shallowRef(null);
+const popoverOpen = shallowRef(false);
+const popoverInside = shallowRef(false);
+const lastAnchor = shallowRef(null);
+
+let openTimer = null;
+let closeTimer = null;
+let pulseTimer = null;
+let pollTimer = null;
+let disposeAccounts;
+let lastSeenSwitchAt = 0;
+let disposed = false;
+const unlisteners = [];
+
+const items = computed(() => buildSessionQuotaItems(subscription.data, accountsStore));
+const visible = computed(() => items.value.length > 0);
+const isRefreshingAll = computed(() => subscription.loading || subscription.initialLoading);
+const hoveredItem = computed(() => items.value.find((entry) => entry.id === hoveredProviderId.value) ?? null);
+
+function registerListener(event, handler) {
+  let pending;
+  try {
+    pending = listen(event, handler);
+  } catch {
+    return;
+  }
+  if (!pending) return;
+  Promise.resolve(pending)
+    .then((off) => {
+      if (typeof off !== 'function') return;
+      if (disposed) off();
+      else unlisteners.push(off);
+    })
+    .catch(() => {});
+}
+
+function clearTimers() {
+  if (openTimer) clearTimeout(openTimer);
+  if (closeTimer) clearTimeout(closeTimer);
+  openTimer = null;
+  closeTimer = null;
+}
+
+function popoverPayload(target) {
+  return {
+    item: target,
+    refreshing: isProviderRefreshing(target.id) || subscription.loading,
+    busy: accountsStore.busy,
+  };
+}
+
+function currentStripRect() {
+  const rect = stripEl.value?.getBoundingClientRect();
+  if (!rect) return null;
+  return {
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
+function pushPopover(target, anchor) {
+  if (!target || !anchor || disposed) return;
+  popoverOpen.value = true;
+  invoke('show_session_quota_popover', {
+    request: {
+      anchor,
+      stripRect: currentStripRect(),
+      theme: resolvedTheme.value,
+      state: popoverPayload(target),
+    },
+  }).catch(() => {});
+}
+
+function hidePopoverNow(force = false) {
+  clearTimers();
+  hoveredProviderId.value = null;
+  popoverInside.value = false;
+  if (!popoverOpen.value && !force) return;
+  popoverOpen.value = false;
+  invoke('hide_session_quota_popover').catch(() => {});
+}
+
+function scheduleHide() {
+  if (closeTimer) clearTimeout(closeTimer);
+  closeTimer = setTimeout(() => {
+    closeTimer = null;
+    if (!popoverInside.value) hidePopoverNow();
+  }, CLOSE_DELAY_MS);
+}
+
+function onChipEnter(entry, event) {
+  if (closeTimer) {
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  }
+  if (openTimer) {
+    clearTimeout(openTimer);
+    openTimer = null;
+  }
+  const rect = event.currentTarget?.getBoundingClientRect();
+  if (!rect) return;
+  const anchor = {
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+  hoveredProviderId.value = entry.id;
+  lastAnchor.value = anchor;
+  if (popoverOpen.value) {
+    pushPopover(entry, anchor);
+    return;
+  }
+  openTimer = setTimeout(() => {
+    openTimer = null;
+    const current = hoveredItem.value;
+    if (current && lastAnchor.value) pushPopover(current, lastAnchor.value);
+  }, OPEN_DELAY_MS);
+}
+
+function onChipLeave() {
+  if (openTimer) {
+    clearTimeout(openTimer);
+    openTimer = null;
+  }
+  scheduleHide();
+}
+
+function onRefreshAll() {
+  refreshSubscription();
+}
+
+function chipTitle(entry) {
+  return `${entry.label} 剩余 ${entry.summaryText}`;
+}
+
+function flashSwitchedProvider(result) {
+  if (!result || !result.at || result.at <= lastSeenSwitchAt) return;
+  lastSeenSwitchAt = result.at;
+  if (result.reason !== 'quota-switched' && result.reason !== 'usage-threshold-switched') return;
+  const subId = subscriptionProviderForSwitchProvider(result.provider);
+  if (!subId) return;
+  justSwitchedId.value = subId;
+  if (pulseTimer) clearTimeout(pulseTimer);
+  pulseTimer = setTimeout(() => {
+    pulseTimer = null;
+    if (justSwitchedId.value === subId) justSwitchedId.value = null;
+  }, SWITCH_PULSE_MS);
+}
+
+async function onPopoverAction(event) {
+  const payload = event?.payload;
+  if (!payload || !payload.type) return;
+  if (payload.type === 'refresh-provider' && payload.providerId) {
+    await refreshSubscriptionProvider(payload.providerId);
+    return;
+  }
+  if (payload.type === 'switch-account' && payload.poolProvider && payload.accountId) {
+    if (payload.poolProvider === 'chatgpt') {
+      await switchChatgptAccount(payload.accountId);
+    } else {
+      await switchKeyAccount(payload.poolProvider, payload.accountId);
+    }
+    await syncSubscriptionAfterAccountChange();
+    return;
+  }
+  if (payload.type === 'clear-cooldown' && payload.poolProvider && payload.accountId) {
+    await clearAccountCooldown(payload.poolProvider, payload.accountId);
+    return;
+  }
+  if (payload.type === 'open-accounts') {
+    hidePopoverNow(true);
+    openAccountsTab(store);
+    return;
+  }
+  if (payload.type === 'open-usage') {
+    hidePopoverNow(true);
+    pendingUsageTab.value = 'subscription';
+    store.activePanel = 'usage';
+  }
+}
+
+watch(
+  () => store.activePanel,
+  (panel) => {
+    if (panel !== 'sessions') hidePopoverNow(true);
+  },
+);
+
+function onVisibilityChange() {
+  if (document.hidden) {
+    hidePopoverNow();
+    return;
+  }
+  loadSubscriptionSummary();
+}
+
+watch(
+  [items, () => subscription.refreshingIds.length, () => subscription.loading, () => accountsStore.busy],
+  () => {
+    if (!popoverOpen.value || !hoveredItem.value || !lastAnchor.value) return;
+    pushPopover(hoveredItem.value, lastAnchor.value);
+  },
+);
+
+watch(
+  () => accountsStore.lastResult,
+  (result) => {
+    flashSwitchedProvider(result);
+  },
+);
+
+onMounted(() => {
+  loadSubscriptionSummary();
+  disposeAccounts = followAccounts();
+  registerListener('account-switch-changed', () => {
+    syncSubscriptionAfterAccountChange();
+  });
+  registerListener('openai-account-changed', () => {
+    syncSubscriptionAfterAccountChange();
+  });
+  registerListener('session-quota-popover-hover', (event) => {
+    const inside = Boolean(event?.payload?.inside);
+    popoverInside.value = inside;
+    if (inside) {
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+    } else {
+      scheduleHide();
+    }
+  });
+  registerListener('session-quota-popover-hidden', () => {
+    clearTimers();
+    popoverOpen.value = false;
+    popoverInside.value = false;
+    hoveredProviderId.value = null;
+  });
+  registerListener('session-quota-popover-action', onPopoverAction);
+  pollTimer = setInterval(() => {
+    if (!document.hidden) loadSubscriptionSummary();
+  }, POLL_INTERVAL_MS);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  clearTimers();
+  if (pulseTimer) clearTimeout(pulseTimer);
+  if (pollTimer) clearInterval(pollTimer);
+  pulseTimer = null;
+  pollTimer = null;
+  disposeAccounts?.();
+  for (const off of unlisteners.splice(0)) {
+    try {
+      Promise.resolve(off()).catch(() => {});
+    } catch {
+      // 监听器可能已被 WebView 提前拆掉。
+    }
+  }
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  hidePopoverNow(true);
+});
+</script>
+
+<template>
+  <div v-if="visible" ref="stripEl" class="session-quota-strip" role="region" aria-label="模型剩余用量">
+    <span class="session-quota-strip__label">剩余</span>
+    <button
+      v-for="entry in items"
+      :key="entry.id"
+      type="button"
+      class="session-quota-chip"
+      :class="[
+        `is-${entry.summaryTone}`,
+        {
+          'is-hovered': hoveredProviderId === entry.id && popoverOpen,
+          'is-just-switched': justSwitchedId === entry.id,
+        },
+      ]"
+      :aria-label="chipTitle(entry)"
+      @pointerenter="onChipEnter(entry, $event)"
+      @pointerleave="onChipLeave"
+      @focus="onChipEnter(entry, $event)"
+      @blur="onChipLeave"
+    >
+      <span
+        v-if="entry.logo"
+        class="session-quota-chip__logo"
+        :class="`session-quota-chip__logo--${entry.id}`"
+        aria-hidden="true"
+      >
+        <img class="session-quota-chip__mark" :src="entry.logo" alt="" />
+      </span>
+      <span v-if="entry.regionTag" class="session-quota-chip__region">{{ entry.regionTag }}</span>
+      <span class="session-quota-chip__val">{{ entry.summaryText }}</span>
+      <span
+        v-if="entry.hasWarning"
+        class="session-quota-chip__dot is-warn"
+        aria-hidden="true"
+      ></span>
+      <span
+        v-else-if="entry.hasAutoSwitch"
+        class="session-quota-chip__dot is-auto"
+        aria-hidden="true"
+      ></span>
+    </button>
+    <button
+      type="button"
+      class="session-quota-strip__refresh"
+      :disabled="isRefreshingAll"
+      title="刷新剩余用量"
+      aria-label="刷新剩余用量"
+      @click="onRefreshAll"
+    >
+      <RefreshCw :size="13" :class="{ 'is-spin': isRefreshingAll }" aria-hidden="true" />
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.session-quota-strip {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-right: auto;
+  margin-left: 6px;
+  padding-left: 10px;
+  gap: 2px;
+  border-left: 1px solid var(--border-soft);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.session-quota-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.session-quota-strip__label {
+  flex: none;
+  margin-right: 4px;
+  color: var(--text-muted);
+  font-size: var(--fs-2);
+  white-space: nowrap;
+}
+
+.session-quota-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.session-quota-chip:hover,
+.session-quota-chip.is-hovered {
+  background: var(--overlay-soft);
+  transform: translateY(-0.5px);
+}
+
+.session-quota-chip:active {
+  transform: scale(0.98);
+}
+
+.session-quota-chip.is-warning .session-quota-chip__val {
+  color: var(--warning);
+}
+
+.session-quota-chip.is-danger .session-quota-chip__val {
+  color: var(--danger);
+}
+
+.session-quota-chip.is-muted .session-quota-chip__val {
+  color: var(--text-muted);
+}
+
+.session-quota-chip.is-just-switched {
+  background: var(--accent-soft);
+  animation: session-quota-pulse 0.9s ease;
+}
+
+.session-quota-chip__logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.session-quota-chip__mark {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+html.dark .session-quota-chip__logo--openai_codex .session-quota-chip__mark {
+  content: url("/openai-logo-dark.svg");
+}
+
+html.dark .session-quota-chip__logo--opencode_go .session-quota-chip__mark {
+  content: url("/opencode-logo-dark.svg");
+}
+
+.session-quota-chip__region {
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  line-height: 1;
+}
+
+.session-quota-chip__dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+
+.session-quota-chip__dot.is-auto {
+  background: var(--success);
+  opacity: 0.8;
+}
+
+.session-quota-chip__dot.is-warn {
+  background: var(--danger);
+  animation: session-quota-breathe 2.2s ease-in-out infinite;
+}
+
+.session-quota-strip__refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.session-quota-strip__refresh:hover:not(:disabled) {
+  background: var(--overlay-soft);
+  color: var(--text);
+}
+
+.session-quota-strip__refresh:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.is-spin {
+  animation: session-quota-spin 0.8s linear infinite;
+}
+
+@keyframes session-quota-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes session-quota-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes session-quota-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--accent-line);
+  }
+  100% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-quota-chip,
+  .session-quota-strip__refresh {
+    transition: none;
+  }
+  .session-quota-chip.is-just-switched,
+  .session-quota-chip__dot.is-warn,
+  .is-spin {
+    animation: none;
+  }
+}
+</style>

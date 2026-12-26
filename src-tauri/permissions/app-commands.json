@@ -194,6 +194,10 @@
           "open_official_chat",
           "set_session_surface_slot",
           "set_session_surface_popped_out",
+          "show_session_quota_popover",
+          "hide_session_quota_popover",
+          "resize_session_quota_popover",
+          "get_session_quota_popover_state",
           "close_official_chat",
           "official_chat_tabs",
           "switch_official_chat_tab",
@@ -402,6 +406,17 @@
           "list_log_files",
           "read_log_file",
           "get_mcode_experience"
+        ]
+      }
+    },
+    {
+      "identifier": "allow-session-quota-popover",
+      "description": "Allow the session toolbar token quota floating popover window to read its latest snapshot, adjust its height to fit content, and hide itself on Escape.",
+      "commands": {
+        "allow": [
+          "get_session_quota_popover_state",
+          "resize_session_quota_popover",
+          "hide_session_quota_popover"
         ]
       }
     },

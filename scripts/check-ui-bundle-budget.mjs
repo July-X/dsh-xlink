@@ -86,7 +86,11 @@ const JS_BUDGET = 1_544_000;
 // 保留标签，本轮 CSS 298,237 字节（比 HEAD 的 296,824 多 1.4 KB）。**HEAD 的基线已经是
 // 296,824**——旧预算在本次改动前就拦不住真实产物了；这次一并把它纳入，余量按
 // 下一处真实样式需求留，不是给膨胀留。无新增前端依赖。
-const CSS_BUDGET = 304_000;
+// 304000 → 328000（2026-12-26，工作台顶栏 token 剩余用量条、悬浮详情浮窗与多账号界面）：
+// SessionQuotaStrip.vue、SessionQuotaPopover.vue、SubscriptionUsageCard.vue 多账号
+// 子卡片及 AccountsPanel.vue 精简重排的 scoped 样式，无新增前端依赖，产物 CSS 约 321 KB，
+// 余量留给后续真实样式需求。
+const CSS_BUDGET = 328_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

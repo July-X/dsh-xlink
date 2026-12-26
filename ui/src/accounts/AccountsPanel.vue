@@ -3,6 +3,8 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { ArrowDown, ArrowUp, EditPen, InfoFilled, Plus, Refresh, User } from '@element-plus/icons-vue';
 import { confirmDialog } from '../shell/notify.js';
 import { openHarnessWindow } from '../store.js';
+import { loadSubscriptionSummary, providerLogo, subscription } from '../subscription/subscription.js';
+import { formatAccountQuotaInline, formatProviderQuotaInline } from '../subscription/sessionQuotaStrip.js';
 import AddOpencodeKeyDialog from './AddOpencodeKeyDialog.vue';
 import {
   accountsStore,
@@ -54,6 +56,7 @@ const KEY_SECTIONS = [
   {
     key: 'opencode',
     provider: 'opencode',
+    subscriptionId: 'opencode_go',
     title: 'OpenCode',
     hint: 'opencode / opencode-go 共用',
     addLabel: '添加 Key',
@@ -62,7 +65,7 @@ const KEY_SECTIONS = [
     guardAriaLabel: '按用量提前切换 OpenCode 账号',
     guardHint:
       '默认 80%。只读已用百分比，不做 1mo 阈值；查询失败或数据不可用时保留原账号，仍由 QUOTA 兜底。',
-    thresholdLabels: ['5h 已用达到', '7d 已用达到'],
+    thresholdLabels: ['5h ≥', '7d ≥'],
     emptyText: '尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
     unmanagedText: '检测到工作台当前正在使用未纳管的 OpenCode Key',
     readErrorPrefix: 'OpenCode 凭据库读取失败，请刷新重试。',
@@ -76,6 +79,7 @@ const KEY_SECTIONS = [
   {
     key: 'minimaxCn',
     provider: 'minimax_cn',
+    subscriptionId: 'minimax_cn',
     title: 'MiniMax（国内站）',
     hint: 'minimax-cn',
     addLabel: '添加 Key',
@@ -83,7 +87,7 @@ const KEY_SECTIONS = [
     guardScope: '仅 MiniMax 国内站 · 需开启上方自动切换',
     guardAriaLabel: '按用量提前切换 MiniMax（国内站）账号',
     guardHint: 'MiniMax Token Plan 5h / 周限额，按量 Key 自动跳过。默认 80%；查询失败静默降级，仍由 QUOTA 兜底。',
-    thresholdLabels: ['5h 已用达到', '周已用达到'],
+    thresholdLabels: ['5h ≥', '周 ≥'],
     emptyText:
       '尚未添加 MiniMax（国内站）API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
     unmanagedText: '检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key',
@@ -110,10 +114,21 @@ const renameAlias = ref('');
 let dispose;
 onMounted(() => {
   dispose = followAccounts();
+  loadSubscriptionSummary();
 });
 onUnmounted(() => {
   dispose?.();
 });
+
+function accountQuotaText(subscriptionId, item) {
+  const provider = subscription.data?.providers?.find((entry) => entry.id === subscriptionId);
+  if (!provider) return '';
+  if (Array.isArray(provider.accounts) && provider.accounts.length > 0) {
+    const matched = provider.accounts.find((entry) => entry.id === item.id);
+    return formatAccountQuotaInline(subscriptionId, matched);
+  }
+  return item.active ? formatProviderQuotaInline(provider) : '';
+}
 
 function formatCooldown(untilMs) {
   const diff = Math.max(0, Number(untilMs) - Date.now());
@@ -268,22 +283,24 @@ async function onSubmitAdd({ label, apiKey }) {
           />
         </div>
       </div>
-      <p class="accounts-banner__desc">
-        默认在真实请求返回额度耗尽（QUOTA）时按下方顺序循环切换。开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站的 5h/7d（周）任一窗口达到阈值，也会在下一次请求前切换。
-      </p>
-      <div class="accounts-instances">
-        <span v-if="accountsStore.instances.length === 0" class="accounts-pill">
-          工作台未运行，配置将在下次启动生效
-        </span>
-        <span
-          v-for="cap in accountsStore.instances"
-          :key="cap.instance"
-          class="accounts-pill"
-          :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
-        >
-          {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
-            : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力' }}
-        </span>
+      <div class="accounts-banner__meta">
+        <p class="accounts-banner__desc">
+          额度耗尽（QUOTA）或达到提前切换阈值时，按下方顺序自动轮换。
+        </p>
+        <div class="accounts-instances">
+          <span v-if="accountsStore.instances.length === 0" class="accounts-pill">
+            工作台未运行，配置将在下次启动生效
+          </span>
+          <span
+            v-for="cap in accountsStore.instances"
+            :key="cap.instance"
+            class="accounts-pill"
+            :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
+          >
+            {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
+              : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力' }}
+          </span>
+        </div>
       </div>
       <el-alert
         v-if="accountsStore.lastResult"
@@ -307,6 +324,9 @@ async function onSubmitAdd({ label, apiKey }) {
     <div class="card accounts-card">
       <div class="card-head">
         <h2>
+          <span v-if="providerLogo('openai_codex')" class="accounts-provider-logo accounts-provider-logo--openai_codex" aria-hidden="true">
+            <img class="accounts-provider-mark" :src="providerLogo('openai_codex')" alt="" />
+          </span>
           ChatGPT
           <span v-if="!accountsStore.chatgpt.readError" class="accounts-count">{{ accountsStore.chatgpt.accounts.length }} 个账号</span>
           <span class="accounts-hint">下一次模型请求生效</span>
@@ -335,6 +355,7 @@ async function onSubmitAdd({ label, apiKey }) {
           <el-button
             v-if="accountsStore.chatgpt.accounts.length > 0 && !accountsStore.authorizing"
             size="small"
+            text
             :disabled="accountsStore.busy"
             @click="refreshChatgptCatalog"
           >
@@ -342,9 +363,9 @@ async function onSubmitAdd({ label, apiKey }) {
           </el-button>
           <el-button
             v-if="accountsStore.chatgpt.accounts.length > 0 && !accountsStore.authorizing"
+            class="accounts-action-danger"
             size="small"
-            type="danger"
-            plain
+            text
             :disabled="accountsStore.busy"
             @click="onLogoutAll"
           >
@@ -397,10 +418,13 @@ async function onSubmitAdd({ label, apiKey }) {
             </template>
             <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
+            <span v-if="item.active && accountQuotaText('openai_codex', item)" class="accounts-row__quota">{{ accountQuotaText('openai_codex', item) }}</span>
           </div>
           <div class="accounts-row__actions">
-            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${chatLabel(item)} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
-            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${chatLabel(item)} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
+            <span class="accounts-row__reorder">
+              <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${chatLabel(item)} 上移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, -1)" />
+              <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.chatgpt.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${chatLabel(item)} 下移`" @click="moveRow('chatgpt', accountsStore.chatgpt.accounts, index, 1)" />
+            </span>
             <el-switch
               :model-value="!item.paused"
               size="small"
@@ -420,15 +444,18 @@ async function onSubmitAdd({ label, apiKey }) {
               重新登录
             </el-button>
             <el-button
+              class="accounts-row__switch"
+              :class="{ 'is-current': item.active }"
               size="small"
+              :text="item.active"
               :disabled="item.active || accountsStore.busy || accountsStore.authorizing"
               @click="switchChatgptAccount(item.id)"
             >
               {{ item.active ? '使用中' : '切换' }}
             </el-button>
             <el-button
+              class="accounts-row__remove"
               size="small"
-              type="danger"
               text
               :disabled="accountsStore.busy || accountsStore.authorizing"
               @click="onRemoveChatgpt(item)"
@@ -448,6 +475,9 @@ async function onSubmitAdd({ label, apiKey }) {
     >
       <div class="card-head">
         <h2>
+          <span v-if="providerLogo(section.subscriptionId)" class="accounts-provider-logo" :class="`accounts-provider-logo--${section.subscriptionId}`" aria-hidden="true">
+            <img class="accounts-provider-mark" :src="providerLogo(section.subscriptionId)" alt="" />
+          </span>
           {{ section.title }}
           <span v-if="!accountsStore[section.key].readError" class="accounts-count">{{ accountsStore[section.key].accounts.length }} 个账号</span>
           <span class="accounts-hint">{{ section.hint }}</span>
@@ -467,50 +497,57 @@ async function onSubmitAdd({ label, apiKey }) {
 
       <div class="accounts-guard">
         <div class="accounts-guard__line">
-          <span class="accounts-guard__title">
-            按用量提前切换
-            <span class="accounts-hint">{{ section.guardScope }}</span>
+          <div class="accounts-guard__controls">
+            <el-switch
+              :model-value="accountsStore[section.guardStoreKey].enabled"
+              size="small"
+              :disabled="accountsStore.busy"
+              :aria-label="section.guardAriaLabel"
+              @change="(val) => onUsageGuardToggle(section, val)"
+            />
+            <span class="accounts-guard__title">按用量提前切换</span>
+            <el-tooltip placement="bottom-start" :show-after="80" :content="section.guardHint">
+              <el-icon class="accounts-guard__tip" tabindex="0" role="note" :aria-label="section.guardHint"><InfoFilled /></el-icon>
+            </el-tooltip>
+            <div class="accounts-guard__thresholds" :class="{ 'is-disabled': !accountsStore[section.guardStoreKey].enabled }">
+              <label>
+                <span>{{ section.thresholdLabels[0] }}</span>
+                <el-input-number
+                  :model-value="accountsStore[section.guardStoreKey].fiveHourPercent"
+                  size="small"
+                  :min="1"
+                  :max="100"
+                  :step="5"
+                  :precision="0"
+                  :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
+                  controls-position="right"
+                  aria-label="5 小时额度已用百分比阈值"
+                  @change="value => onThresholdChange(section, 'fiveHourPercent', value)"
+                />
+                <span>%</span>
+              </label>
+              <label>
+                <span>{{ section.thresholdLabels[1] }}</span>
+                <el-input-number
+                  :model-value="accountsStore[section.guardStoreKey].sevenDayPercent"
+                  size="small"
+                  :min="1"
+                  :max="100"
+                  :step="5"
+                  :precision="0"
+                  :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
+                  controls-position="right"
+                  aria-label="7 天额度已用百分比阈值"
+                  @change="value => onThresholdChange(section, 'sevenDayPercent', value)"
+                />
+                <span>%</span>
+              </label>
+            </div>
+          </div>
+          <span v-if="!accountsStore.enabled && accountsStore[section.guardStoreKey].enabled" class="accounts-guard__scope">
+            需先开启上方自动切换
           </span>
-          <el-switch
-            :model-value="accountsStore[section.guardStoreKey].enabled"
-            :disabled="accountsStore.busy"
-            :aria-label="section.guardAriaLabel"
-            @change="(val) => onUsageGuardToggle(section, val)"
-          />
         </div>
-        <div class="accounts-guard__thresholds">
-          <label>
-            <span>{{ section.thresholdLabels[0] }}</span>
-            <el-input-number
-              :model-value="accountsStore[section.guardStoreKey].fiveHourPercent"
-              :min="1"
-              :max="100"
-              :step="5"
-              :precision="0"
-              :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
-              controls-position="right"
-              aria-label="5 小时额度已用百分比阈值"
-              @change="value => onThresholdChange(section, 'fiveHourPercent', value)"
-            />
-            <span>%</span>
-          </label>
-          <label>
-            <span>{{ section.thresholdLabels[1] }}</span>
-            <el-input-number
-              :model-value="accountsStore[section.guardStoreKey].sevenDayPercent"
-              :min="1"
-              :max="100"
-              :step="5"
-              :precision="0"
-              :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
-              controls-position="right"
-              aria-label="7 天额度已用百分比阈值"
-              @change="value => onThresholdChange(section, 'sevenDayPercent', value)"
-            />
-            <span>%</span>
-          </label>
-        </div>
-        <span class="accounts-guard__hint">{{ section.guardHint }}</span>
       </div>
 
       <div
@@ -565,10 +602,13 @@ async function onSubmitAdd({ label, apiKey }) {
             </template>
             <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
+            <span v-if="accountQuotaText(section.subscriptionId, item)" class="accounts-row__quota">{{ accountQuotaText(section.subscriptionId, item) }}</span>
           </div>
           <div class="accounts-row__actions">
-            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.label} 上移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, -1)" />
-            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore[section.key].accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.label} 下移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, 1)" />
+            <span class="accounts-row__reorder">
+              <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.label} 上移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, -1)" />
+              <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore[section.key].accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.label} 下移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, 1)" />
+            </span>
             <el-switch
               :model-value="!item.paused"
               size="small"
@@ -578,15 +618,18 @@ async function onSubmitAdd({ label, apiKey }) {
               @change="(val) => setAccountPaused(section.provider, item.id, !val)"
             />
             <el-button
+              class="accounts-row__switch"
+              :class="{ 'is-current': item.active }"
               size="small"
+              :text="item.active"
               :disabled="item.active || accountsStore.busy"
               @click="switchKeyAccount(section.provider, item.id)"
             >
               {{ item.active ? '使用中' : '切换' }}
             </el-button>
             <el-button
+              class="accounts-row__remove"
               size="small"
-              type="danger"
               text
               :disabled="accountsStore.busy"
               @click="onRemoveKey(section, item)"
@@ -639,7 +682,17 @@ async function onSubmitAdd({ label, apiKey }) {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  width: 100%;
+  max-width: 1120px;
   min-width: 0;
+}
+
+.accounts-banner__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .accounts-banner__desc {
@@ -655,50 +708,102 @@ async function onSubmitAdd({ label, apiKey }) {
   gap: 10px;
 }
 
+.accounts-provider-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--overlay-soft);
+}
+
+.accounts-provider-mark {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+
+html.dark .accounts-provider-logo--openai_codex .accounts-provider-mark {
+  content: url("/openai-logo-dark.svg");
+}
+
+html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
+  content: url("/opencode-logo-dark.svg");
+}
+
 .accounts-guard {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding: 7px 12px;
+  background: var(--overlay-faint);
+  border-radius: var(--radius-control);
 }
 
 .accounts-guard__line {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 14px;
   flex-wrap: wrap;
+}
+
+.accounts-guard__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
 }
 
 .accounts-guard__title {
   font-size: var(--fs-4);
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.accounts-guard__tip {
+  color: var(--text-muted);
+  cursor: help;
+  font-size: var(--fs-4);
+}
+
+.accounts-guard__scope {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--warning-fill);
+  color: var(--warning);
+  font-size: var(--fs-2);
+  white-space: nowrap;
 }
 
 .accounts-guard__thresholds {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 18px;
-  font-size: var(--fs-4);
+  gap: 8px 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-soft);
+  font-size: var(--fs-3);
   color: var(--text-secondary);
+  transition: opacity 0.14s ease;
+}
+
+.accounts-guard__thresholds.is-disabled {
+  opacity: 0.5;
 }
 
 .accounts-guard__thresholds label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .accounts-guard :deep(.el-input-number) {
-  width: 92px;
-}
-
-.accounts-guard__hint {
-  font-size: var(--fs-4);
-  color: var(--text-muted, var(--text-secondary));
+  width: 76px;
 }
 
 .accounts-instances {
@@ -768,10 +873,28 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-hint {
-  margin-left: 10px;
-  font-size: var(--fs-4);
+  margin-left: 8px;
+  font-size: var(--fs-3);
   font-weight: 400;
-  color: var(--text-muted, var(--text-secondary));
+  color: var(--text-muted);
+}
+
+.accounts-hint::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--border);
+}
+
+.accounts-action-danger,
+.accounts-row__remove {
+  color: var(--text-muted);
+  transition: color 0.14s ease;
+}
+
+.accounts-action-danger:hover:not(:disabled),
+.accounts-row__remove:hover:not(:disabled),
+.accounts-row__remove:focus-visible {
+  color: var(--danger);
 }
 
 .accounts-head-actions {
@@ -802,6 +925,7 @@ async function onSubmitAdd({ label, apiKey }) {
   padding: 0;
   display: flex;
   flex-direction: column;
+  gap: 4px;
 }
 
 .accounts-row {
@@ -810,9 +934,15 @@ async function onSubmitAdd({ label, apiKey }) {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 12px 4px;
-  border-top: 1px solid var(--border);
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
   min-width: 0;
+  transition: background-color 0.14s ease;
+}
+
+.accounts-row:hover {
+  background: var(--overlay-faint);
 }
 
 .accounts-row:first-child {
@@ -821,12 +951,27 @@ async function onSubmitAdd({ label, apiKey }) {
 
 .accounts-row.is-active {
   background: var(--accent-soft);
-  border-radius: var(--radius-control);
-  box-shadow: inset 2px 0 0 var(--accent);
+  border-top-color: transparent;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.accounts-row.is-active + .accounts-row {
+  border-top-color: transparent;
 }
 
 .accounts-row.is-active .accounts-row__label {
   font-weight: 600;
+}
+
+.accounts-row__quota {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--overlay-faint);
+  color: var(--text-secondary);
+  font-size: var(--fs-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .accounts-row__main {
@@ -872,6 +1017,46 @@ async function onSubmitAdd({ label, apiKey }) {
 
 .accounts-row__edit {
   padding: 0;
+  opacity: 0;
+}
+
+.accounts-row__reorder {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0.35;
+}
+
+.accounts-row__edit,
+.accounts-row__reorder {
+  transition: opacity 0.14s ease;
+}
+
+.accounts-row:hover .accounts-row__edit,
+.accounts-row:focus-within .accounts-row__edit,
+.accounts-row:hover .accounts-row__reorder,
+.accounts-row:focus-within .accounts-row__reorder,
+.accounts-row__edit:hover {
+  opacity: 1;
+}
+
+.accounts-row__reorder :deep(.el-button) {
+  padding: 4px;
+}
+
+.accounts-row__switch.is-current {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .accounts-row,
+  .accounts-row__edit,
+  .accounts-row__reorder,
+  .accounts-row__remove,
+  .accounts-guard__thresholds,
+  .accounts-action-danger {
+    transition: none;
+  }
 }
 
 :global(.accounts-dialog-body),

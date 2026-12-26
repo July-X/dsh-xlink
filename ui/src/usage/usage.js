@@ -244,7 +244,7 @@ export function externalSourceSelection(source) {
 
 // 页签的 roving tabindex 键盘导航：返回目标下标，不认识的键返回 null。
 // 只处理 WAI-ARIA tabs 的标准横向键位；左右循环，Home / End 落到首尾。
-// 页面级页签（「套餐与工作台」/「三方工具」）与外部来源页签共用这一份键位表。
+// 页面级页签（「套餐额度」/「工作台用量」/「三方工具」/「AI 账号」）与外部来源页签共用这一份键位表。
 export function tabKeyTarget(key, index, count) {
   if (!Number.isInteger(index) || !Number.isInteger(count) || count <= 0) return null;
   if (key === 'ArrowRight') return (index + 1) % count;

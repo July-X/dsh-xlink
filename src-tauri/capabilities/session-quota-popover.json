@@ -1,0 +1,12 @@
+{
+  "identifier": "session-quota-popover",
+  "description": "Minimal read/resize/hide permissions and per-window appearance for the session toolbar token quota popover.",
+  "webviews": [
+    "session-quota-popover"
+  ],
+  "permissions": [
+    "core:default",
+    "allow-session-quota-popover",
+    "allow-window-appearance"
+  ]
+}

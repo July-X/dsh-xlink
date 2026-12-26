@@ -10,14 +10,16 @@
 // 「套餐用量」窗口的组件、Rust 命令与 capability 仍保留（入口隐藏 ≠ 能力删除）。
 import CodexUsageConsent from './CodexUsageConsent.vue';
 import PartitionErrorTip from './PartitionErrorTip.vue';
-import { computed, onMounted, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
 import { Coin, InfoFilled, Refresh, Setting, Timer } from '@element-plus/icons-vue';
 import { openHarnessWindow } from '../store.js';
+import { listen } from '../shell/bridge.js';
 import {
   subscription,
   loadSubscriptionSummary,
   refreshSubscription,
   refreshSubscriptionProvider,
+  syncSubscriptionAfterAccountChange,
   isProviderRefreshing,
   isProviderHidden,
   hideProvider,
@@ -55,11 +57,48 @@ const cardInfoTip = computed(() => {
 // 分区门禁同源：插件停用时一并收起（2026-10-10）。开关组件自己按
 // openaiBuiltin 收起，这里的说明句在卡头下面另起一行，得跟着同一个判据。
 const codexConsentVisible = computed(() => openaiBuiltin?.requestedEnabled === true);
+let cardDisposed = false;
+const switchUnlisteners = [];
+
+function registerSwitchListener(event, handler) {
+  let pending;
+  try {
+    pending = listen(event, handler);
+  } catch {
+    return;
+  }
+  if (!pending) return;
+  Promise.resolve(pending)
+    .then((off) => {
+      if (typeof off !== 'function') return;
+      if (cardDisposed) off();
+      else switchUnlisteners.push(off);
+    })
+    .catch(() => {});
+}
+
 onMounted(() => {
   // 未配置时不发请求：Rust 侧对未配置 provider 也只做凭据解析，不产生网络调用，
   // 但首次进入总得拉一次才知道配置状态——由 loadSubscriptionSummary 自行决定。
   loadSubscriptionSummary();
   loadBuiltinStatus();
+  registerSwitchListener('account-switch-changed', () => {
+    syncSubscriptionAfterAccountChange();
+  });
+  registerSwitchListener('openai-account-changed', () => {
+    syncSubscriptionAfterAccountChange();
+  });
+});
+
+onBeforeUnmount(() => {
+  cardDisposed = true;
+  for (const off of switchUnlisteners.splice(0)) {
+    try {
+      Promise.resolve(off()).catch(() => {});
+    } catch {
+      // 监听器可能已被 WebView 提前拆掉。
+    }
+  }
 });
 // 工作台里改完凭据回到本页：数据拉取动作自带 TTL，这里不额外触发。
 // planRows 额外滤掉「用户选择隐藏」的分区（key 配了但一直查不到数据）。
@@ -79,12 +118,37 @@ function balanceCardRow(balance) {
     parts: row.detail ? row.detail.split(' · ') : [],
   };
 }
+function mapAccountQuotaRows(provider) {
+  const list = Array.isArray(provider.accounts) ? provider.accounts : [];
+  if (list.length < 2) return [];
+  return list.map((acct) => {
+    const tiers = planTierRows({ id: provider.id, tiers: acct.tiers || [] });
+    const errorText = acct.fetch_error || acct.error || null;
+    const shortState = acct.fetch_error
+      ? '查询失败'
+      : acct.error
+        ? '查询异常'
+        : tiers.length === 0
+          ? '暂无额度数据'
+          : null;
+    return {
+      id: acct.id,
+      label: acct.label,
+      active: Boolean(acct.active),
+      tiers,
+      shortState,
+      errorText,
+    };
+  });
+}
+
 const planRows = computed(() =>
   ((subscription.data && subscription.data.providers) || [])
     .filter((provider) => provider.configured && !isProviderHidden(provider.id))
     .map((provider) => ({
       provider,
       tiers: provider.kind === 'plan' ? planTierRows(provider) : [],
+      accounts: provider.kind === 'plan' ? mapAccountQuotaRows(provider) : [],
       balances:
         provider.kind === 'balance'
           ? provider.balances.map((balance) => balanceCardRow(balance)).filter(Boolean)
@@ -228,30 +292,68 @@ watch(
       <div class="plan-table">
         <div v-for="row in planRows" :key="row.provider.id" class="plan-provider">
           <div class="plan-provider-vendor">
-            <!-- 厂商标志是纯装饰，标题本身已经写明是谁，所以 alt 给空。 -->
-            <span class="plan-provider-id">
-              <span
-                v-if="providerLogo(row.provider.id)"
-                class="plan-provider-logo"
-                :class="'plan-provider-logo--' + row.provider.id"
-                aria-hidden="true"
-              >
-                <img class="plan-provider-mark" :src="providerLogo(row.provider.id)" alt="" />
+            <div class="plan-provider-vendor-top">
+              <!-- 厂商标志是纯装饰，标题本身已经写明是谁，所以 alt 给空。 -->
+              <span class="plan-provider-id">
+                <span
+                  v-if="providerLogo(row.provider.id)"
+                  class="plan-provider-logo"
+                  :class="'plan-provider-logo--' + row.provider.id"
+                  aria-hidden="true"
+                >
+                  <img class="plan-provider-mark" :src="providerLogo(row.provider.id)" alt="" />
+                </span>
+                <span class="plan-provider-name">{{ row.provider.label }}</span>
               </span>
-              <span class="plan-provider-name">{{ row.provider.label }}</span>
-            </span>
-            <!-- 实测（2026-11-10 用户截图）：刷新按钮跟厂商名同列读起来更顺，
-                 右侧时间列只留重置/更新时间。 -->
-            <button
-              type="button"
-              class="age-pill age-pill-btn plan-provider-refresh"
-              :title="agePillTitle(row)"
-              :disabled="isProviderRefreshing(row.provider.id)"
-              @click="onRefreshProvider(row.provider.id)"
-            >
-              <el-icon :class="{ 'is-loading': isProviderRefreshing(row.provider.id) }"><Refresh /></el-icon>{{ row.queriedCompact || '尚未查询' }}
-            </button>
+              <!-- 实测（2026-11-10 用户截图）：刷新按钮跟厂商名同列读起来更顺，
+                   右侧时间列只留重置/更新时间。 -->
+              <button
+                type="button"
+                class="age-pill age-pill-btn plan-provider-refresh"
+                :title="agePillTitle(row)"
+                :disabled="isProviderRefreshing(row.provider.id)"
+                @click="onRefreshProvider(row.provider.id)"
+              >
+                <el-icon :class="{ 'is-loading': isProviderRefreshing(row.provider.id) }"><Refresh /></el-icon>{{ row.queriedCompact || '尚未查询' }}
+              </button>
+            </div>
+            <span v-if="row.accounts.length >= 2" class="plan-provider-sub">{{ row.accounts.length }} 个账号</span>
           </div>
+          <div v-if="row.accounts.length >= 2" class="plan-accounts-list">
+            <div
+              v-for="(acct, acctIndex) in row.accounts"
+              :key="acct.id"
+              class="plan-account-group"
+              :class="{ 'is-active': acct.active }"
+            >
+              <div class="plan-account-meta-col">
+                <div class="plan-account-head">
+                  <span class="plan-account-index">#{{ acctIndex + 1 }}</span>
+                  <span class="plan-account-label" :title="acct.label">{{ acct.label }}</span>
+                </div>
+                <div class="plan-account-badges">
+                  <span v-if="acct.active" class="plan-account-active"><span class="plan-account-dot" aria-hidden="true"></span>当前生效</span>
+                  <span v-else class="plan-account-standby">备用</span>
+                  <span v-if="acct.shortState" class="plan-account-state" :title="acct.errorText || ''">{{ acct.shortState }}</span>
+                </div>
+              </div>
+              <div class="plan-account-tiers">
+                <div v-for="tier in acct.tiers" :key="tier.name" class="plan-account-tier-line">
+                  <div class="plan-tier-row">
+                    <span class="plan-tier-name">{{ tier.name }}</span>
+                    <div v-if="!tier.unlimited && !tier.missing" class="plan-bar" role="img" :aria-label="tier.tip" :title="tier.tip">
+                      <i :class="'plan-bar-fill level-' + tier.level" :style="{ width: tier.percent + '%' }"></i>
+                    </div>
+                    <span v-else-if="tier.unlimited" class="plan-tier-unlimited">♾️ 无限周额度</span>
+                    <span v-if="tier.missing" class="muted plan-tier-value" :title="tier.tip">-</span>
+                    <span v-else-if="!tier.unlimited" class="plan-tier-value" :title="tier.tip">剩余 {{ tier.percent }}%</span>
+                  </div>
+                  <span class="plan-provider-time plan-provider-reset" :title="tier.countdownTitle">{{ resetText(tier) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <template v-else>
           <div class="plan-provider-content">
             <template v-if="row.provider.kind === 'balance'">
               <div v-for="(item, index) in row.balances" :key="index" :title="item.tip">
@@ -303,6 +405,7 @@ watch(
               {{ resetText(tier) }}
             </span>
           </div>
+          </template>
         </div>
       </div>
       <p v-if="allHidden" class="muted" style="margin: 0">
@@ -370,11 +473,136 @@ watch(
 .plan-provider:last-child { border-bottom: 0; }
 .plan-provider-vendor {
   display: flex;
-  align-items: center;
-  /* 供应商这一列与整行同高，标志 / 名称 / 刷新胶囊在行内垂直居中。 */
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
   align-self: stretch;
+  gap: 5px;
+  min-width: 0;
+}
+.plan-provider-vendor-top {
+  display: flex;
+  align-items: center;
   flex-wrap: nowrap;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.plan-provider-sub {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 34px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--overlay-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-2);
+}
+.plan-accounts-list {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.plan-account-group {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--overlay-faint);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.plan-account-group.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.plan-account-meta-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--border-soft);
+}
+.plan-account-head {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.plan-account-index {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.plan-account-label {
+  font-size: var(--fs-4);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-account-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.plan-account-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--success-fill);
+  color: var(--success);
+  font-size: var(--fs-1);
+  font-weight: 500;
+}
+.plan-account-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.plan-account-standby {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--overlay-soft);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+.plan-account-state {
+  flex: none;
+  color: var(--warning);
+  font-size: var(--fs-2);
+}
+.plan-account-tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.plan-account-tier-line {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) 168px;
+  align-items: center;
+  gap: 16px;
   min-width: 0;
 }
 /* 刷新胶囊跟着厂商名，不抢右侧重置/时间列；名称与胶囊都不许换行。 */
@@ -397,6 +625,18 @@ watch(
   .plan-provider { grid-template-columns: minmax(0, 1fr); }
   .plan-provider-vendor { grid-column: 1 / -1; }
   .plan-provider-content { grid-column: 1 / -1; }
+  .plan-accounts-list { grid-column: 1 / -1; }
+  .plan-account-group { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .plan-account-meta-col {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 0;
+    border-right: none;
+    padding-bottom: 5px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .plan-account-tier-line { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   /* 窄容器里时间列不再跟厂商名抢第一行，重置时间沉到内容下方。 */
   .plan-provider-time { grid-column: 1 / -1; align-items: flex-start; text-align: left; }
 }
@@ -448,7 +688,9 @@ watch(
     opacity: 0.7;
   }
   .plan-swap-enter-active,
-  .plan-swap-leave-active {
+  .plan-swap-leave-active,
+  .plan-bar-fill,
+  .plan-account-group {
     transition: none;
   }
 }
@@ -597,6 +839,7 @@ html.dark .plan-provider-logo--opencode_go .plan-provider-mark {
   display: block;
   height: 100%;
   border-radius: 4px;
+  transition: width 0.34s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.24s ease;
 }
 /* 进度条三档配色（剩余口径）：≥70 绿 / 40–69.99 橙 / <39.99 红。
    三档同一来源：写死的 #15803d 只在浅色下对，暗色主题下换成

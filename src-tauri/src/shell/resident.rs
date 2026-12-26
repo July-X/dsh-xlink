@@ -114,6 +114,7 @@ pub fn hide_to_shell(app: &AppHandle) {
     let Some(window) = app.get_window(MAIN_WINDOW) else {
         return;
     };
+    crate::harness::session_quota_popover::hide_if_open(app);
     #[cfg(target_os = "windows")]
     {
         let _ = window.set_skip_taskbar(true);

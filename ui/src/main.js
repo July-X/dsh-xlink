@@ -87,6 +87,7 @@ import App from './App.vue';
 import LogViewerWindow from './logs/LogViewerWindow.vue';
 import OfficialChatTabs from './official-chat/OfficialChatTabs.vue';
 import SubscriptionWindow from './subscription/SubscriptionWindow.vue';
+import SessionQuotaPopover from './subscription/SessionQuotaPopover.vue';
 import UsageWindow from './usage/UsageWindow.vue';
 
 const params = new URLSearchParams(location.search);
@@ -94,9 +95,10 @@ const isLogViewer = params.has('log');
 const isChatStrip = params.has('chatstrip');
 const isUsageViewer = params.has('usage');
 const isSubscriptionViewer = params.has('subscription');
-// 主壳 = 管理面板自身；日志 / 用量 / 套餐 / 官网页签栏都是副窗，不向 Rust
+const isQuotaPopover = params.has('quota-popover');
+// 主壳 = 管理面板自身；日志 / 用量 / 套餐 / 官网页签栏 / 额度浮窗都是副窗，不向 Rust
 // 上报主题偏好（它们的真值来自主壳广播，报了也是同一个值）。
-const isMainShell = !isLogViewer && !isChatStrip && !isUsageViewer && !isSubscriptionViewer;
+const isMainShell = !isLogViewer && !isChatStrip && !isUsageViewer && !isSubscriptionViewer && !isQuotaPopover;
 const isWindows = /Windows NT/.test(navigator.userAgent);
 if (isWindows) {
   document.body.classList.add('platform-windows');
@@ -145,7 +147,9 @@ const root = isLogViewer
       ? UsageWindow
       : isSubscriptionViewer
         ? SubscriptionWindow
-        : App;
+        : isQuotaPopover
+          ? SessionQuotaPopover
+          : App;
 
 const app = createApp(root);
 [

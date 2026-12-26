@@ -116,7 +116,13 @@ pub(crate) fn watch_system_theme(app: &AppHandle) {
         // 系统外观换了：Dock 图标与页面里的「系统主题变了」通知一起跟上。
         #[cfg(target_os = "macos")]
         refresh_dock_icon();
-        for label in ["main", "log-viewer", "usage-viewer", "subscription-viewer"] {
+        for label in [
+            "main",
+            "log-viewer",
+            "usage-viewer",
+            "subscription-viewer",
+            "session-quota-popover",
+        ] {
             if let Some(view) = handle.get_webview(label) {
                 let _ = view.eval("window.dispatchEvent(new Event('dsh-system-theme-changed'));");
             }
@@ -416,6 +422,10 @@ pub(crate) fn shell_theme_preference() -> Option<Option<Theme>> {
     *SHELL_THEME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn shell_theme_is_light() -> bool {
+    shell_theme_preference() == Some(Some(Theme::Light))
 }
 
 #[cfg(target_os = "macos")]

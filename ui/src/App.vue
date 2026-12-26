@@ -230,7 +230,10 @@ function refreshActivePanelData() {
   }
 }
 
-watch(() => store.activePanel, refreshActivePanelData);
+watch(() => store.activePanel, (panel) => {
+  if (panel !== 'sessions') invoke('hide_session_quota_popover').catch(() => {});
+  refreshActivePanelData();
+});
 watch(
   [windowsTextRendering, () => store.activePanel],
   ([, panel]) => applyWindowsTextRendering(panel !== 'sessions'),

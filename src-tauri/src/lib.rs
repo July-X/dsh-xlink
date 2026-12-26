@@ -479,6 +479,19 @@ pub fn run() {
         // 第一次获得焦点时补一次；启动时已存在的窗口由 `tray::setup` 设过，
         // 之后切主题由 `tray::watch_theme` 统一刷新（见 shell/tray.rs）。
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::Destroyed => {
+                        harness::session_quota_popover::hide_if_open(window.app_handle());
+                    }
+                    tauri::WindowEvent::Focused(false) => {
+                        harness::session_quota_popover::hide_if_unfocused(window.app_handle());
+                    }
+                    _ => {}
+                }
+            }
             #[cfg(target_os = "windows")]
             if matches!(event, tauri::WindowEvent::Focused(true)) {
                 crate::shell::tray::apply_window_icon(window);
@@ -590,6 +603,10 @@ pub fn run() {
             harness::harness_cmd::harness_open_loading,
             harness::session_surface::set_session_surface_slot,
             harness::session_surface::set_session_surface_popped_out,
+            harness::session_quota_popover::show_session_quota_popover,
+            harness::session_quota_popover::hide_session_quota_popover,
+            harness::session_quota_popover::resize_session_quota_popover,
+            harness::session_quota_popover::get_session_quota_popover_state,
             harness::harness_cmd::harness_force_reload,
             harness::harness_cmd::harness_reload_backoff,
             harness::harness_cmd::stash_harness_draft,

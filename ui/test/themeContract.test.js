@@ -146,7 +146,7 @@ test('macOS 建窗与运行时主题必须经过窗口作用域适配器', () =>
 });
 
 test('外观命令只授权壳页面，禁止应用级 setTheme 入口', () => {
-  for (const name of ['default', 'log-viewer', 'usage-viewer', 'subscription-viewer']) {
+  for (const name of ['default', 'log-viewer', 'usage-viewer', 'subscription-viewer', 'session-quota-popover']) {
     const cap = JSON.parse(readFileSync(new URL('../../src-tauri/capabilities/' + name + '.json', import.meta.url)));
     assert(!cap.permissions.includes('core:window:allow-set-theme'));
   }

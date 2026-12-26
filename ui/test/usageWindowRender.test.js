@@ -406,22 +406,40 @@ test('保存的来源不可用、有可用来源时：展示层回退到第一�
   assert.match(panel, /class="usage-source-chip"[^>]*>\s*MiniMax\s*</, '统计卡来源牌是 MiniMax');
 });
 
-test('两个页签都可见来源覆盖 chip，且三方工具正文不再渲染覆盖块', async () => {
+test('各页签都可见来源覆盖 chip，套餐额度与工作台用量独立分开且三方工具正文不再渲染覆盖块', async () => {
   const html = await renderComponent(
     UsageAnalysisPanel,
     {},
     { external: [externalCodexFixture()] }
   );
   const headEnd = html.indexOf('class="page-tabs"');
+  const subscriptionAt = html.indexOf('id="usage-page-panel-subscription"');
   const workbenchAt = html.indexOf('id="usage-page-panel-workbench"');
   const externalAt = html.indexOf('id="usage-page-panel-external"');
-  assert.ok(headEnd > 0 && workbenchAt > headEnd && externalAt > workbenchAt);
+  assert.ok(
+    headEnd > 0 && subscriptionAt > headEnd && workbenchAt > subscriptionAt && externalAt > workbenchAt
+  );
 
   const headHtml = html.slice(0, headEnd);
+  const subscriptionHtml = html
+    .slice(subscriptionAt, workbenchAt)
+    .replace(/<!--[\s\S]*?-->/g, '');
   const workbenchHtml = html.slice(workbenchAt, externalAt);
   const externalHtml = html.slice(externalAt);
 
-  // 公共 chip 挂在页头（两个 v-show tabpanel 之外），切换任意页签始终可见。
+  // 默认激活「套餐额度」页签；套餐额度与工作台用量内容互不混放。
+  assert.match(
+    html,
+    /id="usage-page-tab-subscription"[^>]*aria-selected="true"/,
+    '默认应激活「套餐额度」页签'
+  );
+  assert.match(subscriptionHtml, /套餐额度/, '套餐额度面板应渲染套餐额度卡片');
+  assert.doesNotMatch(subscriptionHtml, /usagewin-title|工作台用量/, '套餐额度面板不应包含工作台用量');
+  assert.match(workbenchHtml, /工作台用量/, '工作台用量面板应渲染工作台用量内容');
+  assert.doesNotMatch(workbenchHtml, /class="card usage-card"/, '工作台用量面板不应包含套餐卡');
+  assert.match(workbenchHtml, /display:\s*none/i, '初始状态下工作台用量面板应为隐藏');
+
+  // 公共 chip 挂在页头（v-show tabpanel 之外），切换任意页签始终可见。
   assert.match(headHtml, /class="usage-coverage-chip"/, '公共页头必须渲染来源覆盖 chip');
   assert.match(headHtml, /来源覆盖/, 'chip 必须标明「来源覆盖」');
   assert.match(
@@ -430,6 +448,7 @@ test('两个页签都可见来源覆盖 chip，且三方工具正文不再渲染
     'chip 摘要应只统计可见来源（精确 / 仅额度）'
   );
   assert.doesNotMatch(headHtml, /无数据|未安装/, 'chip 摘要不应计入无数据或未安装来源');
+  assert.doesNotMatch(subscriptionHtml, /usage-coverage/, '套餐额度页签正文不应重复渲染来源覆盖');
   assert.doesNotMatch(workbenchHtml, /usage-coverage/, '工作台页签正文不应重复渲染来源覆盖');
   assert.doesNotMatch(externalHtml, /usage-coverage/, '三方工具页签正文不应再渲染来源覆盖块');
 

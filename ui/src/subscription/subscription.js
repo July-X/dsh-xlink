@@ -474,6 +474,17 @@ export async function loadSubscriptionSummary() {
   return subscription.data;
 }
 
+/** 切换账号后绕过前端 60s TTL 重新读取；Rust 侧按凭据指纹只重查变更的 provider。 */
+export async function syncSubscriptionAfterAccountChange() {
+  const revision = codexConsentRevision;
+  try {
+    applyView(await invoke('get_subscription_usage', { provider: null, force: false }), revision);
+  } catch (e) {
+    if (revision === codexConsentRevision) subscription.errors = [formatActionError('查询套餐用量失败', e, '已保留上次结果，可点击刷新重试')];
+  }
+  return subscription.data;
+}
+
 /**
  * 手动刷新（force 越过 5 分钟缓存）。provider 缺省时刷新全部；
  * 返回本次视图，供调用方（分区刷新 / 概览卡）读取每个 provider 的状态。

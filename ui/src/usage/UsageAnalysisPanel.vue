@@ -1,12 +1,14 @@
 <script setup>
-// 用量分析（2026-10-28 用户要求，2026-12-06 拆页签）：侧栏「工作台」组的入口。
+// 用量分析（2026-10-28 用户要求，2026-12-06 拆页签，2026-12-26 套餐与工作台再拆分）：侧栏「工作台」组的入口。
 //
-// 页面分两个**页面级**页签（不是卡片里的子页签）：
-//   · 套餐与工作台：云端套餐额度卡 + 本机工作台的模型用量；
+// 页面分四个**页面级**页签（不是卡片里的子页签）：
+//   · 套餐额度：云端套餐额度卡；
+//   · 工作台用量：本机工作台的模型用量；
 //   · 三方工具：只有外部工具（ChatGPT / MiniMax / Orca 子页签、覆盖条与统计），
-//     不含套餐卡，也不含工作台那一份账。
-// 两个页签各自保留时间范围选择器与刷新按钮（状态在两个 UsageWindow 实例里），
-// 用 `v-show` 保持挂载：来回切页签时已加载的数据、范围与外部来源选择都不重置。
+//     不含套餐卡，也不含工作台那一份账；
+//   · AI 账号：多账号管理与切换。
+// 工作台用量与三方工具各自保留时间范围选择器与刷新按钮（状态在两个 UsageWindow 实例里），
+// 四个页签都用 `v-show` 保持挂载：来回切页签时已加载的数据、范围与外部来源选择都不重置。
 // 两套账口径不变、互不相加；数据来源、归因与 Rust 命令一个都没动。
 //
 // 多内核（2026-11-07 用户要求）：这一页是**两个内核共用**的。套餐卡是壳自己的
@@ -27,9 +29,10 @@ import { refreshUsage, tabKeyTarget, usage, usageCoverageItems } from './usage.j
 const PAGE_DESC =
   '查看云端套餐额度、工作台用量与三方工具（ChatGPT / MiniMax / Orca）用量。各来源独立统计，互不相加。';
 
-// 顺序即页签顺序；默认第一个「套餐与工作台」。
+// 顺序即页签顺序；默认第一个「套餐额度」。
 const PAGE_TABS = [
-  { id: 'workbench', label: '套餐与工作台' },
+  { id: 'subscription', label: '套餐额度' },
+  { id: 'workbench', label: '工作台用量' },
   { id: 'external', label: '三方工具' },
   { id: 'accounts', label: 'AI 账号' },
 ];
@@ -110,7 +113,18 @@ onMounted(() => {
       </button>
     </div>
 
-    <!-- 套餐与工作台：上方套餐用量原样保留；下方是本机工作台的模型用量。 -->
+    <!-- 套餐额度：云端套餐额度与余额卡片。 -->
+    <div
+      id="usage-page-panel-subscription"
+      class="usage-page-panel"
+      role="tabpanel"
+      aria-labelledby="usage-page-tab-subscription"
+      v-show="activeTab === 'subscription'"
+    >
+      <SubscriptionUsageCard />
+    </div>
+
+    <!-- 工作台用量：本机工作台的模型用量。 -->
     <div
       id="usage-page-panel-workbench"
       class="usage-page-panel"
@@ -118,7 +132,6 @@ onMounted(() => {
       aria-labelledby="usage-page-tab-workbench"
       v-show="activeTab === 'workbench'"
     >
-      <SubscriptionUsageCard />
       <div class="card usage-model-card">
         <UsageWindow inline part="workbench" :auto-refresh="false" />
       </div>

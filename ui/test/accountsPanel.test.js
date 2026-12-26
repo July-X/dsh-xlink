@@ -266,7 +266,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
   const stubs = {
     '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
-    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\nexport function formatActionError(a, b) { return String(b || a); }\nexport function toastActionError() {}\n',
   };
   const hook = registerHooks({
     load(url, context, next) {
@@ -504,6 +504,9 @@ test('账号面板字号层级、语义状态样式与窄窗换行规则保持�
   assert.match(rule('.accounts-alert-bar.is-info'), /background:\s*var\(--accent-soft\)/);
   assert.match(rule('.accounts-pill.is-unsupported'), /color:\s*var\(--warning\)/);
   assert.match(rule('.accounts-row.is-active'), /background:\s*var\(--accent-soft\)/);
+  assert.match(rule('.accounts-panel'), /max-width:\s*1120px;/);
+  assert.match(panel, /providerLogo\('openai_codex'\)/);
+  assert.match(panel, /accounts-guard__controls/);
 });
 
 test('账号面板细节保持冲突告警、IME 回车忽略、整数阈值与远端吊销口径', () => {
@@ -527,6 +530,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
     {
       key: 'opencode',
       provider: 'opencode',
+      subscriptionId: 'opencode_go',
       title: 'OpenCode',
       hint: 'opencode / opencode-go 共用',
       addLabel: '添加 Key',
@@ -548,6 +552,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
     {
       key: 'minimaxCn',
       provider: 'minimax_cn',
+      subscriptionId: 'minimax_cn',
       title: 'MiniMax（国内站）',
       hint: 'minimax-cn',
       addLabel: '添加 Key',
@@ -652,6 +657,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         renameTarget: null,
         renameAlias: '',
         chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
+        providerLogo: (id) => (id ? `/${id}.svg` : null),
+        accountQuotaText: (_id, item) => (item.active ? '5h 已用 33%' : ''),
       }),
     })
   );
@@ -701,7 +708,7 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
   const stubs = {
     '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
-    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\nexport function formatActionError(a, b) { return String(b || a); }\nexport function toastActionError() {}\n',
   };
   const hook = registerHooks({
     load(url, context, next) {

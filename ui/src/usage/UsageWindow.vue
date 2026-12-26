@@ -37,7 +37,7 @@ import {
 // 保留——移除的是界面入口，不是能力。
 const props = defineProps({
   inline: { type: Boolean, default: false },
-  // 页面级「套餐与工作台 / 三方工具」两个页签共用这份正文：`part` 只决定渲染
+  // 页面级「工作台用量 / 三方工具」两个页签共用这份正文：`part` 只决定渲染
   // 哪一块（all 供独立窗口，workbench / external 供用量分析页），数据源与归因
   // 完全不变。两块始终由同一个组件渲染，不另抄一套模板。
   part: { type: String, default: 'all' },
