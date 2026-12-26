@@ -125,7 +125,8 @@ onBeforeUnmount(() => {
   align-items: stretch;
   justify-content: space-between;
   gap: 8px;
-  min-height: 40px;
+  /* 页签与全局 .plugin-tab 同为 34px，高度不再被 40px 的工具栏撑高。 */
+  min-height: 34px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
   background: var(--chrome);
