@@ -31,6 +31,8 @@ const POPOVER_BACKDROP_LIGHT: tauri::webview::Color = tauri::webview::Color(0xff
 const POPOVER_BACKDROP_DARK: tauri::webview::Color = tauri::webview::Color(0x29, 0x32, 0x3e, 0xff);
 const POPOVER_OPACITY: f64 = 0.86;
 
+// Windows 的分层窗口透明度换算用；其它平台的单元测试直接验证同一套取整。
+#[cfg(any(target_os = "windows", test))]
 fn opacity_to_alpha_byte(opacity: f64) -> u8 {
     let clamped = if opacity.is_finite() {
         opacity.clamp(0.0, 1.0)
