@@ -895,7 +895,7 @@ pub(crate) fn log_unrecognized_structure(provider: &str, body: &str) {
     ));
 }
 
-fn fetch_minimax(provider: &str, key: &str) -> FetchOutcome {
+pub(crate) fn fetch_minimax(provider: &str, key: &str) -> FetchOutcome {
     let is_cn = provider == PROVIDER_MINIMAX_CN;
     let base = if is_cn {
         MINIMAX_CN_ENDPOINT

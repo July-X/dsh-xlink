@@ -61,13 +61,32 @@ pub struct OpencodeSection {
 pub struct AccountSwitchDashboard {
     pub enabled: bool,
     pub usage_guard: UsageGuard,
+    pub minimax_cn_usage_guard: UsageGuard,
     pub instances: Vec<InstanceCapability>,
     pub last_result: Option<SwitchResult>,
     pub chatgpt: ChatgptSection,
     pub opencode: OpencodeSection,
+    pub minimax_cn: OpencodeSection,
 }
 
-fn opencode_key_for_instance(family: &str, id: &str, profile: &str) -> Option<String> {
+fn key_pool_provider(provider: &str) -> Result<Provider, String> {
+    let parsed = Provider::from_route(provider).ok_or_else(|| "不支持的 provider".to_string())?;
+    if !parsed.is_key_pool() {
+        return Err("仅支持 OpenCode 与 MiniMax-CN（国内站）API Key 账号池".to_string());
+    }
+    Ok(parsed)
+}
+
+fn credential_provider_name(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Chatgpt => None,
+        Provider::Opencode => Some(credentials::PROVIDER_OPENCODE),
+        Provider::MinimaxCn => Some(credentials::PROVIDER_MINIMAX_CN),
+    }
+}
+
+fn key_for_instance(family: &str, id: &str, profile: &str, provider: Provider) -> Option<String> {
+    let credential_provider = credential_provider_name(provider)?;
     let dsh_home = crate::shell::paths::instance_dsh_home(family, id);
     let profile = if profile.trim().is_empty() {
         "web"
@@ -75,18 +94,20 @@ fn opencode_key_for_instance(family: &str, id: &str, profile: &str) -> Option<St
         profile
     };
     let bindings = credentials::profile_bindings(&dsh_home.join("profiles").join(profile));
-    let resolved =
-        credentials::resolve_provider(credentials::PROVIDER_OPENCODE, &bindings, &dsh_home)?;
+    let resolved = credentials::resolve_provider(credential_provider, &bindings, &dsh_home)?;
     let value = resolved.value?;
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// 当前模式注册表里各实例当前生效的 OpenCode Key（默认实例排最前）。
-fn opencode_key_sources() -> Vec<(String, String)> {
+/// 当前模式注册表里各实例当前生效的指定 API Key 池 Key（默认实例排最前）。
+fn key_sources_for(provider: Provider) -> Vec<(String, String)> {
+    if !provider.is_key_pool() {
+        return Vec::new();
+    }
     let mut sources = Vec::new();
     let (family, id) = crate::shell::instance::resolve_default();
-    if let Some(key) = opencode_key_for_instance(family, id, &credentials::default_profile()) {
+    if let Some(key) = key_for_instance(family, id, &credentials::default_profile(), provider) {
         sources.push((id.to_string(), key));
     }
     let mut seen = vec![id.to_string()];
@@ -97,7 +118,7 @@ fn opencode_key_sources() -> Vec<(String, String)> {
             }
             seen.push(record.id.clone());
             if let Some(key) =
-                opencode_key_for_instance(&record.kernel_family, &record.id, &record.profile)
+                key_for_instance(&record.kernel_family, &record.id, &record.profile, provider)
             {
                 sources.push((record.id, key));
             }
@@ -121,13 +142,68 @@ fn build_dashboard() -> Result<AccountSwitchDashboard, String> {
         &xlink_home,
         vault::keyring_get,
     );
-    Ok(dashboard_from_vaults(st, chatgpt, opencode))
+    let minimax_cn = opencode_vault::load_accounts_with_kind(
+        opencode_vault::MINIMAX_CN_VAULT,
+        &opencode_vault::vault_file_for(opencode_vault::MINIMAX_CN_VAULT),
+        &mode,
+        &xlink_home,
+        vault::keyring_get,
+    );
+    Ok(dashboard_from_vaults(st, chatgpt, opencode, minimax_cn))
+}
+
+fn key_pool_section(
+    st: &SwitchState,
+    provider: Provider,
+    loaded: Result<opencode_vault::OpencodeAccounts, String>,
+    now: u64,
+) -> OpencodeSection {
+    let (accounts, read_error) = match loaded {
+        Ok(accounts) => (accounts, None),
+        Err(error) => (opencode_vault::OpencodeAccounts::default(), Some(error)),
+    };
+    let ids: Vec<String> = accounts.entries.keys().cloned().collect();
+    let order = effective_order(st.order_for(provider), &ids);
+    let unmanaged_key_present = read_error.is_none()
+        && key_sources_for(provider).iter().any(|(_, key)| {
+            !accounts
+                .entries
+                .values()
+                .any(|entry| entry.api_key.trim() == key.trim())
+        });
+    let rows = order
+        .into_iter()
+        .filter_map(|id| {
+            let entry = accounts.entries.get(&id)?;
+            let cooldown_until = st
+                .cooldowns_for(provider)
+                .get(&id)
+                .copied()
+                .filter(|until| *until > now);
+            Some(OpencodeAccountRow {
+                active: st.active_for(provider) == Some(id.as_str()),
+                paused: st.paused_for(provider).iter().any(|p| p == &id),
+                cooldown_until,
+                label: entry.label.clone(),
+                masked_key: opencode_vault::mask_api_key(&entry.api_key),
+                id,
+            })
+        })
+        .collect();
+    OpencodeSection {
+        read_error,
+        active_id: st.active_for(provider).map(str::to_string),
+        conflict: st.conflict_for(provider).map(str::to_string),
+        unmanaged_key_present,
+        accounts: rows,
+    }
 }
 
 fn dashboard_from_vaults(
     st: SwitchState,
     chatgpt: Result<flow::AccountsSnapshot, String>,
     opencode: Result<opencode_vault::OpencodeAccounts, String>,
+    minimax_cn: Result<opencode_vault::OpencodeAccounts, String>,
 ) -> AccountSwitchDashboard {
     let now = now_ms();
     let (cg_snap, cg_error) = match chatgpt {
@@ -147,8 +223,7 @@ fn dashboard_from_vaults(
         .filter_map(|id| {
             let view = cg_snap.accounts.iter().find(|a| a.sub == id)?;
             let cooldown_until = st
-                .cooldowns
-                .chatgpt
+                .cooldowns_for(Provider::Chatgpt)
                 .get(&id)
                 .copied()
                 .filter(|until| *until > now);
@@ -164,44 +239,13 @@ fn dashboard_from_vaults(
         })
         .collect();
 
-    // OpenCode
-    let (oc_accounts, oc_error) = match opencode {
-        Ok(accounts) => (accounts, None),
-        Err(error) => (opencode_vault::OpencodeAccounts::default(), Some(error)),
-    };
-    let oc_ids: Vec<String> = oc_accounts.entries.keys().cloned().collect();
-    let oc_order = effective_order(&st.order.opencode, &oc_ids);
-    let unmanaged_key_present = oc_error.is_none()
-        && opencode_key_sources().iter().any(|(_, key)| {
-            !oc_accounts
-                .entries
-                .values()
-                .any(|entry| entry.api_key.trim() == key.trim())
-        });
-    let opencode_accounts: Vec<OpencodeAccountRow> = oc_order
-        .into_iter()
-        .filter_map(|id| {
-            let entry = oc_accounts.entries.get(&id)?;
-            let cooldown_until = st
-                .cooldowns
-                .opencode
-                .get(&id)
-                .copied()
-                .filter(|until| *until > now);
-            Some(OpencodeAccountRow {
-                active: st.opencode_active.as_deref() == Some(id.as_str()),
-                paused: st.paused.opencode.iter().any(|p| p == &id),
-                cooldown_until,
-                label: entry.label.clone(),
-                masked_key: opencode_vault::mask_api_key(&entry.api_key),
-                id,
-            })
-        })
-        .collect();
+    let opencode_section = key_pool_section(&st, Provider::Opencode, opencode, now);
+    let minimax_section = key_pool_section(&st, Provider::MinimaxCn, minimax_cn, now);
 
     AccountSwitchDashboard {
         enabled: st.enabled,
         usage_guard: st.usage_guard.clone(),
+        minimax_cn_usage_guard: st.minimax_cn_usage_guard.clone(),
         instances: broker::capabilities_snapshot(),
         last_result: st.last_result,
         chatgpt: ChatgptSection {
@@ -209,13 +253,8 @@ fn dashboard_from_vaults(
             active_id: cg_snap.active,
             accounts: chatgpt_accounts,
         },
-        opencode: OpencodeSection {
-            read_error: oc_error,
-            active_id: st.opencode_active,
-            conflict: st.opencode_conflict,
-            unmanaged_key_present,
-            accounts: opencode_accounts,
-        },
+        opencode: opencode_section,
+        minimax_cn: minimax_section,
     }
 }
 
@@ -224,8 +263,8 @@ fn emit_dashboard_changed(app: &AppHandle) {
 }
 
 fn lock_providers(providers: &[Provider]) -> Vec<MutexGuard<'static, ()>> {
-    // 固定先 ChatGPT 后 OpenCode，涉及两个 provider 的命令不会互相死锁。
-    [Provider::Chatgpt, Provider::Opencode]
+    // 固定全局锁序：ChatGPT → OpenCode → MiniMax-CN，涉及多个 provider 的命令不会互相死锁。
+    [Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn]
         .into_iter()
         .filter(|provider| providers.contains(provider))
         .map(|provider| {
@@ -261,6 +300,7 @@ fn mutate_state(
 }
 
 fn rollback_added_accounts(
+    kind: opencode_vault::VaultKind,
     vault_path: &Path,
     mode: &str,
     xlink_home: &Path,
@@ -268,7 +308,8 @@ fn rollback_added_accounts(
 ) -> Option<String> {
     let mut errors = Vec::new();
     for entry in entries.iter().rev() {
-        if let Err(error) = opencode_vault::remove_account_with(
+        if let Err(error) = opencode_vault::remove_account_with_kind(
+            kind,
             vault_path,
             mode,
             xlink_home,
@@ -291,6 +332,10 @@ pub(crate) fn normalized_alias(alias: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn truncated_alias(alias: &str) -> String {
+    alias.chars().take(MAX_ACCOUNT_ALIAS_CHARS).collect()
+}
+
 #[tauri::command]
 pub async fn account_switch_state_get() -> Result<AccountSwitchDashboard, String> {
     crate::commands::blocking(build_dashboard).await
@@ -302,14 +347,19 @@ pub async fn account_switch_set_enabled(
     enabled: bool,
 ) -> Result<AccountSwitchDashboard, String> {
     crate::commands::blocking(move || {
-        mutate_state(&app, &[Provider::Chatgpt, Provider::Opencode], |st| {
-            st.enabled = enabled;
-            if !enabled {
-                let now = now_ms();
-                st.floors.chatgpt = Some(now);
-                st.floors.opencode = Some(now);
-            }
-        })
+        mutate_state(
+            &app,
+            &[Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn],
+            |st| {
+                st.enabled = enabled;
+                if !enabled {
+                    let now = now_ms();
+                    st.set_floor_for(Provider::Chatgpt, Some(now));
+                    st.set_floor_for(Provider::Opencode, Some(now));
+                    st.set_floor_for(Provider::MinimaxCn, Some(now));
+                }
+            },
+        )
     })
     .await
 }
@@ -344,12 +394,14 @@ pub async fn account_switch_set_alias(
                 drop(_guards);
                 build_dashboard()
             }
-            Provider::Opencode => {
-                let _guards = lock_providers(&[Provider::Opencode]);
+            Provider::Opencode | Provider::MinimaxCn => {
+                let _guards = lock_providers(&[p]);
                 let mode = settings::current_mode().as_str().to_string();
                 let xlink_home = crate::shell::paths::xlink_home();
-                opencode_vault::set_label_with(
-                    &opencode_vault::vault_file(),
+                let kind = p.vault_kind().expect("API Key 池必须有 vault");
+                opencode_vault::set_label_with_kind(
+                    kind,
+                    &opencode_vault::vault_file_for(kind),
                     &mode,
                     &xlink_home,
                     &id,
@@ -371,13 +423,15 @@ pub async fn account_switch_set_usage_guard(
     enabled: bool,
     five_hour_percent: u8,
     seven_day_percent: u8,
+    provider: Option<String>,
 ) -> Result<AccountSwitchDashboard, String> {
     if !(1..=100).contains(&five_hour_percent) || !(1..=100).contains(&seven_day_percent) {
         return Err("用量阈值必须在 1 到 100 之间".into());
     }
+    let p = key_pool_provider(provider.as_deref().unwrap_or("opencode"))?;
     crate::commands::blocking(move || {
-        mutate_state(&app, &[Provider::Opencode], |st| {
-            st.usage_guard = UsageGuard {
+        mutate_state(&app, &[p], |st| {
+            *st.usage_guard_for_mut(p) = UsageGuard {
                 enabled,
                 five_hour_percent,
                 seven_day_percent,
@@ -395,9 +449,8 @@ pub async fn account_switch_set_order(
 ) -> Result<AccountSwitchDashboard, String> {
     let p = Provider::from_route(&provider).ok_or_else(|| "不支持的 provider".to_string())?;
     crate::commands::blocking(move || {
-        mutate_state(&app, &[p], |st| match p {
-            Provider::Chatgpt => st.order.chatgpt = ids,
-            Provider::Opencode => st.order.opencode = ids,
+        mutate_state(&app, &[p], |st| {
+            *st.order_for_mut(p) = ids;
         })
     })
     .await
@@ -413,10 +466,7 @@ pub async fn account_switch_set_paused(
     let p = Provider::from_route(&provider).ok_or_else(|| "不支持的 provider".to_string())?;
     crate::commands::blocking(move || {
         mutate_state(&app, &[p], |st| {
-            let list = match p {
-                Provider::Chatgpt => &mut st.paused.chatgpt,
-                Provider::Opencode => &mut st.paused.opencode,
-            };
+            let list = st.paused_for_mut(p);
             list.retain(|x| x != &id);
             if paused {
                 list.push(id);
@@ -435,11 +485,7 @@ pub async fn account_switch_clear_cooldown(
     let p = Provider::from_route(&provider).ok_or_else(|| "不支持的 provider".to_string())?;
     crate::commands::blocking(move || {
         mutate_state(&app, &[p], |st| {
-            let map = match p {
-                Provider::Chatgpt => &mut st.cooldowns.chatgpt,
-                Provider::Opencode => &mut st.cooldowns.opencode,
-            };
-            map.remove(&id);
+            st.cooldowns_for_mut(p).remove(&id);
         })
     })
     .await
@@ -448,14 +494,275 @@ pub async fn account_switch_clear_cooldown(
 #[tauri::command]
 pub async fn account_switch_clear_conflict(
     app: AppHandle,
+    provider: Option<String>,
 ) -> Result<AccountSwitchDashboard, String> {
+    let p = key_pool_provider(provider.as_deref().unwrap_or("opencode"))?;
     crate::commands::blocking(move || {
-        mutate_state(&app, &[Provider::Opencode], |st| {
-            st.opencode_conflict = None;
+        mutate_state(&app, &[p], |st| {
+            st.set_conflict_for(p, None);
             st.revision = st.revision.wrapping_add(1);
         })
     })
     .await
+}
+
+fn add_key_account_inner(
+    app: &AppHandle,
+    provider: &str,
+    label: &str,
+    api_key: &str,
+) -> Result<AccountSwitchDashboard, String> {
+    let p = key_pool_provider(provider)?;
+    let _guards = lock_providers(&[p]);
+    let mode = settings::current_mode().as_str().to_string();
+    let xlink_home = crate::shell::paths::xlink_home();
+    let kind = p.vault_kind().expect("API Key 池必须有 vault");
+    let vault_path = opencode_vault::vault_file_for(kind);
+    let current_keys: Vec<String> = key_sources_for(p).into_iter().map(|(_, key)| key).collect();
+    let new_key = api_key.trim().to_string();
+    let may_activate = !current_keys
+        .iter()
+        .any(|key| key.trim() != new_key.as_str());
+    let entry = opencode_vault::add_account_with_kind(
+        kind,
+        &vault_path,
+        &mode,
+        &xlink_home,
+        label,
+        api_key,
+        vault::keyring_get,
+        vault::keyring_put,
+    )?;
+    let saved = mutate_state_unlocked(app, |st| {
+        if st.active_for(p).is_none() && may_activate {
+            st.set_active_for(p, Some(entry.id.clone()));
+            st.set_active_changed_at_for(p, Some(now_ms()));
+            st.revision = st.revision.wrapping_add(1);
+        }
+        if !st.order_for(p).contains(&entry.id) {
+            st.order_for_mut(p).push(entry.id.clone());
+        }
+    });
+    if let Err(error) = saved {
+        let message = match rollback_added_accounts(kind, &vault_path, &mode, &xlink_home, &[entry])
+        {
+            Some(rollback_error) => {
+                format!("{error}；恢复 {} 凭据库失败：{rollback_error}", p.label())
+            }
+            None => error,
+        };
+        return Err(message);
+    }
+    drop(_guards);
+    build_dashboard()
+}
+
+fn switch_key_account_inner(
+    app: &AppHandle,
+    provider: &str,
+    id: &str,
+) -> Result<AccountSwitchDashboard, String> {
+    let p = key_pool_provider(provider)?;
+    let _guards = lock_providers(&[p]);
+    let mode = settings::current_mode().as_str().to_string();
+    let xlink_home = crate::shell::paths::xlink_home();
+    let kind = p.vault_kind().expect("API Key 池必须有 vault");
+    let accounts = opencode_vault::load_accounts_with_kind(
+        kind,
+        &opencode_vault::vault_file_for(kind),
+        &mode,
+        &xlink_home,
+        vault::keyring_get,
+    )?;
+    if !accounts.entries.contains_key(id) {
+        return Err(format!("目标 {} 账号不存在或已被移除", p.label()));
+    }
+    mutate_state_unlocked(app, |st| {
+        let now = now_ms();
+        st.set_active_for(p, Some(id.to_string()));
+        st.set_floor_for(p, Some(now));
+        st.set_active_changed_at_for(p, Some(now));
+        st.revision = st.revision.wrapping_add(1);
+    })?;
+    drop(_guards);
+    build_dashboard()
+}
+
+fn remove_key_account_inner(
+    app: &AppHandle,
+    provider: &str,
+    id: &str,
+) -> Result<AccountSwitchDashboard, String> {
+    let p = key_pool_provider(provider)?;
+    let _guards = lock_providers(&[p]);
+    let mode = settings::current_mode().as_str().to_string();
+    let xlink_home = crate::shell::paths::xlink_home();
+    let kind = p.vault_kind().expect("API Key 池必须有 vault");
+    let vault_path = opencode_vault::vault_file_for(kind);
+    let (removed, remaining) = opencode_vault::remove_account_with_kind(
+        kind,
+        &vault_path,
+        &mode,
+        &xlink_home,
+        id,
+        vault::keyring_get,
+    )?;
+    let saved = mutate_state_unlocked(app, |st| {
+        st.order_for_mut(p).retain(|x| x != id);
+        st.paused_for_mut(p).retain(|x| x != id);
+        st.cooldowns_for_mut(p).remove(id);
+        state::remember_owned_key_hash_for(st, p, &removed.api_key);
+        if st.active_for(p) == Some(id) {
+            let ids: Vec<String> = remaining.entries.keys().cloned().collect();
+            let next = effective_order(st.order_for(p), &ids).into_iter().next();
+            st.set_active_for(p, next);
+            let now = now_ms();
+            st.set_floor_for(p, Some(now));
+            st.set_active_changed_at_for(p, Some(now));
+            st.revision = st.revision.wrapping_add(1);
+        }
+    });
+    if let Err(error) = saved {
+        let message = match opencode_vault::restore_account_with_kind(
+            kind,
+            &vault_path,
+            &mode,
+            &xlink_home,
+            &removed,
+            vault::keyring_get,
+        ) {
+            Ok(()) => error,
+            Err(restore_error) => {
+                format!("{error}；恢复 {} 账号失败：{restore_error}", p.label())
+            }
+        };
+        return Err(message);
+    }
+    drop(_guards);
+    build_dashboard()
+}
+
+fn import_key_account_inner(
+    app: &AppHandle,
+    provider: &str,
+) -> Result<AccountSwitchDashboard, String> {
+    let p = key_pool_provider(provider)?;
+    let _guards = lock_providers(&[p]);
+    let mode = settings::current_mode().as_str().to_string();
+    let xlink_home = crate::shell::paths::xlink_home();
+    let kind = p.vault_kind().expect("API Key 池必须有 vault");
+    let vault_path = opencode_vault::vault_file_for(kind);
+    let sources = key_sources_for(p);
+    let current = opencode_vault::load_accounts_with_kind(
+        kind,
+        &vault_path,
+        &mode,
+        &xlink_home,
+        vault::keyring_get,
+    )?;
+    let mut added: Vec<opencode_vault::OpencodeAccount> = Vec::new();
+    for (instance, key) in &sources {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let already_in_vault = current
+            .entries
+            .values()
+            .any(|entry| entry.api_key.trim() == trimmed)
+            || added.iter().any(|entry| entry.api_key == trimmed);
+        if already_in_vault {
+            continue;
+        }
+        let label = truncated_alias(&format!("当前工作台 Key（{instance}）"));
+        match opencode_vault::add_account_with_kind(
+            kind,
+            &vault_path,
+            &mode,
+            &xlink_home,
+            &label,
+            trimmed,
+            vault::keyring_get,
+            vault::keyring_put,
+        ) {
+            Ok(entry) => added.push(entry),
+            Err(error) => {
+                let message =
+                    match rollback_added_accounts(kind, &vault_path, &mode, &xlink_home, &added) {
+                        Some(rollback_error) => {
+                            format!("{error}；恢复 {} 凭据库失败：{rollback_error}", p.label())
+                        }
+                        None => error,
+                    };
+                return Err(message);
+            }
+        }
+    }
+    if added.is_empty() {
+        return Err(format!("未检测到当前工作台的 {} API Key", p.label()));
+    }
+    let saved = mutate_state_unlocked(app, |st| {
+        if st.active_for(p).is_none() {
+            st.set_active_for(p, Some(added[0].id.clone()));
+            st.set_active_changed_at_for(p, Some(now_ms()));
+            st.revision = st.revision.wrapping_add(1);
+        }
+        for entry in added.iter().rev() {
+            let order = st.order_for_mut(p);
+            if !order.contains(&entry.id) {
+                order.insert(0, entry.id.clone());
+            }
+        }
+        st.set_conflict_for(p, None);
+    });
+    if let Err(error) = saved {
+        let message = match rollback_added_accounts(kind, &vault_path, &mode, &xlink_home, &added) {
+            Some(rollback_error) => {
+                format!("{error}；恢复 {} 凭据库失败：{rollback_error}", p.label())
+            }
+            None => error,
+        };
+        return Err(message);
+    }
+    drop(_guards);
+    build_dashboard()
+}
+
+#[tauri::command]
+pub async fn key_account_add(
+    app: AppHandle,
+    provider: String,
+    label: String,
+    api_key: String,
+) -> Result<AccountSwitchDashboard, String> {
+    crate::commands::blocking(move || add_key_account_inner(&app, &provider, &label, &api_key))
+        .await
+}
+
+#[tauri::command]
+pub async fn key_account_switch(
+    app: AppHandle,
+    provider: String,
+    id: String,
+) -> Result<AccountSwitchDashboard, String> {
+    crate::commands::blocking(move || switch_key_account_inner(&app, &provider, &id)).await
+}
+
+#[tauri::command]
+pub async fn key_account_remove(
+    app: AppHandle,
+    provider: String,
+    id: String,
+) -> Result<AccountSwitchDashboard, String> {
+    crate::commands::blocking(move || remove_key_account_inner(&app, &provider, &id)).await
+}
+
+#[tauri::command]
+pub async fn key_account_import_current(
+    app: AppHandle,
+    provider: String,
+) -> Result<AccountSwitchDashboard, String> {
+    crate::commands::blocking(move || import_key_account_inner(&app, &provider)).await
 }
 
 #[tauri::command]
@@ -464,51 +771,8 @@ pub async fn opencode_account_add(
     label: String,
     api_key: String,
 ) -> Result<AccountSwitchDashboard, String> {
-    crate::commands::blocking(move || {
-        let _guards = lock_providers(&[Provider::Opencode]);
-        let mode = settings::current_mode().as_str().to_string();
-        let xlink_home = crate::shell::paths::xlink_home();
-        let vault_path = opencode_vault::vault_file();
-        let current_keys: Vec<String> = opencode_key_sources()
-            .into_iter()
-            .map(|(_, key)| key)
-            .collect();
-        let new_key = api_key.trim().to_string();
-        let may_activate = !current_keys
-            .iter()
-            .any(|key| key.trim() != new_key.as_str());
-        let entry = opencode_vault::add_account_with(
-            &vault_path,
-            &mode,
-            &xlink_home,
-            &label,
-            &api_key,
-            vault::keyring_get,
-            vault::keyring_put,
-        )?;
-        let saved = mutate_state_unlocked(&app, |st| {
-            if st.opencode_active.is_none() && may_activate {
-                st.opencode_active = Some(entry.id.clone());
-                st.active_changed_at.opencode = Some(now_ms());
-                st.revision = st.revision.wrapping_add(1);
-            }
-            if !st.order.opencode.contains(&entry.id) {
-                st.order.opencode.push(entry.id.clone());
-            }
-        });
-        if let Err(error) = saved {
-            let message = match rollback_added_accounts(&vault_path, &mode, &xlink_home, &[entry]) {
-                Some(rollback_error) => {
-                    format!("{error}；恢复 OpenCode 凭据库失败：{rollback_error}")
-                }
-                None => error,
-            };
-            return Err(message);
-        }
-        drop(_guards);
-        build_dashboard()
-    })
-    .await
+    crate::commands::blocking(move || add_key_account_inner(&app, "opencode", &label, &api_key))
+        .await
 }
 
 #[tauri::command]
@@ -516,30 +780,7 @@ pub async fn opencode_account_switch(
     app: AppHandle,
     id: String,
 ) -> Result<AccountSwitchDashboard, String> {
-    crate::commands::blocking(move || {
-        let _guards = lock_providers(&[Provider::Opencode]);
-        let mode = settings::current_mode().as_str().to_string();
-        let xlink_home = crate::shell::paths::xlink_home();
-        let accounts = opencode_vault::load_accounts_with(
-            &opencode_vault::vault_file(),
-            &mode,
-            &xlink_home,
-            vault::keyring_get,
-        )?;
-        if !accounts.entries.contains_key(&id) {
-            return Err("目标 OpenCode 账号不存在或已被移除".into());
-        }
-        mutate_state_unlocked(&app, |st| {
-            let now = now_ms();
-            st.opencode_active = Some(id);
-            st.floors.opencode = Some(now);
-            st.active_changed_at.opencode = Some(now);
-            st.revision = st.revision.wrapping_add(1);
-        })?;
-        drop(_guards);
-        build_dashboard()
-    })
-    .await
+    crate::commands::blocking(move || switch_key_account_inner(&app, "opencode", &id)).await
 }
 
 #[tauri::command]
@@ -547,166 +788,64 @@ pub async fn opencode_account_remove(
     app: AppHandle,
     id: String,
 ) -> Result<AccountSwitchDashboard, String> {
-    crate::commands::blocking(move || {
-        let _guards = lock_providers(&[Provider::Opencode]);
-        let mode = settings::current_mode().as_str().to_string();
-        let xlink_home = crate::shell::paths::xlink_home();
-        let vault_path = opencode_vault::vault_file();
-        let (removed, remaining) = opencode_vault::remove_account_with(
-            &vault_path,
-            &mode,
-            &xlink_home,
-            &id,
-            vault::keyring_get,
-        )?;
-        let saved = mutate_state_unlocked(&app, |st| {
-            st.order.opencode.retain(|x| x != &id);
-            st.paused.opencode.retain(|x| x != &id);
-            st.cooldowns.opencode.remove(&id);
-            state::remember_owned_key_hash(st, &removed.api_key);
-            if st.opencode_active.as_deref() == Some(id.as_str()) {
-                let ids: Vec<String> = remaining.entries.keys().cloned().collect();
-                let next = effective_order(&st.order.opencode, &ids).into_iter().next();
-                st.opencode_active = next;
-                let now = now_ms();
-                st.floors.opencode = Some(now);
-                st.active_changed_at.opencode = Some(now);
-                st.revision = st.revision.wrapping_add(1);
-            }
-        });
-        if let Err(error) = saved {
-            let message = match opencode_vault::restore_account_with(
-                &vault_path,
-                &mode,
-                &xlink_home,
-                &removed,
-                vault::keyring_get,
-            ) {
-                Ok(()) => error,
-                Err(restore_error) => {
-                    format!("{error}；恢复 OpenCode 账号失败：{restore_error}")
-                }
-            };
-            return Err(message);
-        }
-        drop(_guards);
-        build_dashboard()
-    })
-    .await
+    crate::commands::blocking(move || remove_key_account_inner(&app, "opencode", &id)).await
 }
 
 #[tauri::command]
 pub async fn opencode_account_import_current(
     app: AppHandle,
 ) -> Result<AccountSwitchDashboard, String> {
-    crate::commands::blocking(move || {
-        let _guards = lock_providers(&[Provider::Opencode]);
-        let mode = settings::current_mode().as_str().to_string();
-        let xlink_home = crate::shell::paths::xlink_home();
-        let vault_path = opencode_vault::vault_file();
-        let sources = opencode_key_sources();
-        let current = opencode_vault::load_accounts_with(
-            &vault_path,
-            &mode,
-            &xlink_home,
-            vault::keyring_get,
-        )?;
-        let mut added: Vec<opencode_vault::OpencodeAccount> = Vec::new();
-        for (instance, key) in &sources {
-            let trimmed = key.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let already_in_vault = current
-                .entries
-                .values()
-                .any(|entry| entry.api_key.trim() == trimmed)
-                || added.iter().any(|entry| entry.api_key == trimmed);
-            if already_in_vault {
-                continue;
-            }
-            let label = format!("当前工作台 Key（{instance}）");
-            match opencode_vault::add_account_with(
-                &vault_path,
-                &mode,
-                &xlink_home,
-                &label,
-                trimmed,
-                vault::keyring_get,
-                vault::keyring_put,
-            ) {
-                Ok(entry) => added.push(entry),
-                Err(error) => {
-                    let message =
-                        match rollback_added_accounts(&vault_path, &mode, &xlink_home, &added) {
-                            Some(rollback_error) => {
-                                format!("{error}；恢复 OpenCode 凭据库失败：{rollback_error}")
-                            }
-                            None => error,
-                        };
-                    return Err(message);
-                }
-            }
-        }
-        if added.is_empty() {
-            return Err("未检测到当前工作台的 OpenCode API Key".to_string());
-        }
-        let saved = mutate_state_unlocked(&app, |st| {
-            if st.opencode_active.is_none() {
-                st.opencode_active = Some(added[0].id.clone());
-                st.active_changed_at.opencode = Some(now_ms());
-                st.revision = st.revision.wrapping_add(1);
-            }
-            for entry in added.iter().rev() {
-                if !st.order.opencode.contains(&entry.id) {
-                    st.order.opencode.insert(0, entry.id.clone());
-                }
-            }
-            st.opencode_conflict = None;
-        });
-        if let Err(error) = saved {
-            let message = match rollback_added_accounts(&vault_path, &mode, &xlink_home, &added) {
-                Some(rollback_error) => {
-                    format!("{error}；恢复 OpenCode 凭据库失败：{rollback_error}")
-                }
-                None => error,
-            };
-            return Err(message);
-        }
-        drop(_guards);
-        build_dashboard()
-    })
-    .await
+    crate::commands::blocking(move || import_key_account_inner(&app, "opencode")).await
 }
 
 #[cfg(test)]
 mod dashboard_tests {
     use super::*;
 
+    fn no_chatgpt() -> Result<flow::AccountsSnapshot, String> {
+        Ok(flow::AccountsSnapshot {
+            active: None,
+            accounts: vec![],
+        })
+    }
+
     #[test]
     fn vault_errors_are_distinct_from_empty_accounts() {
         let dashboard = dashboard_from_vaults(
             SwitchState::default(),
-            Ok(flow::AccountsSnapshot {
-                active: None,
-                accounts: vec![],
-            }),
+            no_chatgpt(),
             Err("钥匙串不可用".into()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         assert!(dashboard.chatgpt.read_error.is_none());
         assert_eq!(
             dashboard.opencode.read_error.as_deref(),
             Some("钥匙串不可用")
         );
+        assert!(dashboard.minimax_cn.read_error.is_none());
         assert!(!dashboard.opencode.unmanaged_key_present);
         let both = dashboard_from_vaults(
             SwitchState::default(),
             Err("读取失败".into()),
             Err("解密失败".into()),
+            Err("国内站凭据库损坏".into()),
         );
         let json = serde_json::to_value(both).unwrap();
         assert_eq!(json["chatgpt"]["readError"], "读取失败");
         assert_eq!(json["opencode"]["readError"], "解密失败");
+        assert_eq!(json["minimaxCn"]["readError"], "国内站凭据库损坏");
+
+        let isolated = dashboard_from_vaults(
+            SwitchState::default(),
+            no_chatgpt(),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+            Err("仅国内站失败".into()),
+        );
+        let json = serde_json::to_value(isolated).unwrap();
+        assert!(json["opencode"]
+            .get("readError")
+            .is_none_or(|v| v.is_null()));
+        assert_eq!(json["minimaxCn"]["readError"], "仅国内站失败");
     }
 
     #[test]
@@ -717,6 +856,7 @@ mod dashboard_tests {
         assert_eq!(normalized_alias(&forty).unwrap(), forty);
         let forty_one = "界".repeat(41);
         assert!(normalized_alias(&forty_one).is_err());
+        assert_eq!(truncated_alias(&forty_one), forty);
     }
 
     #[test]
@@ -737,11 +877,49 @@ mod dashboard_tests {
                 }],
             }),
             Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(dashboard).unwrap();
         assert_eq!(json["chatgpt"]["accounts"][0]["alias"], "主号");
         assert_eq!(json["usageGuard"]["enabled"], true);
         assert_eq!(json["usageGuard"]["fiveHourPercent"], 70);
         assert_eq!(json["usageGuard"]["sevenDayPercent"], 90);
+    }
+
+    #[test]
+    fn dashboard_exposes_minimax_cn_section_with_independent_guard() {
+        let st = SwitchState {
+            minimax_cn_active: Some("mmcn-1".into()),
+            minimax_cn_usage_guard: UsageGuard {
+                enabled: true,
+                five_hour_percent: 65,
+                seven_day_percent: 75,
+            },
+            ..Default::default()
+        };
+        let mut accounts = opencode_vault::OpencodeAccounts::default();
+        let entry = opencode_vault::OpencodeAccount {
+            id: "mmcn-1".into(),
+            label: "国内主号".into(),
+            api_key: "sk-minimax-secret-9999".into(),
+            added_at: 1,
+        };
+        accounts.entries.insert(entry.id.clone(), entry);
+        let dashboard = dashboard_from_vaults(
+            st,
+            no_chatgpt(),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(accounts),
+        );
+        let json = serde_json::to_value(dashboard).unwrap();
+        assert_eq!(json["minimaxCn"]["activeId"], "mmcn-1");
+        assert_eq!(json["minimaxCn"]["accounts"][0]["label"], "国内主号");
+        assert_eq!(json["minimaxCn"]["accounts"][0]["maskedKey"], "sk-…9999");
+        assert_eq!(json["minimaxCn"]["accounts"][0]["active"], true);
+        assert_eq!(json["minimaxCnUsageGuard"]["enabled"], true);
+        assert_eq!(json["minimaxCnUsageGuard"]["fiveHourPercent"], 65);
+        assert_eq!(json["minimaxCnUsageGuard"]["sevenDayPercent"], 75);
+        assert_eq!(json["usageGuard"]["enabled"], false);
+        assert!(json["opencode"]["accounts"].as_array().unwrap().is_empty());
     }
 }

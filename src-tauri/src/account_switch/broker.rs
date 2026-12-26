@@ -21,6 +21,7 @@ const MAX_HANDLED: usize = 512;
 pub(crate) enum Provider {
     Chatgpt,
     Opencode,
+    MinimaxCn,
 }
 
 impl Provider {
@@ -28,6 +29,8 @@ impl Provider {
         match route {
             "chatgpt" | "xlink-openai-chatgpt" => Some(Self::Chatgpt),
             "opencode" | "opencode-go" => Some(Self::Opencode),
+            // 仅严格匹配国内站路由；`minimax` / `minimax-en` / `minimax-2api` 等绝不纳入。
+            "minimax-cn" | "minimax_cn" => Some(Self::MinimaxCn),
             _ => None,
         }
     }
@@ -36,6 +39,27 @@ impl Provider {
         match self {
             Self::Chatgpt => "chatgpt",
             Self::Opencode => "opencode",
+            Self::MinimaxCn => "minimax_cn",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Chatgpt => "ChatGPT",
+            Self::Opencode => "OpenCode",
+            Self::MinimaxCn => "MiniMax-CN",
+        }
+    }
+
+    pub(crate) fn is_key_pool(self) -> bool {
+        matches!(self, Self::Opencode | Self::MinimaxCn)
+    }
+
+    pub(crate) fn vault_kind(self) -> Option<opencode_vault::VaultKind> {
+        match self {
+            Self::Chatgpt => None,
+            Self::Opencode => Some(opencode_vault::OPENCODE_VAULT),
+            Self::MinimaxCn => Some(opencode_vault::MINIMAX_CN_VAULT),
         }
     }
 }
@@ -91,9 +115,11 @@ fn runtime() -> &'static Mutex<RuntimeState> {
 pub(crate) fn provider_lock(provider: Provider) -> &'static Mutex<()> {
     static CHATGPT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static OPENCODE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    static MINIMAX_CN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     match provider {
         Provider::Chatgpt => CHATGPT_LOCK.get_or_init(|| Mutex::new(())),
         Provider::Opencode => OPENCODE_LOCK.get_or_init(|| Mutex::new(())),
+        Provider::MinimaxCn => MINIMAX_CN_LOCK.get_or_init(|| Mutex::new(())),
     }
 }
 
@@ -191,9 +217,9 @@ fn apply_manual_change(
             st.floors.chatgpt = Some(now);
             st.active_changed_at.chatgpt = Some(now);
         }
-        Provider::Opencode => {
-            st.floors.opencode = Some(now);
-            st.active_changed_at.opencode = Some(now);
+        Provider::Opencode | Provider::MinimaxCn => {
+            st.set_floor_for(provider, Some(now));
+            st.set_active_changed_at_for(provider, Some(now));
             st.revision = st.revision.wrapping_add(1);
         }
     }
@@ -277,7 +303,9 @@ pub(crate) fn handle_handshake(scope: &str, body: &[u8]) -> serde_json::Value {
     entry.credentials_ready = creds.describe && creds.set && creds.resolve && creds.unset;
     entry.updated_at = now_ms();
     let response = serde_json::json!({ "ok": true, "protocol": 1,
-        "chatgpt": entry.ready(Provider::Chatgpt), "opencode": entry.ready(Provider::Opencode) });
+        "chatgpt": entry.ready(Provider::Chatgpt),
+        "opencode": entry.ready(Provider::Opencode),
+        "minimaxCn": entry.ready(Provider::MinimaxCn) });
     drop(rt);
     emit_changed(None);
     response
@@ -318,31 +346,34 @@ pub(crate) fn handle_sync(scope: &str, body: &[u8]) -> serde_json::Value {
     let Some(provider) = Provider::from_route(&req.provider) else {
         return serde_json::json!({ "ok": true, "managed": false });
     };
-    if provider != Provider::Opencode {
+    if !provider.is_key_pool() {
         return serde_json::json!({ "ok": true, "managed": true, "revision": 0 });
     }
-    let _serial = provider_lock(Provider::Opencode)
+    let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let _state = state::state_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let state_path = state::state_file();
-    handle_sync_at(
+    handle_sync_for(
+        provider,
         body,
         &state_path,
         || {
             let mode = crate::shell::settings::current_mode().as_str().to_string();
             let xlink_home = crate::shell::paths::xlink_home();
-            let vault_path = opencode_vault::vault_file();
-            opencode_vault::load_accounts_with(
+            let kind = provider.vault_kind().expect("API Key 池必须有 vault");
+            let vault_path = opencode_vault::vault_file_for(kind);
+            opencode_vault::load_accounts_with_kind(
+                kind,
                 &vault_path,
                 &mode,
                 &xlink_home,
                 crate::openai::vault::keyring_get,
             )
         },
-        || emit_changed(Some(Provider::Opencode)),
+        || emit_changed(Some(provider)),
     )
 }
 
@@ -352,8 +383,10 @@ struct SyncPlan {
     emit: bool,
 }
 
-/// 计算 OpenCode 同步结果（不读写磁盘）；冲突时更新 `st` 由调用方负责落盘并检查错误。
-fn plan_opencode_sync(
+/// 计算 API Key 池（OpenCode / MiniMax-CN）同步结果（不读写磁盘）；冲突时更新 `st`
+/// 由调用方负责落盘并检查错误。两个池的 active / 冲突 / 已管理指纹 / 路由完全隔离。
+fn plan_key_pool_sync(
+    provider: Provider,
     st: &mut SwitchState,
     accounts: &opencode_vault::OpencodeAccounts,
     refs: &[String],
@@ -361,6 +394,7 @@ fn plan_opencode_sync(
     applied_revision: Option<u64>,
     now: u64,
 ) -> SyncPlan {
+    let label = provider.label();
     let account_count = accounts.entries.len();
     let reply = |st: &SwitchState| SyncPlan {
         response: serde_json::json!({
@@ -371,7 +405,7 @@ fn plan_opencode_sync(
         save_state: false,
         emit: false,
     };
-    if st.opencode_conflict.is_some() {
+    if st.conflict_for(provider).is_some() {
         return reply(st);
     }
     let vault_hashes: HashSet<String> = accounts
@@ -379,10 +413,10 @@ fn plan_opencode_sync(
         .values()
         .filter_map(|entry| state::key_fingerprint(&entry.api_key))
         .collect();
-    let owned_hashes: HashSet<String> = st.opencode_owned_key_hashes.iter().cloned().collect();
+    let owned_hashes: HashSet<String> = st.owned_key_hashes_for(provider).iter().cloned().collect();
     let clean_refs: Vec<&String> = refs.iter().filter(|r| !r.trim().is_empty()).collect();
 
-    let Some(active_id) = st.opencode_active.clone() else {
+    let Some(active_id) = st.active_for(provider).map(str::to_string) else {
         let clears: Vec<String> = clean_refs
             .iter()
             .filter(|r| {
@@ -419,21 +453,21 @@ fn plan_opencode_sync(
     let distinct: HashSet<&str> = non_empty.iter().map(|(_, value)| *value).collect();
     let conflict_detail = if !bad_refs.is_empty() {
         Some(format!(
-            "OpenCode 凭据 {} 不属于当前账号池，已暂停自动切换",
+            "{label} 凭据 {} 不属于当前账号池，已暂停自动切换",
             bad_refs.join("、")
         ))
     } else if distinct.len() > 1 {
         let names: Vec<&str> = non_empty.iter().map(|(r, _)| r.as_str()).collect();
         Some(format!(
-            "OpenCode 多个凭据引用的当前值不一致（{}），已暂停自动切换",
+            "{label} 多个凭据引用的当前值不一致（{}），已暂停自动切换",
             names.join("、")
         ))
     } else {
         None
     };
     if let Some(detail) = conflict_detail {
-        st.opencode_conflict = Some(detail.clone());
-        st.floors.opencode = Some(now);
+        st.set_conflict_for(provider, Some(detail.clone()));
+        st.set_floor_for(provider, Some(now));
         return SyncPlan {
             response: serde_json::json!({
                 "ok": true,
@@ -470,7 +504,28 @@ fn plan_opencode_sync(
     plan
 }
 
-fn handle_sync_at(
+#[cfg(test)]
+fn plan_opencode_sync(
+    st: &mut SwitchState,
+    accounts: &opencode_vault::OpencodeAccounts,
+    refs: &[String],
+    fingerprints: &HashMap<String, String>,
+    applied_revision: Option<u64>,
+    now: u64,
+) -> SyncPlan {
+    plan_key_pool_sync(
+        Provider::Opencode,
+        st,
+        accounts,
+        refs,
+        fingerprints,
+        applied_revision,
+        now,
+    )
+}
+
+fn handle_sync_for(
+    provider: Provider,
     body: &[u8],
     state_path: &Path,
     load_vault: impl FnOnce() -> Result<opencode_vault::OpencodeAccounts, String>,
@@ -487,8 +542,8 @@ fn handle_sync_at(
             .detail
             .filter(|d| !d.trim().is_empty())
             .unwrap_or_else(|| conflict.code.clone());
-        st.opencode_conflict = Some(msg);
-        st.floors.opencode = Some(now_ms());
+        st.set_conflict_for(provider, Some(msg));
+        st.set_floor_for(provider, Some(now_ms()));
         if state::save_state(state_path, &st).is_err() {
             return serde_json::json!({ "ok": false, "error": "state-save-failed" });
         }
@@ -498,7 +553,8 @@ fn handle_sync_at(
     let Ok(accounts) = load_vault() else {
         return serde_json::json!({ "ok": false, "error": "vault_unavailable" });
     };
-    let plan = plan_opencode_sync(
+    let plan = plan_key_pool_sync(
+        provider,
         &mut st,
         &accounts,
         &req.refs,
@@ -513,6 +569,16 @@ fn handle_sync_at(
         on_emit();
     }
     plan.response
+}
+
+#[cfg(test)]
+fn handle_sync_at(
+    body: &[u8],
+    state_path: &Path,
+    load_vault: impl FnOnce() -> Result<opencode_vault::OpencodeAccounts, String>,
+    on_emit: impl FnOnce(),
+) -> serde_json::Value {
+    handle_sync_for(Provider::Opencode, body, state_path, load_vault, on_emit)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,7 +616,7 @@ pub(crate) fn decide_quota_hit(
             cooled_account: None,
         };
     }
-    if provider == Provider::Opencode && state.opencode_conflict.is_some() {
+    if provider.is_key_pool() && state.conflict_for(provider).is_some() {
         return Decision {
             retry: false,
             next_active: None,
@@ -558,11 +624,7 @@ pub(crate) fn decide_quota_hit(
             cooled_account: None,
         };
     }
-    let floor = match provider {
-        Provider::Chatgpt => state.floors.chatgpt,
-        Provider::Opencode => state.floors.opencode,
-    };
-    if let Some(floor_ms) = floor {
+    if let Some(floor_ms) = state.floor_for(provider) {
         if start_time_ms < floor_ms {
             return Decision {
                 retry: false,
@@ -580,11 +642,7 @@ pub(crate) fn decide_quota_hit(
             cooled_account: None,
         };
     }
-    let changed_at = match provider {
-        Provider::Chatgpt => state.active_changed_at.chatgpt,
-        Provider::Opencode => state.active_changed_at.opencode,
-    };
-    if let Some(changed) = changed_at {
+    if let Some(changed) = state.active_changed_at_for(provider) {
         if start_time_ms <= changed {
             return Decision {
                 retry: true,
@@ -633,19 +691,9 @@ fn next_switch_candidate(
     now: u64,
 ) -> Result<String, &'static str> {
     let ids: Vec<String> = candidates.iter().map(|c| c.id.clone()).collect();
-    let saved_order = match provider {
-        Provider::Chatgpt => &state.order.chatgpt,
-        Provider::Opencode => &state.order.opencode,
-    };
-    let ordered = effective_order(saved_order, &ids);
-    let paused = match provider {
-        Provider::Chatgpt => &state.paused.chatgpt,
-        Provider::Opencode => &state.paused.opencode,
-    };
-    let cooldowns = match provider {
-        Provider::Chatgpt => &state.cooldowns.chatgpt,
-        Provider::Opencode => &state.cooldowns.opencode,
-    };
+    let ordered = effective_order(state.order_for(provider), &ids);
+    let paused = state.paused_for(provider);
+    let cooldowns = state.cooldowns_for(provider);
     // active 不在候选集时不跳过首项，从索引 0 开始遍历全部候选。
     let (start_idx, first_offset) = match ordered.iter().position(|id| id == active) {
         Some(idx) => (idx, 1),
@@ -810,10 +858,12 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 .collect();
             (snap.active, list)
         }
-        Provider::Opencode => {
+        Provider::Opencode | Provider::MinimaxCn => {
             let xlink_home = crate::shell::paths::xlink_home();
-            let vault_path = opencode_vault::vault_file();
-            let Ok(accounts) = opencode_vault::load_accounts_with(
+            let kind = provider.vault_kind().expect("API Key 池必须有 vault");
+            let vault_path = opencode_vault::vault_file_for(kind);
+            let Ok(accounts) = opencode_vault::load_accounts_with_kind(
+                kind,
                 &vault_path,
                 &mode,
                 &xlink_home,
@@ -821,8 +871,8 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             ) else {
                 return serde_json::json!({ "retry": false, "reason": "vault-unavailable" });
             };
-            let list = opencode_candidates(&accounts);
-            (st.opencode_active.clone(), list)
+            let list = vault_candidates(&accounts);
+            (st.active_for(provider).map(str::to_string), list)
         }
     };
 
@@ -848,11 +898,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     }
 
     if let Some((cooled_id, until)) = decision.cooled_account {
-        let map = match provider {
-            Provider::Chatgpt => &mut st.cooldowns.chatgpt,
-            Provider::Opencode => &mut st.cooldowns.opencode,
-        };
-        map.insert(cooled_id, until);
+        st.cooldowns_for_mut(provider).insert(cooled_id, until);
     }
 
     let previous_revision = st.revision;
@@ -871,8 +917,8 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                         switch_failed = true;
                     }
                 }
-                Provider::Opencode => {
-                    st.opencode_active = Some(target_id.clone());
+                Provider::Opencode | Provider::MinimaxCn => {
+                    st.set_active_for(provider, Some(target_id.clone()));
                     st.revision = st.revision.wrapping_add(1);
                 }
             }
@@ -899,10 +945,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 }
                 return response;
             }
-            match provider {
-                Provider::Chatgpt => st.active_changed_at.chatgpt = Some(now),
-                Provider::Opencode => st.active_changed_at.opencode = Some(now),
-            }
+            st.set_active_changed_at_for(provider, Some(now));
             st.last_result = Some(SwitchResult {
                 at: now,
                 provider: provider.as_str().to_string(),
@@ -916,7 +959,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 // ChatGPT 的 vault 已切到目标账号；OpenCode 的 active 仍以未落盘的旧状态为准。
                 let actual_active = match provider {
                     Provider::Chatgpt => Some(target_id),
-                    Provider::Opencode => current_active,
+                    Provider::Opencode | Provider::MinimaxCn => current_active,
                 };
                 if provider == Provider::Chatgpt {
                     emit_changed(Some(provider));
@@ -981,7 +1024,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     })
 }
 
-fn opencode_candidates(accounts: &opencode_vault::OpencodeAccounts) -> Vec<CandidateInfo> {
+fn vault_candidates(accounts: &opencode_vault::OpencodeAccounts) -> Vec<CandidateInfo> {
     accounts
         .entries
         .values()
@@ -1036,7 +1079,7 @@ fn usage_reading_from_outcome(outcome: FetchOutcome) -> Option<UsageReading> {
                 reading.five_hour = Some(window);
                 reliable = true;
             }
-            "7d" => {
+            "7d" | "weekly" => {
                 reading.seven_day = Some(window);
                 reliable = true;
             }
@@ -1174,6 +1217,7 @@ struct UsageGuardSnapshot {
 }
 
 fn usage_guard_snapshot(
+    provider: Provider,
     st: &SwitchState,
     accounts: &opencode_vault::OpencodeAccounts,
     now: u64,
@@ -1181,13 +1225,13 @@ fn usage_guard_snapshot(
     if !st.enabled {
         return Err("disabled");
     }
-    if !st.usage_guard.enabled {
+    if !st.usage_guard_for(provider).enabled {
         return Err("usage-guard-disabled");
     }
-    if st.opencode_conflict.is_some() {
+    if st.conflict_for(provider).is_some() {
         return Err("credential-conflict");
     }
-    let Some(active_id) = st.opencode_active.clone() else {
+    let Some(active_id) = st.active_for(provider).map(str::to_string) else {
         return Err("not-signed-in");
     };
     let Some(entry) = accounts.entries.get(&active_id) else {
@@ -1196,24 +1240,19 @@ fn usage_guard_snapshot(
     let Some(fingerprint) = state::key_fingerprint(&entry.api_key) else {
         return Err("active-key-unavailable");
     };
-    next_switch_candidate(
-        st,
-        Provider::Opencode,
-        &active_id,
-        &opencode_candidates(accounts),
-        now,
-    )?;
+    next_switch_candidate(st, provider, &active_id, &vault_candidates(accounts), now)?;
     Ok(UsageGuardSnapshot {
         active_id,
         api_key: entry.api_key.trim().to_string(),
         fingerprint,
         revision: st.revision,
-        guard: st.usage_guard.clone(),
+        guard: st.usage_guard_for(provider).clone(),
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_usage_guard_at(
+fn handle_usage_guard_for(
+    provider: Provider,
     scope: &str,
     body: &[u8],
     state_path: &Path,
@@ -1229,12 +1268,12 @@ fn handle_usage_guard_at(
     if req.instance != scope {
         return usage_guard_reply(false, "instance-mismatch");
     }
-    if Provider::from_route(&req.provider) != Some(Provider::Opencode) {
+    if !provider.is_key_pool() || Provider::from_route(&req.provider) != Some(provider) {
         return usage_guard_reply(false, "unsupported-provider");
     }
 
     let snapshot = {
-        let _serial = provider_lock(Provider::Opencode)
+        let _serial = provider_lock(provider)
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         let _state = state::state_lock()
@@ -1243,13 +1282,13 @@ fn handle_usage_guard_at(
         let Ok(st) = state::load_state(state_path) else {
             return usage_guard_reply(false, "state-unavailable");
         };
-        if !st.enabled || !st.usage_guard.enabled {
+        if !st.enabled || !st.usage_guard_for(provider).enabled {
             return usage_guard_reply(false, "disabled");
         }
         let Ok(accounts) = load_vault() else {
             return usage_guard_reply(false, "vault-unavailable");
         };
-        match usage_guard_snapshot(&st, &accounts, now()) {
+        match usage_guard_snapshot(provider, &st, &accounts, now()) {
             Ok(snapshot) => snapshot,
             Err(reason) => return usage_guard_reply(false, reason),
         }
@@ -1263,7 +1302,7 @@ fn handle_usage_guard_at(
         return usage_guard_reply(false, "below-threshold");
     };
 
-    let _serial = provider_lock(Provider::Opencode)
+    let _serial = provider_lock(provider)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let _state = state::state_lock()
@@ -1272,15 +1311,15 @@ fn handle_usage_guard_at(
     let Ok(mut st) = state::load_state(state_path) else {
         return usage_guard_reply(false, "state-unavailable");
     };
-    if !st.enabled || !st.usage_guard.enabled {
+    if !st.enabled || !st.usage_guard_for(provider).enabled {
         return usage_guard_reply(false, "disabled");
     }
     let Ok(accounts) = load_vault() else {
         return usage_guard_reply(false, "vault-unavailable");
     };
-    if st.usage_guard != snapshot.guard
+    if st.usage_guard_for(provider) != &snapshot.guard
         || st.revision != snapshot.revision
-        || st.opencode_active.as_deref() != Some(snapshot.active_id.as_str())
+        || st.active_for(provider) != Some(snapshot.active_id.as_str())
     {
         return usage_guard_reply(false, "state-changed");
     }
@@ -1294,9 +1333,9 @@ fn handle_usage_guard_at(
     let now = now();
     let decision = decide_quota_hit(
         &st,
-        Provider::Opencode,
+        provider,
         Some(&snapshot.active_id),
-        &opencode_candidates(&accounts),
+        &vault_candidates(&accounts),
         false,
         now,
         Some(until),
@@ -1313,15 +1352,14 @@ fn handle_usage_guard_at(
     }
 
     let previous_revision = st.revision;
-    st.opencode_active = Some(next_active.clone());
+    st.set_active_for(provider, Some(next_active.clone()));
     st.revision = st.revision.wrapping_add(1);
-    st.active_changed_at.opencode = Some(now);
-    st.cooldowns
-        .opencode
+    st.set_active_changed_at_for(provider, Some(now));
+    st.cooldowns_for_mut(provider)
         .insert(snapshot.active_id.clone(), until);
     st.last_result = Some(SwitchResult {
         at: now,
-        provider: Provider::Opencode.as_str().to_string(),
+        provider: provider.as_str().to_string(),
         instance: (!req.instance.is_empty()).then(|| req.instance.clone()),
         from: Some(snapshot.active_id.clone()),
         to: Some(next_active.clone()),
@@ -1345,27 +1383,74 @@ fn handle_usage_guard_at(
     })
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn handle_usage_guard_at(
+    scope: &str,
+    body: &[u8],
+    state_path: &Path,
+    load_vault: &dyn Fn() -> Result<opencode_vault::OpencodeAccounts, String>,
+    fetch: &dyn Fn(&str) -> FetchOutcome,
+    now: &dyn Fn() -> u64,
+    save_state: &dyn Fn(&Path, &SwitchState) -> Result<(), String>,
+    on_emit: &dyn Fn(),
+) -> serde_json::Value {
+    handle_usage_guard_for(
+        Provider::Opencode,
+        scope,
+        body,
+        state_path,
+        load_vault,
+        fetch,
+        now,
+        save_state,
+        on_emit,
+    )
+}
+
 pub(crate) fn handle_usage_guard(scope: &str, body: &[u8]) -> serde_json::Value {
+    let Ok(req) = serde_json::from_slice::<UsageGuardRequest>(body) else {
+        return usage_guard_reply(false, "invalid-request");
+    };
+    if req.instance != scope {
+        return usage_guard_reply(false, "instance-mismatch");
+    }
+    let Some(provider) = Provider::from_route(&req.provider) else {
+        return usage_guard_reply(false, "unsupported-provider");
+    };
+    if !provider.is_key_pool() {
+        return usage_guard_reply(false, "unsupported-provider");
+    }
     let mode = crate::shell::settings::current_mode().as_str().to_string();
     let xlink_home = crate::shell::paths::xlink_home();
-    let vault_path = opencode_vault::vault_file();
+    let kind = provider.vault_kind().expect("API Key 池必须有 vault");
+    let vault_path = opencode_vault::vault_file_for(kind);
     let state_path = state::state_file();
-    handle_usage_guard_at(
+    handle_usage_guard_for(
+        provider,
         scope,
         body,
         &state_path,
         &|| {
-            opencode_vault::load_accounts_with(
+            opencode_vault::load_accounts_with_kind(
+                kind,
                 &vault_path,
                 &mode,
                 &xlink_home,
                 crate::openai::vault::keyring_get,
             )
         },
-        &|key| crate::usage::subscription_opencode::fetch(key),
+        &|key| match provider {
+            Provider::Opencode => crate::usage::subscription_opencode::fetch(key),
+            Provider::MinimaxCn => crate::usage::subscription::fetch_minimax(
+                crate::usage::subscription::PROVIDER_MINIMAX_CN,
+                key,
+            ),
+            Provider::Chatgpt => unreachable!("ChatGPT 不使用 API Key 用量阈值"),
+        },
         &|| now_ms(),
         &|path, st| state::save_state(path, st),
-        &|| emit_changed(Some(Provider::Opencode)),
+        &|| emit_changed(Some(provider)),
     )
 }
 
@@ -1480,10 +1565,13 @@ mod tests {
         };
         assert!(cap.ready(Provider::Chatgpt));
         assert!(!cap.ready(Provider::Opencode));
+        assert!(!cap.ready(Provider::MinimaxCn));
         cap.credentials_ready = true;
         assert!(cap.ready(Provider::Opencode));
+        assert!(cap.ready(Provider::MinimaxCn));
         cap.pre_step = false;
         assert!(!cap.ready(Provider::Opencode));
+        assert!(!cap.ready(Provider::MinimaxCn));
         cap.kernel_request_finish = false;
         assert!(!cap.ready(Provider::Chatgpt));
         let body = br#"{"instance":"dsh:a","provider":"opencode","attemptId":"a"}"#;
@@ -2473,5 +2561,221 @@ mod tests {
         assert_eq!(saved.revision, 3);
         assert_eq!(saved.opencode_active.as_deref(), Some("oc-a"));
         assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn provider_routes_match_minimax_cn_strictly() {
+        assert_eq!(
+            Provider::from_route("minimax-cn"),
+            Some(Provider::MinimaxCn)
+        );
+        assert_eq!(
+            Provider::from_route("minimax_cn"),
+            Some(Provider::MinimaxCn)
+        );
+        for route in [
+            "minimax",
+            "minimax-en",
+            "minimax-intl",
+            "minimax-2api",
+            "minimax_cn_2api",
+            "minimax-cn-2api",
+            "openai",
+        ] {
+            assert_eq!(Provider::from_route(route), None, "route={route}");
+        }
+        assert_eq!(Provider::MinimaxCn.as_str(), "minimax_cn");
+        assert!(Provider::MinimaxCn.is_key_pool());
+        assert!(!Provider::Chatgpt.is_key_pool());
+    }
+
+    #[test]
+    fn minimax_cn_sync_plan_uses_its_own_vault_state_and_conflict_floor() {
+        let accounts = oc_pool(&[("mmcn-1", "sk-mm-managed")]);
+        let mut st = SwitchState::default();
+        st.minimax_cn_active = Some("mmcn-1".into());
+        st.revision = 2;
+        let refs = vec!["MINIMAX_CN_API_KEY".to_string()];
+        let fingerprints = HashMap::from([(refs[0].clone(), fingerprint("sk-mm-managed"))]);
+        let plan = plan_key_pool_sync(
+            Provider::MinimaxCn,
+            &mut st,
+            &accounts,
+            &refs,
+            &fingerprints,
+            Some(1),
+            10,
+        );
+        assert_eq!(plan.response["writes"][0]["key"], "sk-mm-managed");
+        assert!(st.minimax_cn_conflict.is_none());
+        assert!(st.opencode_conflict.is_none());
+
+        let foreign = HashMap::from([(refs[0].clone(), fingerprint("sk-foreign"))]);
+        let conflict = plan_key_pool_sync(
+            Provider::MinimaxCn,
+            &mut st,
+            &accounts,
+            &refs,
+            &foreign,
+            Some(2),
+            20,
+        );
+        assert_eq!(conflict.response["conflict"], true);
+        assert!(conflict.save_state && conflict.emit);
+        let detail = conflict.response["conflictDetail"].as_str().unwrap();
+        assert!(detail.contains("MINIMAX_CN_API_KEY"), "{detail}");
+        assert!(detail.contains("MiniMax-CN"), "{detail}");
+        assert!(!conflict.response.to_string().contains("sk-mm-managed"));
+        assert!(!conflict.response.to_string().contains("sk-foreign"));
+        assert!(st.minimax_cn_conflict.is_some());
+        assert_eq!(st.floors.minimax_cn, Some(20));
+        assert!(st.opencode_conflict.is_none());
+        assert_eq!(st.floors.opencode, None);
+    }
+
+    #[test]
+    fn usage_reading_recognizes_minimax_weekly_window_and_skips_unlimited() {
+        let reading = usage_reading_from_outcome(plan_outcome(vec![
+            usage_tier("5h", 30.0, Some(100)),
+            usage_tier("weekly", 10.0, Some(200)),
+        ]))
+        .unwrap();
+        assert_eq!(reading.five_hour.unwrap().used_percent, 70.0);
+        let weekly = reading.seven_day.unwrap();
+        assert_eq!(weekly.used_percent, 90.0);
+        assert_eq!(weekly.resets_at_ms, Some(200));
+
+        let unlimited_weekly = usage_reading_from_outcome(plan_outcome(vec![
+            usage_tier("5h", 30.0, Some(100)),
+            CacheTier {
+                unlimited: true,
+                ..usage_tier("weekly", 0.0, None)
+            },
+        ]))
+        .unwrap();
+        assert!(unlimited_weekly.seven_day.is_none());
+        assert!(usage_reading_from_outcome(plan_outcome(vec![CacheTier {
+            unlimited: true,
+            ..usage_tier("weekly", 0.0, None)
+        }]))
+        .is_none());
+    }
+
+    #[test]
+    fn minimax_cn_usage_guard_uses_independent_threshold_and_switch_fields() {
+        let now = 120_000u64;
+        let key_a = unique_usage_key("mm-a");
+        let key_b = unique_usage_key("mm-b");
+        let accounts = oc_pool(&[("mmcn-a", key_a.as_str()), ("mmcn-b", key_b.as_str())]);
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.minimax_cn_usage_guard.enabled = true;
+        st.minimax_cn_usage_guard.five_hour_percent = 80;
+        st.minimax_cn_usage_guard.seven_day_percent = 80;
+        st.minimax_cn_active = Some("mmcn-a".into());
+        st.order.minimax_cn = vec!["mmcn-a".into(), "mmcn-b".into()];
+        st.opencode_active = Some("oc-untouched".into());
+        st.order.opencode = vec!["oc-untouched".into()];
+        st.revision = 1;
+        let state_path = usage_test_state_path("minimax-guard");
+        state::save_state(&state_path, &st).unwrap();
+        let scope = "dsh:usage-test";
+        let body = serde_json::json!({ "provider": "minimax-cn", "instance": scope }).to_string();
+        let fetch = |key: &str| {
+            assert_eq!(key, key_a.trim());
+            plan_outcome(vec![usage_tier("5h", 10.0, Some(now + 1_000))])
+        };
+        let emitted = std::cell::Cell::new(0usize);
+        let response = handle_usage_guard_for(
+            Provider::MinimaxCn,
+            scope,
+            body.as_bytes(),
+            &state_path,
+            &|| Ok(accounts.clone()),
+            &fetch,
+            &|| now,
+            &|path, state| state::save_state(path, state),
+            &|| emitted.set(emitted.get() + 1),
+        );
+        assert_eq!(response["switched"], true);
+        assert_eq!(response["activeAccountId"], "mmcn-b");
+        assert_eq!(response["reason"], "usage-threshold-switched");
+        assert_eq!(emitted.get(), 1);
+        let saved = state::load_state(&state_path).unwrap();
+        assert_eq!(saved.minimax_cn_active.as_deref(), Some("mmcn-b"));
+        assert_eq!(saved.opencode_active.as_deref(), Some("oc-untouched"));
+        assert_eq!(saved.active_changed_at.minimax_cn, Some(now));
+        assert_eq!(saved.active_changed_at.opencode, None);
+        assert_eq!(
+            saved.cooldowns.minimax_cn.get("mmcn-a"),
+            Some(&(now + 1_000))
+        );
+        assert!(saved.cooldowns.opencode.is_empty());
+        assert_eq!(saved.order.minimax_cn, vec!["mmcn-a", "mmcn-b"]);
+        assert_eq!(saved.order.opencode, vec!["oc-untouched"]);
+        assert_eq!(saved.revision, 2);
+        assert_eq!(saved.last_result.as_ref().unwrap().provider, "minimax_cn");
+        assert_eq!(
+            saved.last_result.as_ref().unwrap().reason,
+            "usage-threshold-switched"
+        );
+        assert!(!saved.usage_guard.enabled);
+        assert!(saved.minimax_cn_usage_guard.enabled);
+
+        let mut opencode_only = SwitchState::default();
+        opencode_only.enabled = true;
+        opencode_only.usage_guard.enabled = true;
+        opencode_only.minimax_cn_usage_guard.enabled = false;
+        opencode_only.minimax_cn_active = Some("mmcn-a".into());
+        let state_path_disabled = usage_test_state_path("minimax-guard-disabled");
+        state::save_state(&state_path_disabled, &opencode_only).unwrap();
+        let never = |_: &str| -> FetchOutcome { panic!("minimax guard disabled must not fetch") };
+        let disabled = handle_usage_guard_for(
+            Provider::MinimaxCn,
+            scope,
+            body.as_bytes(),
+            &state_path_disabled,
+            &|| Ok(accounts.clone()),
+            &never,
+            &|| now,
+            &|path, state| state::save_state(path, state),
+            &|| {},
+        );
+        assert_eq!(disabled["switched"], false);
+        assert_eq!(disabled["reason"], "disabled");
+        let _ = std::fs::remove_dir_all(state_path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(state_path_disabled.parent().unwrap());
+    }
+
+    #[test]
+    fn minimax_cn_conflict_blocks_retry_without_affecting_opencode() {
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.minimax_cn_conflict = Some("MMCN 冲突".into());
+        let blocked = decide_quota_hit(
+            &st,
+            Provider::MinimaxCn,
+            Some("mmcn-1"),
+            &[c("mmcn-1", false), c("mmcn-2", false)],
+            false,
+            1_000,
+            None,
+            2_000,
+        );
+        assert!(!blocked.retry);
+        assert_eq!(blocked.reason, "credential-conflict");
+        let opencode = decide_quota_hit(
+            &st,
+            Provider::Opencode,
+            Some("oc-1"),
+            &[c("oc-1", false), c("oc-2", false)],
+            false,
+            1_000,
+            None,
+            2_000,
+        );
+        assert!(opencode.retry);
+        assert_eq!(opencode.reason, "switched");
+        assert_eq!(opencode.next_active.as_deref(), Some("oc-2"));
     }
 }

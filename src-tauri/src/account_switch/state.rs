@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::broker::Provider;
+
 pub(crate) const DEFAULT_COOLDOWN_MS: u64 = 5 * 60 * 60 * 1000;
 pub(crate) const MAX_OWNED_KEY_HASHES: usize = 64;
 pub(crate) const USAGE_GUARD_DEFAULT_PERCENT: u8 = 80;
@@ -46,6 +48,8 @@ pub(crate) struct ProviderLists {
     pub(crate) chatgpt: Vec<String>,
     #[serde(default)]
     pub(crate) opencode: Vec<String>,
+    #[serde(default)]
+    pub(crate) minimax_cn: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -55,6 +59,8 @@ pub(crate) struct ProviderCooldowns {
     pub(crate) chatgpt: HashMap<String, u64>,
     #[serde(default)]
     pub(crate) opencode: HashMap<String, u64>,
+    #[serde(default)]
+    pub(crate) minimax_cn: HashMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -64,6 +70,8 @@ pub(crate) struct ProviderTimestamps {
     pub(crate) chatgpt: Option<u64>,
     #[serde(default)]
     pub(crate) opencode: Option<u64>,
+    #[serde(default)]
+    pub(crate) minimax_cn: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -85,8 +93,12 @@ pub(crate) struct SwitchResult {
 pub(crate) struct SwitchState {
     #[serde(default)]
     pub(crate) enabled: bool,
+    /// OpenCode 专用用量阈值配置；MiniMax-CN 使用独立的 `minimax_cn_usage_guard`。
     #[serde(default)]
     pub(crate) usage_guard: UsageGuard,
+    /// MiniMax 国内站独立的用量阈值配置，与 OpenCode 互不干扰。
+    #[serde(default)]
+    pub(crate) minimax_cn_usage_guard: UsageGuard,
     /// ChatGPT 账号自定义别名（sub -> 别名）；空别名不写入，恢复默认。
     #[serde(default)]
     pub(crate) chatgpt_aliases: HashMap<String, String>,
@@ -108,10 +120,166 @@ pub(crate) struct SwitchState {
     pub(crate) floors: ProviderTimestamps,
     #[serde(default)]
     pub(crate) opencode_conflict: Option<String>,
+    /// MiniMax 国内站当前全局 active 账号 ID。
+    #[serde(default)]
+    pub(crate) minimax_cn_active: Option<String>,
+    /// 已从 vault 移除的 MiniMax-CN Key 指纹（最多 64 个）。
+    #[serde(default)]
+    pub(crate) minimax_cn_owned_key_hashes: Vec<String>,
+    #[serde(default)]
+    pub(crate) minimax_cn_conflict: Option<String>,
     #[serde(default)]
     pub(crate) revision: u64,
     #[serde(default)]
     pub(crate) last_result: Option<SwitchResult>,
+}
+
+impl SwitchState {
+    pub(crate) fn order_for(&self, provider: Provider) -> &Vec<String> {
+        match provider {
+            Provider::Chatgpt => &self.order.chatgpt,
+            Provider::Opencode => &self.order.opencode,
+            Provider::MinimaxCn => &self.order.minimax_cn,
+        }
+    }
+
+    pub(crate) fn order_for_mut(&mut self, provider: Provider) -> &mut Vec<String> {
+        match provider {
+            Provider::Chatgpt => &mut self.order.chatgpt,
+            Provider::Opencode => &mut self.order.opencode,
+            Provider::MinimaxCn => &mut self.order.minimax_cn,
+        }
+    }
+
+    pub(crate) fn paused_for(&self, provider: Provider) -> &Vec<String> {
+        match provider {
+            Provider::Chatgpt => &self.paused.chatgpt,
+            Provider::Opencode => &self.paused.opencode,
+            Provider::MinimaxCn => &self.paused.minimax_cn,
+        }
+    }
+
+    pub(crate) fn paused_for_mut(&mut self, provider: Provider) -> &mut Vec<String> {
+        match provider {
+            Provider::Chatgpt => &mut self.paused.chatgpt,
+            Provider::Opencode => &mut self.paused.opencode,
+            Provider::MinimaxCn => &mut self.paused.minimax_cn,
+        }
+    }
+
+    pub(crate) fn cooldowns_for(&self, provider: Provider) -> &HashMap<String, u64> {
+        match provider {
+            Provider::Chatgpt => &self.cooldowns.chatgpt,
+            Provider::Opencode => &self.cooldowns.opencode,
+            Provider::MinimaxCn => &self.cooldowns.minimax_cn,
+        }
+    }
+
+    pub(crate) fn cooldowns_for_mut(&mut self, provider: Provider) -> &mut HashMap<String, u64> {
+        match provider {
+            Provider::Chatgpt => &mut self.cooldowns.chatgpt,
+            Provider::Opencode => &mut self.cooldowns.opencode,
+            Provider::MinimaxCn => &mut self.cooldowns.minimax_cn,
+        }
+    }
+
+    pub(crate) fn floor_for(&self, provider: Provider) -> Option<u64> {
+        match provider {
+            Provider::Chatgpt => self.floors.chatgpt,
+            Provider::Opencode => self.floors.opencode,
+            Provider::MinimaxCn => self.floors.minimax_cn,
+        }
+    }
+
+    pub(crate) fn set_floor_for(&mut self, provider: Provider, value: Option<u64>) {
+        match provider {
+            Provider::Chatgpt => self.floors.chatgpt = value,
+            Provider::Opencode => self.floors.opencode = value,
+            Provider::MinimaxCn => self.floors.minimax_cn = value,
+        }
+    }
+
+    pub(crate) fn active_changed_at_for(&self, provider: Provider) -> Option<u64> {
+        match provider {
+            Provider::Chatgpt => self.active_changed_at.chatgpt,
+            Provider::Opencode => self.active_changed_at.opencode,
+            Provider::MinimaxCn => self.active_changed_at.minimax_cn,
+        }
+    }
+
+    pub(crate) fn set_active_changed_at_for(&mut self, provider: Provider, value: Option<u64>) {
+        match provider {
+            Provider::Chatgpt => self.active_changed_at.chatgpt = value,
+            Provider::Opencode => self.active_changed_at.opencode = value,
+            Provider::MinimaxCn => self.active_changed_at.minimax_cn = value,
+        }
+    }
+
+    /// 仅 API Key 池（OpenCode / MiniMax-CN）有壳侧 active；ChatGPT 以 vault 为准。
+    pub(crate) fn active_for(&self, provider: Provider) -> Option<&str> {
+        match provider {
+            Provider::Chatgpt => None,
+            Provider::Opencode => self.opencode_active.as_deref(),
+            Provider::MinimaxCn => self.minimax_cn_active.as_deref(),
+        }
+    }
+
+    pub(crate) fn set_active_for(&mut self, provider: Provider, value: Option<String>) {
+        match provider {
+            Provider::Chatgpt => {}
+            Provider::Opencode => self.opencode_active = value,
+            Provider::MinimaxCn => self.minimax_cn_active = value,
+        }
+    }
+
+    pub(crate) fn owned_key_hashes_for(&self, provider: Provider) -> &[String] {
+        match provider {
+            Provider::Chatgpt => &[],
+            Provider::Opencode => &self.opencode_owned_key_hashes,
+            Provider::MinimaxCn => &self.minimax_cn_owned_key_hashes,
+        }
+    }
+
+    pub(crate) fn owned_key_hashes_for_mut(
+        &mut self,
+        provider: Provider,
+    ) -> Option<&mut Vec<String>> {
+        match provider {
+            Provider::Chatgpt => None,
+            Provider::Opencode => Some(&mut self.opencode_owned_key_hashes),
+            Provider::MinimaxCn => Some(&mut self.minimax_cn_owned_key_hashes),
+        }
+    }
+
+    pub(crate) fn conflict_for(&self, provider: Provider) -> Option<&str> {
+        match provider {
+            Provider::Chatgpt => None,
+            Provider::Opencode => self.opencode_conflict.as_deref(),
+            Provider::MinimaxCn => self.minimax_cn_conflict.as_deref(),
+        }
+    }
+
+    pub(crate) fn set_conflict_for(&mut self, provider: Provider, value: Option<String>) {
+        match provider {
+            Provider::Chatgpt => {}
+            Provider::Opencode => self.opencode_conflict = value,
+            Provider::MinimaxCn => self.minimax_cn_conflict = value,
+        }
+    }
+
+    pub(crate) fn usage_guard_for(&self, provider: Provider) -> &UsageGuard {
+        match provider {
+            Provider::Chatgpt | Provider::Opencode => &self.usage_guard,
+            Provider::MinimaxCn => &self.minimax_cn_usage_guard,
+        }
+    }
+
+    pub(crate) fn usage_guard_for_mut(&mut self, provider: Provider) -> &mut UsageGuard {
+        match provider {
+            Provider::Chatgpt | Provider::Opencode => &mut self.usage_guard,
+            Provider::MinimaxCn => &mut self.minimax_cn_usage_guard,
+        }
+    }
 }
 
 pub(crate) fn state_dir() -> PathBuf {
@@ -195,21 +363,25 @@ pub(crate) fn key_fingerprint(api_key: &str) -> Option<String> {
     Some(crate::shell::digest::hex(&digest[..]))
 }
 
-/// 记录已纳管 Key 的指纹：去重，超过 64 个时淘汰最旧的。
-pub(crate) fn remember_owned_key_hash(state: &mut SwitchState, api_key: &str) {
+/// 记录已纳管 Key 的指纹：按 provider 隔离，去重，超过 64 个时淘汰最旧的。
+pub(crate) fn remember_owned_key_hash_for(
+    state: &mut SwitchState,
+    provider: Provider,
+    api_key: &str,
+) {
     let Some(hash) = key_fingerprint(api_key) else {
         return;
     };
-    if state.opencode_owned_key_hashes.contains(&hash) {
+    let Some(hashes) = state.owned_key_hashes_for_mut(provider) else {
+        return;
+    };
+    if hashes.contains(&hash) {
         return;
     }
-    state.opencode_owned_key_hashes.push(hash);
-    let overflow = state
-        .opencode_owned_key_hashes
-        .len()
-        .saturating_sub(MAX_OWNED_KEY_HASHES);
+    hashes.push(hash);
+    let overflow = hashes.len().saturating_sub(MAX_OWNED_KEY_HASHES);
     if overflow > 0 {
-        state.opencode_owned_key_hashes.drain(0..overflow);
+        hashes.drain(0..overflow);
     }
 }
 
@@ -247,11 +419,11 @@ mod tests {
     fn owned_key_hashes_dedupe_and_cap_at_64() {
         let mut st = SwitchState::default();
         let first = key_fingerprint("sk-first").unwrap();
-        remember_owned_key_hash(&mut st, " sk-first ");
-        remember_owned_key_hash(&mut st, "sk-first");
+        remember_owned_key_hash_for(&mut st, Provider::Opencode, " sk-first ");
+        remember_owned_key_hash_for(&mut st, Provider::Opencode, "sk-first");
         assert_eq!(st.opencode_owned_key_hashes, vec![first.clone()]);
         for i in 0..80 {
-            remember_owned_key_hash(&mut st, &format!("sk-{i}"));
+            remember_owned_key_hash_for(&mut st, Provider::Opencode, &format!("sk-{i}"));
         }
         assert_eq!(st.opencode_owned_key_hashes.len(), 64);
         assert!(!st.opencode_owned_key_hashes.contains(&first));
@@ -260,7 +432,7 @@ mod tests {
     #[test]
     fn owned_key_hashes_use_camel_case_and_tolerate_old_state() {
         let mut st = SwitchState::default();
-        remember_owned_key_hash(&mut st, "sk-one");
+        remember_owned_key_hash_for(&mut st, Provider::Opencode, "sk-one");
         let json = serde_json::to_value(&st).unwrap();
         assert_eq!(
             json["opencodeOwnedKeyHashes"][0],
@@ -328,5 +500,52 @@ mod tests {
         assert_eq!(json["usageGuard"]["sevenDayPercent"], 90);
         assert_eq!(json["chatgptAliases"]["sub-1"], "主号");
         assert_eq!(serde_json::from_value::<SwitchState>(json).unwrap(), state);
+    }
+
+    #[test]
+    fn minimax_cn_state_fields_default_and_serialize_camel_case() {
+        let old: SwitchState = serde_json::from_str("{}").unwrap();
+        assert!(old.minimax_cn_active.is_none());
+        assert!(old.minimax_cn_owned_key_hashes.is_empty());
+        assert!(old.minimax_cn_conflict.is_none());
+        assert!(!old.minimax_cn_usage_guard.enabled);
+        assert_eq!(old.minimax_cn_usage_guard.five_hour_percent, 80);
+        assert_eq!(old.minimax_cn_usage_guard.seven_day_percent, 80);
+        assert!(old.order.minimax_cn.is_empty());
+        assert!(old.paused.minimax_cn.is_empty());
+        assert!(old.cooldowns.minimax_cn.is_empty());
+        assert!(old.floors.minimax_cn.is_none());
+        assert!(old.active_changed_at.minimax_cn.is_none());
+
+        let mut st = SwitchState::default();
+        st.minimax_cn_active = Some("mmcn-1".into());
+        st.minimax_cn_usage_guard.enabled = true;
+        st.minimax_cn_usage_guard.five_hour_percent = 70;
+        st.minimax_cn_usage_guard.seven_day_percent = 90;
+        remember_owned_key_hash_for(&mut st, Provider::MinimaxCn, "sk-mm");
+        assert!(st.opencode_owned_key_hashes.is_empty());
+        assert_eq!(st.minimax_cn_owned_key_hashes.len(), 1);
+        let json = serde_json::to_value(&st).unwrap();
+        assert_eq!(json["minimaxCnActive"], "mmcn-1");
+        assert_eq!(json["minimaxCnUsageGuard"]["enabled"], true);
+        assert_eq!(json["minimaxCnUsageGuard"]["fiveHourPercent"], 70);
+        assert_eq!(json["minimaxCnUsageGuard"]["sevenDayPercent"], 90);
+        assert!(json["order"].get("minimaxCn").is_some());
+        assert_eq!(serde_json::from_value::<SwitchState>(json).unwrap(), st);
+    }
+
+    #[test]
+    fn provider_dispatch_keeps_opencode_and_minimax_cn_isolated() {
+        let mut st = SwitchState::default();
+        st.set_active_for(Provider::MinimaxCn, Some("mmcn-1".into()));
+        st.set_floor_for(Provider::MinimaxCn, Some(10));
+        st.set_conflict_for(Provider::MinimaxCn, Some("c".into()));
+        st.order_for_mut(Provider::MinimaxCn).push("mmcn-1".into());
+        st.usage_guard_for_mut(Provider::MinimaxCn).enabled = true;
+        assert_eq!(st.active_for(Provider::Opencode), None);
+        assert_eq!(st.floor_for(Provider::Opencode), None);
+        assert_eq!(st.conflict_for(Provider::Opencode), None);
+        assert!(st.order_for(Provider::Opencode).is_empty());
+        assert!(!st.usage_guard_for(Provider::Opencode).enabled);
     }
 }
