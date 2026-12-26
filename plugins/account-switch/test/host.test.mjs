@@ -12,25 +12,29 @@ function sha(value) {
   return createHash('sha256').update(value.trim()).digest('hex');
 }
 
-function modelServices(routes = DEFAULT_ROUTES) {
+function modelServices(routes = DEFAULT_ROUTES, { nativeAuth = {} } = {}) {
   const entries = Object.entries(routes);
   const providers = entries.map(([provider]) => ({
     provider,
     settingsNs: 'llm-pi-ai',
     settingsPath: ['providers', provider],
+    ...(nativeAuth[provider] ? { nativeAuth: nativeAuth[provider] } : {}),
   }));
-  const profiles = Object.fromEntries(entries.map(([provider, ref]) => [provider, { apiKeyEnv: ref }]));
+  const profiles = Object.fromEntries(entries.map(([provider, ref]) => [
+    provider,
+    ref && typeof ref === 'object' ? ref : { apiKeyEnv: ref },
+  ]));
   return {
     llm: { listConfigurableProviders: () => providers },
     settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: profiles } }] },
   };
 }
 
-function makeHarness({ creds, getCredentials, bridgeHandler, env, routes } = {}) {
+function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelOptions } = {}) {
   const listeners = new Map();
   const requests = [];
   const injections = [];
-  const services = modelServices(routes);
+  const services = modelServices(routes, modelOptions);
   const ctx = {
     get: (key) => {
       if (key === 'credentials') return getCredentials ? getCredentials() : creds;
@@ -55,7 +59,7 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes } = {})
     return {
       ok: true,
       text: async () => JSON.stringify(url.endsWith('/handshake')
-        ? { chatgpt: true, opencode: true, ...out } : out),
+        ? { chatgpt: true, opencode: true, minimaxCn: true, ...out } : out),
     };
   };
   const apply = createAccountSwitchPlugin({
@@ -612,4 +616,247 @@ test('OpenCode pre-step 先循环处理用量阈值切换，再同步最终账�
   assert.equal(syncCalls, 1);
   assert.equal(values.get('OPENCODE_API_KEY'), 'sk-final');
   assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-final');
+});
+
+
+test('忽略 minimax 国际站、minimax-2api 与未知路由', async () => {
+  const { creds } = writableOpenCodeCreds(new Map([
+    ['MINIMAX_CN_API_KEY', 'sk-cn'],
+  ]));
+  const { listeners, requests } = makeHarness({
+    creds,
+    routes: { 'minimax-cn': 'MINIMAX_CN_API_KEY' },
+    bridgeHandler: (url) => {
+      if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2 };
+      return { ok: true };
+    },
+  });
+  const finish = listeners.get('agent/request-finish');
+  const preStep = listeners.get('agent/pre-step');
+  for (const provider of ['minimax', 'minimax-en', 'minimax-2api', 'minimax_cn', 'openai']) {
+    const result = await finish({
+      agent: { id: 'ignored' },
+      turn: 1,
+      step: 1,
+      attemptId: 'a1',
+      startTime: 100,
+      config: { provider },
+      reason: { kind: 'error', failure: { code: 'QUOTA' } },
+    }, () => 'pass');
+    assert.equal(result, 'pass', provider);
+    await preStep({ modelSelection: { provider } }, async () => undefined);
+  }
+  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 0);
+  assert.equal(requests.filter((r) => r.url.endsWith('/usageGuard')).length, 0);
+  assert.equal(requests.filter((r) => r.url.endsWith('/sync')).length, 0);
+});
+
+test('MiniMax-CN 路由同步独立 Key 并只触发自身的用量保护', async () => {
+  const { creds, values } = writableOpenCodeCreds(new Map([
+    ['MINIMAX_CN_API_KEY', 'sk-old'],
+  ]));
+  const { listeners, requests } = makeHarness({
+    creds,
+    routes: { 'minimax-cn': 'MINIMAX_CN_API_KEY' },
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/usageGuard')) return { switched: false };
+      if (url.endsWith('/sync')) {
+        return {
+          ok: true,
+          revision: 7,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-minimax-new' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'minimax-cn' } }, async () => {});
+  const guard = requests.find((r) => r.url.endsWith('/usageGuard'));
+  assert.deepEqual(guard.body, { provider: 'minimax-cn', instance: 'dsh/default' });
+  const sync = requests.find((r) => r.url.endsWith('/sync'));
+  assert.equal(sync.body.provider, 'minimax-cn');
+  assert.deepEqual(sync.body.refs, ['MINIMAX_CN_API_KEY']);
+  assert.deepEqual(sync.body.fingerprints, { MINIMAX_CN_API_KEY: sha('sk-old') });
+  assert.equal(sync.body.appliedRevision, null);
+  assert.equal(values.get('MINIMAX_CN_API_KEY'), 'sk-minimax-new');
+});
+
+test('MiniMax-CN 内置路由未写 apiKeyEnv 时回退唯一原生默认 env，自定义多 env 不猜', async () => {
+  const { creds, values } = writableOpenCodeCreds(new Map([
+    ['MINIMAX_CN_API_KEY', 'sk-old'],
+  ]));
+  const { listeners, requests } = makeHarness({
+    creds,
+    routes: { 'minimax-cn': {} },
+    modelOptions: {
+      nativeAuth: { 'minimax-cn': { env: ['MINIMAX_CN_API_KEY'] } },
+    },
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/sync')) {
+        if (body.conflict) return { ok: true };
+        return {
+          ok: true,
+          revision: 3,
+          accountCount: 1,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-fallback' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'minimax-cn' } }, async () => {});
+  const sync = requests.find((r) => r.url.endsWith('/sync') && !r.body.conflict);
+  assert.deepEqual(sync.body.refs, ['MINIMAX_CN_API_KEY']);
+  assert.equal(values.get('MINIMAX_CN_API_KEY'), 'sk-fallback');
+
+  const ambiguous = writableOpenCodeCreds(new Map([
+    ['MINIMAX_CN_API_KEY', 'sk-old'],
+  ]));
+  let setCalls = 0;
+  ambiguous.creds.set = async () => { setCalls += 1; };
+  const harness = makeHarness({
+    creds: ambiguous.creds,
+    routes: { 'minimax-cn': {} },
+    modelOptions: {
+      nativeAuth: { 'minimax-cn': { env: ['MINIMAX_A', 'MINIMAX_B'] } },
+    },
+    bridgeHandler: (url) => {
+      if (url.endsWith('/sync')) return { ok: true };
+      return { ok: true };
+    },
+  });
+  await harness.listeners.get('agent/pre-step')(
+    { modelSelection: { provider: 'minimax-cn' } },
+    async () => {},
+  );
+  assert.equal(setCalls, 0);
+  const conflict = harness.requests.find((r) => r.url.endsWith('/sync') && r.body.conflict);
+  assert.equal(conflict.body.conflict.code, 'credential-config');
+  assert.match(conflict.body.conflict.detail, /MiniMax-CN.*apiKeyEnv/);
+});
+
+test('两个账号池的 appliedRevision 相互隔离，不被彼此同步版本覆盖', async () => {
+  const { creds } = writableOpenCodeCreds(new Map([
+    ['OPENCODE_API_KEY', 'sk-oc'],
+    ['MINIMAX_CN_API_KEY', 'sk-mm'],
+  ]));
+  const observed = [];
+  const { listeners } = makeHarness({
+    creds,
+    routes: {
+      opencode: 'OPENCODE_API_KEY',
+      'minimax-cn': 'MINIMAX_CN_API_KEY',
+    },
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/usageGuard')) return { switched: false };
+      if (url.endsWith('/sync')) {
+        observed.push({
+          provider: body.provider,
+          appliedRevision: body.appliedRevision,
+        });
+        return {
+          ok: true,
+          revision: body.provider === 'minimax-cn' ? 20 : 10,
+          accountCount: 1,
+          writes: body.refs.map((ref) => ({ ref, key: body.provider === 'minimax-cn' ? 'sk-mm-2' : 'sk-oc-2' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  const preStep = listeners.get('agent/pre-step');
+  await preStep({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await preStep({ modelSelection: { provider: 'minimax-cn' } }, async () => {});
+  await preStep({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await preStep({ modelSelection: { provider: 'minimax-cn' } }, async () => {});
+  assert.deepEqual(observed, [
+    { provider: 'opencode', appliedRevision: null },
+    { provider: 'minimax-cn', appliedRevision: null },
+    { provider: 'opencode', appliedRevision: 10 },
+    { provider: 'minimax-cn', appliedRevision: 20 },
+  ]);
+});
+
+test('MiniMax-CN QUOTA 切换重试并在 beforeResend 强制同步新 Key', async () => {
+  const { creds, values } = writableOpenCodeCreds(new Map([
+    ['MINIMAX_CN_API_KEY', 'sk-old'],
+  ]));
+  const quotaBodies = [];
+  let syncMode = 'plain';
+  const { listeners, requests } = makeHarness({
+    creds,
+    routes: { 'minimax-cn': 'MINIMAX_CN_API_KEY' },
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/quotaHit')) {
+        quotaBodies.push(body);
+        return { retry: true, accountCount: 2, revision: 8 };
+      }
+      if (url.endsWith('/sync')) {
+        if (syncMode === 'plain') return { ok: true, revision: 7, accountCount: 2 };
+        return {
+          ok: true,
+          revision: 8,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-minimax-next' })),
+        };
+      }
+      return { ok: true };
+    },
+  });
+  const action = await listeners.get('agent/request-finish')({
+    agent: { id: 'mm-agent' },
+    turn: 1,
+    step: 1,
+    attemptId: 'mm:1',
+    startTime: 100,
+    config: { provider: 'minimax-cn' },
+    reason: { kind: 'error', failure: { code: 'QUOTA' } },
+  }, () => 'pass');
+  assert.equal(action.kind, 'retry');
+  assert.equal(typeof action.beforeResend, 'function');
+  assert.deepEqual(quotaBodies, [{
+    provider: 'minimax-cn',
+    instance: 'dsh/default',
+    attemptId: 'mm:1',
+    startTime: 100,
+  }]);
+  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
+
+  syncMode = 'force';
+  await action.beforeResend();
+  const forced = requests.filter((r) => r.url.endsWith('/sync')).at(-1);
+  assert.equal(forced.body.provider, 'minimax-cn');
+  assert.equal(forced.body.appliedRevision, null);
+  assert.equal(values.get('MINIMAX_CN_API_KEY'), 'sk-minimax-next');
+
+  const rateLimit = await listeners.get('agent/request-finish')({
+    agent: { id: 'mm-agent' },
+    turn: 1,
+    step: 2,
+    attemptId: 'mm:2',
+    startTime: 200,
+    config: { provider: 'minimax-cn' },
+    reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } },
+  }, () => 'pass');
+  assert.equal(rateLimit, 'pass');
+  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
+});
+
+test('MiniMax-CN 握手 minimaxCn 未就绪时保留原错误', async () => {
+  const { listeners, requests } = makeHarness({
+    bridgeHandler: (url) => {
+      if (url.endsWith('/handshake')) {
+        return { ok: true, minimaxCn: false };
+      }
+      if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2 };
+      return { ok: true };
+    },
+  });
+  const result = await listeners.get('agent/request-finish')({
+    config: { provider: 'minimax-cn' },
+    reason: { kind: 'error', failure: { code: 'QUOTA' } },
+  }, () => 'pass');
+  assert.equal(result, 'pass');
+  assert.equal(requests.length, 1);
 });

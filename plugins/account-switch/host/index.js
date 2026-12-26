@@ -1,7 +1,7 @@
 // AI 账号自动切换（壳内置插件，零 peer 依赖，全程 fail-open）。
 // 只做三件事：
 // 1. 启动时通过回环桥上报 credentials 与 pre-step 能力；
-// 2. OpenCode 版本变化或引用指纹偏离当前账号时同步 API Key 到 ctx.credentials；
+// 2. OpenCode / MiniMax 国内站版本变化或引用指纹偏离当前账号时同步 API Key 到 ctx.credentials；
 // 3. agent/request-finish：仅接管 QUOTA，问壳侧 broker 后返回 { kind: 'retry', beforeResend }。
 
 import { createHash } from 'node:crypto';
@@ -9,11 +9,27 @@ import { createHash } from 'node:crypto';
 export const name = 'xlink-account-switch';
 
 const MANAGED_CHATGPT = new Set(['xlink-openai-chatgpt']);
-const MANAGED_OPENCODE = new Set(['opencode', 'opencode-go']);
-const OPENCODE_ROUTES = ['opencode', 'opencode-go'];
+const KEY_POOLS = {
+  opencode: {
+    poolKey: 'opencode',
+    handshakeKey: 'opencode',
+    routes: ['opencode', 'opencode-go'],
+    label: 'OpenCode',
+  },
+  minimax_cn: {
+    poolKey: 'minimax_cn',
+    handshakeKey: 'minimaxCn',
+    routes: ['minimax-cn'],
+    label: 'MiniMax-CN',
+  },
+};
+const POOL_BY_ROUTE = new Map();
+for (const pool of Object.values(KEY_POOLS)) {
+  for (const route of pool.routes) POOL_BY_ROUTE.set(route, pool);
+}
 
 function isManaged(provider) {
-  return MANAGED_CHATGPT.has(provider) || MANAGED_OPENCODE.has(provider);
+  return MANAGED_CHATGPT.has(provider) || POOL_BY_ROUTE.has(provider);
 }
 
 const BRIDGE_TIMEOUT_MS = 10_000;
@@ -52,8 +68,9 @@ function fingerprint(value) {
 }
 
 // The credentials live behind the profile's actual apiKeyEnv names. Hard-coded names are
-// wrong for custom model settings and would overwrite unrelated credentials.
-function configuredOpencodeRefs(ctx) {
+// wrong for custom model settings and would overwrite unrelated credentials. Only built-in
+// routes with a single declared nativeAuth env may fall back to that default env.
+function configuredPoolRefs(ctx, pool) {
   const llm = getService(ctx, 'llm');
   const settings = getService(ctx, 'settings');
   if (
@@ -68,13 +85,13 @@ function configuredOpencodeRefs(ctx) {
     providers = llm.listConfigurableProviders();
     descriptors = settings.describe({ redactSecrets: true });
   } catch {
-    return { error: '读取 OpenCode 模型配置失败，已拒绝改写凭据' };
+    return { error: `读取 ${pool.label} 模型配置失败，已拒绝改写凭据` };
   }
   if (!Array.isArray(providers) || !Array.isArray(descriptors)) {
-    return { error: 'OpenCode 模型配置格式无法识别，已拒绝改写凭据' };
+    return { error: `${pool.label} 模型配置格式无法识别，已拒绝改写凭据` };
   }
   const refs = new Set();
-  for (const route of OPENCODE_ROUTES) {
+  for (const route of pool.routes) {
     const entry = providers.find((item) => item?.provider === route);
     if (!entry) continue;
     let profile = descriptors.find((item) => item?.ns === entry.settingsNs)?.value;
@@ -82,10 +99,24 @@ function configuredOpencodeRefs(ctx) {
       profile = profile?.[key];
     }
     const ref = profile?.apiKeyEnv;
-    if (typeof ref === 'string' && ref.trim()) refs.add(ref.trim());
+    if (typeof ref === 'string' && ref.trim()) {
+      refs.add(ref.trim());
+      continue;
+    }
+    const nativeEnv = entry.nativeAuth?.env;
+    if (
+      profile !== null &&
+      typeof profile === 'object' &&
+      Array.isArray(nativeEnv) &&
+      nativeEnv.length === 1 &&
+      typeof nativeEnv[0] === 'string' &&
+      nativeEnv[0].trim()
+    ) {
+      refs.add(nativeEnv[0].trim());
+    }
   }
   if (refs.size === 0) {
-    return { error: '模型设置没有指定 OpenCode 的 apiKeyEnv，无法安全同步' };
+    return { error: `模型设置没有指定 ${pool.label} 的 apiKeyEnv，无法安全同步` };
   }
   return { refs: [...refs] };
 }
@@ -100,7 +131,7 @@ export function createAccountSwitchPlugin(deps = {}) {
       return;
     }
 
-    let appliedRevision = null;
+    const appliedRevision = new Map();
     const knownAccountCounts = new Map();
     const stepRetries = new Map();
 
@@ -167,7 +198,7 @@ export function createAccountSwitchPlugin(deps = {}) {
       return null;
     }
 
-    async function syncOpencode(provider, { force = false, throwOnFailure = false } = {}) {
+    async function syncKeyPool(pool, provider, { force = false, throwOnFailure = false } = {}) {
       const creds = getCredentials();
       const canCreds =
         typeof creds?.describe === 'function' &&
@@ -177,14 +208,14 @@ export function createAccountSwitchPlugin(deps = {}) {
       if (!canCreds) {
         return stopOrThrow(
           throwOnFailure,
-          '当前内核缺少 ctx.credentials 能力，无法安全同步 OpenCode Key'
+          `当前内核缺少 ctx.credentials 能力，无法安全同步 ${pool.label} Key`
         );
       }
-      const config = configuredOpencodeRefs(ctx);
+      const config = configuredPoolRefs(ctx, pool);
       if (!config) {
         return stopOrThrow(
           throwOnFailure,
-          '当前内核无法读取模型配置，无法安全同步 OpenCode Key'
+          `当前内核无法读取模型配置，无法安全同步 ${pool.label} Key`
         );
       }
       if (config.error) {
@@ -214,7 +245,7 @@ export function createAccountSwitchPlugin(deps = {}) {
         data = await postBridge(fetchImpl, bridge, '/v1/account-switch/sync', {
           provider,
           instance: bridge.instance,
-          appliedRevision: force ? null : appliedRevision,
+          appliedRevision: force ? null : (appliedRevision.get(pool.poolKey) ?? null),
           refs,
           fingerprints,
         });
@@ -225,16 +256,16 @@ export function createAccountSwitchPlugin(deps = {}) {
       if (!data || data.ok === false) {
         return stopOrThrow(
           throwOnFailure,
-          data?.error ? `同步 OpenCode 凭据失败（${data.error}）` : '同步 OpenCode 凭据失败：桥不可用'
+          data?.error ? `同步 ${pool.label} 凭据失败（${data.error}）` : `同步 ${pool.label} 凭据失败：桥不可用`
         );
       }
       if (typeof data.accountCount === 'number') {
-        knownAccountCounts.set('opencode', data.accountCount);
+        knownAccountCounts.set(pool.poolKey, data.accountCount);
       }
       if (data.conflict) {
         return stopOrThrow(
           throwOnFailure,
-          data.conflictDetail || 'OpenCode 凭据不属于当前账号池，已拒绝改写'
+          data.conflictDetail || `${pool.label} 凭据不属于当前账号池，已拒绝改写`
         );
       }
 
@@ -243,7 +274,7 @@ export function createAccountSwitchPlugin(deps = {}) {
         : [];
       if (clears.length > 0) {
         if (clears.length !== new Set(clears).size || clears.some((ref) => !refs.includes(ref))) {
-          return stopOrThrow(throwOnFailure, '同步返回了未请求的 OpenCode 凭据清理引用，未清理');
+          return stopOrThrow(throwOnFailure, `同步返回了未请求的 ${pool.label} 凭据清理引用，未清理`);
         }
         for (const ref of clears) {
           let info;
@@ -287,7 +318,9 @@ export function createAccountSwitchPlugin(deps = {}) {
             break;
           }
         }
-        if (typeof data.revision === 'number') appliedRevision = data.revision;
+        if (typeof data.revision === 'number') {
+          appliedRevision.set(pool.poolKey, data.revision);
+        }
         if (conflict) {
           await reportConflict(provider, 'credential-conflict', conflict);
           return stopOrThrow(throwOnFailure, conflict);
@@ -298,8 +331,10 @@ export function createAccountSwitchPlugin(deps = {}) {
 
       const rawWrites = Array.isArray(data.writes) ? data.writes : [];
       if (rawWrites.length === 0) {
-        if (throwOnFailure) throw new Error('同步未返回可写入的 OpenCode Key');
-        if (typeof data.revision === 'number') appliedRevision = data.revision;
+        if (throwOnFailure) throw new Error(`同步未返回可写入的 ${pool.label} Key`);
+        if (typeof data.revision === 'number') {
+          appliedRevision.set(pool.poolKey, data.revision);
+        }
         return true;
       }
       const writes = [];
@@ -308,16 +343,16 @@ export function createAccountSwitchPlugin(deps = {}) {
         const ref = item?.ref;
         const key = item?.key;
         if (typeof ref !== 'string' || !ref || typeof key !== 'string' || !key.trim()) {
-          return stopOrThrow(throwOnFailure, '同步返回了不完整的 OpenCode 凭据，未写入');
+          return stopOrThrow(throwOnFailure, `同步返回了不完整的 ${pool.label} 凭据，未写入`);
         }
         if (writeRefs.has(ref) || !refs.includes(ref)) {
-          return stopOrThrow(throwOnFailure, '同步返回了重复或未请求的 OpenCode 凭据引用，未写入');
+          return stopOrThrow(throwOnFailure, `同步返回了重复或未请求的 ${pool.label} 凭据引用，未写入`);
         }
         writeRefs.add(ref);
         writes.push({ ref, key });
       }
       if (writes.length !== refs.length) {
-        return stopOrThrow(throwOnFailure, '同步没有覆盖全部 OpenCode 凭据引用，未写入');
+        return stopOrThrow(throwOnFailure, `同步没有覆盖全部 ${pool.label} 凭据引用，未写入`);
       }
 
       // Check every reference before writing any of them. A credential owned by the user
@@ -377,11 +412,13 @@ export function createAccountSwitchPlugin(deps = {}) {
             // 回滚尽力而为；下面报告冲突，不伪装成同步成功。
           }
         }
-        const detail = `${currentRef || 'OpenCode'} 写入或校验失败，可能被外部设置覆盖`;
+        const detail = `${currentRef || pool.label} 写入或校验失败，可能被外部设置覆盖`;
         await reportConflict(provider, 'credential-conflict', detail);
         return stopOrThrow(throwOnFailure, detail);
       }
-      if (typeof data.revision === 'number') appliedRevision = data.revision;
+      if (typeof data.revision === 'number') {
+        appliedRevision.set(pool.poolKey, data.revision);
+      }
       return true;
     }
 
@@ -399,10 +436,11 @@ export function createAccountSwitchPlugin(deps = {}) {
 
     ctx.on('agent/pre-step', async (payload, next) => {
       const provider = payload?.modelSelection?.provider;
-      if (MANAGED_OPENCODE.has(provider)) {
+      const pool = POOL_BY_ROUTE.get(provider);
+      if (pool) {
         try {
           await checkUsageGuard(provider);
-          await syncOpencode(provider);
+          await syncKeyPool(pool, provider);
         } catch {
           // fail-open：预同步异常不阻断用户发送。
         }
@@ -417,19 +455,20 @@ export function createAccountSwitchPlugin(deps = {}) {
       if (reason?.kind !== 'error' || reason?.failure?.code !== 'QUOTA' || !isManaged(provider)) {
         return pass();
       }
-      const isOpencode = MANAGED_OPENCODE.has(provider);
-      const poolKey = isOpencode ? 'opencode' : 'chatgpt';
+      const pool = POOL_BY_ROUTE.get(provider);
+      const handshakeKey = pool ? pool.handshakeKey : 'chatgpt';
+      const poolKey = pool ? pool.poolKey : 'chatgpt';
       let ready = await handshake;
       if (!ready?.ok) {
         handshake = reportHandshake();
         ready = await handshake;
       }
-      if (!ready?.ok || ready[poolKey] !== true) return pass();
-      if (isOpencode) {
+      if (!ready?.ok || ready[handshakeKey] !== true) return pass();
+      if (pool) {
         try {
           const creds = getCredentials();
           if (!['describe', 'set', 'resolve', 'unset'].every(key => typeof creds?.[key] === 'function')
-              || !configuredOpencodeRefs(ctx)?.refs) return pass();
+              || !configuredPoolRefs(ctx, pool)?.refs) return pass();
         } catch {
           return pass();
         }
@@ -467,11 +506,11 @@ export function createAccountSwitchPlugin(deps = {}) {
         stepRetries.delete(firstKey);
       }
 
-      if (isOpencode) {
+      if (pool) {
         return {
           kind: 'retry',
           beforeResend: async () => {
-            await syncOpencode(provider, { force: true, throwOnFailure: true });
+            await syncKeyPool(pool, provider, { force: true, throwOnFailure: true });
           },
         };
       }
