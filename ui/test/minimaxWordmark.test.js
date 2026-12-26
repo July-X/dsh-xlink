@@ -90,6 +90,18 @@ test('DeepSeek 品牌字样挂在这些位置，且组件不自己拼字族', ()
   }
 });
 
+test('会话页签的内核标题复用品牌手写字样，中文后缀保持正文', () => {
+  const panel = read('ui/src/shell/SessionSurfacePanel.vue');
+  const surfaces = read('ui/src/shell/sessionSurfaces.js');
+  assert.match(surfaces, /wordmark: 'DSH', wordmarkClass: 'deepseek-wordmark'/);
+  assert.match(surfaces, /wordmark: 'MiniMax', wordmarkClass: 'minimax-wordmark'/);
+  assert.match(panel, /:class="session\.wordmarkClass"/);
+  assert.match(panel, /session\.label\.slice\(session\.wordmark\.length\)/);
+  assert.match(panel, /:has\(\.deepseek-wordmark\)\[aria-pressed="true"\]/);
+  assert.match(panel, /:has\(\.minimax-wordmark\)\[aria-pressed="true"\]/);
+  assert.doesNotMatch(panel, /font-hand/, '手写体字族只由 theme.css 的品牌字样类提供');
+});
+
 test('插件页的内核目标标签与技能页同用一个品牌字样类', () => {
   const target = read('ui/src/plugins/MinimaxPluginTarget.vue');
   assert.match(target, /<span class="minimax-wordmark">\{\{/);

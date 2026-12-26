@@ -6,8 +6,8 @@ import { formatActionError, toastError } from './notify.js';
 import { createSessionSlotWriter, HIDDEN_SESSION_SLOT, sessionSlotClipPath, sessionSlotRequest } from './sessionSurfaceSlot.js';
 
 const SURFACES = [
-  { kind: 'harness', label: 'DSH 工作台' },
-  { kind: 'mcode-workbench', label: 'MiniMax 工作台' },
+  { kind: 'harness', label: 'DSH 工作台', wordmark: 'DSH', wordmarkClass: 'deepseek-wordmark' },
+  { kind: 'mcode-workbench', label: 'MiniMax 工作台', wordmark: 'MiniMax', wordmarkClass: 'minimax-wordmark' },
   { kind: 'official-chat', label: '官网网页版' },
 ];
 

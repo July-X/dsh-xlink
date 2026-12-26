@@ -80,7 +80,8 @@ onBeforeUnmount(() => {
           :aria-pressed="session.kind === activeSession?.kind"
           @click="selectSessionSurface(session.kind)"
         >
-          {{ session.label }}
+          <span v-if="session.wordmark"><span :class="session.wordmarkClass">{{ session.wordmark }}</span>{{ session.label.slice(session.wordmark.length) }}</span>
+          <template v-else>{{ session.label }}</template>
         </button>
         <span v-if="!activeSession" class="session-toolbar__label">会话</span>
       </div>
@@ -127,6 +128,7 @@ onBeforeUnmount(() => {
   min-height: 40px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border);
+  background: var(--chrome);
 }
 
 /* notify.js 的 toast 在会话页挂在工具栏里（setToastHost）：嵌在面板里的工作台
@@ -172,10 +174,11 @@ onBeforeUnmount(() => {
 .session-picker .plugin-tab {
   flex: none;
   white-space: nowrap;
-  transition: color 0.14s ease, border-color 0.14s ease;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
 }
 
 .session-picker .plugin-tab:not([aria-pressed="true"]):hover {
+  background: var(--surface-subtle);
   color: var(--text);
 }
 
@@ -190,8 +193,23 @@ onBeforeUnmount(() => {
 }
 
 .session-picker .plugin-tab[aria-pressed="true"] {
+  background: var(--surface);
   border-bottom-color: var(--accent);
   color: var(--accent-strong);
+}
+
+/* 内核页签的品牌词复用全局手写字样（英文手写、中文不变），活动底线跟品牌色走。 */
+.session-picker .deepseek-wordmark,
+.session-picker .minimax-wordmark {
+  font-size: var(--fs-6);
+}
+
+.session-picker .plugin-tab:has(.deepseek-wordmark)[aria-pressed="true"] {
+  border-bottom-color: var(--brand-deepseek-text);
+}
+
+.session-picker .plugin-tab:has(.minimax-wordmark)[aria-pressed="true"] {
+  border-bottom-color: var(--experimental);
 }
 
 .session-content {

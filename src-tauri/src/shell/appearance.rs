@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, Theme, Window};
 
 use crate::shell::window::{CHROME_BACKDROP, CHROME_BACKDROP_LIGHT};
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::Graphics::Dwm::DWMWA_COLOR_DEFAULT;
 
 /// 工作台文档的稳定 WebView label；独立宿主也用它选择主题策略。
 pub const WORKBENCH_LABEL: &str = "harness";
@@ -376,7 +378,7 @@ pub async fn set_window_appearance(
         // system 也采用 OS 读数：旧版本残留的 profile 固定档不能再次劫持媒体查询。
         apply_workbench_view(&webview, resolved).await?;
         run_on_main(&window, move |window| {
-            apply_workbench_caption(&window, resolved)
+            apply_workbench_caption(&window, resolved, true)
         })
         .await?;
     }
@@ -596,13 +598,18 @@ async fn apply_workbench_view(webview: &tauri::Webview, resolved: Theme) -> Resu
 }
 
 #[cfg(target_os = "windows")]
-fn apply_workbench_caption(window: &Window, resolved: Theme) -> Result<(), String> {
+fn apply_workbench_caption(
+    window: &Window,
+    resolved: Theme,
+    shell_chrome: bool,
+) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as windows_sys::Win32::Foundation::HWND;
     let dark = resolved == Theme::Dark;
-    set_workbench_caption(hwnd, dark)?;
-    // SAFETY: 同一窗口线程；回调只保存一个布尔值，销毁窗口时注销。重复注册更新该值。
-    if unsafe { SetWindowSubclass(hwnd, Some(workbench_caption_proc), 0, usize::from(dark)) } == 0 {
+    set_workbench_caption(hwnd, dark, shell_chrome)?;
+    // SAFETY: 同一窗口线程；回调只保存标记位，销毁窗口时注销。重复注册更新该值。
+    let flags = usize::from(dark) | (usize::from(shell_chrome) << 1);
+    if unsafe { SetWindowSubclass(hwnd, Some(workbench_caption_proc), 0, flags) } == 0 {
         return Err("无法监听独立工作台标题栏的系统主题变化".into());
     }
     Ok(())
@@ -615,7 +622,7 @@ unsafe extern "system" fn workbench_caption_proc(
     wparam: usize,
     lparam: isize,
     id: usize,
-    dark: usize,
+    flags: usize,
 ) -> isize {
     use windows_sys::Win32::UI::{
         Shell::{DefSubclassProc, RemoveWindowSubclass},
@@ -629,7 +636,9 @@ unsafe extern "system" fn workbench_caption_proc(
         let result = DefSubclassProc(hwnd, msg, wparam, lparam);
         if msg == WM_SETTINGCHANGE {
             // tao 可能按系统主题重置 DWM，即使没有发出 ThemeChanged。
-            if let Err(error) = set_workbench_caption(hwnd, dark != 0) {
+            let dark = flags & 1 != 0;
+            let shell_chrome = flags & 2 != 0;
+            if let Err(error) = set_workbench_caption(hwnd, dark, shell_chrome) {
                 crate::shell::shell_events::record("harness-window", &error);
             }
         }
@@ -637,35 +646,59 @@ unsafe extern "system" fn workbench_caption_proc(
     }
 }
 
+/// 浅色壳窗的标题栏配色，对齐 `ui/src/theme.css` 的 `--chrome` / `--border`。
+/// `COLORREF` 是 0x00BBGGRR；标题栏着色仅 Windows 11 支持，旧系统保持默认。
+#[cfg(target_os = "windows")]
+const SHELL_CAPTION_CHROME: u32 = 0x00e3ecef;
+#[cfg(target_os = "windows")]
+const SHELL_CAPTION_BORDER: u32 = 0x00c0cfd4;
+
+#[cfg(target_os = "windows")]
+fn caption_colors(dark: bool, shell_chrome: bool) -> (u32, u32) {
+    if dark || !shell_chrome {
+        (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+    } else {
+        (SHELL_CAPTION_CHROME, SHELL_CAPTION_BORDER)
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn set_workbench_caption(
     hwnd: windows_sys::Win32::Foundation::HWND,
     dark: bool,
+    shell_chrome: bool,
 ) -> Result<(), String> {
     use windows_sys::Win32::{
-        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE},
+        Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+        },
         UI::{
             Input::KeyboardAndMouse::GetActiveWindow,
             WindowsAndMessaging::{DefWindowProcW, WM_NCACTIVATE},
         },
     };
-    let dark = i32::from(dark);
     // SAFETY: 在窗口线程使用活 HWND，DWM 读取一个 BOOL。不要走 Tauri set_theme：
     // 它会让 tao 广播 ThemeChanged 并触发 Wry 改写 WebView2 profile。
-    let set = |attribute| unsafe {
+    let set = |attribute: u32, value: i32| unsafe {
         DwmSetWindowAttribute(
             hwnd,
             attribute,
-            (&dark as *const i32).cast(),
-            std::mem::size_of_val(&dark) as u32,
+            (&value as *const i32).cast(),
+            std::mem::size_of_val(&value) as u32,
         )
     };
-    if set(DWMWA_USE_IMMERSIVE_DARK_MODE as u32) < 0 {
-        let status = set(19); // 较早的 Windows 10 版本使用旧编号。
+    let dark_flag = i32::from(dark);
+    if set(DWMWA_USE_IMMERSIVE_DARK_MODE as u32, dark_flag) < 0 {
+        let status = set(19, dark_flag); // 较早的 Windows 10 版本使用旧编号。
         if status < 0 {
             return Err(format!("设置独立工作台标题栏失败（HRESULT {status:#x}）"));
         }
     }
+    // 旧系统不支持着色时保持系统色，不让一次外观同步报错。
+    let (caption, border) = caption_colors(dark, shell_chrome);
+    let _ = set(DWMWA_CAPTION_COLOR as u32, caption as i32);
+    let _ = set(DWMWA_BORDER_COLOR as u32, border as i32);
     // SAFETY: 按 tao 同样的方式重绘标题栏，不改变实际焦点。
     unsafe {
         let active = GetActiveWindow() == hwnd;
@@ -728,7 +761,7 @@ async fn sync_detached_caption(view: &tauri::Webview, theme: Theme) -> Result<()
 
 #[cfg(target_os = "windows")]
 fn apply_native(window: &Window, theme: Option<Theme>) -> Result<(), String> {
-    apply_workbench_caption(window, theme.unwrap_or_else(windows_system_theme))
+    apply_workbench_caption(window, theme.unwrap_or_else(windows_system_theme), false)
 }
 
 #[cfg(target_os = "macos")]
@@ -829,6 +862,26 @@ mod tests {
             CHROME_BACKDROP_LIGHT,
             tauri::webview::Color(0xff, 0xff, 0xff, 0xff),
             "浅色页取页面主背景的白"
+        );
+    }
+
+    /// 浅色壳窗标题栏跟 Kami 暖纸 chrome 一致；暗色与弹出的工作台交还系统默认。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn light_shell_caption_matches_theme_chrome() {
+        assert_eq!(
+            caption_colors(false, true),
+            (SHELL_CAPTION_CHROME, SHELL_CAPTION_BORDER)
+        );
+        assert_eq!(SHELL_CAPTION_CHROME, 0x00e3ecef, "--chrome #efece3");
+        assert_eq!(SHELL_CAPTION_BORDER, 0x00c0cfd4, "--border #d4cfc0");
+        assert_eq!(
+            caption_colors(true, true),
+            (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
+        );
+        assert_eq!(
+            caption_colors(false, false),
+            (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT)
         );
     }
 

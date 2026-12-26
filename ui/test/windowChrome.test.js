@@ -398,6 +398,21 @@ test('壳自有副窗与工作台拿到窗口外观权限，官网页签窗不�
   }
 });
 
+test('Windows 浅色标题栏颜色取自 theme.css 的 chrome / border token', () => {
+  const theme = read('../src/theme.css');
+  const rust = read('../../src-tauri/src/shell/appearance.rs');
+  const colorref = (hex) => '0x00' + hex.slice(4, 6) + hex.slice(2, 4) + hex.slice(0, 2);
+  for (const [token, constant] of [
+    ['--chrome', 'SHELL_CAPTION_CHROME'],
+    ['--border', 'SHELL_CAPTION_BORDER'],
+  ]) {
+    const hex = new RegExp(`${token}:\\s*#([0-9a-f]{6})`).exec(theme)?.[1];
+    assert.ok(hex, `theme.css 缺 ${token}`);
+    const declared = new RegExp(`const ${constant}: u32 = (0x[0-9a-f]{8})`).exec(rust)?.[1];
+    assert.equal(declared, colorref(hex), `${constant} 必须与 theme.css 的 ${token} 同步`);
+  }
+});
+
 test('弹出宿主按文档标签选主题，两个工作台都注入外观镜像', () => {
   const surface = stripRs(read('../../src-tauri/src/harness/session_surface.rs'));
   assert.match(surface, /\.theme\(crate::shell::appearance::initial_theme\(kind\.label\(\)\)\)/);
