@@ -430,6 +430,26 @@ test('官网页签栏与内容页签的首帧 / 切主题底色跟壳明暗，�
   );
 });
 
+test('官网页签栏底色常量与 theme.css 的浅 / 深 --el-bg-color 同步', () => {
+  const theme = read('../src/theme.css');
+  const rust = read('../../src-tauri/src/shell/window.rs').replace(/\s+/g, ' ');
+  const darkAt = theme.indexOf('\nhtml.dark {');
+  assert.ok(darkAt > 0, 'theme.css 缺 html.dark 段');
+  const light = /--el-bg-color:\s*#([0-9a-f]{6})/.exec(theme.slice(0, darkAt))?.[1];
+  const dark = /--el-bg-color:\s*#([0-9a-f]{6})/.exec(theme.slice(darkAt))?.[1];
+  assert.ok(light && dark, 'theme.css 浅 / 深段都要有 --el-bg-color');
+  for (const [constant, hex] of [
+    ['OFFICIAL_CHAT_STRIP_BACKDROP_LIGHT', light],
+    ['OFFICIAL_CHAT_STRIP_BACKDROP_DARK', dark],
+  ]) {
+    const color = `tauri::webview::Color(0x${hex.slice(0, 2)}, 0x${hex.slice(2, 4)}, 0x${hex.slice(4, 6)}, 0xff)`;
+    assert.ok(
+      rust.includes(`const ${constant}: tauri::webview::Color = ${color}`),
+      `${constant} 必须与 theme.css 的 --el-bg-color 同步`
+    );
+  }
+});
+
 test('弹出宿主按文档标签选主题，两个工作台都注入外观镜像', () => {
   const surface = stripRs(read('../../src-tauri/src/harness/session_surface.rs'));
   assert.match(surface, /\.theme\(crate::shell::appearance::initial_theme\(kind\.label\(\)\)\)/);

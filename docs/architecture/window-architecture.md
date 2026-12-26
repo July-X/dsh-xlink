@@ -58,7 +58,7 @@ DSH、MiniMax 与官网网页版首次打开时，默认显示在 `main` 管理�
 
 | 会话 | 子 WebView label | 弹出宿主的窗口 label |
 | --- | --- | --- |
-| DSH 工作台 | `harness` | `harness-popout` |
+| DeepSeek 工作台 | `harness` | `harness-popout` |
 | MiniMax 工作台 | `mcode-workbench` | `mcode-workbench-popout` |
 | 官网网页版 | 本地 `official-chat-strip` 和远程 `official-chat-tab-*` | `official-chat` |
 
@@ -92,15 +92,19 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 
 ### 结论
 
-窗口原生外观只作用于当前窗口：管理面板与查看器听壳偏好，DSH 工作台以管理面板当前档为准（工作台自己的固定档会被面板覆盖）。内嵌工作台只改自己的 WebView 配色和底色，不接管面板原生标题栏；官网页签栏、官网内容页及其弹出宿主跟随面板主题，授权弹窗保持独立。
+窗口原生外观只作用于当前窗口：管理面板与查看器听壳偏好，DeepSeek 工作台以管理面板当前档为准（工作台自己的固定档会被面板覆盖）。内嵌工作台只改自己的 WebView 配色和底色，不接管面板原生标题栏；官网页签栏、官网内容页及其弹出宿主跟随面板主题，授权弹窗保持独立。
 
 ### 主题：按窗口内容选择作用域
 
 壳内 UI 用 `html.dark` 控制明暗；`system` 偏好由 `theme.js` 等通过 `prefers-color-scheme` 解析，不靠 CSS 媒体查询另画一套主题。但原生装饰的窗口标题栏由操作系统绘制，它读的是窗口级 appearance。窗口主题因此分三类：
 
 - 壳自有窗口（`main`、日志、用量、套餐）：建窗和页加载使用外观兜底，挂载和主题切换通过 `applyTheme()` 更新本窗口。原生外观仍由 `shell/appearance.rs` 管理，不得借应用级主题或改变其他窗口的 WebView 配色模拟单窗外观。
-- DSH 工作台不钉建窗主题。**管理面板主题优先且即时**（2026-11-29 用户定案，改写 2026-11-02 的「工作台固定档优先」）：`report_shell_theme` 把默认实例 `profiles/web/cordis.patch.yml` 和实例根 `cordis.patch.yml` 两层的 `ui-theme.preference` 钉回 `system`（应用启动、每次切档和内核启动前都会写；已有固定档才原地重写，保留内核已打开的文件句柄；读改写与内置插件接线、启动技能接线共用 `profile_manifest::PATCH_MUTATION`，防止覆盖同时保存的接线）。之后面板每次切档只走 `workbench-appearance.js` 的 `set_window_appearance`：内核 `system` 档跟壳下发的原生外观，页面与滚动条底色即时换，和官网页签栏同一速度；内核 `system` 且面板也 `system` 时传 `null`，由原生侧读取操作系统当前配色。**系统明暗切换时偏好值不变，但 Rust 对 `system` 档仍会强制推送一次**，工作台立刻重读系统配色（否则只能等 1s 轮询，面板先变、工作台后变）。面板切档时壳还会把配色**直接钉到每个会话视图**（工作台、官网页签栏、已创建的内容页签），并在视图重新显示 / 页面加载完成后再补一次：隐藏或被节流的 WebView 不保证及时执行页面脚本，只靠 DOM 事件会出现「切到别的页签再换主题，回来颜色还是旧的」。**不要把解析后的 light / dark 写回配置**——那会让每次切档都等内核配置热加载（实测 1–2 秒延迟）。写配置失败不挡切换，退回脚本按旧内核偏好镜像，并落 `workbench-theme` 日志。MiniMax 工作台仍按自己的 `webui-theme` 偏好（固定档优先，`system` 时跟壳偏好）。不得把解析后的明暗保存为固定偏好。
+- DeepSeek 工作台不钉建窗主题。**管理面板主题优先且即时**（2026-11-29 用户定案，改写 2026-11-02 的「工作台固定档优先」）：`report_shell_theme` 把默认实例 `profiles/web/cordis.patch.yml` 和实例根 `cordis.patch.yml` 两层的 `ui-theme.preference` 钉回 `system`（应用启动、每次切档和内核启动前都会写；已有固定档才原地重写，保留内核已打开的文件句柄；读改写与内置插件接线、启动技能接线共用 `profile_manifest::PATCH_MUTATION`，防止覆盖同时保存的接线）。之后面板每次切档只走 `workbench-appearance.js` 的 `set_window_appearance`：内核 `system` 档跟壳下发的原生外观，页面与滚动条底色即时换，和官网页签栏同一速度；内核 `system` 且面板也 `system` 时传 `null`，由原生侧读取操作系统当前配色。**系统明暗切换时偏好值不变，但 Rust 对 `system` 档仍会强制推送一次**，工作台立刻重读系统配色（否则只能等 1s 轮询，面板先变、工作台后变）。面板切档时壳还会把配色**直接钉到每个会话视图**（工作台、官网页签栏、已创建的内容页签），并在视图重新显示 / 页面加载完成后再补一次：隐藏或被节流的 WebView 不保证及时执行页面脚本，只靠 DOM 事件会出现「切到别的页签再换主题，回来颜色还是旧的」。**不要把解析后的 light / dark 写回配置**——那会让每次切档都等内核配置热加载（实测 1–2 秒延迟）。写配置失败不挡切换，退回脚本按旧内核偏好镜像，并落 `workbench-theme` 日志。MiniMax 工作台仍按自己的 `webui-theme` 偏好（固定档优先，`system` 时跟壳偏好）。不得把解析后的明暗保存为固定偏好。
 - 官网页签栏固定 `system`、跟随宿主窗口的原生外观（嵌入时即面板主题；与内容页同源，不订阅 localStorage 广播）；浅色下页签品牌字改用可读 token，深色仍用后端下发的品牌色。官网远程内容页是宿主窗口的子 WebView，原生外观随宿主（不额外授外观权限）；独立授权弹窗不钉建窗主题。
+
+Windows 11 浅色壳窗的原生标题栏底色 / 边框取 `ui/src/theme.css` 的 `--chrome` / `--border`（暗色恢复系统深色标题栏）；会话菜单栏同样用 `--chrome` 底，活动页签用 `--surface` 底，DeepSeek / MiniMax 内核页签的手写品牌词与活动底线走各自品牌 token。
+
+官网页签栏与内容页签的 WebView 底色也按壳明暗更新：页签栏取 `ui/src/theme.css` 的 `--el-bg-color`（浅 `#faf9f5` / 深 `#222b34`），内容页签浅色为白、深色为 `CHROME_BACKDROP`；建窗首帧和切主题时都走 `initial_view_backdrop` / `apply_view_theme`。页签栏页面自身与 `#app` 不铺不透明底，由 WebView 背景提供底色，避免壳固定亮色而系统深色时先按 OS 媒体查询画出一帧深色条。
 
 `shell/appearance.rs::set_window_appearance` 从调用者 WebView 获取当前宿主。工作台只更新调用者的 `prefers-color-scheme` 和底色；只有弹出后才同步自己的原生标题栏。macOS 分别设置 `WKWebView` 和弹出宿主的 `NSWindow` 外观，不改整个应用。Windows 对目标 WebView2 模拟颜色偏好，弹出标题栏单独用 DWM 设置，避免通过 Tauri 主题写入共享 profile。Windows 壳自有窗口同样按页面模拟配色、按 HWND 更新标题栏，无论工作台是否打开都同步；`system` 采用后端直接读取的 OS 配色并回传给 `theme.js`，避免旧版本档案中的固定配色残留；主窗原生 `ThemeChanged` 事件唤醒壳页面并触发会话同步，不依赖被模拟的媒体查询。Windows 建窗不设固定主题，避免污染共享 WebView2 profile。面板、工作台 IPC 和显示补发按 WebView 各自排队（不同窗口 / 页签并发，同一视图仍按调用顺序落地）；补发执行时读取最新壳偏好，DSH 的在途旧固定档也不能覆盖面板当前档。官网页签栏更新时同时同步独立宿主标题栏；弹出与归位会清除旧显示记录，并向迁移后的全部官网子视图补发当前配色。
 

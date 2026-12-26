@@ -112,6 +112,17 @@ test('页签文字用手写体，深色档用后端品牌色、浅色档用可�
   );
 });
 
+test('页签栏底色由 WebView 背景提供，页面自身不铺不透明底', () => {
+  const vue = read('../src/official-chat/OfficialChatTabs.vue');
+  const style = vue.slice(vue.indexOf('<style'));
+  const strip = /\.chat-strip\s*\{([\s\S]*?)\}/.exec(style)?.[1];
+  assert.ok(strip, '必须能找到 .chat-strip 规则');
+  assert.match(strip, /background:\s*transparent/, '条带自身不铺不透明底，避免 OS 深色媒体查询先画黑条');
+  const app = /:global\(html #app\)\s*\{([\s\S]*?)\}/.exec(style)?.[1];
+  assert.ok(app, '必须覆盖 #app 的全局底色');
+  assert.match(app, /background(?:-color)?:\s*transparent/, 'chatstrip 路由的 #app 不铺不透明主题底');
+});
+
 test('keeps the loading flag the backend sent with each tab', () => {
   // 加载态是**运行期**的：内容页签按需挂载 + 后台预热，某个站点的首屏可能
   // 要好几秒。后端随页签一起下发 `loading`，前端原样透传。

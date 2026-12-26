@@ -104,7 +104,7 @@ MiniMax 侧的订阅在 `src-tauri/src/notify/mcode_watch.rs`：先把 WebUI 的
 中性色，MiniMax 用现有 `.minimax-wordmark`（手写体 + 实验粉）。旧载荷没有 `kernel` 字段时前端
 按 `dsh` 兜底。
 
-**未读按内核分开。** 角标数字是两个工作台的**合计**，但清零分开：DSH 工作台窗口（`harness`）
+**未读按内核分开。** 角标数字是两个工作台的**合计**，但清零分开：DeepSeek 工作台窗口（`harness`）
 获得焦点只清 DSH 来源，MiniMax 工作台（`mcode-workbench`）获得焦点只清 MiniMax 来源——切回
 一个工作台不该替用户读过另一个工作台的记录；「全部已读」仍清全部。窗口被销毁时两扇窗口都会
 显式清掉各自的前台标记，否则标记卡在 `true` 会让随后的完成永远不被当成未读。停止工作台时

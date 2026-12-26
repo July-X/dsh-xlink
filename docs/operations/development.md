@@ -86,7 +86,7 @@ Windows 的 `app_local_data_dir` 走 `SHGetKnownFolderPath`，改 `LOCALAPPDATA`
 
 ### Windows 工作台后台内存试验
 
-仅在隔离启动时给壳进程设置 `DSH_XLINK_BACKGROUND_MEMORY=1`；默认关闭，移除此变量后下次启动恢复默认行为。DSH 工作台子视图被切走，或其宿主确实隐藏、最小化时，支持该接口的 WebView2 会收到 `Low`；重新显示时回到 `Normal`。失焦或遮挡不算后台；不对管理面板、MiniMax 或官方页设档，也不暂停或卸载工作台。当前档位变化经 WebView2 回读确认后才记入壳的 `workbench-memory` 日志。
+仅在隔离启动时给壳进程设置 `DSH_XLINK_BACKGROUND_MEMORY=1`；默认关闭，移除此变量后下次启动恢复默认行为。DeepSeek 工作台子视图被切走，或其宿主确实隐藏、最小化时，支持该接口的 WebView2 会收到 `Low`；重新显示时回到 `Normal`。失焦或遮挡不算后台；不对管理面板、MiniMax 或官方页设档，也不暂停或卸载工作台。当前档位变化经 WebView2 回读确认后才记入壳的 `workbench-memory` 日志。
 
 微软的 [WebView2 内存档位接口](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_19?view=webview2-1.0.3537.50) 只承诺尽力减少后台物理内存驻留；回读确认的是档位，不代表内存已经减少。验证时同时记录私有工作集、私有提交量、可见性、原渲染进程和返场延迟；另检查后台流式及终端不中断、草稿与滚动保留。此试验不能作为前台 300 MB 或释放文档内存的验收。
 

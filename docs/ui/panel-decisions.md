@@ -248,7 +248,7 @@
   - **页签栏继续读 Element Plus token，不要写死颜色**：`html.dark` 恒在时 token 恒为暗色，写死后主题广播再也影响不到它，两条路会分叉。判据扫 `OfficialChatTabs.vue` 里的十六进制字面量。
   - 这与「副窗原生 chrome 跟随应用主题」不冲突：那条的前提是**壳自己的页面 + 有 set-theme 授权**，两个条件这扇窗都不满足。
   - **官网页签栏改回跟随宿主原生外观（2026-11-29）**：会话嵌入面板后，内容页签是宿主窗口的子 WebView，`prefers-color-scheme` 随宿主；面板切浅色时内容页已经变浅，页签栏再钉深色就是「黑条压白页」。所以 `setThemeValue('dark')` 改成 `'system'`，靠 `matchMedia` 跟宿主，**仍然不订阅** `ui-theme-changed`（订阅会把 `system` 覆盖成壳的固定档，反而与内容页脱节）；宿主原生外观由主壳的 `applyTheme` 下发。浅色底上后端下发的深色档品牌字改用 `--brand-deepseek-text` / `--experimental` / `--text`（ChatGPT 的 `#FFFFFF` 在浅底不可见），深色档保持原值。判据在 `windowChrome.test.js` 与 `designAlignment.test.js` 两条。
-- **DSH 工作台主题改为管理面板优先且即时（2026-11-29 用户要求）**：此前工作台自己的 `ui-theme` 固定档压过面板，面板切浅色时工作台仍是深色，用户报「背景色不跟随」。页面配色只能由内核自己的 `ui-theme` 驱动，壳没法用 CSS 正确覆写第三方面板；所以壳在 `report_shell_theme` / 工作台打开前把默认实例 `profiles/web/cordis.patch.yml` 的 `ui-theme.preference` **原地钉回 `system`（只写一次）**，之后面板每次切档只走 `set_window_appearance`，内核 `system` 档跟壳原生外观，页面和滚动条底色即时换。**不要把解析后的 light / dark 写回配置**：那会让每次切档都等内核配置热加载，实测 1–2 秒延迟（用户 2026-11-29 追问「为什么工作台有延迟」的根因）。写失败不挡切换，退回脚本按旧偏好镜像并落 `workbench-theme` 日志。**只有 DSH 走这套**；MiniMax 的 `webui-theme` 仍是自己的设置优先。
+- **DeepSeek 工作台主题改为管理面板优先且即时（2026-11-29 用户要求）**：此前工作台自己的 `ui-theme` 固定档压过面板，面板切浅色时工作台仍是深色，用户报「背景色不跟随」。页面配色只能由内核自己的 `ui-theme` 驱动，壳没法用 CSS 正确覆写第三方面板；所以壳在 `report_shell_theme` / 工作台打开前把默认实例 `profiles/web/cordis.patch.yml` 的 `ui-theme.preference` **原地钉回 `system`（只写一次）**，之后面板每次切档只走 `set_window_appearance`，内核 `system` 档跟壳原生外观，页面和滚动条底色即时换。**不要把解析后的 light / dark 写回配置**：那会让每次切档都等内核配置热加载，实测 1–2 秒延迟（用户 2026-11-29 追问「为什么工作台有延迟」的根因）。写失败不挡切换，退回脚本按旧偏好镜像并落 `workbench-theme` 日志。**只有 DSH 走这套**；MiniMax 的 `webui-theme` 仍是自己的设置优先。
 - **工作台输入框光标来回闪（2026-11-29 用户报）**：嵌入的工作台是主窗的子 WKWebView，主页面与子页面的 `NSCursor` 控制会互相覆盖（WebKit bug 315425），页面内卡片 padding / 占位层 / contenteditable 又各给一套 cursor。`workbench-appearance.js` 注入一份常驻样式：正常 composer 的卡片与编辑器钉 `cursor:text!important`，按钮 / 下拉保留 pointer，无工作区的整卡选择器不钉。原生层仍可能有残余，等 WebKit 修复；本轮只验证样式生效与构建 / 单测，未做逐帧光标录屏。
   - **2026-12-01 补原生重叠区规避**：隔离 WKWebView 探针在同窗重现手型与 I 形同时请求；不再把管理面板整个槽位钉成 I 形，改为让被原生工作台覆盖的区域不参与面板 DOM 命中。探针使用生产裁剪坐标：同窗按钮从手型、I 形各一次变为只有手型，文字光标仍能设置，弹出后面板恢复命中、归位后重新裁剪。探针模拟跟踪事件，不等于成品鼠标录屏。范围与清理时机见[窗口架构](../architecture/window-architecture.md#会话子-webview-与弹出窗口)。
   - **2026-12-09 补根节点光标**：裁剪后槽位内 `elementFromPoint` 只返回 `html`，根节点仍持续请求默认箭头，指针在工作台上移动时仍会和子页面的 text / pointer 互抢（WebKit 的裁剪只覆盖元素级光标）。现在指针进入槽位时主面板经 WebKit 私有 `_setIgnoresMouseMoveEvents:` 忽略鼠标移动，离开槽位当拍恢复；SPI 缺失只记日志并退回裁剪。判据只覆盖槽位矩形命中，真机鼠标行为仍需人工复验。
@@ -1482,7 +1482,7 @@ Tenengrad -9.0%），版本脚注 12px 被省略号截断。同轮 B 组确认 W
     密码登录行同量级；浏览器进程命令行里确有 `--disable-lcd-text`，说明环境变量
     会并入 `OfficialChatBrowserArgs` 的显式参数，不按 data dir 隔离。
   - **DSH / MiniMax 工作台未单独实拍**：隔离 home 没有安装内核 / MiniMax 包。
-    DSH 工作台不设 `data_directory`（`harness/harness_window.rs`），MiniMax 工作台有
+    DeepSeek 工作台不设 `data_directory`（`harness/harness_window.rs`），MiniMax 工作台有
     独立 data dir（`harness/mcode_window.rs` 的 `.data_directory(profile)`）；
     `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 是进程级环境变量，实测跨 data dir
     生效（官网网页版独立 data dir 也已实拍），所以两者按机制应同样受影响。
@@ -2057,7 +2057,7 @@ MiniMax 体验，关闭不停止运行、不删数据、不撤销授权。
   `📋 DSH · 标题 ✅` / `📋 MiniMax · 标题 ✅`（平台通知标题仍是「任务已完成」）；设置页
   「最近完成」列表每行标题前放来源 chip，MiniMax 那枚用现有 `.minimax-wordmark`（手写体 +
   实验粉）。MiniMax 事件流不带会话正文，所以它的记录没有问 / 答预览，只有标题与用时。
-- **未读按内核分开**：角标数字是合计；DSH 工作台（`harness`）获得焦点只清 DSH 来源，
+- **未读按内核分开**：角标数字是合计；DeepSeek 工作台（`harness`）获得焦点只清 DSH 来源，
   MiniMax 工作台（`mcode-workbench`）获得焦点只清 MiniMax 来源；「全部已读」仍清全部。
   两扇窗口被销毁时各自清掉前台标记（否则卡在 true 会让之后的完成永远不算未读）。
   `stop_kernel` / `stop_mcode` 各自停订阅并只清自己那份未读；壳退出两条都停。
@@ -2150,17 +2150,17 @@ MiniMax 卡搬过来的，条件只写 `pluginId === 'ponytail' && target.enable
 **判据**：`ui/test/minimaxWordmark.test.js` 钉 legend 的品牌字样类；
 `scripts/smoke-pullstring.mjs` 钉 MiniMax 深 / 浅两档 lit 变量与变量化后的灯丝规则。
 
-## DSH 工作台拉绳灯改用 DeepSeek 主题蓝（2026-11-15，用户要求）
+## DeepSeek 工作台拉绳灯改用 DeepSeek 主题蓝（2026-11-15，用户要求）
 
-**背景**：用户截图指出 DSH 工作台拉绳灯点亮后仍是暖黄，要求把灯的颜色改成 DeepSeek 主题蓝。
+**背景**：用户截图指出 DeepSeek 工作台拉绳灯点亮后仍是暖黄，要求把灯的颜色改成 DeepSeek 主题蓝。
 
 **决定**：只改「灯」的颜色，绳保持 Gitea 绿（与工作台顶部品牌条同色）。DSH 深色灯泡 `#4D6BFE`、描边 `#A5B6FF`、灯丝 `#E8EDFF`、光晕 `rgba(77, 107, 254, 0.9)`；浅色灯泡玻璃 `rgba(77, 107, 254, 0.18)`、描边与灯丝 `#2B4BD8`，点亮后描边 `#1B365D`、灯丝 `#F2F5FF`、光晕 `rgba(77, 107, 254, 0.65)`。MiniMax 粉光、官方对话蓝绳与出错红色闪烁都不变。
 
 **判据**：`scripts/smoke-pullstring.mjs` 钉 DSH 深色 lit 三个变量与浅色蓝描边。
 
-## DSH 工作台顶部光带改 DeepSeek 蓝、拉绳改黑（2026-11-20，用户要求）
+## DeepSeek 工作台顶部光带改 DeepSeek 蓝、拉绳改黑（2026-11-20，用户要求）
 
-**背景**：用户截图指出 DSH 工作台顶部的 3px 光带与同色拉绳仍是 Gitea 绿，要求光带
+**背景**：用户截图指出 DeepSeek 工作台顶部的 3px 光带与同色拉绳仍是 Gitea 绿，要求光带
 改成 DeepSeek 的蓝色主题色、拉绳改成黑色。
 
 **决定**：
@@ -2212,7 +2212,7 @@ MiniMax 卡搬过来的，条件只写 `pluginId === 'ponytail' && target.enable
 
 ## 顶部光带只在独立窗口显示（2026-12-03，用户要求）
 
-**背景**：用户截图指出嵌在管理面板里的 DSH 工作台照样画着那条 3px 光带——嵌入时会话
+**背景**：用户截图指出嵌在管理面板里的 DeepSeek 工作台照样画着那条 3px 光带——嵌入时会话
 视图上方已经是壳自己的标签栏，这条线没有承载任何信息，只是多了一道色条。
 
 **决定**：`titlebar-pulse.js` 的 `body::after` 规则加上 `:root[data-dsh-xlink-popped-out]`

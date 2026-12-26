@@ -122,13 +122,19 @@ async function select(index) {
 </template>
 
 <style scoped>
+/* 页签栏的底色由宿主 WebView 的 background_color 提供（跟壳主题）；页面不铺
+   不透明底，避免壳固定亮色而系统深色时先按 OS 媒体查询画出一帧深色条。 */
+:global(html #app) {
+  background-color: transparent;
+}
+
 .chat-strip {
   display: flex;
   align-items: stretch;
   height: 100%;
   margin: 0;
   padding: 0 8px;
-  background: var(--el-bg-color);
+  background: transparent;
   border-bottom: 1px solid var(--el-border-color);
   user-select: none;
   font-size: var(--fs-5);

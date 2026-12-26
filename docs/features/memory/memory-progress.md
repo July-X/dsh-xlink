@@ -37,7 +37,7 @@
 
 ## 2026-11-15：效果页口径、实验选项与近义重复提示（本地开发，未发布）
 
-- **效果页标明只覆盖 DSH**：工具栏、刷新 title、页脚与页头 ⓘ 都写「DSH 工作台会话日志」；MiniMax 记忆暂不采集效果读数（判据 `ui/test/memoryEffect.test.js` 的页头口径一条）。
+- **效果页标明只覆盖 DSH**：工具栏、刷新 title、页脚与页头 ⓘ 都写「DeepSeek 工作台会话日志」；MiniMax 记忆暂不采集效果读数（判据 `ui/test/memoryEffect.test.js` 的页头口径一条）。
 - **对照实验开始可选比例与天数**：`MemoryEffectPanel.vue` 加 10/20/30% 与 7/14 天两组单选，二次确认与卡片说明用所选值；后端 5%–30%、1–14 天早已支持，只是 UI 之前写死默认档。判据 `memoryEffect.test.js` 的 L3 卡一条。
 - **L2 不再暗示「攒够样本」**：面板、`report.md` 与提示都写明「注入从首个回合开始并持续携带，未暴露请求通常不出现，只作描述」；P3 触发口径去掉永远为 0 的 `skip/no_hit`，L2 从退出标准降为描述性计数（[追赶计划](memory-mainstream-gap-plan.md)、[效果快照读法](agent-effect-snapshot.md)）。
 - **近义重复提示**：新增 `ui/src/memory/similar.js`（标题 3-gram Dice ≥ 0.45，或标题 ≥ 0.25 且关键词 2-gram Dice ≥ 0.6；同范围、只比生效中的普通记忆），行挂「疑似重复 N」、详情复用冲突块并排对照。**只提示不合并**。本机 36 条回放命中暗色主题 3 条与 MiniMax 手写体 2 条；「判定不了的问题」那对只共享套话前缀，抓到它会连带 6 对误报，故意不追。判据 `ui/test/similar.test.js`（纯函数 + 接线）。

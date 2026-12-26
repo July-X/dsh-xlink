@@ -120,7 +120,7 @@ CLI 的 ACP 权限目录提供 `plan` 时，Gemini 权限菜单显示「计划�
 
 ### 4.4 预设形态
 
-保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DSH 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色不再是 Gemini 预设的配置项：host 每轮读取 DSH 当前 Agent 预设（`agent-preset-registry` 的 `selectedDefault`，缺失时用 `default`）的 persona prefix；工作台卡片只显示只读跟随状态、当前预设名与人设摘要，无 persona 时说明「当前预设未配置人设，使用默认行为」。记忆与三个只读工具固定开启，只显示一行不可关闭的状态。配置作用于当前壳的默认 DSH 实例及其配置中的 profile；壳设置只保留启用开关、CLI / 内核 / 登录 / 授权摘要、刷新、选择 CLI，以及禁用态下的损坏预设恢复入口。工作台卡片在 `enabled=false` 时只读并提示已在壳设置中关闭；读取失败时显示错误与重试。
+保留代码注册及预设 ID `xlink-antigravity-native`，既有会话可继续使用。DeepSeek 工作台的预设卡片通过 `agentPresets/read` 查看组合。角色不再是 Gemini 预设的配置项：host 每轮读取 DSH 当前 Agent 预设（`agent-preset-registry` 的 `selectedDefault`，缺失时用 `default`）的 persona prefix；工作台卡片只显示只读跟随状态、当前预设名与人设摘要，无 persona 时说明「当前预设未配置人设，使用默认行为」。记忆与三个只读工具固定开启，只显示一行不可关闭的状态。配置作用于当前壳的默认 DSH 实例及其配置中的 profile；壳设置只保留启用开关、CLI / 内核 / 登录 / 授权摘要、刷新、选择 CLI，以及禁用态下的损坏预设恢复入口。工作台卡片在 `enabled=false` 时只读并提示已在壳设置中关闭；读取失败时显示错误与重试。
 
 - 保存时原子写入实例 DSH home 下的 `profiles/<profile>/xlink-gemini-preset.json`。兼容内核下次启动时把偏好写入该实例的 Gemini 插件接线，普通预设继续使用各自的设置。
 - 预设启用位与配置分开保存（`enabled`）：新装默认关闭，关闭时不写 Gemini 接线；旧版本写入的空接线行会在下次刷新时摘除。旧预设文件没有该字段时的迁移沿用历史规则（旧角色非空或旧记忆 / 工具为 true 视为开启，其余视为关闭）；启用位先按旧原值迁移，再把四项工具强制为 true，避免固定开启把新装误判成已启用。关闭前必须确认模型菜单项消失、运行中的工作台需重启回到默认模型、配置保留、未保存改动丢弃；关闭只摘接线并保留配置，重开不提交面板草稿。
