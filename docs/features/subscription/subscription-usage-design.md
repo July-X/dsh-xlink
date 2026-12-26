@@ -624,6 +624,20 @@ cc-switch 用 reqwest async；本仓库用 **ureq 3 阻塞式**（`default-featu
   `credential_status` 与 `error`。
 - 文件损坏按 `usage_ctx()` 同款文案处理（提示可删除重建），绝不静默清空。
 
+### 多账号逐账号额度（OpenCode / MiniMax 国内站）
+
+账号池里有 ≥ 2 个账号时（`usage/subscription_accounts.rs`），除主查询外再给出逐账号额度：
+
+- 缓存：逐账号条目以 `<provider>::<账号 id>` 为键存进同一份缓存文档的 `account_quotas`，
+  条目结构、5 分钟 TTL、keep-last-good 与凭据指纹绑定都和 `providers` 相同。
+- 谁是「使用中」：状态文件里有当前账号 id 就用它；没有时用主查询结果的凭据指纹去匹配池里的 Key。
+  匹配到的账号直接复用主查询结果（零额外请求），其余账号并发各发一次请求，结果按账号顺序写回。
+- 少于 2 个账号时返回空列表并清掉该 provider 的逐账号缓存。**读账号库失败（钥匙串锁着 / 拒绝授权）
+  不等于没有账号**：保留 `account_quotas` 且不写盘，下次查询成功自然收敛。
+- 明文 Key 不进缓存、日志或视图；视图只带账号 id、标签、是否使用中、查询时间、错误文案与各窗口剩余百分比。
+- 展示：套餐卡与账号面板按账号列出额度；会话顶栏额度条的 hover 浮窗按账号显示卡片
+  （独立窗口 `session-quota-popover`，权限见[窗口架构](../../architecture/window-architecture.md)）。
+
 ### Tauri 命令（2 条，不单独设计 test 命令）
 
 ```

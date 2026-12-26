@@ -68,6 +68,8 @@ DSH、MiniMax 与官网网页版首次打开时，默认显示在 `main` 管理�
 
 会话工具栏按钮用原生 `title` 显示操作提示，避免 DOM 浮层与插槽相交时触发原生会话隐藏；真正遮挡插槽的面板浮层（弹窗、进度浮层、诊断层）仍会暂时隐藏会话。页内 toast 是例外：`SessionSurfacePanel` 挂载时用 `notify.js` 的 `setToastHost()` 把 toast 宿主设成会话工具栏，提示显示在工具栏这条面板自有 chrome 上——嵌在浏览器文档里的提示会被原生子 WebView 盖住，而为了条提示把整个工作台藏起来不值得（2026-12-08 用户报「点刷新后工作台空一会」）。
 
+会话顶栏的「剩余」额度条同理：hover 详情是一扇独立的无边框窗口 `session-quota-popover`（`harness/session_quota_popover.rs`，`?quota-popover=1`），浮在原生子 WebView 之上，不参与弹出 / 归位迁移。它只读主窗口推来的快照并按内容调高；「切换 / 解冷」等写操作经 `session-quota-popover-action` 事件回主窗口执行。浮窗只由鼠标 hover 打开（按钮在另一扇窗口，键盘进不去）；Windows 上另有光标看门狗，光标连续两次（每 80ms 一次）不在条或浮窗上就隐藏。
+
 macOS 的两个嵌入工作台按原生槽位坐标从管理面板文档裁掉被覆盖的矩形。旧版 [WebKit #315425](https://bugs.webkit.org/show_bug.cgi?id=315425) 会让同窗的重叠 WebView 覆盖光标；这能阻止底层页面在槽位内持续产生错误的光标请求，但不能撤回跨越视图边界前已发出的请求。裁剪随成功提交的槽位更新，浮层遮挡、离开会话页或弹出时恢复；Windows 和官网网页版不使用这项规避。
 
 裁剪只去掉元素级光标：槽位内 `elementFromPoint` 最终返回 `html`，根节点仍会持续请求默认箭头，指针在工作台上移动时依旧和子页面自己的 text / pointer 互抢（2026-12-09 用户再报）。因此指针进入槽位时，壳经 WebKit 私有 `_setIgnoresMouseMoveEvents:` 让主面板暂时忽略鼠标移动，离开槽位的那一拍恢复（`harness/session_cursor.rs`，按槽位矩形与窗口坐标判断）；SPI 不存在时保持裁剪并写一条 `session-cursor` 日志，不阻断任何操作。
@@ -81,6 +83,7 @@ Capability 按稳定的 **WebView label** 匹配，不按宿主 `Window` label�
 | WebView 选择器 | 来源与权限 |
 | --- | --- |
 | `webviews: ["main"]` | 本地面板：`core:default`、`opener:default`、`allow-local-commands`。 |
+| `webviews: ["session-quota-popover"]` | 会话顶栏额度浮窗（独立无边框窗口）：`core:default`、`allow-session-quota-popover`、`allow-window-appearance`；只读快照、按内容调高、Esc 隐藏。 |
 | `webviews: ["harness"]`、`webviews: ["mcode-workbench"]` | 各自 capability 的 `remote.urls` 仅 `http://127.0.0.1:*`；只授各工作台所需的命令。 |
 | `webviews: ["official-chat-strip"]` | 本地页签栏：`core:default`、`allow-official-chat-tabs`。 |
 | `webviews: ["official-chat-tab-*"]` | `permissions: []`；`remote.urls` 仅 `https://chat.deepseek.com/*`、`https://www.qianwen.com/*`、`https://agent.minimaxi.com/*`、`https://chatgpt.com/*`。 |

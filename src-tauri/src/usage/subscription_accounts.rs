@@ -16,7 +16,7 @@ use super::subscription::{
 };
 use crate::account_switch::broker::Provider;
 use crate::account_switch::opencode_vault::{
-    self, OpencodeAccount, MINIMAX_CN_VAULT, OPENCODE_VAULT,
+    self, OpencodeAccount, OpencodeAccounts, MINIMAX_CN_VAULT, OPENCODE_VAULT,
 };
 use crate::account_switch::state;
 use crate::openai::vault;
@@ -63,19 +63,41 @@ pub(super) fn resolve_pool_quotas(
     let Some((switch_provider, vault_kind)) = pool_spec(provider_id) else {
         return (Vec::new(), false);
     };
-    let prefix = cache_prefix(provider_id);
     let mode = settings::current_mode().as_str().to_string();
     let xlink_home = paths::xlink_home();
-    let loaded = opencode_vault::load_accounts_with_kind(
-        vault_kind,
-        &opencode_vault::vault_file_for(vault_kind),
-        &mode,
-        &xlink_home,
-        vault::keyring_get,
-    );
-    let Ok(accounts) = loaded else {
-        let dirty = prune_prefix(doc, &prefix, &HashSet::new());
-        return (Vec::new(), dirty);
+    resolve_pool_quotas_with(
+        provider_id,
+        switch_provider,
+        doc,
+        primary_entry,
+        force,
+        now_ms,
+        || {
+            opencode_vault::load_accounts_with_kind(
+                vault_kind,
+                &opencode_vault::vault_file_for(vault_kind),
+                &mode,
+                &xlink_home,
+                vault::keyring_get,
+            )
+        },
+    )
+}
+
+/// `load` 可注入，便于离线测试。读账号库失败（钥匙串锁着 / 拒绝授权）≠ 没有账号：
+/// 保留逐账号缓存，不写盘。
+fn resolve_pool_quotas_with(
+    provider_id: &str,
+    switch_provider: Provider,
+    doc: &mut SubscriptionCacheDoc,
+    primary_entry: Option<&ProviderCacheEntry>,
+    force: bool,
+    now_ms: u64,
+    load: impl FnOnce() -> Result<OpencodeAccounts, String>,
+) -> (Vec<AccountQuotaView>, bool) {
+    let prefix = cache_prefix(provider_id);
+    let Ok(accounts) = load() else {
+        return (Vec::new(), false);
     };
     if accounts.entries.len() < 2 {
         let dirty = prune_prefix(doc, &prefix, &HashSet::new());
@@ -112,7 +134,7 @@ fn refresh_pool_quotas_with(
     primary_entry: Option<&ProviderCacheEntry>,
     force: bool,
     now_ms: u64,
-    mut fetch: impl FnMut(&str, &str) -> FetchOutcome,
+    fetch: impl Fn(&str, &str) -> FetchOutcome + Sync,
 ) -> (Vec<AccountQuotaView>, bool) {
     let prefix = cache_prefix(provider_id);
     if ordered_accounts.len() < 2 {
@@ -131,6 +153,51 @@ fn refresh_pool_quotas_with(
                 .map(|acct| acct.id.clone())
         });
 
+    let reuses_primary = |acct: &OpencodeAccount| {
+        resolved_active_id.as_deref() == Some(acct.id.as_str())
+            && primary_entry.is_some_and(|entry| {
+                entry.credential_fingerprint == subscription::credential_fingerprint(&acct.api_key)
+            })
+    };
+    let pool_credential = |acct: &OpencodeAccount| ResolvedCredential {
+        reference: format!("account-pool:{provider_id}:{}", acct.id),
+        value: Some(acct.api_key.clone()),
+        source: CredentialSource::CredentialsYaml,
+        cache_binding: None,
+    };
+
+    // 非活跃账号的查询并发发出：断网 / 代理黑洞时最坏耗时从 30s×N 降到 30s。
+    // 线程只拿自己的缓存副本，缓存文档仍只在主线程改。
+    let fetch = &fetch;
+    let mut fetched = std::thread::scope(|scope| {
+        let handles: Vec<_> = ordered_accounts
+            .iter()
+            .filter(|acct| !reuses_primary(acct))
+            .map(|acct| {
+                let cached = doc
+                    .account_quotas
+                    .get(&format!("{prefix}{}", acct.id))
+                    .cloned();
+                let cred = pool_credential(acct);
+                scope.spawn(move || {
+                    subscription::refresh_provider_entry(
+                        provider_id,
+                        Some(cred),
+                        cached,
+                        force,
+                        now_ms,
+                        |id, key| fetch(id, key),
+                    )
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().ok())
+            .collect::<Vec<_>>()
+    })
+    .into_iter();
+
     let mut dirty = false;
     let mut keep_keys = HashSet::with_capacity(ordered_accounts.len());
     let mut views = Vec::with_capacity(ordered_accounts.len());
@@ -139,11 +206,8 @@ fn refresh_pool_quotas_with(
         let cache_key = format!("{prefix}{}", acct.id);
         keep_keys.insert(cache_key.clone());
         let is_active = resolved_active_id.as_deref() == Some(acct.id.as_str());
-        let fp = subscription::credential_fingerprint(&acct.api_key);
-        let reuse_primary =
-            is_active && primary_entry.is_some_and(|entry| entry.credential_fingerprint == fp);
 
-        let (entry, fetch_error) = if reuse_primary {
+        let (entry, fetch_error) = if reuses_primary(acct) {
             let primary = primary_entry.expect("checked above").clone();
             if doc.account_quotas.get(&cache_key) != Some(&primary) {
                 doc.account_quotas
@@ -152,20 +216,15 @@ fn refresh_pool_quotas_with(
             }
             (Some(primary), None)
         } else {
-            let cred = ResolvedCredential {
-                reference: format!("account-pool:{provider_id}:{}", acct.id),
-                value: Some(acct.api_key.clone()),
-                source: CredentialSource::CredentialsYaml,
-                cache_binding: None,
+            let (next_entry, ferr, entry_dirty) = match fetched.next().flatten() {
+                Some(result) => result,
+                // 查询线程 panic：按瞬时失败处理，保留上次好数据。
+                None => (
+                    doc.account_quotas.get(&cache_key).cloned(),
+                    Some("额度查询线程异常".to_string()),
+                    false,
+                ),
             };
-            let (next_entry, ferr, entry_dirty) = subscription::refresh_provider_entry(
-                provider_id,
-                Some(cred.clone()),
-                doc.account_quotas.get(&cache_key).cloned(),
-                force,
-                now_ms,
-                |id, key| fetch(id, key),
-            );
             if entry_dirty {
                 dirty = true;
                 match next_entry.clone() {
@@ -185,7 +244,7 @@ fn refresh_pool_quotas_with(
                 subscription::log_subscription_line(format!(
                     "subscription 多账号查询 provider={provider_id} account={} 失败：{message}{}",
                     acct.id,
-                    cred.log_hint()
+                    pool_credential(acct).log_hint()
                 ));
             }
             (next_entry, ferr)
@@ -246,7 +305,7 @@ mod tests {
             tiers: vec![CacheTier {
                 name: "5h".to_string(),
                 remaining_percent: pct,
-                resets_at_ms: Some(at_ms + 3600_000),
+                resets_at_ms: Some(at_ms + 3_600_000),
                 unlimited: false,
             }],
             ..ProviderCacheEntry::default()
@@ -286,7 +345,7 @@ mod tests {
             acct("mm-1", "m1", "sk-secret-m1"),
             acct("mm-2", "m2", "sk-secret-m2"),
         ];
-        let mut fetched_keys = Vec::new();
+        let fetched_keys = std::sync::Mutex::new(Vec::new());
         let (views, dirty) = refresh_pool_quotas_with(
             PROVIDER_MINIMAX_CN,
             &accounts,
@@ -296,7 +355,7 @@ mod tests {
             false,
             100_000,
             |_, key| {
-                fetched_keys.push(key.to_string());
+                fetched_keys.lock().unwrap().push(key.to_string());
                 FetchOutcome::Success(ProviderData::Plan {
                     tiers: vec![CacheTier {
                         name: "5h".to_string(),
@@ -308,7 +367,7 @@ mod tests {
             },
         );
         assert!(dirty);
-        assert_eq!(fetched_keys, vec!["sk-secret-m2"]);
+        assert_eq!(*fetched_keys.lock().unwrap(), vec!["sk-secret-m2"]);
         assert_eq!(views.len(), 2);
         assert_eq!(views[0].label, "m1");
         assert!(views[0].active);
@@ -358,5 +417,94 @@ mod tests {
         );
         assert_eq!(views[1].tiers[0].remaining_percent, 88.0);
         assert_eq!(views[1].fetch_error.as_deref(), Some("网络超时"));
+    }
+
+    #[test]
+    fn falls_back_to_primary_fingerprint_when_state_has_no_active_account() {
+        let mut doc = SubscriptionCacheDoc::default();
+        doc.account_quotas.insert(
+            "minimax_cn::mm-2".into(),
+            plan_entry("sk-secret-m2", 42.0, 100_000),
+        );
+        let primary = plan_entry("sk-secret-m1", 67.0, 100_000);
+        let accounts = vec![
+            acct("mm-1", "m1", "sk-secret-m1"),
+            acct("mm-2", "m2", "sk-secret-m2"),
+        ];
+        let (views, _) = refresh_pool_quotas_with(
+            PROVIDER_MINIMAX_CN,
+            &accounts,
+            None,
+            &mut doc,
+            Some(&primary),
+            false,
+            100_000,
+            |_, _| panic!("指纹匹配的账号复用主结果，TTL 内的账号不该发请求"),
+        );
+        assert!(views[0].active);
+        assert_eq!(views[0].tiers[0].remaining_percent, 67.0);
+        assert!(!views[1].active);
+        assert_eq!(views[1].tiers[0].remaining_percent, 42.0);
+    }
+
+    #[test]
+    fn vault_read_failure_keeps_cached_account_quotas() {
+        let mut doc = SubscriptionCacheDoc::default();
+        doc.account_quotas.insert(
+            "minimax_cn::mm-1".into(),
+            plan_entry("sk-secret-m1", 67.0, 100_000),
+        );
+        let (views, dirty) = resolve_pool_quotas_with(
+            PROVIDER_MINIMAX_CN,
+            Provider::MinimaxCn,
+            &mut doc,
+            None,
+            false,
+            200_000,
+            || Err("钥匙串不可用".to_string()),
+        );
+        assert!(views.is_empty());
+        assert!(!dirty, "读失败不是「没有账号」，不该写盘");
+        assert_eq!(doc.account_quotas.len(), 1);
+    }
+
+    #[test]
+    fn fetches_non_active_accounts_concurrently() {
+        use std::sync::{Condvar, Mutex};
+        use std::time::Duration;
+        let mut doc = SubscriptionCacheDoc::default();
+        let primary = plan_entry("sk-secret-m1", 67.0, 100_000);
+        let accounts = vec![
+            acct("mm-1", "m1", "sk-secret-m1"),
+            acct("mm-2", "m2", "sk-secret-m2"),
+            acct("mm-3", "m3", "sk-secret-m3"),
+        ];
+        // （已进入查询数，同时在途峰值）
+        let in_flight = Mutex::new((0usize, 0usize));
+        let changed = Condvar::new();
+        let (views, _) = refresh_pool_quotas_with(
+            PROVIDER_MINIMAX_CN,
+            &accounts,
+            Some("mm-1"),
+            &mut doc,
+            Some(&primary),
+            false,
+            100_000,
+            |_, _| {
+                let mut guard = in_flight.lock().unwrap();
+                guard.0 += 1;
+                guard.1 = guard.1.max(guard.0);
+                changed.notify_all();
+                // 等两个查询都进来再返回；串行实现会在这里超时，峰值停在 1。
+                let (mut guard, _) = changed
+                    .wait_timeout_while(guard, Duration::from_secs(2), |(started, _)| *started < 2)
+                    .unwrap();
+                guard.0 -= 1;
+                drop(guard);
+                FetchOutcome::Transient("网络超时".into())
+            },
+        );
+        assert_eq!(views.len(), 3);
+        assert_eq!(in_flight.lock().unwrap().1, 2);
     }
 }

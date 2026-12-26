@@ -93,6 +93,8 @@ describe('额度条、悬浮窗与多账号界面', function () {
   it('session-quota-popover IPC 显示、回读、缩放、隐藏且不抢占主窗焦点', async () => {
     const res = await runAsync(
       'const invoke = window.__TAURI__.core.invoke;' +
+        'const focusedBeforeShow = document.hasFocus();' +
+        'window.__DSH_CONSOLE__.clear();' +
         'const payload = {' +
         '  item: {' +
         '    id: "minimax_cn",' +
@@ -122,12 +124,13 @@ describe('额度条、悬浮窗与多账号界面', function () {
         'await invoke("resize_session_quota_popover", { height: 240 });' +
         'const focusedAfterShow = document.hasFocus();' +
         'await invoke("hide_session_quota_popover");' +
-        'const consoleErrors = (window.__DSH_CONSOLE__?.entries || []).filter((e) => e.level === "error").map((e) => e.message);' +
-        'return { id: roundtrip?.item?.id, summary: roundtrip?.item?.summaryText, focusedAfterShow, consoleErrors };'
+        'const consoleErrors = window.__DSH_CONSOLE__.items.filter((e) => e.level === "error").map((e) => e.message);' +
+        'return { id: roundtrip?.item?.id, summary: roundtrip?.item?.summaryText, focusedBeforeShow, focusedAfterShow, consoleErrors };'
     );
     expect(res?.__error).toBeUndefined();
     expect(res.id).toBe('minimax_cn');
     expect(res.summary).toBe('61%');
+    expect(res.focusedAfterShow).toBe(res.focusedBeforeShow);
     expect(res.consoleErrors).toEqual([]);
   });
 });

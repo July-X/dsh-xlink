@@ -46,7 +46,8 @@ let closeTimer = null;
 let pulseTimer = null;
 let pollTimer = null;
 let disposeAccounts;
-let lastSeenSwitchAt = 0;
+// 挂载时读回的是持久化的上次切换（可能几天前），只对挂载之后的新切换闪烁。
+let lastSeenSwitchAt = Date.now();
 let disposed = false;
 const unlisteners = [];
 
@@ -84,6 +85,7 @@ function popoverPayload(target) {
     item: target,
     refreshing: isProviderRefreshing(target.id) || subscription.loading,
     busy: accountsStore.busy,
+    error: accountsStore.error,
   };
 }
 
@@ -101,6 +103,8 @@ function currentStripRect() {
 function pushPopover(target, anchor) {
   if (!target || !anchor || disposed) return;
   popoverOpen.value = true;
+  // 迟到的「在浮窗内」事件会让上一轮残留为 true，导致下次离开芯片不再关闭。
+  popoverInside.value = false;
   invoke('show_session_quota_popover', {
     request: {
       anchor,
@@ -322,8 +326,6 @@ onBeforeUnmount(() => {
       :aria-label="chipTitle(entry)"
       @pointerenter="onChipEnter(entry, $event)"
       @pointerleave="onChipLeave"
-      @focus="onChipEnter(entry, $event)"
-      @blur="onChipLeave"
     >
       <span
         v-if="entry.logo"

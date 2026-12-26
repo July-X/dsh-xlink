@@ -14,6 +14,7 @@ let frame = 0;
 const item = computed(() => snapshot.value?.item ?? null);
 const refreshing = computed(() => Boolean(snapshot.value?.refreshing));
 const busy = computed(() => Boolean(snapshot.value?.busy));
+const actionError = computed(() => snapshot.value?.error || '');
 const accountContext = computed(() => item.value?.accountContext ?? null);
 const multiAccountQuotas = computed(() =>
   (item.value?.accountQuotas?.length ?? 0) >= 2 ? item.value.accountQuotas : []
@@ -167,6 +168,8 @@ onBeforeUnmount(() => {
             </button>
           </span>
         </header>
+
+        <div v-if="actionError" class="quota-pop__alert is-danger" role="alert">{{ actionError }}</div>
 
         <div v-if="item.stateText && !hasMultiTiers" class="quota-pop__alert is-warning" role="alert">
           {{ item.stateText }}
