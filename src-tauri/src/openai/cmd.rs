@@ -187,6 +187,16 @@ fn start_authorize_thread(
     app: AppHandle,
     expected_sub: Option<String>,
 ) -> Result<AccountStatus, String> {
+    if expected_sub.is_none() {
+        let paths = flow_paths();
+        let transport = production_transport(&app);
+        let mode = settings::current_mode().as_str();
+        if let Ok(snapshot) = flow::list_accounts(&paths, &transport, mode) {
+            if snapshot.accounts.len() >= crate::account_switch::MAX_ACCOUNTS_PER_PROVIDER {
+                return Err(crate::account_switch::max_accounts_error("ChatGPT"));
+            }
+        }
+    }
     let mut guard = session()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

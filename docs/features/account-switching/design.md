@@ -6,7 +6,7 @@
 
 ## 1. 范围与结论
 
-当前支持三个账号池：
+当前支持三个账号池（每个厂商最多配置 2 个账号，`MAX_ACCOUNTS_PER_PROVIDER = 2`）：
 
 - **ChatGPT**：`xlink-openai-chatgpt` OAuth 路线，复用现有 dsh-xlink OpenAI vault。
 - **OpenCode**：DSH 的 `opencode` / `opencode-go` 路线，账号就是 workspace API Key。
@@ -192,6 +192,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 放在现有管理面板「用量分析 → AI 账号」页签，不新增顶层导航：
 
 - 账号库读取失败时仅在对应分区显示原因，暂停添加和导入，其他分区仍可使用。恢复后点击“刷新”重新读取。
+- 每个账号池最多新增/导入 2 个账号（`MAX_ACCOUNTS_PER_PROVIDER = 2`）；达到上限时 UI 禁用添加按钮并提示，后端同样校验。已有历史数据若超过 2 个账号仍可正常轮询与移除，直至低于上限后再新增。
 - 全局（host-owned）开关：**自动切换账号（Beta）**，默认关闭；旁边显示各运行中实例的握手能力状态（自动切换可用 / 当前内核不支持）。下面按 ChatGPT / OpenCode / MiniMax（国内站）分组。
 - OpenCode 与 MiniMax（国内站）账号卡由数据驱动的 `KEY_SECTIONS` 复用同一套卡片 / 告警条 / 列表 / 操作栏模板；每张卡片内各有独立的「按用量提前切换」开关与 5h / 周已用阈值（默认 80%），互不干扰。MiniMax 卡提示「MiniMax Token Plan 5h / 周限额，按量 Key 自动跳过」；任一窗口达到该 provider 自己的阈值就在下一次对应请求前换号。
 - 每个账号行：脱敏身份/标签、全局 active 标记、暂停自动切换开关、状态（可用 / 冷却至… / 需要重新登录 / 凭据冲突）、手动「切换」、移除；拖拽调整顺序。

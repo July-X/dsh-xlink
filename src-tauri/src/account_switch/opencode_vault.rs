@@ -222,6 +222,9 @@ pub(crate) fn add_account_with_kind(
     };
     let file_key = vault::load_file_key_with(mode, xlink_home, get, put)?;
     let mut accounts = load_accounts_for(kind, path, &file_key)?;
+    if accounts.entries.len() >= super::MAX_ACCOUNTS_PER_PROVIDER {
+        return Err(super::max_accounts_error(kind.label));
+    }
     let entry = OpencodeAccount {
         id: new_account_id_for(kind),
         label: clean_label,
@@ -406,6 +409,71 @@ mod tests {
         assert_eq!(after.entries.len(), 2);
         assert_eq!(after.entries[&second.id].api_key, "sk-secret-2222");
         assert!(after.entries.contains_key(&first.id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn add_account_enforces_max_two_accounts_per_provider() {
+        let dir = std::env::temp_dir().join(format!(
+            "xlink-oc-cap-{}-{}",
+            std::process::id(),
+            super::super::state::now_ms()
+        ));
+        let path = dir.join("minimax-cn-keys.bin");
+        let store: RefCell<Option<String>> = RefCell::new(None);
+        let get = |_: &str, _: &str| Ok(store.borrow().clone());
+        let put = |_: &str, _: &str, val: &str| {
+            *store.borrow_mut() = Some(val.to_string());
+            Ok(())
+        };
+
+        let first = add_account_with_kind(
+            MINIMAX_CN_VAULT,
+            &path,
+            "dev",
+            &dir,
+            "m1",
+            "sk-mm-1111",
+            get,
+            put,
+        )
+        .unwrap();
+        let _second = add_account_with_kind(
+            MINIMAX_CN_VAULT,
+            &path,
+            "dev",
+            &dir,
+            "m2",
+            "sk-mm-2222",
+            get,
+            put,
+        )
+        .unwrap();
+        let err = add_account_with_kind(
+            MINIMAX_CN_VAULT,
+            &path,
+            "dev",
+            &dir,
+            "m3",
+            "sk-mm-3333",
+            get,
+            put,
+        )
+        .unwrap_err();
+        assert!(err.contains("每个厂商最多配置 2 个账号"), "got: {err}");
+
+        remove_account_with_kind(MINIMAX_CN_VAULT, &path, "dev", &dir, &first.id, get).unwrap();
+        add_account_with_kind(
+            MINIMAX_CN_VAULT,
+            &path,
+            "dev",
+            &dir,
+            "m3",
+            "sk-mm-3333",
+            get,
+            put,
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

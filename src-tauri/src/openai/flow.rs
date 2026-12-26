@@ -287,6 +287,11 @@ fn exchange_and_store(
         |service, account, secret| deps.keyring_put(service, account, secret),
     )?;
     let mut accounts = vault::load_accounts(&paths.vault_file, &key)?;
+    if !accounts.entries.contains_key(&claims.subject)
+        && accounts.entries.len() >= crate::account_switch::MAX_ACCOUNTS_PER_PROVIDER
+    {
+        return Err(crate::account_switch::max_accounts_error("ChatGPT"));
+    }
     accounts.entries.insert(
         claims.subject.clone(),
         AccountTokens {
@@ -1562,6 +1567,45 @@ mod reauth_tests {
             remove_account_with_order(&paths, &transport, "release", "u2", Some(&saved_order))
                 .unwrap();
         assert_eq!(after.active.as_deref(), Some("mock-sub-1"));
+        let _ = std::fs::remove_dir_all(paths.mode_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn authorize_rejects_third_distinct_account_but_allows_reauth_existing() {
+        let issuer = MockIssuer::spawn();
+        let transport = issuer.transport();
+        let paths = flow_test_paths("max-two-accounts", issuer.port());
+        let cancel = AtomicBool::new(false);
+        run_authorize(&paths, &transport, "release", &cancel).unwrap();
+        let key = transport.vault_key().unwrap();
+        let mut accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let mut second = accounts.entries["mock-sub-1"].clone();
+        second.sub = "other-sub-2".into();
+        second.email = Some("second@example.com".into());
+        accounts.entries.insert("other-sub-2".into(), second);
+        vault::save_accounts(&paths.vault_file, &key, &accounts).unwrap();
+
+        // Re-authorizing existing sub-1 succeeds even at capacity.
+        run_authorize_for(
+            &paths,
+            &transport,
+            "release",
+            Some("mock-sub-1"),
+            &cancel,
+            false,
+        )
+        .unwrap();
+
+        // Adding a 3rd distinct sub fails with the cap error.
+        let mut third_accounts = vault::load_accounts(&paths.vault_file, &key).unwrap();
+        let old = third_accounts.entries.remove("mock-sub-1").unwrap();
+        let mut third = old;
+        third.sub = "third-sub-3".into();
+        third.email = Some("third@example.com".into());
+        third_accounts.entries.insert("third-sub-3".into(), third);
+        vault::save_accounts(&paths.vault_file, &key, &third_accounts).unwrap();
+        let err = run_authorize(&paths, &transport, "release", &cancel).unwrap_err();
+        assert!(err.contains("每个厂商最多配置 2 个账号"), "got: {err}");
         let _ = std::fs::remove_dir_all(paths.mode_dir.parent().unwrap());
     }
 }

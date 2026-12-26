@@ -4,3 +4,12 @@ pub(crate) mod broker;
 pub(crate) mod cmd;
 pub(crate) mod opencode_vault;
 pub(crate) mod state;
+
+pub(crate) const MAX_ACCOUNTS_PER_PROVIDER: usize = 2;
+
+pub(crate) fn max_accounts_error(provider_label: &str) -> String {
+    format!(
+        "每个厂商最多配置 {} 个账号，请先移除现有 {} 账号后再添加",
+        MAX_ACCOUNTS_PER_PROVIDER, provider_label
+    )
+}

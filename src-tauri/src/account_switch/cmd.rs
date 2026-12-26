@@ -679,8 +679,15 @@ fn import_key_account_inner(
         &xlink_home,
         vault::keyring_get,
     )?;
+    let remaining = super::MAX_ACCOUNTS_PER_PROVIDER.saturating_sub(current.entries.len());
+    if remaining == 0 {
+        return Err(super::max_accounts_error(p.label()));
+    }
     let mut added: Vec<opencode_vault::OpencodeAccount> = Vec::new();
     for (instance, key) in &sources {
+        if added.len() >= remaining {
+            break;
+        }
         let trimmed = key.trim();
         if trimmed.is_empty() {
             continue;
