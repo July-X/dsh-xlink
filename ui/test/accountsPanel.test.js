@@ -13,10 +13,12 @@ const { renderToString } = require(require.resolve('@vue/server-renderer', { pat
 const emptyDashboard = () => ({
   enabled: false,
   usageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
+  minimaxCnUsageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
   instances: [],
   lastResult: null,
   chatgpt: { activeId: null, accounts: [] },
   opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
+  minimaxCn: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
 });
 
 let invoke = async (command) => {
@@ -40,6 +42,11 @@ const {
   setAutoSwitchEnabled,
   addOpencodeAccount,
   switchOpencodeAccount,
+  addKeyAccount,
+  switchKeyAccount,
+  removeKeyAccount,
+  importCurrentKey,
+  clearKeyConflict,
   setAccountAlias,
   setUsageGuard,
   logoutAllChatgpt,
@@ -57,18 +64,28 @@ test('openAccountsTab 切到用量页并标记 accounts 目标页签', () => {
   pendingUsageTab.value = null;
 });
 
-test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', async () => {
+test('accountsStore 加载 dashboard、切换自动开关及 OpenCode / MiniMax-CN 操作', async () => {
   const calls = [];
+  const guards = {
+    opencode: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
+    minimax: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
+  };
   invoke = async (command, args) => {
     calls.push([command, args]);
     if (command === 'openai_account_status') {
       return { phase: 'authorized', email: 'a***@example.com', lastError: null, accountCount: 1 };
     }
+    if (command === 'account_switch_set_usage_guard') {
+      guards[args.provider === 'minimax_cn' ? 'minimax' : 'opencode'] = {
+        enabled: args.enabled,
+        fiveHourPercent: args.fiveHourPercent,
+        sevenDayPercent: args.sevenDayPercent,
+      };
+    }
     return {
       enabled: command === 'account_switch_set_enabled' ? args.enabled : false,
-      usageGuard: command === 'account_switch_set_usage_guard'
-        ? args
-        : { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
+      usageGuard: guards.opencode,
+      minimaxCnUsageGuard: guards.minimax,
       instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true }],
       lastResult: null,
       chatgpt: {
@@ -76,10 +93,18 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', a
         accounts: [{ id: 'u1', email: 'a***@example.com', active: true, paused: false, cooldownUntil: null, reauthRequired: false }],
       },
       opencode: {
-        activeId: command === 'opencode_account_switch' ? args.id : 'oc-1',
+        activeId: command === 'key_account_switch' && args.provider === 'opencode' ? args.id : 'oc-1',
         conflict: null,
         unmanagedKeyPresent: false,
         accounts: [{ id: 'oc-1', label: '主号', maskedKey: 'sk-…1111', active: true, paused: false, cooldownUntil: null }],
+      },
+      minimaxCn: {
+        activeId: 'mmcn-1',
+        conflict: command === 'account_switch_clear_conflict' && args.provider === 'minimax_cn'
+          ? null
+          : '旧冲突',
+        unmanagedKeyPresent: true,
+        accounts: [{ id: 'mmcn-1', label: '国内主号', maskedKey: 'sk-…9999', active: true, paused: false, cooldownUntil: null }],
       },
     };
   };
@@ -87,24 +112,54 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode 操作', a
   await loadAccounts();
   assert.equal(accountsStore.chatgpt.accounts.length, 1);
   assert.equal(accountsStore.opencode.accounts.length, 1);
+  assert.equal(accountsStore.minimaxCn.accounts.length, 1);
+  assert.equal(accountsStore.minimaxCn.activeId, 'mmcn-1');
+  assert.equal(accountsStore.minimaxCn.unmanagedKeyPresent, true);
+  assert.equal(accountsStore.minimaxCn.conflict, '旧冲突');
+  assert.equal(accountsStore.minimaxCn.readError, null);
 
   await setAutoSwitchEnabled(true);
   assert.equal(accountsStore.enabled, true);
 
   await addOpencodeAccount('备用', 'sk-secret-2222');
   await switchOpencodeAccount('oc-1');
+  await addKeyAccount('minimax_cn', '国内备用', 'sk-mm-2222');
+  await switchKeyAccount('minimax_cn', 'mmcn-1');
+  await removeKeyAccount('minimax_cn', 'mmcn-2');
+  await importCurrentKey('minimax_cn');
+  await setAccountAlias('minimax_cn', 'mmcn-1', '国内备用号');
+  await clearKeyConflict('minimax_cn');
+  assert.equal(accountsStore.minimaxCn.conflict, null);
   await logoutAllChatgpt(3);
-  await setUsageGuard(true, 75, 85);
+  await setUsageGuard('opencode', true, 75, 85);
   assert.deepEqual(accountsStore.usageGuard, { enabled: true, fiveHourPercent: 75, sevenDayPercent: 85 });
+  await setUsageGuard('minimax_cn', true, 70, 90);
+  assert.deepEqual(accountsStore.usageGuard, { enabled: true, fiveHourPercent: 75, sevenDayPercent: 85 });
+  assert.deepEqual(accountsStore.minimaxCnUsageGuard, { enabled: true, fiveHourPercent: 70, sevenDayPercent: 90 });
   await setAccountAlias('chatgpt', 'u1', '工作号');
   assert.ok(calls.some(([cmd]) => cmd === 'account_switch_set_enabled'));
-  assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_add'));
-  assert.ok(calls.some(([cmd]) => cmd === 'opencode_account_switch'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'key_account_add' && args?.provider === 'opencode' && args.label === '备用'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'key_account_add' && args?.provider === 'minimax_cn' && args.label === '国内备用' && args.apiKey === 'sk-mm-2222'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'key_account_switch' && args?.provider === 'minimax_cn' && args.id === 'mmcn-1'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'key_account_remove' && args?.provider === 'minimax_cn' && args.id === 'mmcn-2'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'key_account_import_current' && args?.provider === 'minimax_cn'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'account_switch_set_alias' && args?.provider === 'minimax_cn' && args.id === 'mmcn-1' && args.alias === '国内备用号'));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'account_switch_clear_conflict' && args?.provider === 'minimax_cn'));
   assert.ok(calls.some(([cmd, args]) =>
     cmd === 'openai_logout' && args?.expectedAccountCount === 3));
   assert.ok(calls.some(([cmd, args]) =>
     cmd === 'account_switch_set_usage_guard'
-      && args?.enabled === true && args.fiveHourPercent === 75 && args.sevenDayPercent === 85));
+      && args?.provider === 'opencode' && args.enabled === true && args.fiveHourPercent === 75 && args.sevenDayPercent === 85));
+  assert.ok(calls.some(([cmd, args]) =>
+    cmd === 'account_switch_set_usage_guard'
+      && args?.provider === 'minimax_cn' && args.enabled === true && args.fiveHourPercent === 70 && args.sevenDayPercent === 90));
   assert.ok(calls.some(([cmd, args]) =>
     cmd === 'account_switch_set_alias'
       && args?.provider === 'chatgpt' && args.id === 'u1' && args.alias === '工作号'));
@@ -211,7 +266,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
   const stubs = {
     '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
-    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return false; }\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\n',
   };
   const hook = registerHooks({
     load(url, context, next) {
@@ -268,7 +323,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
     control.inheritAttrs = false;
     app.component(tag, control);
   }
-  const dialog = (attrs, { slots }) => attrs['model-value']
+  const dialog = (attrs, { slots }) => (attrs.modelValue ?? attrs['model-value'])
     ? Vue.h('el-dialog', attrs, [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])])
     : null;
   dialog.inheritAttrs = false;
@@ -302,7 +357,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
     if (command === 'openai_account_status') {
       return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
     }
-    if (command === 'opencode_account_add') {
+    if (command === 'key_account_add') {
       addCalls += 1;
       addArgs = args;
       if (addMode === 'pending') {
@@ -334,7 +389,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   apiInput.props.onKeydown({ key: 'Enter', isComposing: false, preventDefault() {} });
   await settle();
   assert.equal(addCalls, 1, 'busy 时回车不得重复提交');
-  assert.deepEqual(addArgs, { label: '备用', apiKey: 'sk-secret-2222' });
+  assert.deepEqual(addArgs, { provider: 'opencode', label: '备用', apiKey: 'sk-secret-2222' });
 
   rejectAdd();
   await pendingSave;
@@ -467,7 +522,51 @@ test('账号面板细节保持冲突告警、IME 回车忽略、整数阈值与�
   assert.doesNotMatch(ready[1], /#[0-9a-f]{3,8}/i, 'is-ready 不应再带回退色值');
 });
 
-test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常态', async () => {
+test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN 分组及异常态', async () => {
+  const keySections = [
+    {
+      key: 'opencode',
+      provider: 'opencode',
+      title: 'OpenCode',
+      hint: 'opencode / opencode-go 共用',
+      addLabel: '添加 Key',
+      guardStoreKey: 'usageGuard',
+      guardScope: '仅 OpenCode · 需开启上方自动切换',
+      guardAriaLabel: '按用量提前切换 OpenCode 账号',
+      guardHint: '默认 80%。只读已用百分比，不做 1mo 阈值；查询失败或数据不可用时保留原账号，仍由 QUOTA 兜底。',
+      thresholdLabels: ['5h 已用达到', '7d 已用达到'],
+      emptyText: '尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
+      unmanagedText: '检测到工作台当前正在使用未纳管的 OpenCode Key',
+      readErrorPrefix: 'OpenCode 凭据库读取失败，请刷新重试。',
+      conflictPrefix: '凭据冲突已暂停自动切换',
+      removeTitle: '移除 OpenCode Key',
+      dialogTitle: '添加 OpenCode API Key',
+      dialogDescription: '',
+      labelPlaceholder: '例如：主工作区 / 备用号',
+      keyPlaceholder: '输入后加密保存，不会回显明文',
+    },
+    {
+      key: 'minimaxCn',
+      provider: 'minimax_cn',
+      title: 'MiniMax（国内站）',
+      hint: 'minimax-cn',
+      addLabel: '添加 Key',
+      guardStoreKey: 'minimaxCnUsageGuard',
+      guardScope: '仅 MiniMax 国内站 · 需开启上方自动切换',
+      guardAriaLabel: '按用量提前切换 MiniMax（国内站）账号',
+      guardHint: 'MiniMax Token Plan 5h / 周限额，按量 Key 自动跳过。默认 80%；查询失败静默降级，仍由 QUOTA 兜底。',
+      thresholdLabels: ['5h 已用达到', '周已用达到'],
+      emptyText: '尚未添加 MiniMax（国内站）API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
+      unmanagedText: '检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key',
+      readErrorPrefix: 'MiniMax（国内站）凭据库读取失败，请刷新重试。',
+      conflictPrefix: '凭据冲突已暂停自动切换',
+      removeTitle: '移除 MiniMax（国内站）Key',
+      dialogTitle: '添加 MiniMax（国内站）API Key',
+      dialogDescription: '使用 MINIMAX_CN_API_KEY 对应的国内站 Token Plan（5h / 周限额）或按量 Key；按量 Key 查询失败时静默降级，不影响正常请求。',
+      labelPlaceholder: '例如：国内主号 / 备用号',
+      keyPlaceholder: '输入后加密保存，不会回显明文',
+    },
+  ];
   const { descriptor } = parse(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'));
   const { code } = compile(descriptor.template.content, {
     mode: 'function',
@@ -485,12 +584,15 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
         Plus: 'Plus',
         ArrowUp: 'ArrowUp',
         ArrowDown: 'ArrowDown',
-        addOpencodeOpen: false,
+        keySections,
+        addOpen: false,
+        addSection: keySections[0],
         accountsStore: {
           loading: false,
           busy: false,
           enabled: true,
           usageGuard: { enabled: true, fiveHourPercent: 80, sevenDayPercent: 80 },
+          minimaxCnUsageGuard: { enabled: true, fiveHourPercent: 70, sevenDayPercent: 90 },
           instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true, preStep: true, credentialsReady: false }],
           lastResult: { at: Date.now(), provider: 'chatgpt', reason: 'quota-switched' },
           authorizing: false,
@@ -507,6 +609,11 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
             conflict: 'OPENCODE_API_KEY env override',
             unmanagedKeyPresent: true,
             accounts: [{ id: 'oc-1', label: '主号', maskedKey: 'sk-…a9f2', active: true, paused: false, cooldownUntil: null }],
+          },
+          minimaxCn: {
+            conflict: 'MINIMAX_CN_API_KEY 冲突',
+            unmanagedKeyPresent: true,
+            accounts: [{ id: 'mmcn-1', label: '国内主号', maskedKey: 'sk-…mm99', active: true, paused: false, cooldownUntil: null }],
           },
           ...sections,
         },
@@ -525,23 +632,26 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
         clearAccountCooldown() {},
         moveRow() {},
         setAccountPaused() {},
-        importCurrentOpencodeKey() {},
+        importCurrentKey() {},
         openHarnessWindow() {},
-        clearOpencodeConflict() {},
-        switchOpencodeAccount() {},
-        onRemoveOpencode() {},
-        onSubmitOpencode() {},
-        EditPen: 'EditPen',
-        renameOpen: false,
-        renameTarget: null,
-        renameAlias: '',
-        chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
+        clearKeyConflict() {},
+        switchKeyAccount() {},
+        removeKeyAccount() {},
+        addKeyAccount() {},
+        openAdd() {},
+        onSubmitAdd() {},
+        onRemoveKey() {},
         openRename() {},
         resetRename() {},
         submitRename() {},
         onRenameEnter() {},
         onUsageGuardToggle() {},
         onThresholdChange() {},
+        EditPen: 'EditPen',
+        renameOpen: false,
+        renameTarget: null,
+        renameAlias: '',
+        chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
       }),
     })
   );
@@ -561,7 +671,16 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
   assert.match(html, /默认 80%/);
   assert.match(html, /备用号/);
   assert.match(html, /aria-label="修改 备用号 的别名"/);
-  for (const provider of ['chatgpt', 'opencode']) {
+  assert.match(html, /MiniMax（国内站）/);
+  assert.match(html, /minimax-cn/);
+  assert.match(html, /国内主号/);
+  assert.match(html, /sk-…mm99/);
+  assert.match(html, /aria-label="按用量提前切换 MiniMax（国内站）账号"/);
+  assert.match(html, /aria-label="允许 国内主号 参与自动切换"/);
+  assert.match(html, /MiniMax Token Plan 5h \/ 周限额，按量 Key 自动跳过/);
+  assert.match(html, /检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key/);
+  assert.match(html, /凭据冲突已暂停自动切换：MINIMAX_CN_API_KEY 冲突/);
+  for (const provider of ['chatgpt', 'opencode', 'minimaxCn']) {
     const data = emptyDashboard();
     data[provider].readError = '钥匙串不可用';
     invoke = async () => data;
@@ -574,4 +693,210 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT 与 OpenCode 分组及异常
   invoke = async () => emptyDashboard();
   await loadAccounts();
   assert.equal(accountsStore.opencode.readError, null);
+  assert.equal(accountsStore.minimaxCn.readError, null);
+});
+
+test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名、导入与冲突清理接线', async (t) => {
+  const icons = ['ArrowDown', 'ArrowUp', 'EditPen', 'InfoFilled', 'Plus', 'Refresh', 'User'];
+  const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
+  const stubs = {
+    '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\n',
+  };
+  const hook = registerHooks({
+    load(url, context, next) {
+      const path = url.replaceAll('\\', '/');
+      if (path.endsWith('.vue')) {
+        const { descriptor } = parse(readFileSync(new URL(url), 'utf8'), { filename: url });
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: compileScript(descriptor, { id: url, inlineTemplate: true }).content,
+        };
+      }
+      if (path.includes('@element-plus/icons-vue')) {
+        return { format: 'module', shortCircuit: true, source: iconsStub };
+      }
+      for (const [suffix, source] of Object.entries(stubs)) {
+        if (path.endsWith(suffix)) return { format: 'module', shortCircuit: true, source };
+      }
+      return next(url, context);
+    },
+  });
+  t.after(() => hook.deregister());
+
+  const Panel = (await import('../src/accounts/AccountsPanel.vue')).default;
+  const create = (tag, text) => ({ tag, text, children: [], props: {} });
+  const remove = (node) => {
+    if (!node.parent) return;
+    node.parent.children.splice(node.parent.children.indexOf(node), 1);
+    node.parent = null;
+  };
+  const renderer = Vue.createRenderer({
+    createElement: create,
+    createText: (text) => create(null, text),
+    createComment: () => create(null),
+    insert(node, parent, anchor) {
+      remove(node);
+      parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, node);
+      node.parent = parent;
+    },
+    remove,
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1],
+    setText: (node, text) => { node.text = text; },
+    setElementText: (node, text) => { node.text = text; node.children = []; },
+    patchProp: (node, name, _, value) => { node.props[name] = value; },
+  });
+  const root = create('root');
+  const app = renderer.createApp({ render: () => Vue.h(Panel) });
+  for (const tag of [
+    'el-icon', 'el-button', 'el-input', 'el-select', 'el-option', 'el-switch',
+    'el-tag', 'el-tooltip', 'el-alert', 'el-input-number',
+  ]) {
+    const control = (attrs, { slots }) => Vue.h(tag, attrs, slots.default?.());
+    control.inheritAttrs = false;
+    app.component(tag, control);
+  }
+  const dialog = (attrs, { slots }) => (attrs.modelValue ?? attrs['model-value'])
+    ? Vue.h('el-dialog', attrs, [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])])
+    : null;
+  dialog.inheritAttrs = false;
+  app.component('el-dialog', dialog);
+  app.mount(root);
+  t.after(() => app.unmount());
+
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const walk = (node) => [node, ...node.children.flatMap(walk)];
+  const textOf = (node) => walk(node).map((item) => item.text ?? '').join('');
+  const buttonWith = (label, index = 0) => walk(root)
+    .filter((node) => node.tag === 'el-button' && textOf(node).includes(label))[index];
+
+  const calls = [];
+  const makeDashboard = (overrides = {}) => ({
+    ...emptyDashboard(),
+    minimaxCnUsageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
+    minimaxCn: {
+      activeId: 'mmcn-1',
+      conflict: '国内站冲突',
+      unmanagedKeyPresent: true,
+      accounts: [
+        { id: 'mmcn-1', label: '国内主号', maskedKey: 'sk-…9999', active: true, paused: false, cooldownUntil: null },
+        { id: 'mmcn-2', label: '国内备用', maskedKey: 'sk-…8888', active: false, paused: false, cooldownUntil: null },
+      ],
+      ...overrides.minimaxCn,
+    },
+    ...(overrides.minimaxCnUsageGuard ? { minimaxCnUsageGuard: overrides.minimaxCnUsageGuard } : {}),
+  });
+  let dashboard = makeDashboard();
+  invoke = async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    if (command === 'key_account_add') {
+      return makeDashboard({
+        minimaxCn: {
+          activeId: 'mmcn-1',
+          conflict: null,
+          unmanagedKeyPresent: false,
+          accounts: [
+            { id: 'mmcn-1', label: '国内主号', maskedKey: 'sk-…9999', active: true, paused: false, cooldownUntil: null },
+            { id: 'mmcn-new', label: args.label, maskedKey: 'sk-…7777', active: false, paused: false, cooldownUntil: null },
+          ],
+        },
+      });
+    }
+    if (command === 'account_switch_set_usage_guard') {
+      dashboard = makeDashboard({
+        minimaxCnUsageGuard: {
+          enabled: args.enabled,
+          fiveHourPercent: args.fiveHourPercent,
+          sevenDayPercent: args.sevenDayPercent,
+        },
+      });
+      return dashboard;
+    }
+    if (command === 'account_switch_clear_conflict') {
+      dashboard = makeDashboard({ minimaxCn: { ...dashboard.minimaxCn, conflict: null } });
+      return dashboard;
+    }
+    return dashboard;
+  };
+
+  await loadAccounts();
+  await Vue.nextTick();
+  assert.match(textOf(root), /MiniMax（国内站）/);
+  assert.match(textOf(root), /国内主号/);
+  assert.match(textOf(root), /检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key/);
+  assert.match(textOf(root), /凭据冲突已暂停自动切换：国内站冲突/);
+
+  // 独立用量保护开关与阈值按 minimax_cn 保存
+  const miniGuard = walk(root).find((node) => node.tag === 'el-switch'
+    && node.props['aria-label'] === '按用量提前切换 MiniMax（国内站）账号');
+  await miniGuard.props.onChange(true);
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'account_switch_set_usage_guard'
+    && args?.provider === 'minimax_cn' && args.enabled === true
+    && args.fiveHourPercent === 80 && args.sevenDayPercent === 80));
+  const miniThreshold = walk(root).filter((node) => node.tag === 'el-input-number'
+    && node.props['aria-label'] === '5 小时额度已用百分比阈值').at(-1);
+  await miniThreshold.props.onChange(65);
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'account_switch_set_usage_guard'
+    && args?.provider === 'minimax_cn' && args.enabled === true
+    && args.fiveHourPercent === 65 && args.sevenDayPercent === 80));
+
+  // 导入当前 Key 与冲突清理都带 provider minimax_cn
+  await buttonWith('导入为首个账号').props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'key_account_import_current' && args?.provider === 'minimax_cn'));
+  await buttonWith('重新检测').props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'account_switch_clear_conflict' && args?.provider === 'minimax_cn'));
+
+  // 切换 / 移除 / 重命名
+  await buttonWith('切换').props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'key_account_switch'
+    && args?.provider === 'minimax_cn' && args.id === 'mmcn-2'));
+  const removeBtn = buttonWith('移除');
+  await removeBtn.props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'key_account_remove'
+    && args?.provider === 'minimax_cn' && args.id === 'mmcn-1'));
+  const renameButton = walk(root).find((node) => node.tag === 'el-button'
+    && node.props['aria-label'] === '修改 国内主号 的别名');
+  await renameButton.props.onClick();
+  await Vue.nextTick();
+  const renameInputs = walk(root).filter((node) => node.tag === 'el-input');
+  renameInputs.at(-1).props['onUpdate:modelValue']('国内主号改名');
+  await Vue.nextTick();
+  await buttonWith('保存').props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'account_switch_set_alias'
+    && args?.provider === 'minimax_cn' && args.id === 'mmcn-1' && args.alias === '国内主号改名'));
+
+  // 添加弹窗动态标题/说明/占位符，提交带 provider minimax_cn
+  await buttonWith('添加 Key', 1).props.onClick();
+  await Vue.nextTick();
+  const addDialog = walk(root).find((node) => node.tag === 'el-dialog');
+  assert.equal(addDialog?.props.title, '添加 MiniMax（国内站）API Key');
+  assert.match(textOf(root), /使用 MINIMAX_CN_API_KEY 对应的国内站 Token Plan/);
+  const addInputs = walk(root).filter((node) => node.tag === 'el-input');
+  addInputs[0].props['onUpdate:modelValue']('国内新号');
+  addInputs[1].props['onUpdate:modelValue']('sk-mm-new-7777');
+  await Vue.nextTick();
+  await buttonWith('保存').props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'key_account_add'
+    && args?.provider === 'minimax_cn' && args.label === '国内新号' && args.apiKey === 'sk-mm-new-7777'));
 });

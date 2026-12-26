@@ -9,6 +9,16 @@ export function openAccountsTab(store) {
   if (store) store.activePanel = 'usage';
 }
 
+const defaultKeySection = () => ({
+  readError: null,
+  activeId: null,
+  conflict: null,
+  unmanagedKeyPresent: false,
+  accounts: [],
+});
+
+const defaultUsageGuard = () => ({ enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 });
+
 export const accountsStore = reactive({
   loading: false,
   busy: false,
@@ -19,9 +29,11 @@ export const accountsStore = reactive({
   lastResult: null,
   authorizing: false,
   lastError: '',
-  usageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
-  chatgpt: { activeId: null, accounts: [] },
-  opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
+  usageGuard: defaultUsageGuard(),
+  minimaxCnUsageGuard: defaultUsageGuard(),
+  chatgpt: { readError: null, activeId: null, accounts: [] },
+  opencode: defaultKeySection(),
+  minimaxCn: defaultKeySection(),
 });
 
 let readRevision = 0;
@@ -44,27 +56,37 @@ function flushPendingAccountRefresh() {
   if (pending) void loadAccounts();
 }
 
+function normalizeUsageGuard(guard) {
+  return {
+    enabled: guard?.enabled === true,
+    fiveHourPercent: Number.isInteger(guard?.fiveHourPercent) ? guard.fiveHourPercent : 80,
+    sevenDayPercent: Number.isInteger(guard?.sevenDayPercent) ? guard.sevenDayPercent : 80,
+  };
+}
+
+function normalizeKeySection(section) {
+  return {
+    readError: section?.readError ?? null,
+    activeId: section?.activeId ?? null,
+    conflict: section?.conflict ?? null,
+    unmanagedKeyPresent: Boolean(section?.unmanagedKeyPresent),
+    accounts: Array.isArray(section?.accounts) ? section.accounts : [],
+  };
+}
+
 function applyDashboard(data) {
   accountsStore.enabled = Boolean(data?.enabled);
   accountsStore.instances = Array.isArray(data?.instances) ? data.instances : [];
   accountsStore.lastResult = data?.lastResult ?? null;
-  accountsStore.usageGuard = {
-    enabled: data?.usageGuard?.enabled === true,
-    fiveHourPercent: Number.isInteger(data?.usageGuard?.fiveHourPercent) ? data.usageGuard.fiveHourPercent : 80,
-    sevenDayPercent: Number.isInteger(data?.usageGuard?.sevenDayPercent) ? data.usageGuard.sevenDayPercent : 80,
-  };
+  accountsStore.usageGuard = normalizeUsageGuard(data?.usageGuard);
+  accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
   accountsStore.chatgpt = {
     readError: data?.chatgpt?.readError ?? null,
     activeId: data?.chatgpt?.activeId ?? null,
     accounts: Array.isArray(data?.chatgpt?.accounts) ? data.chatgpt.accounts : [],
   };
-  accountsStore.opencode = {
-    readError: data?.opencode?.readError ?? null,
-    activeId: data?.opencode?.activeId ?? null,
-    conflict: data?.opencode?.conflict ?? null,
-    unmanagedKeyPresent: Boolean(data?.opencode?.unmanagedKeyPresent),
-    accounts: Array.isArray(data?.opencode?.accounts) ? data.opencode.accounts : [],
-  };
+  accountsStore.opencode = normalizeKeySection(data?.opencode);
+  accountsStore.minimaxCn = normalizeKeySection(data?.minimaxCn);
 }
 
 function applyStatus(status) {
@@ -137,12 +159,14 @@ export const setAccountPaused = (provider, id, paused) =>
 export const clearAccountCooldown = (provider, id) =>
   runDashboardAction('解除冷却', () => invoke('account_switch_clear_cooldown', { provider, id }));
 
-export const clearOpencodeConflict = () =>
-  runDashboardAction('重新检测', () => invoke('account_switch_clear_conflict'));
+export const clearKeyConflict = (provider) =>
+  runDashboardAction('重新检测', () => invoke('account_switch_clear_conflict', { provider }));
 
-export const setUsageGuard = (enabled, fiveHourPercent, sevenDayPercent) =>
+export const clearOpencodeConflict = () => clearKeyConflict('opencode');
+
+export const setUsageGuard = (provider, enabled, fiveHourPercent, sevenDayPercent) =>
   runDashboardAction('更新用量切换阈值', () =>
-    invoke('account_switch_set_usage_guard', { enabled, fiveHourPercent, sevenDayPercent }));
+    invoke('account_switch_set_usage_guard', { provider, enabled, fiveHourPercent, sevenDayPercent }));
 
 export const setAccountAlias = (provider, id, alias) =>
   runDashboardAction('修改别名', () => invoke('account_switch_set_alias', { provider, id, alias }));
@@ -176,17 +200,39 @@ export const logoutAllChatgpt = (expectedAccountCount) =>
   runChatgptStatusActionAndReload('全部退出', () =>
     invoke('openai_logout', { expectedAccountCount }));
 
+const KEY_PROVIDER_LABELS = {
+  opencode: 'OpenCode',
+  minimax_cn: 'MiniMax-CN',
+};
+
+function keyProviderLabel(provider) {
+  return KEY_PROVIDER_LABELS[provider] || provider;
+}
+
+export const addKeyAccount = (provider, label, apiKey) =>
+  runDashboardAction(`添加 ${keyProviderLabel(provider)} Key`, () =>
+    invoke('key_account_add', { provider, label, apiKey }));
+
+export const switchKeyAccount = (provider, id) =>
+  runDashboardAction(`切换 ${keyProviderLabel(provider)} 账号`, () =>
+    invoke('key_account_switch', { provider, id }));
+
+export const removeKeyAccount = (provider, id) =>
+  runDashboardAction(`移除 ${keyProviderLabel(provider)} 账号`, () =>
+    invoke('key_account_remove', { provider, id }));
+
+export const importCurrentKey = (provider) =>
+  runDashboardAction(`导入 ${keyProviderLabel(provider)} 当前 Key`, () =>
+    invoke('key_account_import_current', { provider }));
+
 export const addOpencodeAccount = (label, apiKey) =>
-  runDashboardAction('添加 OpenCode Key', () => invoke('opencode_account_add', { label, apiKey }));
+  addKeyAccount('opencode', label, apiKey);
 
-export const switchOpencodeAccount = (id) =>
-  runDashboardAction('切换 OpenCode 账号', () => invoke('opencode_account_switch', { id }));
+export const switchOpencodeAccount = (id) => switchKeyAccount('opencode', id);
 
-export const removeOpencodeAccount = (id) =>
-  runDashboardAction('移除 OpenCode 账号', () => invoke('opencode_account_remove', { id }));
+export const removeOpencodeAccount = (id) => removeKeyAccount('opencode', id);
 
-export const importCurrentOpencodeKey = () =>
-  runDashboardAction('导入当前 Key', () => invoke('opencode_account_import_current'));
+export const importCurrentOpencodeKey = () => importCurrentKey('opencode');
 
 export function followAccounts() {
   const follower = { disposed: false, pendingRefresh: false };

@@ -7,29 +7,29 @@ import AddOpencodeKeyDialog from './AddOpencodeKeyDialog.vue';
 import {
   accountsStore,
   addChatgptAccount,
-  addOpencodeAccount,
+  addKeyAccount,
   cancelChatgptAuthorize,
   clearAccountCooldown,
-  clearOpencodeConflict,
+  clearKeyConflict,
   followAccounts,
-  importCurrentOpencodeKey,
+  importCurrentKey,
   loadAccounts,
   logoutAllChatgpt,
   reauthChatgptAccount,
   refreshChatgptCatalog,
   removeChatgptAccount,
-  removeOpencodeAccount,
+  removeKeyAccount,
   setAccountAlias,
   setAccountPaused,
   setAutoSwitchEnabled,
   setProviderOrder,
   setUsageGuard,
   switchChatgptAccount,
-  switchOpencodeAccount,
+  switchKeyAccount,
 } from './accounts.js';
 
 const POLICY_TIP =
-  '默认只在真实模型请求返回 QUOTA 错误时切换；开启“按用量提前切换”后，OpenCode 的 5h/7d 任一窗口达到阈值也会在下一次请求前切换。不跨服务商、不自动改模型。' +
+  '默认只在真实模型请求返回 QUOTA 错误时切换；开启“按用量提前切换”后，OpenCode 与 MiniMax 国内站的 5h/7d（周）任一窗口达到阈值也会在下一次请求前切换。不跨服务商、不自动改模型。' +
   '若工作台将 llm-retry 设为 always 模式且已无可用候选账号，内核仍会在原账号上退避重试。';
 
 const REASON_LABELS = {
@@ -38,13 +38,71 @@ const REASON_LABELS = {
   'all-paused': '其余账号已暂停自动切换',
   'all-cooling-down': '其余账号均在冷却中',
   'all-reauth-required': '其余账号需要重新登录',
-  'credential-conflict': 'OpenCode 凭据冲突，已暂停自动切换',
+  'credential-conflict': '凭据冲突，已暂停自动切换',
   'switch-failed': '切换账号失败，保留原账号',
   'state-save-failed': '状态保存失败，切换未完成',
   'usage-threshold-switched': '用量达到阈值，已提前切换',
 };
 
-const addOpencodeOpen = ref(false);
+const PROVIDER_LABELS = {
+  chatgpt: 'ChatGPT',
+  opencode: 'OpenCode',
+  minimax_cn: 'MiniMax（国内站）',
+};
+
+const KEY_SECTIONS = [
+  {
+    key: 'opencode',
+    provider: 'opencode',
+    title: 'OpenCode',
+    hint: 'opencode / opencode-go 共用',
+    addLabel: '添加 Key',
+    guardStoreKey: 'usageGuard',
+    guardScope: '仅 OpenCode · 需开启上方自动切换',
+    guardAriaLabel: '按用量提前切换 OpenCode 账号',
+    guardHint:
+      '默认 80%。只读已用百分比，不做 1mo 阈值；查询失败或数据不可用时保留原账号，仍由 QUOTA 兜底。',
+    thresholdLabels: ['5h 已用达到', '7d 已用达到'],
+    emptyText: '尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
+    unmanagedText: '检测到工作台当前正在使用未纳管的 OpenCode Key',
+    readErrorPrefix: 'OpenCode 凭据库读取失败，请刷新重试。',
+    conflictPrefix: '凭据冲突已暂停自动切换',
+    removeTitle: '移除 OpenCode Key',
+    dialogTitle: '添加 OpenCode API Key',
+    dialogDescription: '',
+    labelPlaceholder: '例如：主工作区 / 备用号',
+    keyPlaceholder: '输入后加密保存，不会回显明文',
+  },
+  {
+    key: 'minimaxCn',
+    provider: 'minimax_cn',
+    title: 'MiniMax（国内站）',
+    hint: 'minimax-cn',
+    addLabel: '添加 Key',
+    guardStoreKey: 'minimaxCnUsageGuard',
+    guardScope: '仅 MiniMax 国内站 · 需开启上方自动切换',
+    guardAriaLabel: '按用量提前切换 MiniMax（国内站）账号',
+    guardHint: 'MiniMax Token Plan 5h / 周限额，按量 Key 自动跳过。默认 80%；查询失败静默降级，仍由 QUOTA 兜底。',
+    thresholdLabels: ['5h 已用达到', '周已用达到'],
+    emptyText:
+      '尚未添加 MiniMax（国内站）API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
+    unmanagedText: '检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key',
+    readErrorPrefix: 'MiniMax（国内站）凭据库读取失败，请刷新重试。',
+    conflictPrefix: '凭据冲突已暂停自动切换',
+    removeTitle: '移除 MiniMax（国内站）Key',
+    dialogTitle: '添加 MiniMax（国内站）API Key',
+    dialogDescription:
+      '使用 MINIMAX_CN_API_KEY 对应的国内站 Token Plan（5h / 周限额）或按量 Key；按量 Key 查询失败时静默降级，不影响正常请求。',
+    labelPlaceholder: '例如：国内主号 / 备用号',
+    keyPlaceholder: '输入后加密保存，不会回显明文',
+  },
+];
+
+const keySections = KEY_SECTIONS;
+const KEY_SECTION_BY_PROVIDER = Object.fromEntries(KEY_SECTIONS.map((section) => [section.provider, section]));
+
+const addOpen = ref(false);
+const addSection = ref(KEY_SECTIONS[0]);
 const renameOpen = ref(false);
 const renameTarget = ref(null);
 const renameAlias = ref('');
@@ -75,7 +133,7 @@ function instanceReady(cap) {
 function formatResult(res) {
   if (!res) return '';
   const time = res.at ? new Date(res.at).toLocaleTimeString() : '';
-  const provider = res.provider === 'opencode' ? 'OpenCode' : 'ChatGPT';
+  const provider = PROVIDER_LABELS[res.provider] || res.provider;
   const reason = REASON_LABELS[res.reason] || res.reason;
   return `${time} · ${provider} · ${reason}`;
 }
@@ -84,14 +142,21 @@ function chatLabel(item) {
   return item.alias || item.email || 'ChatGPT 账号';
 }
 
+function openAdd(section) {
+  addSection.value = section;
+  addOpen.value = true;
+}
+
 function openRename(provider, item) {
+  const isChatgpt = provider === 'chatgpt';
+  const section = KEY_SECTION_BY_PROVIDER[provider];
   renameTarget.value = {
     provider,
     id: item.id,
-    title: provider === 'chatgpt' ? '修改 ChatGPT 账号别名' : '修改 OpenCode 账号别名',
-    placeholder: provider === 'chatgpt' ? (item.email || '输入别名') : item.maskedKey,
+    title: isChatgpt ? '修改 ChatGPT 账号别名' : `修改 ${section.title} 账号别名`,
+    placeholder: isChatgpt ? (item.email || '输入别名') : item.maskedKey,
   };
-  renameAlias.value = provider === 'chatgpt' ? (item.alias || '') : (item.label || '');
+  renameAlias.value = isChatgpt ? (item.alias || '') : (item.label || '');
   renameOpen.value = true;
 }
 
@@ -113,16 +178,16 @@ function onRenameEnter(event) {
   submitRename();
 }
 
-async function onUsageGuardToggle(enabled) {
-  const guard = accountsStore.usageGuard;
-  await setUsageGuard(Boolean(enabled), guard.fiveHourPercent, guard.sevenDayPercent);
+async function onUsageGuardToggle(section, enabled) {
+  const guard = accountsStore[section.guardStoreKey];
+  await setUsageGuard(section.provider, Boolean(enabled), guard.fiveHourPercent, guard.sevenDayPercent);
 }
 
-async function onThresholdChange(key, value) {
+async function onThresholdChange(section, key, value) {
   if (!Number.isInteger(value) || value < 1 || value > 100) return;
-  const guard = accountsStore.usageGuard;
+  const guard = accountsStore[section.guardStoreKey];
   const next = { ...guard, [key]: value };
-  await setUsageGuard(next.enabled, next.fiveHourPercent, next.sevenDayPercent);
+  await setUsageGuard(section.provider, next.enabled, next.fiveHourPercent, next.sevenDayPercent);
 }
 
 async function moveRow(provider, list, index, delta) {
@@ -155,20 +220,20 @@ async function onLogoutAll() {
   if (ok) await logoutAllChatgpt(count);
 }
 
-async function onRemoveOpencode(item) {
+async function onRemoveKey(section, item) {
   const ok = await confirmDialog(
-    '移除 OpenCode Key',
+    section.removeTitle,
     `确定移除「${item.label}」（${item.maskedKey}）？`,
     '移除',
     '取消'
   );
-  if (ok) await removeOpencodeAccount(item.id);
+  if (ok) await removeKeyAccount(section.provider, item.id);
 }
 
-async function onSubmitOpencode({ label, apiKey }) {
-  const data = await addOpencodeAccount(label, apiKey);
+async function onSubmitAdd({ label, apiKey }) {
+  const data = await addKeyAccount(addSection.value.provider, label, apiKey);
   if (!data) return;
-  addOpencodeOpen.value = false;
+  addOpen.value = false;
 }
 </script>
 
@@ -204,52 +269,8 @@ async function onSubmitOpencode({ label, apiKey }) {
         </div>
       </div>
       <p class="accounts-banner__desc">
-        默认在真实请求返回额度耗尽（QUOTA）时按下方顺序循环切换。开启「按用量提前切换」后，OpenCode 的 5h/7d 任一窗口达到阈值，也会在下一次请求前切换。
+        默认在真实请求返回额度耗尽（QUOTA）时按下方顺序循环切换。开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站的 5h/7d（周）任一窗口达到阈值，也会在下一次请求前切换。
       </p>
-      <div class="accounts-guard">
-        <div class="accounts-guard__line">
-          <span class="accounts-guard__title">按用量提前切换 <span class="accounts-hint">仅 OpenCode · 需开启上方自动切换</span></span>
-          <el-switch
-            :model-value="accountsStore.usageGuard.enabled"
-            :disabled="accountsStore.busy"
-            aria-label="按用量提前切换 OpenCode 账号"
-            @change="onUsageGuardToggle"
-          />
-        </div>
-        <div class="accounts-guard__thresholds">
-          <label>
-            <span>5h 已用达到</span>
-            <el-input-number
-              :model-value="accountsStore.usageGuard.fiveHourPercent"
-              :min="1"
-              :max="100"
-              :step="5"
-              :precision="0"
-              :disabled="!accountsStore.usageGuard.enabled || accountsStore.busy"
-              controls-position="right"
-              aria-label="5 小时额度已用百分比阈值"
-              @change="value => onThresholdChange('fiveHourPercent', value)"
-            />
-            <span>%</span>
-          </label>
-          <label>
-            <span>7d 已用达到</span>
-            <el-input-number
-              :model-value="accountsStore.usageGuard.sevenDayPercent"
-              :min="1"
-              :max="100"
-              :step="5"
-              :precision="0"
-              :disabled="!accountsStore.usageGuard.enabled || accountsStore.busy"
-              controls-position="right"
-              aria-label="7 天额度已用百分比阈值"
-              @change="value => onThresholdChange('sevenDayPercent', value)"
-            />
-            <span>%</span>
-          </label>
-        </div>
-        <span class="accounts-guard__hint">默认 80%。只读已用百分比，不做 1mo 阈值；查询失败或数据不可用时保留原账号，仍由 QUOTA 兜底。</span>
-      </div>
       <div class="accounts-instances">
         <span v-if="accountsStore.instances.length === 0" class="accounts-pill">
           工作台未运行，配置将在下次启动生效
@@ -419,52 +440,107 @@ async function onSubmitOpencode({ label, apiKey }) {
       </ul>
     </div>
 
-    <!-- OpenCode 卡 -->
-    <div class="card accounts-card">
+    <!-- OpenCode / MiniMax 国内站数据驱动账号池卡 -->
+    <div
+      v-for="section in keySections"
+      :key="section.key"
+      class="card accounts-card"
+    >
       <div class="card-head">
         <h2>
-          OpenCode
-          <span v-if="!accountsStore.opencode.readError" class="accounts-count">{{ accountsStore.opencode.accounts.length }} 个账号</span>
-          <span class="accounts-hint">opencode / opencode-go 共用</span>
+          {{ section.title }}
+          <span v-if="!accountsStore[section.key].readError" class="accounts-count">{{ accountsStore[section.key].accounts.length }} 个账号</span>
+          <span class="accounts-hint">{{ section.hint }}</span>
         </h2>
         <div class="accounts-head-actions">
           <el-button
             size="small"
             type="primary"
             :icon="Plus"
-            :disabled="accountsStore.busy || !!accountsStore.opencode.readError"
-            @click="addOpencodeOpen = true"
+            :disabled="accountsStore.busy || !!accountsStore[section.key].readError"
+            @click="openAdd(section)"
           >
-            添加 Key
+            {{ section.addLabel }}
           </el-button>
         </div>
       </div>
 
-      <div v-if="!accountsStore.opencode.readError && accountsStore.opencode.unmanagedKeyPresent" class="accounts-alert-bar is-info">
-        <span>检测到工作台当前正在使用未纳管的 OpenCode Key</span>
-        <el-button size="small" type="primary" text :disabled="accountsStore.busy" @click="importCurrentOpencodeKey">
+      <div class="accounts-guard">
+        <div class="accounts-guard__line">
+          <span class="accounts-guard__title">
+            按用量提前切换
+            <span class="accounts-hint">{{ section.guardScope }}</span>
+          </span>
+          <el-switch
+            :model-value="accountsStore[section.guardStoreKey].enabled"
+            :disabled="accountsStore.busy"
+            :aria-label="section.guardAriaLabel"
+            @change="(val) => onUsageGuardToggle(section, val)"
+          />
+        </div>
+        <div class="accounts-guard__thresholds">
+          <label>
+            <span>{{ section.thresholdLabels[0] }}</span>
+            <el-input-number
+              :model-value="accountsStore[section.guardStoreKey].fiveHourPercent"
+              :min="1"
+              :max="100"
+              :step="5"
+              :precision="0"
+              :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
+              controls-position="right"
+              aria-label="5 小时额度已用百分比阈值"
+              @change="value => onThresholdChange(section, 'fiveHourPercent', value)"
+            />
+            <span>%</span>
+          </label>
+          <label>
+            <span>{{ section.thresholdLabels[1] }}</span>
+            <el-input-number
+              :model-value="accountsStore[section.guardStoreKey].sevenDayPercent"
+              :min="1"
+              :max="100"
+              :step="5"
+              :precision="0"
+              :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
+              controls-position="right"
+              aria-label="7 天额度已用百分比阈值"
+              @change="value => onThresholdChange(section, 'sevenDayPercent', value)"
+            />
+            <span>%</span>
+          </label>
+        </div>
+        <span class="accounts-guard__hint">{{ section.guardHint }}</span>
+      </div>
+
+      <div
+        v-if="!accountsStore[section.key].readError && accountsStore[section.key].unmanagedKeyPresent"
+        class="accounts-alert-bar is-info"
+      >
+        <span>{{ section.unmanagedText }}</span>
+        <el-button size="small" type="primary" text :disabled="accountsStore.busy" @click="importCurrentKey(section.provider)">
           导入为首个账号
         </el-button>
       </div>
 
-      <div v-if="accountsStore.opencode.conflict" class="accounts-alert-bar is-warning" role="alert">
-        <span>凭据冲突已暂停自动切换：{{ accountsStore.opencode.conflict }}</span>
+      <div v-if="accountsStore[section.key].conflict" class="accounts-alert-bar is-warning" role="alert">
+        <span>{{ section.conflictPrefix }}：{{ accountsStore[section.key].conflict }}</span>
         <div class="accounts-alert-bar__actions">
           <el-button size="small" text type="primary" @click="openHarnessWindow">前往模型设置</el-button>
-          <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearOpencodeConflict">重新检测</el-button>
+          <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearKeyConflict(section.provider)">重新检测</el-button>
         </div>
       </div>
 
-      <div v-if="accountsStore.opencode.readError" class="accounts-alert-bar is-warning" role="alert">
-        OpenCode 凭据库读取失败，请刷新重试。{{ accountsStore.opencode.readError }}
+      <div v-if="accountsStore[section.key].readError" class="accounts-alert-bar is-warning" role="alert">
+        {{ section.readErrorPrefix }}{{ accountsStore[section.key].readError }}
       </div>
-      <div v-else-if="accountsStore.opencode.accounts.length === 0 && !accountsStore.loading" class="accounts-empty">
-        尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。
+      <div v-else-if="accountsStore[section.key].accounts.length === 0 && !accountsStore.loading" class="accounts-empty">
+        {{ section.emptyText }}
       </div>
 
       <ul v-else class="accounts-list" role="list">
         <li
-          v-for="(item, index) in accountsStore.opencode.accounts"
+          v-for="(item, index) in accountsStore[section.key].accounts"
           :key="item.id"
           class="accounts-row"
           :class="{ 'is-active': item.active }"
@@ -480,31 +556,31 @@ async function onSubmitOpencode({ label, apiKey }) {
               :disabled="accountsStore.busy"
               title="修改别名"
               :aria-label="`修改 ${item.label} 的别名`"
-              @click="openRename('opencode', item)"
+              @click="openRename(section.provider, item)"
             />
             <span class="accounts-row__mask">{{ item.maskedKey }}</span>
             <template v-if="item.cooldownUntil">
               <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
-              <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearAccountCooldown('opencode', item.id)">解除冷却</el-button>
+              <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearAccountCooldown(section.provider, item.id)">解除冷却</el-button>
             </template>
             <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
             <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
           </div>
           <div class="accounts-row__actions">
-            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.label} 上移`" @click="moveRow('opencode', accountsStore.opencode.accounts, index, -1)" />
-            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore.opencode.accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.label} 下移`" @click="moveRow('opencode', accountsStore.opencode.accounts, index, 1)" />
+            <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将 ${item.label} 上移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, -1)" />
+            <el-button size="small" text :icon="ArrowDown" :disabled="index === accountsStore[section.key].accounts.length - 1 || accountsStore.busy" title="下移" :aria-label="`将 ${item.label} 下移`" @click="moveRow(section.provider, accountsStore[section.key].accounts, index, 1)" />
             <el-switch
               :model-value="!item.paused"
               size="small"
               :disabled="accountsStore.busy"
               title="是否参与自动切换"
               :aria-label="`允许 ${item.label} 参与自动切换`"
-              @change="(val) => setAccountPaused('opencode', item.id, !val)"
+              @change="(val) => setAccountPaused(section.provider, item.id, !val)"
             />
             <el-button
               size="small"
               :disabled="item.active || accountsStore.busy"
-              @click="switchOpencodeAccount(item.id)"
+              @click="switchKeyAccount(section.provider, item.id)"
             >
               {{ item.active ? '使用中' : '切换' }}
             </el-button>
@@ -513,7 +589,7 @@ async function onSubmitOpencode({ label, apiKey }) {
               type="danger"
               text
               :disabled="accountsStore.busy"
-              @click="onRemoveOpencode(item)"
+              @click="onRemoveKey(section, item)"
             >
               移除
             </el-button>
@@ -523,9 +599,13 @@ async function onSubmitOpencode({ label, apiKey }) {
     </div>
 
     <AddOpencodeKeyDialog
-      v-model="addOpencodeOpen"
+      v-model="addOpen"
       :busy="accountsStore.busy"
-      @submit="onSubmitOpencode"
+      :title="addSection.dialogTitle"
+      :description="addSection.dialogDescription"
+      :label-placeholder="addSection.labelPlaceholder"
+      :key-placeholder="addSection.keyPlaceholder"
+      @submit="onSubmitAdd"
     />
     <el-dialog
       v-model="renameOpen"
@@ -794,11 +874,13 @@ async function onSubmitOpencode({ label, apiKey }) {
   padding: 0;
 }
 
-.accounts-dialog-body,
-.accounts-field {
+:global(.accounts-dialog-body),
+:global(.accounts-field) {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  font-size: var(--fs-4);
+  color: var(--text-secondary);
 }
 
 .accounts-dialog-actions {
@@ -806,12 +888,6 @@ async function onSubmitOpencode({ label, apiKey }) {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
-}
-
-.accounts-field {
-  gap: 6px;
-  font-size: var(--fs-4);
-  color: var(--text-secondary);
 }
 
 .accounts-row__actions {

@@ -4,6 +4,12 @@ import { ref, watch } from 'vue';
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
+  title: { type: String, default: '添加 OpenCode API Key' },
+  description: { type: String, default: '' },
+  labelPlaceholder: { type: String, default: '例如：主工作区 / 备用号' },
+  keyPlaceholder: { type: String, default: '输入后加密保存，不会回显明文' },
+  nameFieldLabel: { type: String, default: '备注名称（可选）' },
+  keyFieldLabel: { type: String, default: 'API Key' },
 });
 const emit = defineEmits(['update:modelValue', 'submit']);
 
@@ -39,23 +45,29 @@ function onSubmit() {
 <template>
   <el-dialog
     :model-value="modelValue"
-    title="添加 OpenCode API Key"
+    :title="title"
     width="420px"
     :close-on-click-modal="false"
     @close="onClose"
   >
-    <div class="oc-dialog-body">
-      <label class="oc-field">
-        <span>备注名称（可选）</span>
-        <el-input v-model="label" placeholder="例如：主工作区 / 备用号" maxlength="40" />
+    <div class="accounts-dialog-body">
+      <p
+        v-if="description"
+        style="margin: 0; color: var(--text-secondary); font-size: var(--fs-4); line-height: 1.5"
+      >
+        {{ description }}
+      </p>
+      <label class="accounts-field">
+        <span>{{ nameFieldLabel }}</span>
+        <el-input v-model="label" :placeholder="labelPlaceholder" maxlength="40" />
       </label>
-      <label class="oc-field">
-        <span>API Key</span>
+      <label class="accounts-field">
+        <span>{{ keyFieldLabel }}</span>
         <el-input
           v-model="apiKey"
           type="password"
           show-password
-          placeholder="输入后加密保存，不会回显明文"
+          :placeholder="keyPlaceholder"
           autocomplete="off"
           @keydown.enter.prevent="onSubmit"
         />
@@ -69,18 +81,3 @@ function onSubmit() {
     </template>
   </el-dialog>
 </template>
-
-<style scoped>
-.oc-dialog-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.oc-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--fs-4);
-  color: var(--text-secondary);
-}
-</style>
