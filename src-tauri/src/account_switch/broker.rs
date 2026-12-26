@@ -923,7 +923,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 }
             }
             if switch_failed {
-                st.last_result = Some(SwitchResult {
+                st.record_result(SwitchResult {
                     at: now,
                     provider: provider.as_str().to_string(),
                     instance,
@@ -946,7 +946,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 return response;
             }
             st.set_active_changed_at_for(provider, Some(now));
-            st.last_result = Some(SwitchResult {
+            st.record_result(SwitchResult {
                 at: now,
                 provider: provider.as_str().to_string(),
                 instance,
@@ -994,7 +994,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             "disabled" | "already-handled" | "before-manual-floor"
         )
     {
-        st.last_result = Some(SwitchResult {
+        st.record_result(SwitchResult {
             at: now,
             provider: provider.as_str().to_string(),
             instance,
@@ -1357,7 +1357,7 @@ fn handle_usage_guard_for(
     st.set_active_changed_at_for(provider, Some(now));
     st.cooldowns_for_mut(provider)
         .insert(snapshot.active_id.clone(), until);
-    st.last_result = Some(SwitchResult {
+    st.record_result(SwitchResult {
         at: now,
         provider: provider.as_str().to_string(),
         instance: (!req.instance.is_empty()).then(|| req.instance.clone()),

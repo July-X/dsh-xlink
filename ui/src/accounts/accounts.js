@@ -27,6 +27,7 @@ export const accountsStore = reactive({
   enabled: false,
   instances: [],
   lastResult: null,
+  history: [],
   authorizing: false,
   lastError: '',
   usageGuard: defaultUsageGuard(),
@@ -78,6 +79,9 @@ function applyDashboard(data) {
   accountsStore.enabled = Boolean(data?.enabled);
   accountsStore.instances = Array.isArray(data?.instances) ? data.instances : [];
   accountsStore.lastResult = data?.lastResult ?? null;
+  accountsStore.history = Array.isArray(data?.history)
+    ? data.history
+    : (data?.lastResult ? [data.lastResult] : []);
   accountsStore.usageGuard = normalizeUsageGuard(data?.usageGuard);
   accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
   accountsStore.chatgpt = {

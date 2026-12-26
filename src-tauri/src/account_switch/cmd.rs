@@ -64,6 +64,7 @@ pub struct AccountSwitchDashboard {
     pub minimax_cn_usage_guard: UsageGuard,
     pub instances: Vec<InstanceCapability>,
     pub last_result: Option<SwitchResult>,
+    pub history: Vec<SwitchResult>,
     pub chatgpt: ChatgptSection,
     pub opencode: OpencodeSection,
     pub minimax_cn: OpencodeSection,
@@ -242,12 +243,19 @@ fn dashboard_from_vaults(
     let opencode_section = key_pool_section(&st, Provider::Opencode, opencode, now);
     let minimax_section = key_pool_section(&st, Provider::MinimaxCn, minimax_cn, now);
 
+    let history = if !st.history.is_empty() {
+        st.history.clone()
+    } else {
+        st.last_result.clone().into_iter().collect()
+    };
+
     AccountSwitchDashboard {
         enabled: st.enabled,
         usage_guard: st.usage_guard.clone(),
         minimax_cn_usage_guard: st.minimax_cn_usage_guard.clone(),
         instances: broker::capabilities_snapshot(),
         last_result: st.last_result,
+        history,
         chatgpt: ChatgptSection {
             read_error: cg_error,
             active_id: cg_snap.active,
@@ -579,10 +587,21 @@ fn switch_key_account_inner(
     }
     mutate_state_unlocked(app, |st| {
         let now = now_ms();
+        let prev = st.active_for(p).map(str::to_string);
         st.set_active_for(p, Some(id.to_string()));
         st.set_floor_for(p, Some(now));
         st.set_active_changed_at_for(p, Some(now));
         st.revision = st.revision.wrapping_add(1);
+        if prev.as_deref() != Some(id) {
+            st.push_history(state::SwitchResult {
+                at: now,
+                provider: p.as_str().to_string(),
+                instance: None,
+                from: prev,
+                to: Some(id.to_string()),
+                reason: "manual-switched".to_string(),
+            });
+        }
     })?;
     drop(_guards);
     build_dashboard()
@@ -921,5 +940,30 @@ mod dashboard_tests {
         assert_eq!(json["minimaxCnUsageGuard"]["sevenDayPercent"], 75);
         assert_eq!(json["usageGuard"]["enabled"], false);
         assert!(json["opencode"]["accounts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dashboard_history_falls_back_to_last_result_when_empty() {
+        let legacy = SwitchState {
+            last_result: Some(state::SwitchResult {
+                at: 42,
+                provider: "minimax_cn".into(),
+                instance: Some("dsh:default-dev".into()),
+                from: Some("m1".into()),
+                to: Some("m2".into()),
+                reason: "usage-threshold-switched".into(),
+            }),
+            ..Default::default()
+        };
+        let dashboard = dashboard_from_vaults(
+            legacy,
+            no_chatgpt(),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+        );
+        let json = serde_json::to_value(dashboard).unwrap();
+        assert_eq!(json["history"].as_array().unwrap().len(), 1);
+        assert_eq!(json["history"][0]["at"], 42);
+        assert_eq!(json["history"][0]["reason"], "usage-threshold-switched");
     }
 }

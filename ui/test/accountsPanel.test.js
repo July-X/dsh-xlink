@@ -117,6 +117,35 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode / MiniMax-
   assert.equal(accountsStore.minimaxCn.unmanagedKeyPresent, true);
   assert.equal(accountsStore.minimaxCn.conflict, '旧冲突');
   assert.equal(accountsStore.minimaxCn.readError, null);
+  assert.deepEqual(accountsStore.history, []);
+
+  const fallbackInvoke = invoke;
+  invoke = async (command) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return {
+      ...emptyDashboard(),
+      lastResult: { at: 100, provider: 'minimax_cn', from: 'mmcn-1', to: 'mmcn-2', reason: 'usage-threshold-switched' },
+    };
+  };
+  await loadAccounts();
+  assert.equal(accountsStore.history.length, 1);
+  assert.equal(accountsStore.history[0].reason, 'usage-threshold-switched');
+  invoke = async (command) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return {
+      ...emptyDashboard(),
+      history: [{ at: 200, provider: 'opencode', from: 'oc-1', to: 'oc-2', reason: 'manual-switched' }],
+    };
+  };
+  await loadAccounts();
+  assert.equal(accountsStore.history.length, 1);
+  assert.equal(accountsStore.history[0].provider, 'opencode');
+  invoke = fallbackInvoke;
+  await loadAccounts();
 
   await setAutoSwitchEnabled(true);
   assert.equal(accountsStore.enabled, true);
@@ -505,6 +534,8 @@ test('账号面板字号层级、语义状态样式与窄窗换行规则保持�
   assert.match(rule('.accounts-pill.is-unsupported'), /color:\s*var\(--warning\)/);
   assert.match(rule('.accounts-row.is-active'), /background:\s*var\(--accent-soft\)/);
   assert.match(rule('.accounts-panel'), /max-width:\s*1120px;/);
+  assert.match(rule('.accounts-layout'), /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*310px;/);
+  assert.match(style, /@media\s*\(max-width:\s*920px\)[\s\S]*?\.accounts-layout\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   assert.match(panel, /providerLogo\('openai_codex'\)/);
   assert.match(panel, /accounts-guard__controls/);
 });
@@ -601,6 +632,9 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
           minimaxCnUsageGuard: { enabled: true, fiveHourPercent: 70, sevenDayPercent: 90 },
           instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true, preStep: true, credentialsReady: false }],
           lastResult: { at: Date.now(), provider: 'chatgpt', reason: 'quota-switched' },
+          history: [
+            { at: Date.now(), provider: 'minimax_cn', from: 'mmcn-1', to: 'mmcn-2', reason: 'usage-threshold-switched' },
+          ],
           authorizing: false,
           readError: '',
           error: '',
@@ -657,6 +691,32 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         renameOpen: false,
         renameTarget: null,
         renameAlias: '',
+        PROVIDER_LABELS: {
+          chatgpt: 'ChatGPT',
+          opencode: 'OpenCode',
+          minimax_cn: 'MiniMax（国内站）',
+        },
+        REASON_LABELS: {
+          'quota-switched': '额度用尽，已自动切换',
+          'usage-threshold-switched': '用量达到阈值，已提前切换',
+          'manual-switched': '手动切换账号',
+        },
+        historyList() {
+          if (Array.isArray(this.accountsStore.history) && this.accountsStore.history.length > 0) {
+            return this.accountsStore.history;
+          }
+          return this.accountsStore.lastResult ? [this.accountsStore.lastResult] : [];
+        },
+        historyTone: (reason) => (
+          reason === 'quota-switched' || reason === 'usage-threshold-switched'
+            ? 'is-ok'
+            : reason === 'manual-switched'
+              ? 'is-manual'
+              : 'is-warn'
+        ),
+        formatHistoryTime: () => '14:32:38',
+        formatHistoryFullTime: () => '2026/12/26 14:32:38',
+        historyRoute: (entry) => (entry?.from && entry?.to ? `${entry.from} → ${entry.to}` : ''),
         chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
         providerLogo: (id) => (id ? `/${id}.svg` : null),
         accountQuotaText: (_id, item) => (item.active ? '5h 已用 33%' : ''),
@@ -666,8 +726,17 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   const html = await renderPanel();
   assert.match(html, /自动切换账号/);
   assert.doesNotMatch(html, /accounts-banner__desc/, '顶部策略栏不应再重复常驻说明段落');
+  assert.doesNotMatch(html, /最近结果：/, '顶部策略栏不再显示最近结果横幅，切换记录统一归右栏');
+  assert.match(html, /accounts-banner is-compact/, '有切换记录但无报错时顶部策略栏应保持紧凑单行');
+  assert.match(html, /class="accounts-layout"/);
+  assert.match(html, /class="accounts-main"/);
+  assert.match(html, /class="accounts-aside"/);
+  assert.match(html, /class="card accounts-history"/);
+  assert.match(html, /切换记录/);
+  assert.match(html, /用量达到阈值，已提前切换/);
+  assert.match(html, /mmcn-1 → mmcn-2/);
+  assert.match(html, /14:32:38/);
   assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力/);
-  assert.match(html, /额度用尽，已自动切换/);
   assert.match(html, /a\*\*\*@example\.com/);
   assert.match(html, /冷却中/);
   assert.match(html, /解除冷却/);
@@ -696,8 +765,9 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /1\/2 个账号/);
   assert.match(html, /title="每个厂商最多配置 2 个账号，请先移除现有账号后再添加"/);
 
-  const compactHtml = await renderPanel({ lastResult: null, readError: '', error: '', lastError: '' });
-  assert.match(compactHtml, /accounts-banner is-compact/, '无结果与告警时策略栏应进入紧凑单行模式');
+  const emptyHistoryHtml = await renderPanel({ history: [], lastResult: null, readError: '', error: '', lastError: '' });
+  assert.match(emptyHistoryHtml, /accounts-banner is-compact/, '无结果与告警时策略栏应进入紧凑单行模式');
+  assert.match(emptyHistoryHtml, /暂无切换记录/, '无切换记录时右栏应显示空态提示');
   assert.match(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'),
     /return `已用 \$\{raw\.replaceAll\(' 已用 ', ' '\)\}`/,
     '行内额度文本应精简重复的「已用」');

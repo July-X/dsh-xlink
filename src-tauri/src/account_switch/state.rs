@@ -88,6 +88,8 @@ pub(crate) struct SwitchResult {
     pub(crate) reason: String,
 }
 
+pub(crate) const MAX_SWITCH_HISTORY: usize = 20;
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SwitchState {
@@ -132,9 +134,22 @@ pub(crate) struct SwitchState {
     pub(crate) revision: u64,
     #[serde(default)]
     pub(crate) last_result: Option<SwitchResult>,
+    #[serde(default)]
+    pub(crate) history: Vec<SwitchResult>,
 }
 
 impl SwitchState {
+    pub(crate) fn push_history(&mut self, result: SwitchResult) {
+        self.history.insert(0, result);
+        if self.history.len() > MAX_SWITCH_HISTORY {
+            self.history.truncate(MAX_SWITCH_HISTORY);
+        }
+    }
+
+    pub(crate) fn record_result(&mut self, result: SwitchResult) {
+        self.last_result = Some(result.clone());
+        self.push_history(result);
+    }
     pub(crate) fn order_for(&self, provider: Provider) -> &Vec<String> {
         match provider {
             Provider::Chatgpt => &self.order.chatgpt,
@@ -547,5 +562,27 @@ mod tests {
         assert_eq!(st.conflict_for(Provider::Opencode), None);
         assert!(st.order_for(Provider::Opencode).is_empty());
         assert!(!st.usage_guard_for(Provider::Opencode).enabled);
+    }
+
+    #[test]
+    fn history_keeps_latest_first_bounded_and_preserves_last_result() {
+        let mut st = SwitchState::default();
+        let make = |at: u64, reason: &str| SwitchResult {
+            at,
+            provider: "minimax_cn".into(),
+            instance: None,
+            from: Some("a".into()),
+            to: Some("b".into()),
+            reason: reason.into(),
+        };
+        st.record_result(make(1, "quota-switched"));
+        for i in 2..=(MAX_SWITCH_HISTORY as u64 + 5) {
+            st.push_history(make(i, "manual-switched"));
+        }
+        assert_eq!(st.history.len(), MAX_SWITCH_HISTORY);
+        assert_eq!(st.history[0].at, MAX_SWITCH_HISTORY as u64 + 5);
+        assert_eq!(st.history.last().unwrap().at, 6);
+        assert_eq!(st.last_result.as_ref().unwrap().at, 1);
+        assert_eq!(st.last_result.as_ref().unwrap().reason, "quota-switched");
     }
 }

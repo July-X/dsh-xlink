@@ -46,6 +46,7 @@ const REASON_LABELS = {
   'switch-failed': '切换账号失败，保留原账号',
   'state-save-failed': '状态保存失败，切换未完成',
   'usage-threshold-switched': '用量达到阈值，已提前切换',
+  'manual-switched': '手动切换账号',
 };
 
 const PROVIDER_LABELS = {
@@ -159,6 +160,65 @@ function formatResult(res) {
   return `${time} · ${provider} · ${reason}`;
 }
 
+function historyList() {
+  if (Array.isArray(accountsStore.history) && accountsStore.history.length > 0) {
+    return accountsStore.history;
+  }
+  return accountsStore.lastResult ? [accountsStore.lastResult] : [];
+}
+
+function historyTone(reason) {
+  if (reason === 'quota-switched' || reason === 'usage-threshold-switched') return 'is-ok';
+  if (reason === 'manual-switched') return 'is-manual';
+  return 'is-warn';
+}
+
+function pad2(num) {
+  return String(num).padStart(2, '0');
+}
+
+function formatHistoryTime(at) {
+  if (!at) return '';
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  if (sameDay) {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function formatHistoryFullTime(at) {
+  if (!at) return '';
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+}
+
+function resolveAccountDisplay(provider, id) {
+  if (!id) return '';
+  if (provider === 'chatgpt') {
+    const found = accountsStore.chatgpt.accounts.find((entry) => entry.id === id);
+    return found ? chatLabel(found) : '';
+  }
+  const section = KEY_SECTION_BY_PROVIDER[provider];
+  if (!section) return '';
+  const found = accountsStore[section.key]?.accounts?.find((entry) => entry.id === id);
+  return found ? (found.label || found.maskedKey || '') : '';
+}
+
+function historyRoute(entry) {
+  if (!entry) return '';
+  const fromName = resolveAccountDisplay(entry.provider, entry.from);
+  const toName = resolveAccountDisplay(entry.provider, entry.to);
+  if (fromName && toName) return `${fromName} → ${toName}`;
+  if (toName) return `→ ${toName}`;
+  return '';
+}
+
 function chatLabel(item) {
   return item.alias || item.email || 'ChatGPT 账号';
 }
@@ -263,7 +323,7 @@ async function onSubmitAdd({ label, apiKey }) {
     <!-- 顶部策略卡 -->
     <div
       class="card accounts-banner"
-      :class="{ 'is-compact': !accountsStore.lastResult && !accountsStore.readError && !accountsStore.error && !accountsStore.lastError }"
+      :class="{ 'is-compact': !accountsStore.readError && !accountsStore.error && !accountsStore.lastError }"
     >
       <div class="card-head">
         <div class="accounts-policy-left">
@@ -309,14 +369,6 @@ async function onSubmitAdd({ label, apiKey }) {
         </div>
       </div>
       <el-alert
-        v-if="accountsStore.lastResult"
-        :type="['quota-switched', 'usage-threshold-switched'].includes(accountsStore.lastResult.reason) ? 'info' : 'warning'"
-        :closable="false"
-        show-icon
-        :title="`最近结果：${formatResult(accountsStore.lastResult)}`"
-        class="accounts-alert"
-      />
-      <el-alert
         v-if="accountsStore.readError || accountsStore.error || accountsStore.lastError"
         type="warning"
         :closable="false"
@@ -326,7 +378,9 @@ async function onSubmitAdd({ label, apiKey }) {
       />
     </div>
 
-    <!-- ChatGPT 卡 -->
+    <div class="accounts-layout">
+      <div class="accounts-main">
+        <!-- ChatGPT 卡 -->
     <div class="card accounts-card">
       <div class="card-head">
         <h2>
@@ -656,6 +710,40 @@ async function onSubmitAdd({ label, apiKey }) {
         </li>
       </ul>
     </div>
+      </div>
+
+      <aside class="accounts-aside" aria-label="切换记录">
+        <div class="card accounts-history">
+          <div class="card-head">
+            <h2>
+              切换记录
+              <span v-if="historyList().length > 0" class="accounts-count">{{ historyList().length }} 条</span>
+            </h2>
+          </div>
+          <div v-if="historyList().length === 0" class="accounts-history-empty">
+            <span>暂无切换记录</span>
+            <span class="accounts-history-empty__hint">自动或手动切换后会记录在这里</span>
+          </div>
+          <ol v-else class="accounts-history-list">
+            <li
+              v-for="(entry, idx) in historyList()"
+              :key="`${entry.at || 0}-${entry.provider || ''}-${entry.reason || ''}-${idx}`"
+              class="accounts-history-item"
+            >
+              <div class="accounts-history-item__top">
+                <span class="accounts-history-dot" :class="historyTone(entry.reason)" aria-hidden="true" />
+                <span class="accounts-history-item__provider">{{ PROVIDER_LABELS[entry.provider] || entry.provider }}</span>
+                <time class="accounts-history-item__time" :title="formatHistoryFullTime(entry.at)">{{ formatHistoryTime(entry.at) }}</time>
+              </div>
+              <div class="accounts-history-item__desc">
+                <span>{{ REASON_LABELS[entry.reason] || entry.reason }}</span>
+                <span v-if="historyRoute(entry)" class="accounts-history-item__route" :title="historyRoute(entry)">{{ historyRoute(entry) }}</span>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </aside>
+    </div>
 
     <AddOpencodeKeyDialog
       v-model="addOpen"
@@ -701,6 +789,148 @@ async function onSubmitAdd({ label, apiKey }) {
   width: 100%;
   max-width: 1120px;
   min-width: 0;
+}
+
+.accounts-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 24px;
+  align-items: start;
+  min-width: 0;
+}
+
+.accounts-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.accounts-aside {
+  position: sticky;
+  top: 0;
+  min-width: 0;
+  border-left: 1px solid var(--border-soft);
+  padding-left: 20px;
+}
+
+.accounts-history-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 28px 10px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
+}
+
+.accounts-history-empty__hint {
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+}
+
+.accounts-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 520px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.accounts-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border-soft);
+  min-width: 0;
+}
+
+.accounts-history-item:first-child {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.accounts-history-item__top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.accounts-history-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.accounts-history-dot.is-ok {
+  background: var(--success);
+}
+
+.accounts-history-dot.is-manual {
+  background: var(--accent);
+}
+
+.accounts-history-dot.is-warn {
+  background: var(--warning);
+}
+
+.accounts-history-item__provider {
+  font-size: var(--fs-4);
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.accounts-history-item__time {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.accounts-history-item__desc {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 13px;
+  font-size: var(--fs-3);
+  color: var(--text-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.accounts-history-item__route {
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 920px) {
+  .accounts-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .accounts-aside {
+    position: static;
+    border-left: none;
+    padding-left: 0;
+  }
 }
 
 .accounts-banner.is-compact .card-head {
