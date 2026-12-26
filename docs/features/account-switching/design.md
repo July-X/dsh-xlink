@@ -82,6 +82,7 @@ Rust account-switch broker（新模块）
         │ /v1/account-switch/{handshake,sync,quotaHit,usageGuard}
 DSH 内置插件 xlink-account-switch（目录 plugins/account-switch/，host）
   ├─ 启动：POST /v1/account-switch/handshake 上报 hook 与 credentials 能力
+  ├─ 启动：POST /v1/account-switch/handshake 上报 hook 与 credentials 能力
   ├─ agent/pre-step：OpenCode / MiniMax 国内站版本变化、引用指纹偏离或用量阈值命中时同步 Key 到 ctx.credentials
   └─ agent/request-finish：QUOTA → /v1/account-switch/quotaHit → retry + beforeResend(同步 Key)
 ```
@@ -127,15 +128,15 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 
 ## 6. 一次自动切换的时序
 
-1. **能力握手**：插件启动时调 `POST /v1/account-switch/handshake`，上报 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`。`requestFinish` 由壳扫描内核包登记；broker 合并两者记录该实例的能力。凭据服务晚于插件激活或重载时，插件通过 `ctx.inject(['credentials'], …)` 重发握手并更新缓存结果；握手临时失败会在下一次限额事件前重试。缺 `requestFinish`（或 OpenCode 缺 `credentials` 能力）时，UI 显示自动切换不可用。
-2. **`agent/pre-step` 同步（OpenCode 与 MiniMax 国内站）**：插件从配置表 `KEY_POOLS` 管理两个 API Key 池（`opencode`：`opencode` / `opencode-go`；`minimax_cn`：`minimax-cn`），先从 DSH 的 `llm` 与 `settings` 服务读取当前实例该池路由实际声明的 `apiKeyEnv`（内置路由 profile 已配置但未显式写 `apiKeyEnv` 且 `nativeAuth.env` 只有一个唯一默认 env 时才安全回退该默认 env，不猜测自定义路由），再调 `POST /v1/account-switch/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`appliedRevision` 在插件内按账号池隔离保存，防止两池相互覆盖同步版本。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
+1. **能力握手**：插件启动时调 `POST /v1/account-switch/handshake`，上报 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`。`requestFinish` 由壳扫描内核包登记；broker 合并两者记录该实例的能力。凭据服务晚于插件激活或重载时，插件通过 `ctx.inject(['credentials'], …)` 重发握手并更新缓存结果；同实例握手串行发送，轮到发送时读取最新能力。握手失败，或 OpenCode / MiniMax 国内站尚未就绪但本地已具备四个凭据方法时，限额事件会触发补握手，兼容缺少 `ctx.inject` 的宿主。缺 `requestFinish`（或 API Key 池缺 `credentials` 能力）时，UI 显示自动切换不可用。
+2. **`agent/pre-step` 同步（OpenCode 与 MiniMax 国内站）**：同实例的预同步和重发前强制同步共用串行队列，每次重新读取当前凭据。插件从配置表 `KEY_POOLS` 管理两个 API Key 池（`opencode`：`opencode` / `opencode-go`；`minimax_cn`：`minimax-cn`），先从 DSH 的 `llm` 与 `settings` 服务读取当前实例该池路由实际声明的 `apiKeyEnv`（内置路由 profile 已配置但未显式写 `apiKeyEnv` 且 `nativeAuth.env` 只有一个唯一默认 env 时才安全回退该默认 env，不猜测自定义路由），再调 `POST /v1/account-switch/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`appliedRevision` 在插件内按账号池隔离保存，防止两池相互覆盖同步版本。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
 2b. **用量阈值提前切换（默认关闭，OpenCode 与 MiniMax-CN 各自独立）**：每次 `pre-step` 在同步凭据前循环调 `POST /v1/account-switch/usageGuard`（传当前 provider 路由），每次最多切换一个账号，直到没有命中；随后再同步最终 active 的 Key。只有全局自动切换与**该 provider 自己**的用量阈值开关都开启时生效；OpenCode 使用 `usageGuard`，MiniMax 国内站使用 `minimaxCnUsageGuard`，阈值互不共用。比较各 provider 返回的 5h 与周窗口**已用**百分比（`100 - remaining_percent`；OpenCode 为 `5h` / `7d`，MiniMax 为 `5h` / `weekly`，`unlimited` 周层自动跳过），默认阈值均为 80%，不做 `1mo`。OpenCode 复用 `subscription_opencode::fetch`；MiniMax 复用 `subscription::fetch_minimax` 查询国内站 Token Plan 5h / weekly 剩余额度。用量按 Key 指纹在内存缓存 60 秒；查询失败或无可靠读数也在 60 秒内不重复查询、不切换，不拿过期旧读数猜；按量 Key 查询失败走现有 60 秒失败缓存静默降级（不切号、不报错阻塞）。旧账号冷却到命中窗口中较晚的重置时刻（缺失时 5h/周 各自回退）；没有其他可用候选时保持原账号且不冷却它。成功后更新对应 provider 的 `activeChangedAt` / `revision` / `lastResult`（`usage-threshold-switched`）；`QUOTA` 切换与重试兜底不变。
 3. **捕获真实限额错误**：插件在 `agent/request-finish` 只处理 `reason.kind === "error" && failure.code === "QUOTA"` 且 `config.provider` 属于受管 provider（`xlink-openai-chatgpt`、`opencode` / `opencode-go`、`minimax-cn`）的情况；`RATE_LIMIT` 与其余全部直接 `next()`。
 4. **上报限额**：插件调 `POST /v1/account-switch/quotaHit`，传 `{ provider, instance, attemptId, startTime }`。
 5. **broker 在 provider 锁内决策**：
    - 握手、同步和限额事件都必须匹配桥绑定的实例。握手按服务返回可用性，ChatGPT 要求请求结束钩子和成功握手，OpenCode 还要求 pre-step 与完整凭据接口。插件只上报已就绪服务，壳再按实例核验。
    - 自动切换已关闭 / 该实例缺少必需能力 / `startTime < floor` / `(instance, attemptId)` 已在 `handled` 中 → 返回 `retry=false`；
-   - 壳为每个实例维护重启代次。限额事件等待 provider 锁后必须再次核对代次和能力，并在持有运行时锁时提交状态；旧代事件立即中止，不写冷却、active 或 `lastResult`；
+   - 壳为每个实例维护重启代次。限额事件先取 provider 锁，ChatGPT 再取 `refresh_lock`。读完钥匙串和凭据库后才取运行时锁，复验代次、能力和去重状态，再取状态锁提交。ChatGPT 复用已加载的密钥和账号，释放全部锁后广播变更。旧代事件立即中止，不写冷却、active 或 `lastResult`；
    - `startTime < activeChangedAt`（说明该请求发出后 active 已被其他并发或手动操作换走）→ 不冷却当前 active，返回 `retry=true` 让本次失败请求在新 active 上重试；
    - 否则将当前 active 标为冷却（有可靠 reset 时间就用，否则 `now + 5h`），按用户顺序循环选**当前账号之后**的下一个非 paused、非冷却、已登录、凭据存在的账号；持久化新 active 与 `activeChangedAt = now`，记 `handled` 和 `lastResult`，返回 `retry=true`；
    - 没有候选账号 → 返回 `retry=false` 及原因（`no-other-account` / `paused` / `coolingDown` / `notSignedIn` / `credential-conflict` 等），写 `lastResult`，保留原 `QUOTA` 错误。
@@ -151,7 +152,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 ### ChatGPT
 
 - 复用 [openai/vault.rs](../../../src-tauri/src/openai/vault.rs) 的 entries，不新增第二套 OAuth token 存储。
-- 补命令：列出脱敏账号、切全局 active、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。三个入口都在退出前显示账号数量，并把确认的数量作为 `expectedAccountCount` 传给 `openai_logout`；后端在 provider 锁与 `refresh_lock` 内、清空前核对数量，不一致就拒绝且不取消正在进行的登录，匹配后才清除本地凭据并尝试吊销远端授权。
+- 补命令：列出脱敏账号、切全局 active、按账号移除、单账号重登。现有 `openai_logout` 清空全部账号的行为保留为“全部退出”，不要拿它做单账号删除。三个入口都在退出前显示账号数量，并把确认的数量作为 `expectedAccountCount` 传给 `openai_logout`；后端在 provider 锁与 `refresh_lock` 内、清空前核对数量，不一致就拒绝且不取消正在进行的登录。已有凭据库缺密钥时拒绝退出，不创建新密钥。数量匹配且清空落盘成功（或库本就不存在）后才在锁内取消登录，随后尝试吊销远端授权。
 - 修改 [openai/refresh.rs](../../../src-tauri/src/openai/refresh.rs) 的 `ensure_fresh_access`，支持按传入 `sub` 刷新且**不回写覆盖 `accounts.active`**；切 active、刷新、登录回写都在 `refresh_lock()` 内做完整的读-改-写。令牌不进状态文件、日志或不必要的 bridge 响应字段。
 - ChatGPT 账号别名只存 `state.chatgptAliases`（按 `sub`，脱敏邮箱仍用于识别）；移除/全部退出时清掉对应别名。OpenCode 别名复用 vault 中的 `label`，留空恢复为脱敏 Key 尾号。
 - [openai/bridge.rs](../../../src-tauri/src/openai/bridge.rs) 的推理源按 vault `active` 取令牌；目录按 `sub` 缓存。切换后插件现有 409 逻辑刷新新账号目录；若新账号没有当前模型，显示模型错误，不悄悄换模型。

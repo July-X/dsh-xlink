@@ -12,6 +12,7 @@ use super::state::{
     self, effective_order, now_ms, SwitchResult, SwitchState, UsageGuard, DEFAULT_COOLDOWN_MS,
     USAGE_GUARD_5H_MS, USAGE_GUARD_7D_MS, USAGE_GUARD_CACHE_TTL_MS,
 };
+use crate::openai::{flow, refresh};
 use crate::usage::subscription::{FetchOutcome, ProviderData};
 
 pub(crate) const EVENT_CHANGED: &str = "account-switch-changed";
@@ -819,34 +820,78 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
         }
     };
-    let _serial = provider_lock(provider)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    // 持 runtime 锁到所有状态修改/落盘结束，与 record_kernel_capability 的 restart 串行；
-    // 锁顺序 provider → runtime → state（持锁期间不得再取 runtime）。
-    let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
-    let already_handled = match attempt.resume(&rt, provider) {
-        Ok(already_handled) => already_handled,
-        Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
+    let mut changed = false;
+    let response = {
+        // provider →（仅 ChatGPT）refresh → runtime → state。
+        // 等待刷新、读取钥匙串和解密时，不占用跨实例共享的 runtime 和 state。
+        let _serial = provider_lock(provider)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let _refresh = (provider == Provider::Chatgpt).then(|| {
+            refresh::refresh_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        });
+        let mode = crate::shell::settings::current_mode().as_str().to_string();
+        let pool = match provider {
+            Provider::Chatgpt => flow::SwitchVault::load(
+                &flow::shell_flow_paths(),
+                &mode,
+                crate::openai::vault::keyring_get,
+            )
+            .map(QuotaPool::Chatgpt),
+            Provider::Opencode | Provider::MinimaxCn => {
+                let kind = provider.vault_kind().expect("API Key 池必须有 vault");
+                opencode_vault::load_accounts_with_kind(
+                    kind,
+                    &opencode_vault::vault_file_for(kind),
+                    &mode,
+                    &crate::shell::paths::xlink_home(),
+                    crate::openai::vault::keyring_get,
+                )
+                .map(|accounts| QuotaPool::KeyPool(provider, accounts))
+            }
+        };
+        let Ok(pool) = pool else {
+            return serde_json::json!({ "retry": false, "reason": "vault-unavailable" });
+        };
+        commit_quota_hit(
+            runtime(),
+            &state::state_file(),
+            attempt,
+            req,
+            pool,
+            &mut changed,
+        )
     };
-    let _state = state::state_lock()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let state_path = state::state_file();
-    let Ok(mut st) = state::load_state(&state_path) else {
-        return serde_json::json!({ "retry": false, "reason": "state-unavailable" });
-    };
+    if response["reason"] == "switched" {
+        crate::shell::shell_events::record(
+            "account-switch",
+            &format!("{} 自动切换账号成功", provider.as_str()),
+        );
+    }
+    if changed {
+        emit_changed(Some(provider));
+    }
+    response
+}
 
-    let mode = crate::shell::settings::current_mode().as_str().to_string();
-    let now = now_ms();
+enum QuotaPool {
+    Chatgpt(Option<flow::SwitchVault>),
+    KeyPool(Provider, opencode_vault::OpencodeAccounts),
+}
 
-    let (current_active, candidates): (Option<String>, Vec<CandidateInfo>) = match provider {
-        Provider::Chatgpt => {
-            let paths = crate::openai::flow::shell_flow_paths();
-            let transport = crate::openai::flow::ProductionTransport { open_browser: None };
-            let Ok(snap) = crate::openai::flow::list_accounts(&paths, &transport, &mode) else {
-                return serde_json::json!({ "retry": false, "reason": "vault-unavailable" });
-            };
+fn commit_quota_hit(
+    runtime: &Mutex<RuntimeState>,
+    state_path: &Path,
+    attempt: QuotaAttempt,
+    req: QuotaHitRequest,
+    mut pool: QuotaPool,
+    changed: &mut bool,
+) -> serde_json::Value {
+    let (provider, active, candidates): (_, _, Vec<CandidateInfo>) = match &pool {
+        QuotaPool::Chatgpt(Some(vault)) => {
+            let snap = vault.snapshot();
             let list = snap
                 .accounts
                 .into_iter()
@@ -856,26 +901,30 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                     reauth_required: a.reauth_required,
                 })
                 .collect();
-            (snap.active, list)
+            (Provider::Chatgpt, snap.active, list)
         }
-        Provider::Opencode | Provider::MinimaxCn => {
-            let xlink_home = crate::shell::paths::xlink_home();
-            let kind = provider.vault_kind().expect("API Key 池必须有 vault");
-            let vault_path = opencode_vault::vault_file_for(kind);
-            let Ok(accounts) = opencode_vault::load_accounts_with_kind(
-                kind,
-                &vault_path,
-                &mode,
-                &xlink_home,
-                crate::openai::vault::keyring_get,
-            ) else {
-                return serde_json::json!({ "retry": false, "reason": "vault-unavailable" });
-            };
-            let list = vault_candidates(&accounts);
-            (st.active_for(provider).map(str::to_string), list)
+        QuotaPool::Chatgpt(None) => (Provider::Chatgpt, None, Vec::new()),
+        QuotaPool::KeyPool(key_provider, accounts) => {
+            (*key_provider, None, vault_candidates(accounts))
         }
     };
-
+    // 复验到落盘始终持有 runtime，避免重启穿插在两者之间。
+    let mut rt = runtime.lock().unwrap_or_else(|p| p.into_inner());
+    let already_handled = match attempt.resume(&rt, provider) {
+        Ok(already_handled) => already_handled,
+        Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
+    };
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Ok(mut st) = state::load_state(state_path) else {
+        return serde_json::json!({ "retry": false, "reason": "state-unavailable" });
+    };
+    let current_active = match provider {
+        Provider::Chatgpt => active,
+        Provider::Opencode | Provider::MinimaxCn => st.active_for(provider).map(str::to_string),
+    };
+    let now = now_ms();
     let account_count = candidates.len();
     let decision = decide_quota_hit(
         &st,
@@ -906,22 +955,15 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     let instance = (!req.instance.is_empty()).then_some(req.instance.clone());
     if decision.retry && decision.reason == "switched" {
         if let Some(target_id) = decision.next_active.clone() {
-            let mut switch_failed = false;
-            match provider {
-                Provider::Chatgpt => {
-                    let paths = crate::openai::flow::shell_flow_paths();
-                    let transport = crate::openai::flow::ProductionTransport { open_browser: None };
-                    if crate::openai::flow::switch_active(&paths, &transport, &mode, &target_id)
-                        .is_err()
-                    {
-                        switch_failed = true;
-                    }
-                }
-                Provider::Opencode | Provider::MinimaxCn => {
-                    st.set_active_for(provider, Some(target_id.clone()));
+            let switch_failed = match &mut pool {
+                QuotaPool::Chatgpt(Some(vault)) => vault.switch_to(&target_id).is_err(),
+                QuotaPool::Chatgpt(None) => true,
+                QuotaPool::KeyPool(key_provider, _) => {
+                    st.set_active_for(*key_provider, Some(target_id.clone()));
                     st.revision = st.revision.wrapping_add(1);
+                    false
                 }
-            }
+            };
             if switch_failed {
                 st.record_result(SwitchResult {
                     at: now,
@@ -938,10 +980,10 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                     "accountCount": account_count,
                     "reason": "switch-failed",
                 });
-                if state::save_state(&state_path, &st).is_err() {
+                if state::save_state(state_path, &st).is_err() {
                     response["error"] = serde_json::json!("state-save-failed");
                 } else {
-                    emit_changed(Some(provider));
+                    *changed = true;
                 }
                 return response;
             }
@@ -955,14 +997,14 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 reason: "quota-switched".to_string(),
             });
             active_out = Some(target_id.clone());
-            if state::save_state(&state_path, &st).is_err() {
+            if state::save_state(state_path, &st).is_err() {
                 // ChatGPT 的 vault 已切到目标账号；OpenCode 的 active 仍以未落盘的旧状态为准。
                 let actual_active = match provider {
                     Provider::Chatgpt => Some(target_id),
                     Provider::Opencode | Provider::MinimaxCn => current_active,
                 };
                 if provider == Provider::Chatgpt {
-                    emit_changed(Some(provider));
+                    *changed = true;
                 }
                 return serde_json::json!({
                     "retry": false,
@@ -973,11 +1015,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                     "error": "state-save-failed",
                 });
             }
-            crate::shell::shell_events::record(
-                "account-switch",
-                &format!("{} 自动切换账号成功", provider.as_str()),
-            );
-            emit_changed(Some(provider));
+            *changed = true;
             return serde_json::json!({
                 "retry": true,
                 "activeAccountId": active_out,
@@ -1002,7 +1040,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             to: None,
             reason: decision.reason.to_string(),
         });
-        if state::save_state(&state_path, &st).is_err() {
+        if state::save_state(state_path, &st).is_err() {
             return serde_json::json!({
                 "retry": false,
                 "activeAccountId": active_out,
@@ -1012,7 +1050,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 "error": "state-save-failed",
             });
         }
-        emit_changed(Some(provider));
+        *changed = true;
     }
 
     serde_json::json!({
@@ -1512,6 +1550,89 @@ mod tests {
         let fresh = QuotaAttempt::begin(&rt, scope, "turn:1", Provider::Chatgpt).unwrap();
         assert_ne!(attempt.key, fresh.key);
         assert_eq!(fresh.resume(&rt, Provider::Chatgpt), Ok(false));
+    }
+
+    #[test]
+    fn restart_during_vault_load_prevents_quota_commit() {
+        use crate::openai::vault;
+        let dir = crate::shell::paths::test_helpers::temp_dir("quota-restart");
+        let paths = flow::FlowPaths {
+            mode_dir: dir.to_path_buf(),
+            vault_file: dir.join("accounts.bin"),
+            xlink_home: dir.to_path_buf(),
+            issuer_base: String::new(),
+            models_base: String::new(),
+        };
+        let state_path = dir.join("state.json");
+        state::save_state(
+            &state_path,
+            &SwitchState {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut accounts = vault::Accounts {
+            active: Some("a".into()),
+            ..Default::default()
+        };
+        for id in ["a", "b"] {
+            accounts.entries.insert(id.into(), serde_json::from_value(serde_json::json!({
+                "sub": id, "clientId": "test", "accessToken": "", "refreshToken": "", "accessExpiresAt": 0
+            })).unwrap());
+        }
+        vault::save_accounts(&paths.vault_file, &[1; 32], &accounts).unwrap();
+        let before = std::fs::read(&paths.vault_file).unwrap();
+        let state_before = std::fs::read(&state_path).unwrap();
+        let scope = "dsh:restart";
+        let rt = Mutex::new(ready_runtime(scope));
+        for restart in [true, false] {
+            let attempt =
+                QuotaAttempt::begin(&rt.lock().unwrap(), scope, "turn", Provider::Chatgpt).unwrap();
+            let loaded = flow::SwitchVault::load(&paths, "release", |_, _| {
+                if restart {
+                    let mut runtime = rt.try_lock().unwrap();
+                    runtime.restart(scope);
+                    runtime
+                        .capabilities
+                        .insert(scope.into(), ready_capability(scope));
+                }
+                Ok(Some("01".repeat(32)))
+            })
+            .unwrap();
+            let req = QuotaHitRequest {
+                provider: "xlink-openai-chatgpt".into(),
+                instance: scope.into(),
+                attempt_id: "turn".into(),
+                start_time: 0,
+                reset_at_ms: None,
+            };
+            let mut changed = false;
+            let result = commit_quota_hit(
+                &rt,
+                &state_path,
+                attempt,
+                req,
+                QuotaPool::Chatgpt(loaded),
+                &mut changed,
+            );
+            if restart {
+                assert_eq!(result["reason"], "stale-generation");
+                assert!(!changed);
+                assert_eq!(std::fs::read(&paths.vault_file).unwrap(), before);
+                assert_eq!(std::fs::read(&state_path).unwrap(), state_before);
+            } else {
+                assert_eq!(result["reason"], "switched");
+                assert!(changed);
+                assert_eq!(
+                    vault::load_accounts(&paths.vault_file, &[1; 32])
+                        .unwrap()
+                        .active
+                        .as_deref(),
+                    Some("b")
+                );
+            }
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ function modelServices(routes = DEFAULT_ROUTES, { nativeAuth = {} } = {}) {
   };
 }
 
-function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelOptions } = {}) {
+function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelOptions, inject = true } = {}) {
   const listeners = new Map();
   const requests = [];
   const injections = [];
@@ -70,6 +70,7 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelO
       XLINK_ACCOUNT_SWITCH_INSTANCE: 'dsh/default',
     },
   });
+  if (!inject) delete ctx.inject;
   apply(ctx);
   return { listeners, requests, injections };
 }
@@ -188,6 +189,46 @@ test('凭据服务晚到时会重新握手并恢复 OpenCode 自动切换', asyn
   assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
 });
 
+test('启动握手尚未返回时注入凭据，后续握手串行读取最新能力', async () => {
+  let creds;
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const applied = [];
+  const { requests, injections } = makeHarness({
+    getCredentials: () => creds,
+    bridgeHandler: async (_, body) => {
+      if (!body.credentials.set) await pending;
+      applied.push(body.credentials.set);
+      return { ok: true, opencode: body.credentials.set };
+    },
+  });
+  injections[0].callback();
+  creds = writableOpenCodeCreds().creds;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(applied, [false, true]);
+});
+
+test('宿主没有 inject 时，额度事件会为晚到的凭据补握手', async () => {
+  let creds;
+  const { requests, listeners } = makeHarness({
+    inject: false,
+    getCredentials: () => creds,
+    bridgeHandler: (url, body) => url.endsWith('/handshake')
+      ? { ok: true, opencode: body.credentials.set }
+      : { retry: true, accountCount: 2 },
+  });
+  creds = writableOpenCodeCreds().creds;
+  const result = await listeners.get('agent/request-finish')({
+    config: { provider: 'opencode' }, reason: { kind: 'error', failure: { code: 'QUOTA' } },
+  });
+  assert.equal(result.kind, 'retry');
+  assert.deepEqual(requests.map(r => r.body.credentials?.set), [false, true, undefined]);
+  assert.ok(requests[2].url.endsWith('/quotaHit'));
+});
+
 test('握手临时失败会在下一次额度事件前重试', async () => {
   let handshakeCalls = 0;
   const { listeners, requests } = makeHarness({
@@ -295,6 +336,31 @@ test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key �
   assert.equal(values.get('CUSTOM_ZEN_KEY'), 'sk-new-2222');
   assert.equal(values.get('CUSTOM_GO_KEY'), 'sk-new-2222');
 });
+
+for (const clearing of [false, true]) {
+  test(`并发 pre-step 在${clearing ? '清理' : '写入'}后重新读取指纹，不误报冲突`, async () => {
+    const ref = 'CUSTOM_KEY';
+    const { creds, values } = writableOpenCodeCreds(new Map([[ref, 'old']]));
+    const syncs = [];
+    const { listeners } = makeHarness({
+      creds,
+      routes: { opencode: ref },
+      bridgeHandler: (url, body) => {
+        if (!url.endsWith('/sync')) return { ok: true };
+        syncs.push(body);
+        if (syncs.length > 1) return { ok: true, revision: 2 };
+        return { ok: true, revision: 2, ...(clearing
+          ? { clears: [ref] } : { writes: [{ ref, key: 'new' }] }) };
+      },
+    });
+    const step = () => listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
+    await Promise.all([step(), step()]);
+    assert.deepEqual(syncs.map(s => s.conflict), [undefined, undefined]);
+    assert.deepEqual(syncs.map(s => s.fingerprints), [{ [ref]: sha('old') }, clearing ? {} : { [ref]: sha('new') }]);
+    assert.equal(syncs[1].appliedRevision, 2);
+    assert.equal(values.get(ref), clearing ? undefined : 'new');
+  });
+}
 
 test('外部来源（.env）凭据在写入前被拒绝，不会覆盖', async () => {
   const conflicts = [];

@@ -137,6 +137,10 @@ export function createAccountSwitchPlugin(deps = {}) {
 
     const getCredentials = () => getService(ctx, 'credentials');
 
+    function hasCredentials(creds) {
+      return ['describe', 'set', 'resolve', 'unset'].every(key => typeof creds?.[key] === 'function');
+    }
+
     async function reportHandshake() {
       try {
         const creds = getCredentials();
@@ -198,14 +202,16 @@ export function createAccountSwitchPlugin(deps = {}) {
       return null;
     }
 
-    async function syncKeyPool(pool, provider, { force = false, throwOnFailure = false } = {}) {
+    let syncQueue = Promise.resolve();
+    function syncKeyPool(pool, provider, options) {
+      const result = syncQueue.then(() => syncKeyPoolOnce(pool, provider, options));
+      syncQueue = result.catch(() => {});
+      return result;
+    }
+
+    async function syncKeyPoolOnce(pool, provider, { force = false, throwOnFailure = false } = {}) {
       const creds = getCredentials();
-      const canCreds =
-        typeof creds?.describe === 'function' &&
-        typeof creds?.set === 'function' &&
-        typeof creds?.resolve === 'function' &&
-        typeof creds?.unset === 'function';
-      if (!canCreds) {
+      if (!hasCredentials(creds)) {
         return stopOrThrow(
           throwOnFailure,
           `当前内核缺少 ctx.credentials 能力，无法安全同步 ${pool.label} Key`
@@ -427,7 +433,7 @@ export function createAccountSwitchPlugin(deps = {}) {
       try {
         // 凭据服务可能晚于本插件激活；服务就绪（或重载）后必须重报能力。
         ctx.inject(['credentials'], () => {
-          handshake = reportHandshake();
+          handshake = handshake.then(reportHandshake);
         });
       } catch {
         // fail-open：拿不到注入入口时仍保留启动握手。
@@ -459,19 +465,17 @@ export function createAccountSwitchPlugin(deps = {}) {
       const handshakeKey = pool ? pool.handshakeKey : 'chatgpt';
       const poolKey = pool ? pool.poolKey : 'chatgpt';
       let ready = await handshake;
-      if (!ready?.ok) {
-        handshake = reportHandshake();
-        ready = await handshake;
-      }
-      if (!ready?.ok || ready[handshakeKey] !== true) return pass();
-      if (pool) {
-        try {
-          const creds = getCredentials();
-          if (!['describe', 'set', 'resolve', 'unset'].every(key => typeof creds?.[key] === 'function')
-              || !configuredPoolRefs(ctx, pool)?.refs) return pass();
-        } catch {
+      try {
+        if (!ready?.ok || (pool && ready[handshakeKey] !== true && hasCredentials(getCredentials()))) {
+          handshake = handshake.then(reportHandshake);
+          ready = await handshake;
+        }
+        if (!ready?.ok || ready[handshakeKey] !== true) return pass();
+        if (pool && (!hasCredentials(getCredentials()) || !configuredPoolRefs(ctx, pool)?.refs)) {
           return pass();
         }
+      } catch {
+        return pass();
       }
       const stepKey = `${payload?.agent?.id ?? 'unknown'}:${payload?.turn ?? 0}:${payload?.step ?? 0}`;
       const used = stepRetries.get(stepKey) ?? 0;
