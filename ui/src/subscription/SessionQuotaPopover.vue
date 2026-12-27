@@ -1,7 +1,7 @@
 <script setup>
 // 会话顶栏 token 剩余用量悬浮详情窗（独立无边框 WebviewWindow，浮在原生子 WebView 之上）。
 // 本窗口只拿到最小只读/缩放/隐藏权限，所有写操作与跳转通过事件回传主窗口执行。
-import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue';
 import { RefreshCw, ArrowRight } from '@lucide/vue';
 import { emit, invoke, listen } from '../shell/bridge.js';
 
@@ -87,9 +87,23 @@ function onPointerLeave() {
   emit('session-quota-popover-hover', { inside: false });
 }
 
+// 窗口激活由壳负责。只在新一轮键盘打开时放置 DOM 焦点，数据刷新不能打断 Tab。
+watch(() => snapshot.value?.keyboardId, (id) => {
+  if (id) rootEl.value?.querySelector('button:enabled')?.focus();
+}, { flush: 'post' });
+
 function onKeydown(event) {
   if (event.key === 'Escape') {
-    invoke('hide_session_quota_popover').catch(() => {});
+    event.preventDefault();
+    invoke('hide_session_quota_popover', { restoreFocus: Boolean(snapshot.value?.keyboardId) }).catch(() => {});
+    return;
+  }
+  if (event.key !== 'Tab' || !snapshot.value?.keyboardId) return;
+  const controls = [...rootEl.value.querySelectorAll('button:enabled')];
+  const index = controls.indexOf(document.activeElement);
+  if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+    event.preventDefault();
+    controls.at(event.shiftKey ? -1 : 0)?.focus();
   }
 }
 
@@ -134,6 +148,8 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="quota-pop-shell"
+    role="dialog"
+    :aria-label="item?.label || '套餐额度详情'"
     @pointerenter="onPointerEnter"
     @pointerleave="onPointerLeave"
   >
@@ -255,11 +271,11 @@ onBeforeUnmount(() => {
                   <span v-if="acct.reauthRequired" class="quota-pop__tag is-danger">需重登</span>
                   <template v-else-if="acct.coolingDown">
                     <span class="quota-pop__tag is-warning">{{ acct.cooldownText }}</span>
-                    <button type="button" class="quota-pop__mini-btn" :disabled="busy" @click="emitAction('clear-cooldown', { accountId: acct.id })">解冷</button>
+                    <button type="button" class="quota-pop__mini-btn" :aria-label="`解除 ${acct.label} 的冷却`" :disabled="busy" @click="emitAction('clear-cooldown', { accountId: acct.id })">解冷</button>
                   </template>
                   <span v-else-if="acct.active" class="quota-pop__tag is-ok">使用中</span>
                   <span v-else-if="acct.paused" class="quota-pop__tag">已暂停</span>
-                  <button v-if="!acct.active && !acct.reauthRequired" type="button" class="quota-pop__mini-btn" :disabled="busy" @click="emitAction('switch-account', { accountId: acct.id })">切换</button>
+                  <button v-if="!acct.active && !acct.reauthRequired" type="button" class="quota-pop__mini-btn" :aria-label="`切换到 ${acct.label}`" :disabled="busy" @click="emitAction('switch-account', { accountId: acct.id })">切换</button>
                 </span>
               </div>
               <template v-if="hasMultiTiers">
@@ -326,6 +342,11 @@ onBeforeUnmount(() => {
   font-size: var(--fs-4);
   line-height: 1.4;
   user-select: none;
+}
+
+.quota-pop button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .quota-pop {

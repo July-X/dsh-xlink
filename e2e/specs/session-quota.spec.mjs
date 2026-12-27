@@ -133,4 +133,69 @@ describe('额度条、悬浮窗与多账号界面', function () {
     expect(res.focusedAfterShow).toBe(res.focusedBeforeShow);
     expect(res.consoleErrors).toEqual([]);
   });
+
+  it('键盘打开后系统焦点进入浮窗，关闭后归还主窗，迟到的刷新和缩放不能复活浮窗', async () => {
+    const res = await runAsync(`
+      const invoke = window.__TAURI__.core.invoke;
+      const windows = window.__TAURI__.window;
+      const request = {
+        anchor: { x: 180, y: 12, width: 64, height: 26 },
+        state: {
+          keyboardId: "keyboard-test",
+          item: {
+            id: "minimax_cn", label: "MiniMax-CN", kind: "plan", tiers: [], balances: [],
+            accountContext: { poolProvider: "minimax_cn", accounts: [
+              { id: "a", name: "主号", active: true }, { id: "b", name: "备用", coolingDown: true }
+            ] }
+          }
+        }
+      };
+      window.quotaActions = [];
+      window.stopQuotaListener = await window.__TAURI__.event.listen("session-quota-popover-action", ({ payload }) => {
+        window.quotaActions.push([payload.type, payload.poolProvider, payload.accountId]);
+      });
+      window.quotaRequest = request;
+      const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+      await invoke("show_session_quota_popover", { request });
+      const pop = (await windows.getAllWindows()).find(w => w.label === "session-quota-popover");
+      for (let i = 0; i < 30 && !(await pop.isFocused()); i++) await delay(50);
+      await delay(350);
+      return { popupFocused: await pop.isFocused(), mainBlurred: !(await windows.getCurrentWindow().isFocused()) };
+    `);
+    expect(res).toEqual({ popupFocused: true, mainBlurred: true });
+    try {
+      await browser.switchToWindow('session-quota-popover');
+      const active = () => browser.execute(() => document.activeElement?.getAttribute('aria-label'));
+      expect(await active()).toBe('刷新 MiniMax-CN 额度');
+      await browser.keys('\uE004'); // Tab
+      expect(await active()).toBe('解除 备用 的冷却');
+      await browser.keys('\uE00D'); // 空格
+      await browser.keys('\uE004');
+      expect(await active()).toBe('切换到 备用');
+      await browser.keys('\uE007'); // Enter
+      // 隐藏后的 WebView 无法继续应答 WebDriver，返回后再触发页面的 Esc 处理。
+      await browser.execute(() => {
+        setTimeout(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })), 50);
+      });
+    } finally {
+      await browser.switchToWindow('main');
+    }
+    const closed = await runAsync(`
+      const invoke = window.__TAURI__.core.invoke;
+      const windows = window.__TAURI__.window;
+      const pop = (await windows.getAllWindows()).find(w => w.label === "session-quota-popover");
+      const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+      for (let i = 0; i < 30 && (await pop.isVisible()); i++) await delay(50);
+      window.stopQuotaListener();
+      await invoke("show_session_quota_popover", { request: { ...window.quotaRequest, updateOnly: true } });
+      await invoke("resize_session_quota_popover", { height: 250 });
+      await delay(200);
+      return { actions: window.quotaActions, restored: await windows.getCurrentWindow().isFocused(),
+        hidden: !(await pop.isVisible()), empty: !(await invoke("get_session_quota_popover_state")) };
+    `);
+    expect(closed).toEqual({
+      actions: [['clear-cooldown', 'minimax_cn', 'b'], ['switch-account', 'minimax_cn', 'b']],
+      restored: true, hidden: true, empty: true,
+    });
+  });
 });

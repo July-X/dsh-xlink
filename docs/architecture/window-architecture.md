@@ -68,7 +68,7 @@ DSH、MiniMax 与官网网页版首次打开时，默认显示在 `main` 管理�
 
 会话工具栏按钮用原生 `title` 显示操作提示，避免 DOM 浮层与插槽相交时触发原生会话隐藏；真正遮挡插槽的面板浮层（弹窗、进度浮层、诊断层）仍会暂时隐藏会话。页内 toast 是例外：`SessionSurfacePanel` 挂载时用 `notify.js` 的 `setToastHost()` 把 toast 宿主设成会话工具栏，提示显示在工具栏这条面板自有 chrome 上——嵌在浏览器文档里的提示会被原生子 WebView 盖住，而为了条提示把整个工作台藏起来不值得（2026-12-08 用户报「点刷新后工作台空一会」）。
 
-会话顶栏的「剩余」额度条同理：hover 详情是一扇独立的无边框窗口 `session-quota-popover`（`harness/session_quota_popover.rs`，`?quota-popover=1`），浮在原生子 WebView 之上，不参与弹出 / 归位迁移。它只读主窗口推来的快照并按内容调高；「切换 / 解冷」等写操作经 `session-quota-popover-action` 事件回主窗口执行。浮窗只由鼠标 hover 打开（按钮在另一扇窗口，键盘进不去）；Windows 上另有光标看门狗，光标连续两次（每 80ms 一次）不在条或浮窗上就隐藏。
+会话顶栏的「剩余」额度条同理：hover 详情是一扇独立的无边框窗口 `session-quota-popover`（`harness/session_quota_popover.rs`，`?quota-popover=1`），浮在原生子 WebView 之上，不参与弹出 / 归位迁移。它只读主窗口推来的快照并按内容调高；「切换 / 解冷」等写操作经 `session-quota-popover-action` 事件回主窗口执行。鼠标悬停打开时不激活窗口，Windows 上光标连续两次（每 80ms 一次）不在条或浮窗上就隐藏。Tab 聚焦额度按钮后，按 Enter 或空格才进入键盘操作。壳激活浮窗及其 WebView，页面聚焦首个可用按钮，Tab 与 Shift+Tab 循环选择，Enter 或空格执行。键盘操作期间忽略鼠标移出，Esc 关闭并归焦原按钮，切走窗口时关闭且不抢回焦点。额度更新只刷新已打开的浮窗，不能重开已关闭的窗口。
 
 macOS 的两个嵌入工作台按原生槽位坐标从管理面板文档裁掉被覆盖的矩形。旧版 [WebKit #315425](https://bugs.webkit.org/show_bug.cgi?id=315425) 会让同窗的重叠 WebView 覆盖光标；这能阻止底层页面在槽位内持续产生错误的光标请求，但不能撤回跨越视图边界前已发出的请求。裁剪随成功提交的槽位更新，浮层遮挡、离开会话页或弹出时恢复；Windows 和官网网页版不使用这项规避。
 

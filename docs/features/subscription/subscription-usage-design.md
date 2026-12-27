@@ -636,7 +636,7 @@ cc-switch 用 reqwest async；本仓库用 **ureq 3 阻塞式**（`default-featu
 - 少于 2 个账号时返回空列表并清掉该 provider 的逐账号缓存。**读账号库失败（钥匙串锁着 / 拒绝授权）
   不等于没有账号**：保留 `account_quotas` 且不写盘，下次查询成功自然收敛。
 - 明文 Key 不进缓存、日志或视图；视图只带账号 id、标签、是否使用中、查询时间、错误文案与各窗口剩余百分比。
-- 展示：套餐卡与账号面板按账号列出额度；会话顶栏额度条的 hover 浮窗按账号显示卡片
+- 展示：套餐卡与账号面板按账号列出额度。会话顶栏额度条支持鼠标悬停，或用 Tab 选中提供商后按 Enter / 空格打开详情。用 Tab 选择「解冷」「切换」，Enter / 空格执行，Esc 返回原按钮。浮窗按账号显示卡片
   （独立窗口 `session-quota-popover`，权限见[窗口架构](../../architecture/window-architecture.md)）。
 
 ### Tauri 命令（2 条，不单独设计 test 命令）

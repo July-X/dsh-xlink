@@ -40,6 +40,7 @@ const justSwitchedId = shallowRef(null);
 const popoverOpen = shallowRef(false);
 const popoverInside = shallowRef(false);
 const lastAnchor = shallowRef(null);
+let keyboardTrigger = null;
 
 let openTimer = null;
 let closeTimer = null;
@@ -83,6 +84,7 @@ function clearTimers() {
 function popoverPayload(target) {
   return {
     item: target,
+    keyboardId: keyboardTrigger?.id ?? null,
     refreshing: isProviderRefreshing(target.id) || subscription.loading,
     busy: accountsStore.busy,
     error: accountsStore.error,
@@ -100,23 +102,27 @@ function currentStripRect() {
   };
 }
 
-function pushPopover(target, anchor) {
+function pushPopover(target, anchor, updateOnly = false) {
   if (!target || !anchor || disposed) return;
   popoverOpen.value = true;
-  // 迟到的「在浮窗内」事件会让上一轮残留为 true，导致下次离开芯片不再关闭。
-  popoverInside.value = false;
+  // 刷新数据不改变鼠标所在区域。
+  if (!updateOnly) popoverInside.value = false;
   invoke('show_session_quota_popover', {
     request: {
       anchor,
+      updateOnly,
       stripRect: currentStripRect(),
       theme: resolvedTheme.value,
       state: popoverPayload(target),
     },
-  }).catch(() => {});
+  }).catch(() => {
+    if (!disposed && !updateOnly && hoveredProviderId.value === target.id) hidePopoverNow();
+  });
 }
 
 function hidePopoverNow(force = false) {
   clearTimers();
+  keyboardTrigger = null;
   hoveredProviderId.value = null;
   popoverInside.value = false;
   if (!popoverOpen.value && !force) return;
@@ -125,6 +131,7 @@ function hidePopoverNow(force = false) {
 }
 
 function scheduleHide() {
+  if (keyboardTrigger) return;
   if (closeTimer) clearTimeout(closeTimer);
   closeTimer = setTimeout(() => {
     closeTimer = null;
@@ -133,14 +140,10 @@ function scheduleHide() {
 }
 
 function onChipEnter(entry, event) {
-  if (closeTimer) {
-    clearTimeout(closeTimer);
-    closeTimer = null;
-  }
-  if (openTimer) {
-    clearTimeout(openTimer);
-    openTimer = null;
-  }
+  // 原生按钮的 Enter、空格与辅助技术激活产生 detail=0 的 click。
+  const keyboard = event.type === 'click' && event.detail === 0;
+  if (keyboardTrigger || (event.type === 'click' && !keyboard)) return;
+  clearTimers();
   const rect = event.currentTarget?.getBoundingClientRect();
   if (!rect) return;
   const anchor = {
@@ -151,7 +154,8 @@ function onChipEnter(entry, event) {
   };
   hoveredProviderId.value = entry.id;
   lastAnchor.value = anchor;
-  if (popoverOpen.value) {
+  if (keyboard) keyboardTrigger = { id: String(performance.now()), button: event.currentTarget };
+  if (keyboard || popoverOpen.value) {
     pushPopover(entry, anchor);
     return;
   }
@@ -242,8 +246,9 @@ function onVisibilityChange() {
 watch(
   [items, () => subscription.refreshingIds.length, () => subscription.loading, () => accountsStore.busy],
   () => {
-    if (!popoverOpen.value || !hoveredItem.value || !lastAnchor.value) return;
-    pushPopover(hoveredItem.value, lastAnchor.value);
+    if (!popoverOpen.value || !lastAnchor.value) return;
+    if (!hoveredItem.value) return hidePopoverNow();
+    pushPopover(hoveredItem.value, lastAnchor.value, true);
   },
 );
 
@@ -264,6 +269,7 @@ onMounted(() => {
     syncSubscriptionAfterAccountChange();
   });
   registerListener('session-quota-popover-hover', (event) => {
+    if (!popoverOpen.value || keyboardTrigger) return;
     const inside = Boolean(event?.payload?.inside);
     popoverInside.value = inside;
     if (inside) {
@@ -275,11 +281,15 @@ onMounted(() => {
       scheduleHide();
     }
   });
-  registerListener('session-quota-popover-hidden', () => {
+  registerListener('session-quota-popover-hidden', (event) => {
+    if ((event?.payload?.keyboardId ?? null) !== (keyboardTrigger?.id ?? null)) return;
+    const trigger = keyboardTrigger;
+    keyboardTrigger = null;
     clearTimers();
     popoverOpen.value = false;
     popoverInside.value = false;
     hoveredProviderId.value = null;
+    if (event?.payload?.restoreFocus) trigger?.button.focus({ preventScroll: true });
   });
   registerListener('session-quota-popover-action', onPopoverAction);
   pollTimer = setInterval(() => {
@@ -324,6 +334,10 @@ onBeforeUnmount(() => {
         },
       ]"
       :aria-label="chipTitle(entry)"
+      aria-haspopup="dialog"
+      :aria-expanded="hoveredProviderId === entry.id && popoverOpen"
+      @click="onChipEnter(entry, $event)"
+      @keydown.esc="hidePopoverNow()"
       @pointerenter="onChipEnter(entry, $event)"
       @pointerleave="onChipLeave"
     >
@@ -406,6 +420,11 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.session-quota-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .session-quota-chip:hover,
