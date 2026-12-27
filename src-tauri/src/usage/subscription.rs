@@ -468,19 +468,31 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
             view.label = "Codex 额度";
         }
         let primary_snapshot = doc.providers.get(id).cloned();
-        let (pool_accounts, pool_dirty) = super::subscription_accounts::resolve_pool_quotas(
+        match super::subscription_accounts::resolve_pool_quotas(
             id,
             &mut doc,
             primary_snapshot.as_ref(),
             force,
             now_ms,
-        );
-        if !pool_accounts.is_empty() {
-            view.configured = true;
-            view.kind = Some(provider_kind(id));
-            view.accounts = pool_accounts;
+        ) {
+            Ok((accounts, dirty)) => {
+                doc_dirty |= dirty;
+                if !accounts.is_empty() {
+                    view.configured = true;
+                    view.kind = Some(provider_kind(id));
+                    view.accounts = accounts;
+                }
+            }
+            Err(message) => {
+                // 只有账号池、没有主凭据时也要显示出错的卡片。错误只随本次视图返回。
+                view.configured = true;
+                view.kind = Some(provider_kind(id));
+                view.fetch_error = Some(match view.fetch_error {
+                    Some(previous) => format!("{message}。{previous}"),
+                    None => message.to_string(),
+                });
+            }
         }
-        doc_dirty |= pool_dirty;
         providers.push(view);
         doc_dirty |= dirty;
         // 失败落现有 Shell 日志（设计稿「错误文案口径」）：provider + 错误文案 +
@@ -2037,6 +2049,49 @@ mod cache_tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn subscription_accounts_state_error_is_visible_and_recovers_without_losing_cache() {
+        let home = crate::shell::paths::test_helpers::temp_dir("quota-card");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let scope = InstanceScope::resolve();
+        std::fs::create_dir_all(scope.dsh_home()).unwrap();
+        let mut doc = SubscriptionCacheDoc {
+            schema: CACHE_SCHEMA,
+            instance: Some(CacheInstanceBinding {
+                family: scope.family.clone(),
+                id: scope.id.clone(),
+                profile: scope.profile.clone(),
+            }),
+            ..Default::default()
+        };
+        doc.account_quotas.insert(
+            format!("{PROVIDER_OPENCODE}::a"),
+            ProviderCacheEntry::default(),
+        );
+        state::save(&scope.cache_path(), &doc, cache_ctx()).unwrap();
+        let path = crate::account_switch::state::state_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{broken").unwrap();
+        let view = subscription_view(None, false).unwrap();
+        for p in view.providers {
+            if p.id == PROVIDER_OPENCODE {
+                assert!(p.configured);
+                assert_eq!(p.kind, Some("plan"));
+                assert!(p.fetch_error.unwrap().contains("账号切换状态文件损坏"));
+            } else {
+                assert!(p.fetch_error.is_none());
+            }
+        }
+        let saved: SubscriptionCacheDoc =
+            state::load_checked(&scope.cache_path(), cache_ctx()).unwrap();
+        assert_eq!(saved.account_quotas, doc.account_quotas);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+        std::fs::write(path, "{}").unwrap();
+        let view = subscription_view(Some(PROVIDER_OPENCODE), false).unwrap();
+        assert!(!view.providers[0].configured);
+        assert!(view.providers[0].fetch_error.is_none());
     }
 
     /// 未配置任何凭据：不发请求，且历史遗留条目必须被清掉（「未配置」与

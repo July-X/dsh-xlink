@@ -14,7 +14,7 @@ use super::subscription::{
     self, FetchOutcome, ProviderCacheEntry, SubscriptionCacheDoc, TierView, PROVIDER_MINIMAX_CN,
     PROVIDER_OPENCODE,
 };
-use crate::account_switch::broker::Provider;
+use crate::account_switch::broker::{provider_lock, Provider};
 use crate::account_switch::opencode_vault::{
     self, OpencodeAccount, OpencodeAccounts, MINIMAX_CN_VAULT, OPENCODE_VAULT,
 };
@@ -59,9 +59,9 @@ pub(super) fn resolve_pool_quotas(
     primary_entry: Option<&ProviderCacheEntry>,
     force: bool,
     now_ms: u64,
-) -> (Vec<AccountQuotaView>, bool) {
+) -> Result<(Vec<AccountQuotaView>, bool), &'static str> {
     let Some((switch_provider, vault_kind)) = pool_spec(provider_id) else {
-        return (Vec::new(), false);
+        return Ok((Vec::new(), false));
     };
     let mode = settings::current_mode().as_str().to_string();
     let xlink_home = paths::xlink_home();
@@ -94,17 +94,30 @@ fn resolve_pool_quotas_with(
     force: bool,
     now_ms: u64,
     load: impl FnOnce() -> Result<OpencodeAccounts, String>,
-) -> (Vec<AccountQuotaView>, bool) {
-    let prefix = cache_prefix(provider_id);
-    let Ok(accounts) = load() else {
-        return (Vec::new(), false);
+) -> Result<(Vec<AccountQuotaView>, bool), &'static str> {
+    // 与增删账号和切换共用 provider → state 锁序。读钥匙串时不占 state，
+    // 解析实例、查询额度和写缓存时两把锁均已释放。
+    let (accounts, st) = {
+        let _provider = provider_lock(switch_provider)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let accounts = load().map_err(|_| "账号库读取失败，请检查系统凭据库后刷新")?;
+        let prefix = cache_prefix(provider_id);
+        if accounts.entries.is_empty()
+            && !doc
+                .account_quotas
+                .keys()
+                .any(|key| key.starts_with(&prefix))
+        {
+            return Ok((Vec::new(), false));
+        }
+        let _state = state::state_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let st = state::load_state(&state::state_file())
+            .map_err(|_| "账号切换状态文件损坏或无法读取，请检查文件和访问权限后刷新")?;
+        (accounts, st)
     };
-    if accounts.entries.len() < 2 {
-        let dirty = prune_prefix(doc, &prefix, &HashSet::new());
-        return (Vec::new(), dirty);
-    }
-
-    let st = state::load_state(&state::state_file()).unwrap_or_default();
     let ids: Vec<String> = accounts.entries.keys().cloned().collect();
     let ordered: Vec<OpencodeAccount> = state::effective_order(st.order_for(switch_provider), &ids)
         .into_iter()
@@ -113,7 +126,7 @@ fn resolve_pool_quotas_with(
     let active_id = st.active_for(switch_provider).map(str::to_string);
     let dsh_home = super::subscription::InstanceScope::resolve_dsh_home();
 
-    refresh_pool_quotas_with(
+    Ok(refresh_pool_quotas_with(
         provider_id,
         &ordered,
         active_id.as_deref(),
@@ -122,7 +135,7 @@ fn resolve_pool_quotas_with(
         force,
         now_ms,
         |id, key| subscription::fetch_provider_for_pool(id, key, &dsh_home),
-    )
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -382,6 +395,8 @@ mod tests {
 
     #[test]
     fn respects_ttl_cache_and_keeps_last_good_on_transient_failure() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("quota-logs");
+        let _home = crate::tests::scoped_xlink_home(&dir);
         let mut doc = SubscriptionCacheDoc::default();
         doc.account_quotas.insert(
             "opencode_go::oc-2".into(),
@@ -447,6 +462,124 @@ mod tests {
         assert_eq!(views[1].tiers[0].remaining_percent, 42.0);
     }
 
+    fn test_pool() -> OpencodeAccounts {
+        let mut pool = OpencodeAccounts::default();
+        for id in ["a", "b"] {
+            pool.entries.insert(id.to_string(), acct(id, id, id));
+        }
+        pool
+    }
+
+    #[test]
+    fn concurrent_switch_cannot_split_pool_snapshot() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("quota-snapshot");
+        let _home = crate::tests::scoped_xlink_home(&dir);
+        let mut st = state::SwitchState {
+            opencode_active: Some("b".into()),
+            ..Default::default()
+        };
+        st.order.opencode = vec!["b".into(), "a".into()];
+        let path = state::state_file();
+        state::save_state(&path, &st).unwrap();
+        let mut doc = SubscriptionCacheDoc::default();
+        for id in ["a", "b"] {
+            doc.account_quotas.insert(
+                format!("{PROVIDER_OPENCODE}::{id}"),
+                plan_entry(id, 40.0, 1000),
+            );
+        }
+        let (views, _) = resolve_pool_quotas_with(
+            PROVIDER_OPENCODE,
+            Provider::Opencode,
+            &mut doc,
+            None,
+            false,
+            1001,
+            || {
+                let accounts = test_pool();
+                // 精确停在账号库读取与状态读取之间，模拟同一提供商删除 b 并改选 a。
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            if let Ok(_writer) = provider_lock(Provider::Opencode).try_lock() {
+                                let _state = state::state_lock().lock().unwrap();
+                                st.opencode_active = Some("a".into());
+                                st.order.opencode = vec!["a".into()];
+                                state::save_state(&path, &st).unwrap();
+                            }
+                        })
+                        .join()
+                        .unwrap();
+                });
+                Ok(accounts)
+            },
+        )
+        .unwrap();
+        assert_eq!(views[0].id, "b");
+        assert!(views[0].active);
+        assert_eq!(views[1].id, "a");
+        assert!(!views[1].active);
+    }
+
+    #[test]
+    fn broken_state_does_not_prune_cached_accounts() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("quota-invalid");
+        let _home = crate::tests::scoped_xlink_home(&dir);
+        let path = state::state_file();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{broken").unwrap();
+        let mut doc = SubscriptionCacheDoc::default();
+        doc.account_quotas.insert(
+            format!("{PROVIDER_MINIMAX_CN}::old"),
+            plan_entry("old", 50.0, 1000),
+        );
+        let before = doc.account_quotas.clone();
+        let query = |doc: &mut SubscriptionCacheDoc| {
+            resolve_pool_quotas_with(
+                PROVIDER_MINIMAX_CN,
+                Provider::MinimaxCn,
+                doc,
+                None,
+                false,
+                1001,
+                || Ok(OpencodeAccounts::default()),
+            )
+        };
+        assert!(query(&mut doc).unwrap_err().contains("账号切换状态"));
+        assert_eq!(doc.account_quotas, before);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(query(&mut doc).unwrap_err().contains("无法读取"));
+        assert_eq!(doc.account_quotas, before);
+        std::fs::remove_dir(&path).unwrap();
+        assert!(
+            query(&mut doc).unwrap().1,
+            "缺失按首次使用处理，正常清理空池缓存"
+        );
+        assert!(!path.exists());
+        for id in ["a", "b"] {
+            doc.account_quotas.insert(
+                format!("{PROVIDER_MINIMAX_CN}::{id}"),
+                plan_entry(id, 40.0, 1000),
+            );
+        }
+        let mut st = state::SwitchState::default();
+        st.set_active_for(Provider::MinimaxCn, Some("b".into()));
+        state::save_state(&path, &st).unwrap();
+        let (views, _) = resolve_pool_quotas_with(
+            PROVIDER_MINIMAX_CN,
+            Provider::MinimaxCn,
+            &mut doc,
+            None,
+            false,
+            1001,
+            || Ok(test_pool()),
+        )
+        .unwrap();
+        assert_eq!(views.iter().find(|v| v.active).unwrap().id, "b");
+    }
+
     #[test]
     fn vault_read_failure_keeps_cached_account_quotas() {
         let mut doc = SubscriptionCacheDoc::default();
@@ -454,7 +587,7 @@ mod tests {
             "minimax_cn::mm-1".into(),
             plan_entry("sk-secret-m1", 67.0, 100_000),
         );
-        let (views, dirty) = resolve_pool_quotas_with(
+        let error = resolve_pool_quotas_with(
             PROVIDER_MINIMAX_CN,
             Provider::MinimaxCn,
             &mut doc,
@@ -462,14 +595,16 @@ mod tests {
             false,
             200_000,
             || Err("钥匙串不可用".to_string()),
-        );
-        assert!(views.is_empty());
-        assert!(!dirty, "读失败不是「没有账号」，不该写盘");
+        )
+        .unwrap_err();
+        assert!(error.contains("账号库读取失败"));
         assert_eq!(doc.account_quotas.len(), 1);
     }
 
     #[test]
     fn fetches_non_active_accounts_concurrently() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("quota-logs");
+        let _home = crate::tests::scoped_xlink_home(&dir);
         use std::sync::{Condvar, Mutex};
         use std::time::Duration;
         let mut doc = SubscriptionCacheDoc::default();
