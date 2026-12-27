@@ -483,7 +483,7 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
                     view.accounts = accounts;
                 }
             }
-            Err(message) => {
+            Err((message, detail)) => {
                 // 只有账号池、没有主凭据时也要显示出错的卡片。错误只随本次视图返回。
                 view.configured = true;
                 view.kind = Some(provider_kind(id));
@@ -491,6 +491,9 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
                     Some(previous) => format!("{message}。{previous}"),
                     None => message.to_string(),
                 });
+                log_subscription_line(format!(
+                    "subscription 多账号快照 provider={id} 失败：{message}（{detail}）"
+                ));
             }
         }
         providers.push(view);

@@ -41,6 +41,7 @@ const popoverOpen = shallowRef(false);
 const popoverInside = shallowRef(false);
 const lastAnchor = shallowRef(null);
 let keyboardTrigger = null;
+let pushSeq = 0;
 
 let openTimer = null;
 let closeTimer = null;
@@ -104,6 +105,7 @@ function currentStripRect() {
 
 function pushPopover(target, anchor, updateOnly = false) {
   if (!target || !anchor || disposed) return;
+  const seq = updateOnly ? pushSeq : ++pushSeq;
   popoverOpen.value = true;
   // 刷新数据不改变鼠标所在区域。
   if (!updateOnly) popoverInside.value = false;
@@ -116,12 +118,15 @@ function pushPopover(target, anchor, updateOnly = false) {
       state: popoverPayload(target),
     },
   }).catch(() => {
-    if (!disposed && !updateOnly && hoveredProviderId.value === target.id) hidePopoverNow();
+    if (!disposed && !updateOnly && seq === pushSeq && hoveredProviderId.value === target.id) {
+      hidePopoverNow();
+    }
   });
 }
 
 function hidePopoverNow(force = false) {
   clearTimers();
+  ++pushSeq;
   keyboardTrigger = null;
   hoveredProviderId.value = null;
   popoverInside.value = false;

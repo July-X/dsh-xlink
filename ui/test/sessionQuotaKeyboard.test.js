@@ -16,6 +16,7 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   globalThis.window = events;
   globalThis.document = Object.assign(new EventTarget(), { activeElement: null, hidden: false });
   let latest;
+  let rejectNextShow = null;
   const emit = (name, payload) => listeners.get(name)?.({ payload });
   globalThis.quotaTest = {
     actions, emit,
@@ -23,6 +24,11 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
     async invoke(cmd, args) {
       if (cmd === 'get_session_quota_popover_state') return latest;
       if (cmd === 'show_session_quota_popover') {
+        if (rejectNextShow) {
+          const promise = rejectNextShow;
+          rejectNextShow = null;
+          return promise;
+        }
         latest = args.request.state;
         await emit('session-quota-popover-update', latest);
       }
@@ -137,4 +143,15 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   emit('session-quota-popover-hover', { inside: false });
   await wait(220);
   assert.equal(latest, null);
+
+  let rejectHover;
+  rejectNextShow = new Promise((_, reject) => { rejectHover = reject; });
+  chip.props.onPointerenter({ currentTarget: chip });
+  await wait(140);
+  keyboardClick(chip);
+  await nextTick();
+  assert.ok(latest?.keyboardId);
+  rejectHover(new Error('模拟旧悬停请求失败'));
+  await wait(20);
+  assert.ok(latest?.keyboardId, '旧悬停请求失败不得关闭后打开的键盘浮窗');
 });

@@ -59,7 +59,7 @@ pub(super) fn resolve_pool_quotas(
     primary_entry: Option<&ProviderCacheEntry>,
     force: bool,
     now_ms: u64,
-) -> Result<(Vec<AccountQuotaView>, bool), &'static str> {
+) -> Result<(Vec<AccountQuotaView>, bool), (&'static str, String)> {
     let Some((switch_provider, vault_kind)) = pool_spec(provider_id) else {
         return Ok((Vec::new(), false));
     };
@@ -94,14 +94,14 @@ fn resolve_pool_quotas_with(
     force: bool,
     now_ms: u64,
     load: impl FnOnce() -> Result<OpencodeAccounts, String>,
-) -> Result<(Vec<AccountQuotaView>, bool), &'static str> {
+) -> Result<(Vec<AccountQuotaView>, bool), (&'static str, String)> {
     // 与增删账号和切换共用 provider → state 锁序。读钥匙串时不占 state，
     // 解析实例、查询额度和写缓存时两把锁均已释放。
     let (accounts, st) = {
         let _provider = provider_lock(switch_provider)
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let accounts = load().map_err(|_| "账号库读取失败，请检查系统凭据库后刷新")?;
+        let accounts = load().map_err(|err| ("账号库读取失败，请检查系统凭据库后刷新", err))?;
         let prefix = cache_prefix(provider_id);
         if accounts.entries.is_empty()
             && !doc
@@ -114,8 +114,12 @@ fn resolve_pool_quotas_with(
         let _state = state::state_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let st = state::load_state(&state::state_file())
-            .map_err(|_| "账号切换状态文件损坏或无法读取，请检查文件和访问权限后刷新")?;
+        let st = state::load_state(&state::state_file()).map_err(|err| {
+            (
+                "账号切换状态文件损坏或无法读取，请检查文件和访问权限后刷新",
+                err,
+            )
+        })?;
         (accounts, st)
     };
     let ids: Vec<String> = accounts.entries.keys().cloned().collect();
@@ -545,12 +549,16 @@ mod tests {
                 || Ok(OpencodeAccounts::default()),
             )
         };
-        assert!(query(&mut doc).unwrap_err().contains("账号切换状态"));
+        let (msg, detail) = query(&mut doc).unwrap_err();
+        assert!(msg.contains("账号切换状态"));
+        assert!(detail.contains("state.json"));
         assert_eq!(doc.account_quotas, before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{broken");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        assert!(query(&mut doc).unwrap_err().contains("无法读取"));
+        let (msg, detail) = query(&mut doc).unwrap_err();
+        assert!(msg.contains("无法读取"));
+        assert!(detail.contains("state.json"));
         assert_eq!(doc.account_quotas, before);
         std::fs::remove_dir(&path).unwrap();
         assert!(
@@ -587,7 +595,7 @@ mod tests {
             "minimax_cn::mm-1".into(),
             plan_entry("sk-secret-m1", 67.0, 100_000),
         );
-        let error = resolve_pool_quotas_with(
+        let (error, detail) = resolve_pool_quotas_with(
             PROVIDER_MINIMAX_CN,
             Provider::MinimaxCn,
             &mut doc,
@@ -598,6 +606,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("账号库读取失败"));
+        assert_eq!(detail, "钥匙串不可用");
         assert_eq!(doc.account_quotas.len(), 1);
     }
 

@@ -80,6 +80,9 @@ static POPOVER_GEN: AtomicU64 = AtomicU64::new(0);
 static POPOVER_WANTED: AtomicBool = AtomicBool::new(false);
 static POPOVER_READY: AtomicBool = AtomicBool::new(false);
 static POPOVER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_FOCUSED: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_FOCUS_PENDING_SINCE: AtomicU64 = AtomicU64::new(0);
+const KEYBOARD_FOCUS_GRACE_MS: u64 = 800;
 #[cfg(target_os = "windows")]
 static WATCHDOG_RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -108,6 +111,34 @@ fn sync_backdrop(pop: &WebviewWindow, backdrop: tauri::webview::Color) {
         let _ = pop.set_background_color(Some(backdrop));
         *guard = Some(backdrop);
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn keyboard_focus_holds(
+    has_keyboard_id: bool,
+    focused: bool,
+    pending_since_ms: u64,
+    now_ms: u64,
+) -> bool {
+    if !has_keyboard_id {
+        return false;
+    }
+    focused || now_ms.saturating_sub(pending_since_ms) < KEYBOARD_FOCUS_GRACE_MS
+}
+
+fn keyboard_focus_grace_active() -> bool {
+    keyboard_focus_holds(
+        keyboard_id().is_some(),
+        KEYBOARD_FOCUSED.load(Ordering::SeqCst),
+        KEYBOARD_FOCUS_PENDING_SINCE.load(Ordering::SeqCst),
+        now_ms(),
+    )
 }
 
 fn keyboard_id() -> Option<String> {
@@ -416,7 +447,7 @@ fn ensure_cursor_watchdog(app: AppHandle) {
                 break;
             }
 
-            if keyboard_id().is_some() {
+            if keyboard_focus_grace_active() {
                 outside_ticks = 0;
                 continue;
             }
@@ -502,7 +533,11 @@ fn ensure_window(
             api.prevent_close();
             hide_if_open(&handle);
         }
+        WindowEvent::Focused(true) => {
+            KEYBOARD_FOCUSED.store(true, Ordering::SeqCst);
+        }
         WindowEvent::Focused(false) => {
+            KEYBOARD_FOCUSED.store(false, Ordering::SeqCst);
             let main_focused = handle
                 .get_window("main")
                 .and_then(|w| w.is_focused().ok())
@@ -530,6 +565,8 @@ fn hide_popover(app: &AppHandle, restore_focus: bool) {
     POPOVER_GEN.fetch_add(1, Ordering::SeqCst);
     let was_wanted = POPOVER_WANTED.swap(false, Ordering::SeqCst);
     POPOVER_VISIBLE.store(false, Ordering::SeqCst);
+    KEYBOARD_FOCUSED.store(false, Ordering::SeqCst);
+    KEYBOARD_FOCUS_PENDING_SINCE.store(0, Ordering::SeqCst);
     let id = keyboard_id();
     *crate::lock(&LATEST_STATE) = None;
     if let Some(pop) = app.get_webview_window(LABEL) {
@@ -553,8 +590,8 @@ fn hide_popover(app: &AppHandle, restore_focus: bool) {
 }
 
 pub(crate) fn hide_if_unfocused(app: &AppHandle) {
-    // 主窗先失焦、浮窗后获焦。键盘打开后由浮窗自己的失焦事件负责关闭。
-    if POPOVER_VISIBLE.load(Ordering::SeqCst) && keyboard_id().is_some() {
+    // 主窗先失焦、浮窗后获焦。键盘打开且已获焦（或仍在获焦宽限期内）时由浮窗自己的失焦事件负责关闭。
+    if POPOVER_VISIBLE.load(Ordering::SeqCst) && keyboard_focus_grace_active() {
         return;
     }
     let pop_focused = app
@@ -574,9 +611,14 @@ fn present(app: &AppHandle, pop: &WebviewWindow, activate: bool) {
         ensure_cursor_watchdog(app.clone());
     }
     if (first_show || activate) && keyboard_id().is_some() {
+        KEYBOARD_FOCUSED.store(false, Ordering::SeqCst);
+        KEYBOARD_FOCUS_PENDING_SINCE.store(now_ms(), Ordering::SeqCst);
         let _ = pop.set_focus();
         if let Some(webview) = app.get_webview(LABEL) {
             let _ = webview.set_focus();
+        }
+        if pop.is_focused().unwrap_or(false) {
+            KEYBOARD_FOCUSED.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -682,13 +724,10 @@ pub async fn hide_session_quota_popover(
 pub async fn resize_session_quota_popover(app: AppHandle, height: f64) -> Result<(), String> {
     let gen = POPOVER_GEN.load(Ordering::SeqCst);
     POPOVER_READY.store(true, Ordering::SeqCst);
-    let clamped = clamp_height(height);
-    let provider_id = crate::lock(&LAST_PROVIDER_ID).clone();
-    *crate::lock(&LAST_HEIGHT) = clamped;
-    remember_provider_height(provider_id.as_deref(), clamped);
-    if !POPOVER_WANTED.load(Ordering::SeqCst) {
+    if !POPOVER_WANTED.load(Ordering::SeqCst) || POPOVER_GEN.load(Ordering::SeqCst) != gen {
         return Ok(());
     }
+    let clamped = clamp_height(height);
     let anchor = *crate::lock(&LAST_ANCHOR);
     let width = *crate::lock(&LAST_WIDTH);
     let handle = app.clone();
@@ -697,6 +736,9 @@ pub async fn resize_session_quota_popover(app: AppHandle, height: f64) -> Result
             if !POPOVER_WANTED.load(Ordering::SeqCst) || POPOVER_GEN.load(Ordering::SeqCst) != gen {
                 return Ok(());
             }
+            let provider_id = crate::lock(&LAST_PROVIDER_ID).clone();
+            *crate::lock(&LAST_HEIGHT) = clamped;
+            remember_provider_height(provider_id.as_deref(), clamped);
             let Some(pop) = handle.get_webview_window(LABEL) else {
                 return Ok(());
             };
@@ -868,5 +910,23 @@ mod tests {
         assert_eq!(opacity_to_alpha_byte(1.5), 255);
         assert_eq!(opacity_to_alpha_byte(-0.2), 0);
         assert_eq!(opacity_to_alpha_byte(f64::NAN), 255);
+    }
+
+    #[test]
+    fn keyboard_focus_holds_only_while_focused_or_within_grace() {
+        assert!(!keyboard_focus_holds(false, true, 1000, 1000));
+        assert!(keyboard_focus_holds(true, false, 1000, 1500));
+        assert!(!keyboard_focus_holds(
+            true,
+            false,
+            1000,
+            1000 + KEYBOARD_FOCUS_GRACE_MS
+        ));
+        assert!(keyboard_focus_holds(
+            true,
+            true,
+            1000,
+            1000 + KEYBOARD_FOCUS_GRACE_MS + 5000
+        ));
     }
 }

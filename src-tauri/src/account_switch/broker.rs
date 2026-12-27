@@ -890,6 +890,27 @@ enum QuotaPool {
     KeyPool(Provider, opencode_vault::OpencodeAccounts),
 }
 
+fn reconcile_chatgpt_active(
+    rt: &mut RuntimeState,
+    vault: &flow::SwitchVault,
+    current_active: &Option<String>,
+    response: &mut serde_json::Value,
+    changed: &mut bool,
+) -> (Option<String>, bool) {
+    let mut read_ok = true;
+    let actual = vault.read_active().unwrap_or_else(|_| {
+        read_ok = false;
+        response["readError"] = serde_json::json!("vault-unavailable");
+        None
+    });
+    if actual != *current_active {
+        rt.chatgpt_unsaved_change = Some(now_ms());
+        *changed = true;
+    }
+    response["activeAccountId"] = serde_json::json!(actual);
+    (actual, read_ok)
+}
+
 fn commit_quota_hit(
     runtime: &Mutex<RuntimeState>,
     state_path: &Path,
@@ -978,20 +999,34 @@ fn commit_quota_hit(
                 }
             };
             if switch_failed {
-                st.record_result(SwitchResult {
-                    at: now,
-                    provider: provider.as_str().to_string(),
-                    instance,
-                    from: current_active.clone(),
-                    to: None,
-                    reason: "switch-failed".to_string(),
-                });
                 let mut response = serde_json::json!({
                     "retry": false,
                     "activeAccountId": current_active,
                     "revision": st.revision,
                     "accountCount": account_count,
                     "reason": "switch-failed",
+                });
+                let mut to = None;
+                if let QuotaPool::Chatgpt(Some(vault)) = &pool {
+                    let (actual, read_ok) = reconcile_chatgpt_active(
+                        &mut rt,
+                        vault,
+                        &current_active,
+                        &mut response,
+                        changed,
+                    );
+                    if read_ok && actual != current_active {
+                        st.set_active_changed_at_for(provider, Some(now));
+                        to = actual;
+                    }
+                }
+                st.record_result(SwitchResult {
+                    at: now,
+                    provider: provider.as_str().to_string(),
+                    instance,
+                    from: current_active.clone(),
+                    to,
+                    reason: "switch-failed".to_string(),
                 });
                 if state::save_state(state_path, &st).is_err() {
                     response["error"] = serde_json::json!("state-save-failed");
@@ -1030,15 +1065,13 @@ fn commit_quota_hit(
                     // 仍持有 provider 和 refresh 锁，沿用原密钥。
                     if vault.switch_to(previous).is_err() {
                         response["rollbackError"] = serde_json::json!("vault-rollback-failed");
-                        let actual = vault.read_active().unwrap_or_else(|_| {
-                            response["readError"] = serde_json::json!("vault-unavailable");
-                            None
-                        });
-                        if actual != current_active {
-                            rt.chatgpt_unsaved_change = Some(now_ms());
-                            *changed = true;
-                        }
-                        response["activeAccountId"] = serde_json::json!(actual);
+                        reconcile_chatgpt_active(
+                            &mut rt,
+                            vault,
+                            &current_active,
+                            &mut response,
+                            changed,
+                        );
                     }
                 }
                 return response;
@@ -1588,16 +1621,20 @@ mod tests {
             Success,
             Failed,
             RollbackFailed,
+            RollbackReadFailed,
             DirectorySyncFailed,
         }
         use Write::*;
         for (provider, write) in [
             (Provider::Chatgpt, Failed),
             (Provider::Chatgpt, RollbackFailed),
+            (Provider::Chatgpt, RollbackReadFailed),
             (Provider::Chatgpt, DirectorySyncFailed),
             (Provider::Chatgpt, Success),
             (Provider::Opencode, Failed),
+            (Provider::Opencode, DirectorySyncFailed),
             (Provider::MinimaxCn, Failed),
+            (Provider::MinimaxCn, DirectorySyncFailed),
             (Provider::Opencode, Success),
             (Provider::MinimaxCn, Success),
         ] {
@@ -1624,7 +1661,7 @@ mod tests {
                 };
                 for id in ["a", "b"] {
                     // 旧 active 引用已失效的条目，能切到 b，但真实的 switch_to("a") 会拒绝恢复。
-                    if write == RollbackFailed && id == "a" {
+                    if matches!(write, RollbackFailed | RollbackReadFailed) && id == "a" {
                         continue;
                     }
                     accounts.entries.insert(id.into(), serde_json::from_value(serde_json::json!({
@@ -1668,6 +1705,9 @@ mod tests {
                         if matches!(write, Success | DirectorySyncFailed) {
                             state::save_state(path, st)?;
                         }
+                        if write == RollbackReadFailed {
+                            std::fs::write(&paths.vault_file, b"broken").unwrap();
+                        }
                         if write == Success {
                             Ok(())
                         } else {
@@ -1679,6 +1719,41 @@ mod tests {
             };
             let (result, changed) = run("first");
             let saved = state::load_state(&state_path).unwrap();
+            if write == RollbackReadFailed {
+                assert!(vault::load_accounts(&paths.vault_file, &[1; 32]).is_err());
+                assert_eq!(result["activeAccountId"], serde_json::Value::Null);
+                assert_eq!(result["retry"], false);
+                assert_eq!(result["reason"], "state-save-failed");
+                assert_eq!(result["error"], "state-save-failed");
+                assert_eq!(result["rollbackError"], "vault-rollback-failed");
+                assert_eq!(result["readError"], "vault-unavailable");
+                assert_eq!(result["revision"], saved.revision);
+                assert_eq!(saved, initial);
+                assert!(changed);
+                assert!(rt.lock().unwrap().chatgpt_unsaved_change.is_some());
+                let mut recovered = vault::Accounts {
+                    active: Some("b".into()),
+                    ..Default::default()
+                };
+                recovered.entries.insert(
+                    "b".into(),
+                    serde_json::from_value(serde_json::json!({
+                        "sub": "b", "clientId": "test", "accessToken": "", "refreshToken": "", "accessExpiresAt": 0
+                    }))
+                    .unwrap(),
+                );
+                vault::save_accounts(&paths.vault_file, &[1; 32], &recovered).unwrap();
+                let (duplicate, emitted) = run("first");
+                assert_eq!(duplicate["reason"], "already-handled");
+                assert_eq!(duplicate["retry"], false);
+                assert!(!emitted);
+                let (late, emitted) = run("late");
+                assert_eq!(late["reason"], "already-switched");
+                assert_eq!(late["activeAccountId"], "b");
+                assert_eq!(late["retry"], true);
+                assert!(!emitted);
+                continue;
+            }
             let actual = if provider.is_key_pool() {
                 saved.active_for(provider).unwrap().to_owned()
             } else {
@@ -1722,6 +1797,68 @@ mod tests {
             }
             assert_eq!(state::load_state(&state_path).unwrap(), saved);
         }
+    }
+
+    #[test]
+    fn reconcile_chatgpt_active_reports_disk_change_and_read_error() {
+        use crate::openai::vault;
+        let dir = crate::shell::paths::test_helpers::temp_dir("reconcile-chatgpt");
+        let paths = flow::FlowPaths {
+            mode_dir: dir.to_path_buf(),
+            vault_file: dir.join("accounts.bin"),
+            xlink_home: dir.to_path_buf(),
+            issuer_base: String::new(),
+            models_base: String::new(),
+        };
+        let mut accounts = vault::Accounts {
+            active: Some("b".into()),
+            ..Default::default()
+        };
+        accounts.entries.insert(
+            "b".into(),
+            serde_json::from_value(serde_json::json!({
+                "sub": "b", "clientId": "test", "accessToken": "", "refreshToken": "", "accessExpiresAt": 0
+            }))
+            .unwrap(),
+        );
+        vault::save_accounts(&paths.vault_file, &[1; 32], &accounts).unwrap();
+        let loaded = flow::SwitchVault::load(&paths, "release", |_, _| Ok(Some("01".repeat(32))))
+            .unwrap()
+            .unwrap();
+        let mut rt = RuntimeState::default();
+        let mut response = serde_json::json!({ "activeAccountId": "a" });
+        let mut changed = false;
+        let (actual, read_ok) = reconcile_chatgpt_active(
+            &mut rt,
+            &loaded,
+            &Some("a".into()),
+            &mut response,
+            &mut changed,
+        );
+        assert!(read_ok);
+        assert_eq!(actual.as_deref(), Some("b"));
+        assert_eq!(response["activeAccountId"], "b");
+        assert!(response.get("readError").is_none());
+        assert!(changed);
+        assert!(rt.chatgpt_unsaved_change.is_some());
+
+        std::fs::write(&paths.vault_file, b"broken").unwrap();
+        let mut rt = RuntimeState::default();
+        let mut response = serde_json::json!({ "activeAccountId": "a" });
+        let mut changed = false;
+        let (actual, read_ok) = reconcile_chatgpt_active(
+            &mut rt,
+            &loaded,
+            &Some("a".into()),
+            &mut response,
+            &mut changed,
+        );
+        assert!(!read_ok);
+        assert!(actual.is_none());
+        assert_eq!(response["activeAccountId"], serde_json::Value::Null);
+        assert_eq!(response["readError"], "vault-unavailable");
+        assert!(changed);
+        assert!(rt.chatgpt_unsaved_change.is_some());
     }
 
     #[test]
