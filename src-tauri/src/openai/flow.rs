@@ -458,8 +458,17 @@ impl SwitchVault {
         if !self.accounts.entries.contains_key(sub) {
             return Err("目标账号不存在或已被移除".into());
         }
-        self.accounts.active = Some(sub.to_string());
-        vault::save_accounts(&self.file, &self.key, &self.accounts)
+        let previous = self.accounts.active.replace(sub.to_string());
+        if let Err(error) = vault::save_accounts(&self.file, &self.key, &self.accounts) {
+            self.accounts.active = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// 原子替换后的目录同步也可能报错，补偿失败时以回读为准。
+    pub(crate) fn read_active(&self) -> Result<Option<String>, String> {
+        vault::load_accounts(&self.file, &self.key).map(|accounts| accounts.active)
     }
 }
 

@@ -90,6 +90,8 @@ struct RuntimeState {
     capabilities: HashMap<String, InstanceCapability>,
     handled: VecDeque<(String, u64, String)>,
     generations: HashMap<String, u64>,
+    // 仅在状态写入与凭据回滚都失败时兜住本进程的在途请求。
+    chatgpt_unsaved_change: Option<u64>,
 }
 
 impl RuntimeState {
@@ -862,12 +864,19 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
             req,
             pool,
             &mut changed,
+            state::save_state,
         )
     };
     if response["reason"] == "switched" {
         crate::shell::shell_events::record(
             "account-switch",
             &format!("{} 自动切换账号成功", provider.as_str()),
+        );
+    }
+    if response["rollbackError"].is_string() {
+        crate::shell::shell_events::record(
+            "account-switch",
+            "ChatGPT 自动切换状态写入失败，凭据回滚也失败，请检查当前账号",
         );
     }
     if changed {
@@ -888,6 +897,7 @@ fn commit_quota_hit(
     req: QuotaHitRequest,
     mut pool: QuotaPool,
     changed: &mut bool,
+    save: impl FnOnce(&Path, &SwitchState) -> Result<(), String>,
 ) -> serde_json::Value {
     let (provider, active, candidates): (_, _, Vec<CandidateInfo>) = match &pool {
         QuotaPool::Chatgpt(Some(vault)) => {
@@ -926,6 +936,9 @@ fn commit_quota_hit(
     };
     let now = now_ms();
     let account_count = candidates.len();
+    if provider == Provider::Chatgpt {
+        st.active_changed_at.chatgpt = st.active_changed_at.chatgpt.max(rt.chatgpt_unsaved_change);
+    }
     let decision = decide_quota_hit(
         &st,
         provider,
@@ -997,23 +1010,38 @@ fn commit_quota_hit(
                 reason: "quota-switched".to_string(),
             });
             active_out = Some(target_id.clone());
-            if state::save_state(state_path, &st).is_err() {
-                // ChatGPT 的 vault 已切到目标账号；OpenCode 的 active 仍以未落盘的旧状态为准。
-                let actual_active = match provider {
-                    Provider::Chatgpt => Some(target_id),
-                    Provider::Opencode | Provider::MinimaxCn => current_active,
-                };
-                if provider == Provider::Chatgpt {
-                    *changed = true;
-                }
-                return serde_json::json!({
+            if save(state_path, &st).is_err() {
+                let mut response = serde_json::json!({
                     "retry": false,
-                    "activeAccountId": actual_active,
+                    "activeAccountId": current_active,
                     "revision": previous_revision,
                     "accountCount": account_count,
                     "reason": "state-save-failed",
                     "error": "state-save-failed",
                 });
+                // 目录同步可能在原子替换之后报错，此时两边已一致，不能再撤回凭据。
+                if state::load_state(state_path).as_ref() == Ok(&st) {
+                    *changed = true;
+                    response["activeAccountId"] = serde_json::json!(target_id);
+                    response["revision"] = serde_json::json!(st.revision);
+                } else if let (QuotaPool::Chatgpt(Some(vault)), Some(previous)) =
+                    (&mut pool, current_active.as_deref())
+                {
+                    // 仍持有 provider 和 refresh 锁，沿用原密钥。
+                    if vault.switch_to(previous).is_err() {
+                        response["rollbackError"] = serde_json::json!("vault-rollback-failed");
+                        let actual = vault.read_active().unwrap_or_else(|_| {
+                            response["readError"] = serde_json::json!("vault-unavailable");
+                            None
+                        });
+                        if actual != current_active {
+                            rt.chatgpt_unsaved_change = Some(now_ms());
+                            *changed = true;
+                        }
+                        response["activeAccountId"] = serde_json::json!(actual);
+                    }
+                }
+                return response;
             }
             *changed = true;
             return serde_json::json!({
@@ -1553,6 +1581,150 @@ mod tests {
     }
 
     #[test]
+    fn quota_commit_matches_disk_and_rejects_duplicate_attempts() {
+        use crate::openai::vault;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Write {
+            Success,
+            Failed,
+            RollbackFailed,
+            DirectorySyncFailed,
+        }
+        use Write::*;
+        for (provider, write) in [
+            (Provider::Chatgpt, Failed),
+            (Provider::Chatgpt, RollbackFailed),
+            (Provider::Chatgpt, DirectorySyncFailed),
+            (Provider::Chatgpt, Success),
+            (Provider::Opencode, Failed),
+            (Provider::MinimaxCn, Failed),
+            (Provider::Opencode, Success),
+            (Provider::MinimaxCn, Success),
+        ] {
+            let dir = crate::shell::paths::test_helpers::temp_dir("quota-commit");
+            let paths = flow::FlowPaths {
+                mode_dir: dir.to_path_buf(),
+                vault_file: dir.join("accounts.bin"),
+                xlink_home: dir.to_path_buf(),
+                issuer_base: String::new(),
+                models_base: String::new(),
+            };
+            let state_path = dir.join("state.json");
+            let mut initial = SwitchState {
+                enabled: true,
+                revision: 7,
+                ..Default::default()
+            };
+            if provider.is_key_pool() {
+                initial.set_active_for(provider, Some("a".into()));
+            } else {
+                let mut accounts = vault::Accounts {
+                    active: Some("a".into()),
+                    ..Default::default()
+                };
+                for id in ["a", "b"] {
+                    // 旧 active 引用已失效的条目，能切到 b，但真实的 switch_to("a") 会拒绝恢复。
+                    if write == RollbackFailed && id == "a" {
+                        continue;
+                    }
+                    accounts.entries.insert(id.into(), serde_json::from_value(serde_json::json!({
+                        "sub": id, "clientId": "test", "accessToken": "", "refreshToken": "", "accessExpiresAt": 0
+                    })).unwrap());
+                }
+                vault::save_accounts(&paths.vault_file, &[1; 32], &accounts).unwrap();
+            }
+            state::save_state(&state_path, &initial).unwrap();
+            let scope = "dsh:commit";
+            let rt = Mutex::new(ready_runtime(scope));
+            let run = |id: &str| {
+                let attempt =
+                    QuotaAttempt::begin(&rt.lock().unwrap(), scope, id, provider).unwrap();
+                let req = QuotaHitRequest {
+                    provider: provider.as_str().into(),
+                    instance: scope.into(),
+                    attempt_id: id.into(),
+                    start_time: 1,
+                    reset_at_ms: None,
+                };
+                let pool = if provider.is_key_pool() {
+                    QuotaPool::KeyPool(provider, oc_pool(&[("a", "key-a"), ("b", "key-b")]))
+                } else {
+                    QuotaPool::Chatgpt(
+                        flow::SwitchVault::load(&paths, "release", |_, _| {
+                            Ok(Some("01".repeat(32)))
+                        })
+                        .unwrap(),
+                    )
+                };
+                let mut changed = false;
+                let result = commit_quota_hit(
+                    &rt,
+                    &state_path,
+                    attempt,
+                    req,
+                    pool,
+                    &mut changed,
+                    |path, st| {
+                        if matches!(write, Success | DirectorySyncFailed) {
+                            state::save_state(path, st)?;
+                        }
+                        if write == Success {
+                            Ok(())
+                        } else {
+                            Err("模拟写入失败".into())
+                        }
+                    },
+                );
+                (result, changed)
+            };
+            let (result, changed) = run("first");
+            let saved = state::load_state(&state_path).unwrap();
+            let actual = if provider.is_key_pool() {
+                saved.active_for(provider).unwrap().to_owned()
+            } else {
+                vault::load_accounts(&paths.vault_file, &[1; 32])
+                    .unwrap()
+                    .active
+                    .unwrap()
+            };
+            assert_eq!(actual, if write == Failed { "a" } else { "b" });
+            assert_eq!(result["activeAccountId"], actual);
+            assert_eq!(result["retry"], write == Success);
+            assert_eq!(changed, actual == "b");
+            assert_eq!(result["revision"], saved.revision);
+            if write == Success {
+                assert_eq!(result["reason"], "switched");
+            } else {
+                assert_eq!(result["reason"], "state-save-failed");
+                assert_eq!(result["error"], "state-save-failed");
+                assert_eq!(result["rollbackError"].is_string(), write == RollbackFailed);
+            }
+            if matches!(write, Failed | RollbackFailed) {
+                assert_eq!(saved, initial);
+            } else {
+                assert_eq!(saved.revision, 7 + u64::from(provider.is_key_pool()));
+                assert!(saved.cooldowns_for(provider).contains_key("a"));
+                assert_eq!(
+                    saved.active_changed_at_for(provider),
+                    Some(saved.last_result.as_ref().unwrap().at)
+                );
+            }
+            let (duplicate, emitted) = run("first");
+            assert_eq!(duplicate["reason"], "already-handled");
+            assert_eq!(duplicate["retry"], false);
+            assert!(!emitted);
+            if actual == "b" {
+                let (late, emitted) = run("late");
+                assert_eq!(late["reason"], "already-switched");
+                assert_eq!(late["activeAccountId"], "b");
+                assert_eq!(late["retry"], true);
+                assert!(!emitted);
+            }
+            assert_eq!(state::load_state(&state_path).unwrap(), saved);
+        }
+    }
+
+    #[test]
     fn restart_during_vault_load_prevents_quota_commit() {
         use crate::openai::vault;
         let dir = crate::shell::paths::test_helpers::temp_dir("quota-restart");
@@ -1615,6 +1787,7 @@ mod tests {
                 req,
                 QuotaPool::Chatgpt(loaded),
                 &mut changed,
+                state::save_state,
             );
             if restart {
                 assert_eq!(result["reason"], "stale-generation");

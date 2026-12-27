@@ -121,6 +121,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 
 - 状态文件：`shell/<mode>/account-switch/state.json`，原子写、容错读。只存非敏感元数据，不放 token/Key。
 - **OpenCode 与 MiniMax 国内站的配置完全独立**：各自有 `order / paused / cooldowns / floors / activeChangedAt / active / ownedKeyHashes / conflict` 与 `usageGuard / minimaxCnUsageGuard`；一方的阈值、开关、冲突、冷却或 vault 读取失败不影响另一方。旧 `state.json` 缺少 `minimaxCn*` 字段时按默认值加载。
+- 配额切换写状态失败时，该次请求不重试，重复事件仍去重。若回读确认替换已完成，按磁盘上的账号和版本通知界面。否则密钥池维持旧账号，ChatGPT 在原锁内恢复凭据库中的旧账号，不发布切换事件或冷却。恢复也失败时另报 `rollbackError`，回读实际账号（不可读则另报 `readError`），通知界面刷新，并在进程内保留变更时间，避免在途请求误冷却新账号。
 - **ChatGPT active 以 vault 的 `Accounts.active` 为唯一真相**，所有修改在 `refresh_lock()` 内完成，`state` 只持久化 API Key 池（OpenCode / MiniMax-CN）的 active。`activeChangedAt.chatgpt` 在每次切号（手动或自动）后更新。
 - **`handled` 不进入 `state.json`**：它保存在壳进程内存的 `RuntimeState` 中，是有上限（512）的 LRU，键为 `instanceId + 重启代次 + attemptId`，并与实例能力表、代次表同处运行时状态。实例重启时推进该实例的重启代次并清掉它的 `handled` 记录；等待 provider 锁后再次核对代次与能力，旧代事件直接中止，不继承已处理状态。
 - 账号 ID：ChatGPT 用 vault 的 `sub`；OpenCode 用 vault 内生成的不透明 ID（前缀 `oc-`）；MiniMax-CN 用独立 vault 生成的不透明 ID（前缀 `mmcn-`）；绝不拿 Key 本身作 ID 或写日志。
@@ -137,7 +138,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
    - 握手、同步和限额事件都必须匹配桥绑定的实例。握手按服务返回可用性，ChatGPT 要求请求结束钩子和成功握手，OpenCode 还要求 pre-step 与完整凭据接口。插件只上报已就绪服务，壳再按实例核验。
    - 自动切换已关闭 / 该实例缺少必需能力 / `startTime < floor` / `(instance, attemptId)` 已在 `handled` 中 → 返回 `retry=false`；
    - 壳为每个实例维护重启代次。限额事件先取 provider 锁，ChatGPT 再取 `refresh_lock`。读完钥匙串和凭据库后才取运行时锁，复验代次、能力和去重状态，再取状态锁提交。ChatGPT 复用已加载的密钥和账号，释放全部锁后广播变更。旧代事件立即中止，不写冷却、active 或 `lastResult`；
-   - `startTime < activeChangedAt`（说明该请求发出后 active 已被其他并发或手动操作换走）→ 不冷却当前 active，返回 `retry=true` 让本次失败请求在新 active 上重试；
+   - `startTime <= activeChangedAt`（说明该请求发出后 active 已被其他并发或手动操作换走）→ 不冷却当前 active，返回 `retry=true` 让本次失败请求在新 active 上重试；
    - 否则将当前 active 标为冷却（有可靠 reset 时间就用，否则 `now + 5h`），按用户顺序循环选**当前账号之后**的下一个非 paused、非冷却、已登录、凭据存在的账号；持久化新 active 与 `activeChangedAt = now`，记 `handled` 和 `lastResult`，返回 `retry=true`；
    - 没有候选账号 → 返回 `retry=false` 及原因（`no-other-account` / `paused` / `coolingDown` / `notSignedIn` / `credential-conflict` 等），写 `lastResult`，保留原 `QUOTA` 错误。
 6. **返回重试**：插件只有拿到 `retry=true` 才返回 `{ kind: "retry", beforeResend }`。
