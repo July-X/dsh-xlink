@@ -115,14 +115,14 @@ watch(
 /* 分段控件：圆角药丸，不画页签条那种下划线——下划线会让人读成
    「下面这一页换内容」。 */
 .family-switch { display: inline-flex; align-items: center; gap: 8px; }
-.family-switch__options { isolation: isolate; display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 6px; }
+.family-switch__options { isolation: isolate; display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-sunken); }
 .family-switch__option {
   position: relative;
-  border: 0; border-radius: 4px; padding: 3px 10px;
+  border: 0; border-radius: var(--radius-control); padding: 3px 10px;
   background: transparent; color: var(--text-secondary);
   font-size: var(--fs-5); line-height: 1.5; cursor: pointer;
 }
-.family-switch__option[aria-selected="true"] { color: var(--accent-strong); }
+.family-switch__option[aria-selected="true"] { color: var(--accent-strong); font-weight: 600; }
 .family-switch__option[aria-selected="false"]:enabled:hover { background: var(--overlay-faint); color: var(--text); }
 .family-switch__option:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .family-switch__option:disabled { opacity: .55; cursor: not-allowed; }

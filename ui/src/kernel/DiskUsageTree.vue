@@ -86,9 +86,7 @@ function rowTitle(entry) {
         :title="rowTitle(entry)"
         @click="toggle(entry)"
       >
-        <span class="usage-tree__caret" aria-hidden="true">{{
-          expanded[entry.path] ? '▾' : '▸'
-        }}</span>
+        <span class="usage-tree__caret" :class="{ 'is-open': expanded[entry.path] }" aria-hidden="true">▸</span>
         <span class="usage-tree__name">{{ entry.label }}</span>
         <span class="usage-tree__bytes">{{ formatBytes(entry.bytes) }}</span>
       </button>
@@ -139,8 +137,9 @@ function rowTitle(entry) {
 }
 
 .usage-tree--root {
-  border-top: 1px solid var(--border);
-  padding-top: 4px;
+  border-top: 1px solid var(--border-soft);
+  margin-top: 8px;
+  padding-top: 6px;
   max-height: 220px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -161,11 +160,10 @@ function rowTitle(entry) {
 .usage-tree__row {
   display: flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 5px;
   width: 100%;
-  padding: 1px 0;
-  font-size: var(--fs-5);
-  line-height: 1.5;
+  padding: 4px 6px;
+  line-height: 1.45;
   text-align: left;
   background: none;
   border: 0;
@@ -173,12 +171,16 @@ function rowTitle(entry) {
   font-size: var(--fs-5);
   color: inherit;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   min-width: 0;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .usage-tree__row:hover {
   background: var(--overlay-faint);
+}
+.usage-tree__row:hover .usage-tree__name {
+  color: var(--text);
 }
 
 .usage-tree__row:focus-visible {
@@ -196,9 +198,18 @@ function rowTitle(entry) {
 
 .usage-tree__caret {
   flex: none;
+  display: inline-block;
   width: 10px;
+  text-align: center;
   color: var(--usage-color, var(--accent));
   font-size: var(--fs-4);
+  transition: transform 150ms ease;
+}
+.usage-tree__caret.is-open {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-tree__row, .usage-tree__caret { transition: none; }
 }
 
 .usage-tree__name {

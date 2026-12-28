@@ -299,6 +299,11 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
 
       <el-alert v-if="!isMcode && releases.warning" :title="releases.warning" type="warning" :closable="false" show-icon />
 
+      <div v-if="isMcode ? !!mcode.view?.stop_required : workbenchActiveNow()" class="kernel-lock-notice" role="status">
+        <el-icon><InfoFilled /></el-icon>
+        <span>工作台运行中，停止工作台后可切换、安装或删除内核版本。</span>
+      </div>
+
       <div class="updates-lists">
         <!-- 原来这里还有一个 `<h3>已安装</h3>`，卡头改成「已安装」之后同一个词
              连着出现两次。设计稿第一组没有自己的组标题（卡头就是它的标题），
@@ -313,17 +318,22 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
             <!-- 读失败与「确实没装」是两件事。读失败时列表被清空，重试按钮
                  写在行内就永远不会渲染（行没了），而空态又会把失败说成
                  「尚未安装」——这一屏会既没有原因也没有恢复动作。 -->
-            <p v-if="mcode.installedVersionsError" role="alert">
-              {{ mcode.installedVersionsError }}
+            <p v-if="mcode.installedVersionsError" class="kernel-inline-alert" role="alert">
+              <span>{{ mcode.installedVersionsError }}</span>
               <el-button size="small" text :icon="Refresh" :loading="isLoading('mcodeInstalledVersions')" @click="loadMcodeInstalledVersions()">重试</el-button>
             </p>
             <el-empty
               v-else-if="!isLoading('mcodeInstalledVersions') && mcode.installedVersions.length === 0"
               description="尚未安装 MiniMax，可从官方版本列表中安装。"
-              :image-size="64"
+              :image-size="56"
             />
-            <div v-for="item in mcode.installedVersions" :key="item.version" class="installed-row">
-              <span class="release-ver">{{ item.version }}</span>
+            <div
+              v-for="item in mcode.installedVersions"
+              :key="item.version"
+              class="installed-row"
+              :class="{ 'is-active': item.package_path === mcode.view?.configured_package_path }"
+            >
+              <span class="release-ver"><span v-if="item.package_path === mcode.view?.configured_package_path" class="installed-active-dot" aria-hidden="true" />{{ item.version }}</span>
               <el-tag v-if="!item.supported" size="small" effect="plain">兼容性待验证</el-tag>
               <span class="release-actions">
                 <el-tag
@@ -367,8 +377,13 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
           </div>
           <div v-else class="installed-list">
             <el-empty v-if="!kernel || kernel.installed.length === 0" description="尚未安装任何内核。" :image-size="56" />
-            <div v-for="v in kernel ? kernel.installed : []" :key="v.version" class="installed-row">
-              <span class="release-ver">{{ v.version }}</span>
+            <div
+              v-for="v in kernel ? kernel.installed : []"
+              :key="v.version"
+              class="installed-row"
+              :class="{ 'is-active': v.active }"
+            >
+              <span class="release-ver"><span v-if="v.active" class="installed-active-dot" aria-hidden="true" />{{ v.version }}</span>
               <span class="release-actions">
                 <el-tag v-if="v.active" type="success" size="small" effect="dark">当前使用</el-tag>
                 <template v-else>
@@ -433,8 +448,8 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
               />
             </span>
           </h3>
-          <p v-if="mcode.error || mcode.view?.error" role="alert">{{ mcode.error || mcode.view?.error }}</p>
-          <p v-if="mcode.availableVersionsError" role="alert">{{ mcode.availableVersionsError }}</p>
+          <p v-if="mcode.error || mcode.view?.error" class="kernel-inline-alert" role="alert"><span>{{ mcode.error || mcode.view?.error }}</span></p>
+          <p v-if="mcode.availableVersionsError" class="kernel-inline-alert" role="alert"><span>{{ mcode.availableVersionsError }}</span></p>
           <div class="release-list-box" v-loading="isLoading('mcodeVersions')">
             <div class="release-list">
               <p v-if="!mcode.versionsLoaded" class="muted" style="margin: 0">
@@ -456,7 +471,14 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
                     :title="(globalBusy || !!mcode.view?.stop_required) ? '请先停止工作台再安装版本' : undefined"
                     @click="installMcode(item.version)"
                   >安装</el-button>
-                  <el-tag v-else size="small" effect="plain">{{ !item.has_digest ? '缺少校验信息' : !item.has_tarball ? '缺少下载地址' : '兼容性待验证' }}</el-tag>
+                  <el-tooltip
+                    v-else
+                    placement="top"
+                    :show-after="80"
+                    :content="!item.has_digest ? '发布包缺少完整性校验信息，暂不允许自动安装。' : !item.has_tarball ? '发布包缺少下载地址，暂无法安装。' : '该版本尚未通过兼容性验证，暂不建议安装。'"
+                  >
+                    <el-tag size="small" effect="plain" tabindex="0">{{ !item.has_digest ? '缺少校验信息' : !item.has_tarball ? '缺少下载地址' : '兼容性待验证' }}</el-tag>
+                  </el-tooltip>
                 </span>
               </div>
             </div>
@@ -586,7 +608,7 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
                   </span>
                 </div>
               </template>
-              <el-icon class="card-info-icon"><InfoFilled /></el-icon>
+              <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="磁盘用量说明"><InfoFilled /></el-icon>
             </el-tooltip>
           </h2>
           <span class="head-meta">
@@ -685,20 +707,62 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
 
 /* 外层：边框 + 底色，不参与滚动。圆角 10px 与 `.installed-row`、`.usage-tile`
    同一档。 */
+.kernel-lock-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-soft);
+  border-left: 3px solid var(--accent);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-size: var(--fs-3);
+}
+.kernel-inline-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 7px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--danger-line);
+  border-left: 3px solid var(--danger);
+  background: var(--danger-fill);
+  color: var(--danger-strong);
+  font-size: var(--fs-3);
+}
+.installed-row.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.installed-row .release-ver {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.installed-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+
 .release-list-box {
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   background: var(--surface-subtle);
 }
 
 .release-list {
   overflow-y: auto;
-  /* 触屏 / 触控板甩到列表尽头时不要连带触发页面级手势——否则在列表底部
-     再滚一下，页面会跟着跳，用户以为列表没到底。 */
   overscroll-behavior: contain;
-  /* 滚动条默认贴在容器右缘，而外层卡片有内边距，短列表时看不出来，
-     长列表时那条「悬空的轨道」很显眼。留 4px 把它拉近卡片边框。 */
-  padding-right: 4px;
+  padding: 6px;
 }
 
 /* 「官方版本」标题行抬到发布列表（z:1）之上：列表行滚出上边框后的残影会
@@ -864,21 +928,18 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
 /* 四格内容长短不一时，让条目区从底部往上排，短的那一格也不会把瓦片
    撑得比邻居高——底边对齐比「顶部对齐 + 各自高度」更接近对称。 */
 .usage-tile {
-  /* 账页语言（2026-11-02 两套主题统一）：透明底、方角，只剩 1px 描边。 */
-  background: transparent;
+  background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius-control);
-  /* 6/9/6：比上一版再收 1px。瓦片只有标题、条形、条目三块，padding
-     每多 1px，两列并排的收益就被吃掉一点。
-     6 → 3（纵向）：这一轮把整页压回一屏，两行瓦片各省 6px。横向的 9px
-     不动——那 9px 正是「内核版本 878.2 MB / 实例数据 350.1 MB」两格
-     并排时的可读下限（见 .usage-tile-head 的取舍说明）。 */
+  border-radius: var(--radius-card);
   padding: 12px;
   min-width: 0;
-  /* 条目多的那格把邻居撑到同样高，底边因此对齐（见 .usage-groups 的
-     align-items 注释）。 */
   display: flex;
   flex-direction: column;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.usage-tile:hover {
+  border-color: color-mix(in srgb, var(--usage-color, var(--accent)) 42%, var(--border));
+  box-shadow: var(--shadow-card);
 }
 
 /* 标题与主数字**同一行**：标题在左吃掉剩余空间，数字靠右且永不收缩。
@@ -939,10 +1000,10 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
         就还是「标题 + 标题」，而这一行恰恰不该被读成一句标题。
      胶囊的写法沿用本仓已有的 chip 词汇（.status-pill / .brand-update）。 */
   color: var(--usage-color, var(--accent));
-  background: var(--overlay-soft);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--usage-color, var(--accent)) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--usage-color, var(--accent)) 28%, transparent);
   border-radius: 999px;
-  padding: 0 6px;
+  padding: 0 7px;
   white-space: nowrap;
   /* 不许被标题挤掉——见 .usage-tile-head 上面的取舍说明。 */
   flex-shrink: 0;
@@ -978,25 +1039,22 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
 .usage-bar {
   flex: 1;
   min-width: 0;
-  height: 4px;
-  border-radius: 2px;
-  /* 白色低透明度而不是 `--bg-soft`：瓦片底色**就是** `--bg-soft`，用
-     同一个值画轨道等于什么都没画，占据的百分比条看不出「还剩多少」。 */
-  background: var(--overlay-soft);
+  height: 5px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
   overflow: hidden;
 }
 
 .usage-bar-fill {
   display: block;
   height: 100%;
-  border-radius: 2px;
-  /* 分类自己的颜色（`--usage-color` 由模板按 group.id 注入瓦片，四个占用类型
-     各一色）。未知 id 由 usageColor() 回落成 --accent，CSS 里的第二层兜底是
-     给「模板没注入」这种情况的——比如某个测试直接渲染瓦片。 */
+  border-radius: 999px;
   background: var(--usage-color, var(--accent));
-  /* 极小的分类也要看得见：宽度按 sharePercent，但设下限，否则 0.02% 的
-     备份会渲染成一条看不见的线。 */
   min-width: 2px;
+  transition: width 280ms cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-tile, .usage-bar-fill { transition: none; }
 }
 
 /* 条目行的样式（名称 / 字节 / 箭头 / 缩进）随下钻树搬进了

@@ -256,7 +256,7 @@ const installActionsTip =
           <div class="install-row">
             <el-input
               v-model="pluginStore.spec"
-              placeholder="仅支持符合 DSH 规范的 npm 插件 · 例如 @scope/pkg 或 @scope/pkg@版本"
+              placeholder="仅支持符合 DeepSeek 规范的 npm 插件 · 例如 @scope/pkg 或 @scope/pkg@版本"
               spellcheck="false"
               clearable
               @keyup.enter="installFromSpec"
@@ -284,23 +284,22 @@ const installActionsTip =
         <!-- 列表标题右侧：兼容性检查与只作用于自装插件的同步 / 检查更新。
              空间不足时整组换行，不挤标题。 -->
         <div class="plugin-head-actions">
-          <el-switch
-            :model-value="precheckOn"
-            :loading="precheckBusy"
-            :disabled="globalBusy"
-            inline-prompt
-            active-text="安装前检查"
-            inactive-text="直装"
-            @update:model-value="togglePrecheck"
-          />
-          <!-- 限宽与换行由 theme.css 的 `.el-popper[role='tooltip']` 全局兜住：
-               这里曾挂过一个 precheck 专用的 popper 类名，那条规则与全局的逐条同值、
-               特异度还更低，是一个看着在管事、实际不生效的死规则，已连同样式一起删。 -->
-          <el-tooltip placement="top" effect="dark" :content="precheckTip">
-            <el-icon class="head-tip-icon" :aria-label="precheckTip" tabindex="0">
-              <InfoFilled />
-            </el-icon>
-          </el-tooltip>
+          <div class="plugin-precheck-pill">
+            <el-switch
+              :model-value="precheckOn"
+              :loading="precheckBusy"
+              :disabled="globalBusy"
+              inline-prompt
+              active-text="安装前检查"
+              inactive-text="直装"
+              @update:model-value="togglePrecheck"
+            />
+            <el-tooltip placement="top" :show-after="80" effect="dark" :content="precheckTip">
+              <el-icon class="head-tip-icon" :aria-label="precheckTip" tabindex="0">
+                <InfoFilled />
+              </el-icon>
+            </el-tooltip>
+          </div>
           <span class="plugin-head-action-btns">
             <el-button size="small" :icon="Switch" :disabled="globalBusy" @click="syncPlugins">
               同步内核
@@ -370,9 +369,10 @@ const installActionsTip =
               >内置</span>
             </div>
             <div class="plugin-status-cell">
-              <el-tooltip placement="top" effect="dark" :content="builtinStateTip(builtin)">
+              <el-tooltip placement="top" :show-after="80" effect="dark" :content="builtinStateTip(builtin)">
                 <span
                   class="plugin-status-text"
+                  :class="builtin.stateError ? 'is-warn' : builtin.requestedEnabled ? 'is-on' : 'is-off'"
                   :aria-label="builtinStateTip(builtin)"
                   tabindex="0"
                 >{{ builtinStateText(builtin) }}</span>
@@ -643,10 +643,15 @@ const installActionsTip =
 .plugin-table-head {
   display: grid;
   align-items: center;
-  min-height: 28px;
-  border-bottom: 1px dotted var(--border);
+  min-height: 30px;
+  padding: 2px 0;
+  margin-bottom: 4px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border-soft);
   color: var(--text-muted);
-  font-size: var(--fs-4);
+  font-size: var(--fs-3);
+  font-weight: 600;
 }
 
 .plugin-table-head > span {
@@ -725,11 +730,47 @@ const installActionsTip =
 }
 
 .plugin-status-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.plugin-status-text:is(.is-on, .is-warn, .is-off)::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-muted);
+}
+.plugin-status-text.is-on::before { background: var(--success); }
+.plugin-status-text.is-warn::before { background: var(--warning); }
+.recommended-row {
+  background: color-mix(in srgb, var(--accent-soft) 32%, transparent);
+  border-radius: var(--radius-control);
+}
+.plugin-row.is-warn {
+  background: color-mix(in srgb, var(--warning-fill) 32%, transparent);
+}
+.plugin-row:hover .plugin-seal {
+  transform: rotate(-2deg) scale(1.06);
+}
+.plugin-precheck-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+}
+@media (prefers-reduced-motion: reduce) {
+  .plugin-seal { transition: none; }
+  .plugin-row:hover .plugin-seal { transform: rotate(-5deg); }
 }
 
 .plugin-version {
@@ -774,6 +815,7 @@ const installActionsTip =
   line-height: 1;
   text-shadow: var(--seal-text-shadow, 0 1px 0 rgb(35 17 4 / 0.5));
   transform: rotate(-5deg);
+  transition: transform 180ms cubic-bezier(.2, .8, .2, 1);
   user-select: none;
 }
 

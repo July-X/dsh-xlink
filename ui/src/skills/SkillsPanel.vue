@@ -262,8 +262,8 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
         <h2 class="card-head-with-tip">
           <span class="card-title-icon" aria-hidden="true"><el-icon><Box /></el-icon></span>
           <span>已安装</span>
-          <el-tooltip placement="top" effect="dark" :content="storeTip">
-            <el-icon class="head-tip-icon"><InfoFilled /></el-icon>
+          <el-tooltip placement="top" :show-after="80" effect="dark" :content="storeTip">
+            <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="storeTip"><InfoFilled /></el-icon>
           </el-tooltip>
         </h2>
         <span class="head-meta">
@@ -331,7 +331,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           <span role="columnheader">启用范围</span>
           <span role="columnheader">操作</span>
         </div>
-        <el-empty v-if="view && (!view.rows || view.rows.length === 0)" description="尚未安装任何技能包。" :image-size="48" />
+        <el-empty v-if="view && (!view.rows || view.rows.length === 0)" description="尚未安装任何技能包。" :image-size="56" />
         <div v-for="row in view ? view.rows : []" :key="row.id" class="skills-row" role="row">
           <div class="skills-row__main" role="cell">
             <div class="entity-head">
@@ -655,17 +655,25 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
   min-width: 0;
 }
 .skills-table__head {
-  min-height: 32px;
+  min-height: 30px;
+  padding: 2px 10px;
+  margin-bottom: 4px;
   align-items: center;
-  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border-soft);
   color: var(--text-muted);
-  font-size: var(--fs-4);
+  font-size: var(--fs-3);
+  font-weight: 600;
 }
 .skills-row {
   min-height: 48px;
-  padding: 10px 0;
+  padding: 11px 10px;
+  border-radius: var(--radius-control);
   border-bottom: 1px dotted var(--border);
+  transition: background-color 140ms ease;
 }
+.skills-row:hover { background: var(--overlay-faint); }
 .skills-row:last-child { border-bottom: 0; }
 .skills-row__main { min-width: 0; }
 .skills-row__main .entity-head { flex-wrap: wrap; row-gap: 4px; }
@@ -725,13 +733,34 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
   .skills-row__version { grid-column: 2; grid-row: 2; align-items: flex-end; max-width: 160px; }
   .skills-row__targets { grid-column: 1 / -1; grid-row: 3; }
 }
-.skill-targets,
+.skill-targets {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
 .target-control {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px 6px;
+  gap: 4px 6px;
   min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.target-control:is(:hover, :focus-within) {
+  border-color: var(--accent-line);
+}
+.target-control:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skills-row, .target-control { transition: none; }
 }
 .target-label {
   font-size: var(--fs-3);
@@ -759,8 +788,11 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 8px 0 10px;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: var(--surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--border-soft);
   border-bottom: 0;
 }
 .community-resource-main {
@@ -819,17 +851,25 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
 .skill-remediation-note {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-soft);
-  color: var(--text-muted);
-  font-size: var(--fs-5);
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--warning-fill) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning-line) 45%, transparent);
+  border-left: 3px solid var(--warning);
+  color: var(--text-secondary);
+  font-size: var(--fs-3);
   line-height: 1.5;
 }
 .skill-remediation-note span:first-child {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warning-fill);
   color: var(--warning);
-  font-weight: 650;
+  font-size: var(--fs-2);
+  font-weight: 600;
 }
 
 </style>

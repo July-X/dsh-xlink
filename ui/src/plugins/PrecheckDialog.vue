@@ -199,8 +199,9 @@ function close() {
 
 <style scoped>
 .precheck-notinstalled {
-  margin: 8px 0 0;
-  padding: 8px 10px;
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
   border-left: 3px solid var(--accent);
   background: var(--accent-soft);
   font-size: var(--fs-5);
@@ -212,6 +213,10 @@ function close() {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
 }
 
 .precheck-name {
@@ -236,16 +241,19 @@ function close() {
 }
 
 .precheck-stages {
-  margin-top: 14px;
-  border-top: 1px solid var(--border-soft);
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
 }
 
 .precheck-stage {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--border-soft);
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   font-size: var(--fs-5);
   line-height: 1.5;
 }
@@ -278,7 +286,7 @@ function close() {
   max-height: 260px;
   overflow: auto;
   padding: 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--border);
   background: var(--overlay-faint);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
