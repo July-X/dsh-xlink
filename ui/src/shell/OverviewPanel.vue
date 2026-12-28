@@ -912,15 +912,20 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
    当成 auto，整条规则静默失效。 */
 .panel {
   min-height: 100%;
+  container-type: inline-size;
 }
-/* 页头下的动作排（Kami §8.1）：高 34、与内容左缘对齐；只放两枚其作用域不覆盖
-   整页的控件——官网网页版是壳级动作，切换器只切「当前内核」与「系统健康」。 */
+/* 页头下的动作排（Kami §8.1）：收进纸墨控制条，与下方卡片网格同源。 */
 .overview-actions {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px 12px;
   min-height: 34px;
+  padding: 7px 14px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
 }
 /* 信息行文本行高居中：胶囊 / 按钮与文本垂直对齐（grid 行默认顶对齐）。 */
 .kv dt,
@@ -1004,13 +1009,67 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   grid-template-rows: auto auto minmax(min-content, 1fr);
   /* 账页语言：行与行之间不留缝（卡片自带上下 14px 内边距 + 账页线），列间
      留 24px（Kami §3 双列缝；旧 34px 是卡片时代的呼吸位）。 */
-  gap: 0 24px;
+  gap: 12px 14px;
   align-content: start;
   /* `min-height: 100%` 的百分比要解到 `.panel` 上，所以那一层也必须是确定高度
      （见下面 `.panel` 那条）。栅格是 `.panel` 的 flex 子项，`flex: 1` 让它去
      领剩余空间，而不是靠 `min-height` 把 `.panel` 顶高。 */
   flex: 1;
   min-height: 0;
+}
+.overview-grid > .card,
+.overview-grid > :deep(.diag-card--tower) {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  box-shadow: 0 1px 2px var(--overlay-faint);
+  padding: 12px 16px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.overview-grid > .card:hover,
+.overview-grid > :deep(.diag-card--tower:hover) {
+  border-color: var(--border);
+  box-shadow: 0 2px 8px var(--overlay-faint);
+}
+.overview-grid > :deep(.diag-card--attention) {
+  border-color: var(--warning-line);
+  box-shadow: inset 3px 0 0 var(--warning), 0 1px 2px var(--overlay-faint);
+}
+.overview-grid :deep(.diag-card__aside--ok),
+.overview-grid :deep(.diag-card__aside--bad) {
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: var(--fs-3);
+  font-weight: 500;
+}
+.overview-grid :deep(.diag-card__aside--ok) {
+  background: var(--success-fill);
+  color: var(--success);
+}
+.overview-grid :deep(.diag-card__aside--bad) {
+  background: var(--danger-fill);
+  color: var(--el-color-danger);
+}
+.overview-grid :deep(.diag-row) {
+  padding-inline: 6px;
+  border-radius: var(--radius-control);
+  transition: background-color 140ms ease;
+}
+.overview-grid :deep(.diag-row:hover:not(.diag-row--static)) {
+  background: var(--overlay-faint);
+}
+.overview-grid :deep(.diag-row__value) {
+  font-variant-numeric: tabular-nums;
+}
+.overview-grid :deep(.run-tabs) {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--overlay-faint);
+  border: 1px solid var(--border-soft);
+  gap: 8px;
+}
+.overview-grid :deep(.run-tab--active::after) {
+  bottom: -3px;
 }
 /* 首启时栅格里多一行引导条（`.callout-firstrun`，order 0），实际是四行内容：
    不补这一条的话 `1fr` 会落在「当前内核 / 系统健康」那一行，把一张几乎空的
@@ -1047,8 +1106,8 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
 }
 .usage-today-total {
   display: inline-flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
 }
 .usage-today-value {
   color: var(--text);
@@ -1058,15 +1117,20 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   font-variant-numeric: tabular-nums;
 }
 .usage-today-requests {
-  color: var(--text-muted);
-  font-size: var(--fs-5);
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--overlay-faint);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
 }
 .usage-top-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   margin: 0;
-  padding: 2px 0 3px;
+  padding: 2px 0;
   list-style: none;
 }
 .usage-top-row {
@@ -1074,8 +1138,8 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   grid-template-columns: 18px minmax(0, 240px) minmax(0, 1fr) 64px 48px;
   align-items: center;
   gap: 8px;
-  min-height: 22px;
-  padding: 2px 6px;
+  min-height: 24px;
+  padding: 3px 6px;
   border-radius: var(--radius-control);
   font-size: var(--fs-5);
   transition: background-color 140ms ease;
@@ -1111,7 +1175,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   overflow: hidden;
   height: 6px;
   border-radius: 999px;
-  background: var(--surface-sunken);
+  background: var(--overlay-soft);
 }
 .usage-model-bar-fill {
   display: block;
@@ -1120,7 +1184,13 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   transition: width 280ms cubic-bezier(.2, .8, .2, 1);
 }
 @media (prefers-reduced-motion: reduce) {
-  .usage-top-row, .usage-model-bar-fill { transition: none; }
+  .usage-top-row,
+  .usage-model-bar-fill,
+  .overview-grid > .card,
+  .overview-grid > :deep(.diag-card--tower),
+  .overview-grid :deep(.diag-row) {
+    transition: none;
+  }
 }
 .usage-model-tokens {
   color: var(--text);
@@ -1185,6 +1255,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   font-size: var(--fs-10);
   font-weight: 700;
   letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 /* 次级入口：版本号右侧、靠右对齐。`justify-self: end` 是「靠右」的落点——
    网格项默认 `stretch`，不钉住的话这一格会被拉满整列，按钮贴着版本号而不是右边。
@@ -1208,9 +1279,22 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   margin-top: 8px;
   min-width: 0;
 }
+.kernel-status-row .status-pill {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  font-size: var(--fs-3);
+  font-weight: 500;
+}
 .kernel-detail {
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  background: var(--overlay-faint);
   color: var(--text-secondary);
-  font-size: var(--fs-5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
 }
 .kernel-status-row .kernel-status-link {
   margin-left: 0;
@@ -1293,6 +1377,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   color: var(--text);
   font-size: var(--fs-5);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1324,5 +1409,17 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
    11px 把图标一起缩到 11px，三个入口的图形小到认不出是检测 / 图表 / 文件夹。 */
 .metrics :deep(.el-button .el-icon) {
   font-size: var(--fs-7);
+}
+@container (max-width: 799px) {
+  .overview-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+  .kernel-card,
+  .overview-grid > :deep(.diag-card--health),
+  .overview-grid > :deep(.diag-card--activity),
+  .overview-grid > :deep(.diag-card--attention) {
+    grid-column: 1 / -1;
+  }
 }
 </style>

@@ -98,9 +98,8 @@ const dividerTitle = (title) =>
 
 test('概览主栅格取设计稿的 1.25fr / 0.75fr，账页皮肤下行缝 0、列缝 24px', () => {
   assert.equal(effectiveDeclaration(['overview-grid'], RULES, 'grid-template-columns'), 'minmax(0, 1.25fr) minmax(280px, 0.75fr)');
-  // 段与段之间由卡片自己的上下 14px 内边距 + 账页线分开，栅格不再留行缝；
-  // 列间 24px（Kami 合同 §3）。
-  assert.equal(effectiveDeclaration(['overview-grid'], RULES, 'gap'), '0 24px');
+  // Kami Bento 卡片网格间距：行 12px / 列 14px。
+  assert.equal(effectiveDeclaration(['overview-grid'], RULES, 'gap'), '12px 14px');
 });
 
 test('首次运行引导占首行整宽；套餐用量卡已迁出概览、不残留任何栅格落位', () => {
