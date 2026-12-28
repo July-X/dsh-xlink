@@ -393,7 +393,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
           <GeminiPresetSettings />
         </fieldset>
         <fieldset class="settings-port-group">
-          <legend><span class="deepseek-wordmark">DeepSeek</span> <span class="settings-port-kind">稳定内核</span></legend>
+          <legend><span class="deepseek-wordmark">DeepSeek</span></legend>
           <el-form-item label="Web UI 端口">
             <div class="btn-row settings-port-row">
               <el-input-number
@@ -862,6 +862,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
   padding: 1px 6px;
   font-size: var(--fs-3);
   line-height: 1.5;
+  text-transform: none;
   color: var(--experimental);
   background: var(--experimental-fill);
   border-color: var(--experimental);
