@@ -588,10 +588,10 @@ const installActionsTip =
               </el-tooltip>
               <span class="entity-action-sep" aria-hidden="true"></span>
               <el-popconfirm
-                title="确认卸载该插件？"
+                :title="`确认卸载插件「${row.name}」？`"
                 confirm-button-text="卸载"
                 cancel-button-text="取消"
-                width="200"
+                width="240"
                 @confirm="uninstallPlugin(row.id)"
               >
                 <template #reference>

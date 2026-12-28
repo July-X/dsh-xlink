@@ -759,6 +759,8 @@ async function onSubmitAdd({ label, apiKey }) {
       :title="renameTarget?.title || '修改别名'"
       width="420px"
       :close-on-click-modal="false"
+      :close-on-press-escape="!accountsStore.busy"
+      :show-close="!accountsStore.busy"
       @closed="resetRename"
     >
       <div class="accounts-dialog-body">
@@ -773,7 +775,7 @@ async function onSubmitAdd({ label, apiKey }) {
           />
         </label>
         <div class="accounts-dialog-actions">
-          <el-button @click="renameOpen = false">取消</el-button>
+          <el-button :disabled="accountsStore.busy" @click="renameOpen = false">取消</el-button>
           <el-button type="primary" :loading="accountsStore.busy" :disabled="accountsStore.busy" @click="submitRename">保存</el-button>
         </div>
       </div>

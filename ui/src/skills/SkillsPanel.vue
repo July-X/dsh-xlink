@@ -507,10 +507,10 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
             </el-tooltip>
             <span class="entity-action-sep" aria-hidden="true"></span>
             <el-popconfirm
-              title="确认卸载该技能包？"
+              :title="`确认卸载技能包「${row.name}」？`"
               confirm-button-text="卸载"
               cancel-button-text="取消"
-              width="200"
+              width="240"
               @confirm="uninstallSkill(row.id)"
             >
               <template #reference>

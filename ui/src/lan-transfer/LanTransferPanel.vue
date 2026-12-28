@@ -232,7 +232,6 @@ onBeforeUnmount(() => {
           <label for="lan-peer-address">对端直连地址</label>
           <el-input id="lan-peer-address" v-model="peerAddress" :maxlength="128" placeholder="粘贴对端提供的完整直连地址" />
           <p v-if="!snapshot.selected || snapshot.network_error" class="lan-hint">连接前需要一张可用的物理网卡。</p>
-          <p v-if="actionError" class="lan-alert" role="alert">{{ actionError }}</p>
           <div class="lan-controls">
             <el-button
               type="primary" native-type="submit" :loading="busy"

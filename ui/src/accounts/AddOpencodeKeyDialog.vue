@@ -29,6 +29,7 @@ watch(
 );
 
 function onClose() {
+  if (props.busy) return;
   reset();
   emit('update:modelValue', false);
 }
@@ -48,6 +49,8 @@ function onSubmit() {
     :title="title"
     width="420px"
     :close-on-click-modal="false"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
     @close="onClose"
   >
     <div class="accounts-dialog-body">
@@ -74,7 +77,7 @@ function onSubmit() {
       </label>
     </div>
     <template #footer>
-      <el-button @click="onClose">取消</el-button>
+      <el-button :disabled="busy" @click="onClose">取消</el-button>
       <el-button type="primary" :loading="busy" :disabled="busy || !apiKey.trim()" @click="onSubmit">
         保存
       </el-button>

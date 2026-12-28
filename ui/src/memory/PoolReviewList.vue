@@ -44,7 +44,17 @@ async function decide(item, accept) {
       </button>
       <div class="memory-actions memory-row__actions">
         <el-button class="memory-badge" :loading="poolReview.changing === reviewKey(item)" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(item)" @click="decide(item, true)">审核通过</el-button>
-        <el-button class="memory-badge memory-badge--danger" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(item)" @click="decide(item, false)">{{ item.record ? '停用' : '忽略' }}</el-button>
+        <el-popconfirm
+          :title="`确认${item.record ? '停用' : '忽略'}「${value(item).title || '该条记忆'}」？`"
+          :confirm-button-text="item.record ? '停用' : '忽略'"
+          cancel-button-text="取消"
+          width="240"
+          @confirm="decide(item, false)"
+        >
+          <template #reference>
+            <el-button class="memory-badge memory-badge--danger" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(item)">{{ item.record ? '停用' : '忽略' }}</el-button>
+          </template>
+        </el-popconfirm>
       </div>
     </div>
   </div>

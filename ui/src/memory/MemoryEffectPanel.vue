@@ -692,9 +692,21 @@ function startExperimentFlow() {
   });
 }
 
-/** 停止实验：立即生效（control 会话最迟下一步恢复注入），已产生的账本事件保留。 */
+/** 停止实验：立即生效（control 会话最迟下一步恢复带入记忆），已产生的账本事件保留。 */
 function stopExperimentFlow() {
-  return stopExperiment();
+  if (experimentStore.loading) return Promise.resolve(null);
+  experimentStore.loading = true;
+  return confirmDialog(
+    '停止对照实验？',
+    '停止后，对照组对话最迟从下一步起恢复带入记忆；已记录的实验数据会保留。',
+    '停止实验'
+  ).then(function (ok) {
+    if (!ok) {
+      experimentStore.loading = false;
+      return null;
+    }
+    return stopExperiment();
+  });
 }
 
 // —— P1：账本健康 / 版本 / 最近事件 ------------------------------------------
@@ -1273,16 +1285,22 @@ function refresh() {
               <template v-if="comparisonAvailable">
                 <div class="effect-compare" role="table" aria-label="带记忆与没带记忆请求的对比">
                   <div class="effect-compare__row effect-compare__row--head" role="row">
-                    <span>指标</span><span>带记忆</span><span>没带记忆</span><span>差值</span><span>95% CI</span><span>n</span>
+                    <span role="columnheader">指标</span>
+                    <span role="columnheader">带记忆</span>
+                    <span role="columnheader">没带记忆</span>
+                    <span role="columnheader">差值</span>
+                    <span role="columnheader">95% CI</span>
+                    <span role="columnheader">n</span>
+                    <span role="columnheader">结论</span>
                   </div>
                   <div v-for="row in comparisonRows" :key="row.key" class="effect-compare__row" role="row">
-                    <span class="effect-compare__label">{{ row.label }}</span>
-                    <span>{{ row.exposed }}</span>
-                    <span>{{ row.unexposed }}</span>
-                    <span>{{ row.diff }}</span>
-                    <span>{{ row.ci }}</span>
-                    <span>{{ row.n }}</span>
-                    <span class="effect-compare__flag">{{ row.noDiff ? '未见差异' : '' }}</span>
+                    <span class="effect-compare__label" role="cell">{{ row.label }}</span>
+                    <span role="cell">{{ row.exposed }}</span>
+                    <span role="cell">{{ row.unexposed }}</span>
+                    <span role="cell">{{ row.diff }}</span>
+                    <span role="cell">{{ row.ci }}</span>
+                    <span role="cell">{{ row.n }}</span>
+                    <span class="effect-compare__flag" role="cell">{{ row.noDiff ? '未见差异' : '' }}</span>
                   </div>
                 </div>
                 <p class="effect-note">

@@ -720,7 +720,17 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           <MemoryRow v-if="item.record" :row="item.record" source="DSH"
             :source-namespace="`dsh/${item.source_instance}/${item.source_profile}`"
             @open="sharedDetailKey = `${item.source_instance}/${item.source_profile}/${item.record_id}`; sharesVisible = false" />
-          <el-button text type="danger" :loading="memoryShares.changing" :disabled="globalBusy || memoryShares.changing" @click="revokeCurrentMemoryShare(item)">撤销授权</el-button>
+          <el-popconfirm
+            title="确认撤销该条旧版共享授权？"
+            confirm-button-text="撤销"
+            cancel-button-text="取消"
+            width="220"
+            @confirm="revokeCurrentMemoryShare(item)"
+          >
+            <template #reference>
+              <el-button text type="danger" :loading="memoryShares.changing" :disabled="globalBusy || memoryShares.changing">撤销授权</el-button>
+            </template>
+          </el-popconfirm>
         </div>
       </template>
       <h3>{{ memoryShares.loaded ? '其他目标的授权' : '所有实例的授权' }}</h3>
@@ -728,7 +738,17 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
       <div v-for="item in otherMemoryShares" :key="`${item.source_instance}/${item.source_profile}/${item.target_instance}/${item.target_profile}/${item.record_id}`" class="memory-share-item">
         <p class="memory-note">DSH {{ item.source_instance }} / {{ item.source_profile }} · 记忆 {{ item.record_id }}</p>
         <p class="memory-note"><span class="minimax-wordmark">MiniMax</span> {{ item.target_instance }} / {{ item.target_profile }} · {{ item.scope === 'general' ? '通用偏好' : item.workspace_path }}</p>
-        <el-button text type="danger" :loading="memoryShares.changing" :disabled="globalBusy || memoryShares.changing" @click="revokeAnyMemoryShare(item)">撤销授权</el-button>
+        <el-popconfirm
+          title="确认撤销该条旧版共享授权？"
+          confirm-button-text="撤销"
+          cancel-button-text="取消"
+          width="220"
+          @confirm="revokeAnyMemoryShare(item)"
+        >
+          <template #reference>
+            <el-button text type="danger" :loading="memoryShares.changing" :disabled="globalBusy || memoryShares.changing">撤销授权</el-button>
+          </template>
+        </el-popconfirm>
       </div>
     </el-dialog>
   </section>

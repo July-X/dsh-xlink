@@ -186,7 +186,7 @@ onUnmounted(() => { if (memoryStore.editorVisible) closeMemoryEditor(); });
     </div>
     <!-- 动作排在 `#footer` 里：EP 的 footer 本来就右对齐，不必挂 `.dialog-actions`。 -->
     <template #footer>
-      <el-button :disabled="saving" @click="closeMemoryEditor">取消</el-button>
+      <el-button :disabled="saving" @click="beforeClose">取消</el-button>
       <el-button
         type="primary"
         :loading="isLoading('memorySave')"

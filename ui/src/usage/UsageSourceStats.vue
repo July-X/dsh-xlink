@@ -315,7 +315,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
             </span>
           </div>
           <div ref="trendPlot" class="usage-trend-plot">
-            <i v-for="t in yTicks" :key="t.p" class="usage-trend-grid" :style="{ bottom: t.p * 100 + '%' }"></i>
+            <div class="usage-trend-grids" aria-hidden="true">
+              <i v-for="t in yTicks" :key="t.p" class="usage-trend-grid" :style="{ bottom: t.p * 100 + '%' }"></i>
+            </div>
             <div class="usage-trend-bars">
               <div
                 v-for="row in trendRows"
@@ -649,7 +651,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 .usage-trend-y {
   position: relative;
   width: 44px;
-  height: 150px;
+  height: 130px;
 }
 .usage-trend-y-label {
   position: absolute;
@@ -663,6 +665,11 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   position: relative;
   flex: 1;
   height: 150px;
+}
+.usage-trend-grids {
+  position: absolute;
+  inset: 0 0 20px 0;
+  pointer-events: none;
 }
 .usage-trend-grid {
   position: absolute;

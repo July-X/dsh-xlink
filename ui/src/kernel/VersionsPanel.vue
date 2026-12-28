@@ -343,10 +343,10 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
                   <!-- 删除与 DSH 内核同形：确认后删目录；运行期间与当前选用版本
                        由后端拒绝，按钮只按运行状态提前置灰。 -->
                   <el-popconfirm
-                    title="确认删除该版本？"
+                    :title="`确认删除版本 ${item.version}？`"
                     confirm-button-text="删除"
                     cancel-button-text="取消"
-                    width="200"
+                    width="240"
                     @confirm="removeMcodeVersion(item.version)"
                   >
                     <template #reference>
@@ -383,10 +383,10 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
                     切换
                   </el-button>
                 <el-popconfirm
-                  title="确认删除该版本？"
+                  :title="`确认删除版本 ${v.version}？`"
                   confirm-button-text="删除"
                   cancel-button-text="取消"
-                  width="200"
+                  width="240"
                   @confirm="removeVersion(v.version)"
                 >
                   <template #reference>

@@ -622,7 +622,7 @@ test('编辑器关窗前先问一句；保存期间用真的保存信号当闸�
     /const saving = computed\(\(\) => isLoading\('memorySave'\)\)/,
     '闸门信号要取自 memorySave 这个 loading key',
   );
-  assert.match(editor, /:disabled="saving" @click="closeMemoryEditor"/, '保存进行中「取消」不可点');
+  assert.match(editor, /:disabled="saving" @click="beforeClose"/, '保存进行中「取消」不可点且非空草稿须经放弃确认');
   assert.match(editor, /:show-close="!saving"/, '保存进行中不画 ✕');
 });
 
@@ -769,8 +769,8 @@ test('共用记忆页标明来源，并保留各自详情与逐条授权管理',
   assert.match(template, /<MemoryDetail v-if="sharedDetail"\s+:row="sharedDetail\.record"\s+readonly/);
   assert.match(template, /:content="mcodeMemoryRuntime"/, 'MiniMax 接线状态仍可查看');
   assert.match(template, /@click="openShareManagement"/, '逐条授权仍可管理');
-  assert.match(template, /@click="revokeCurrentMemoryShare\(item\)"/);
-  assert.match(template, /@click="revokeAnyMemoryShare\(item\)"/);
+  assert.match(template, /@confirm="revokeCurrentMemoryShare\(item\)"/);
+  assert.match(template, /@confirm="revokeAnyMemoryShare\(item\)"/);
 });
 
 /**

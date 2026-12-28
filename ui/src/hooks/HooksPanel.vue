@@ -532,6 +532,8 @@ onUnmounted(() => {
       :width="createdForJenkins ? '680px' : '520px'"
       top="6vh"
       class="hook-credentials-dialog"
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
       @update:model-value="(value) => { if (!value) closeCreated(); }"
     >
       <div v-if="created" class="hook-guide-scroll">
@@ -575,6 +577,8 @@ onUnmounted(() => {
       title="旧版 Notification 兼容凭据"
       width="560px"
       class="hook-notification-dialog"
+      :close-on-click-modal="false"
+      :close-on-press-escape="false"
       @update:model-value="(value) => { if (!value) closeNotification(); }"
     >
       <template v-if="notification">
