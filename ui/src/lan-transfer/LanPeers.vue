@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
-import { Monitor, Search, Upload } from '@lucide/vue';
+import { Monitor, Radio, Search, Upload, WifiOff } from '@lucide/vue';
 import { listenFileDrop } from '../shell/bridge.js';
 import { formatActionError } from '../shell/notify.js';
 
@@ -23,6 +23,12 @@ let active = false;
 const matchingPeers = computed(() => {
   const query = search.value.trim().toLowerCase();
   return props.peers.filter(({ device, ip }) => device.toLowerCase().includes(query) || ip?.includes(query));
+});
+
+const statusText = computed(() => {
+  if (!props.networkReady) return '等待连接局域网网卡';
+  if (dragging.value) return '松手放到设备卡片即可发送';
+  return matchingPeers.value.length ? `已发现 ${matchingPeers.value.length} 台附近设备` : '正在雷达发现附近设备';
 });
 
 function hit(position) {
@@ -88,20 +94,29 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="lan-peers" aria-label="附近设备">
-    <div class="lan-peer-toolbar">
-      <el-input
-        id="lan-peer-search" v-model="search" :prefix-icon="Search" placeholder="按设备名称或 IP 筛选"
-        aria-label="按设备名称或 IP 筛选" aria-controls="lan-peer-list" :disabled="dragging" clearable
-      />
-    </div>
-    <div class="lan-board">
+    <div class="lan-board" :class="{ 'is-dragging': dragging }">
+      <div class="lan-stage-head">
+        <div class="lan-stage-title">
+          <span class="lan-stage-dot" :class="{ 'is-ready': networkReady, 'is-drag': dragging }" aria-hidden="true" />
+          <span>{{ statusText }}</span>
+        </div>
+        <el-input
+          id="lan-peer-search" v-model="search" size="small" :prefix-icon="Search" placeholder="按设备名称或 IP 筛选"
+          aria-label="按设备名称或 IP 筛选" aria-controls="lan-peer-list" :disabled="dragging" clearable
+        />
+      </div>
+
       <div v-if="!matchingPeers.length" class="lan-empty" role="status">
-        <Monitor :size="28" aria-hidden="true" />
+        <div class="lan-sonar" :class="{ 'is-scanning': networkReady && !peers.length }">
+          <WifiOff v-if="!networkReady" :size="24" aria-hidden="true" />
+          <Radio v-else :size="24" aria-hidden="true" />
+        </div>
         <strong>{{ peers.length ? '没有符合筛选条件的设备' : networkReady ? '正在查找附近设备' : '未连接到用于传输的网卡' }}</strong>
         <span v-if="peers.length">试试其他设备名称或 IP。</span>
         <span v-else-if="networkReady">让对方在 Dsh-Xlink 点「开启接收」。两台设备须在同一局域网。</span>
-        <el-button v-else link type="primary" @click="emit('network')">选择局域网网卡</el-button>
+        <el-button v-else size="small" type="primary" @click="emit('network')">选择局域网网卡</el-button>
       </div>
+
       <ul id="lan-peer-list" ref="cards" v-show="matchingPeers.length" class="lan-peer-grid">
         <li v-for="peer in matchingPeers" :key="peer.id" class="lan-peer">
           <button
@@ -110,10 +125,13 @@ onBeforeUnmount(() => {
             :disabled="busy || !networkReady || !peer.ip" :aria-label="`向设备 ${peer.device} 选文件发送`"
             @click="emit('pick', peer.id)"
           >
-            <Monitor :size="27" aria-hidden="true" />
-            <strong>{{ peer.device }}</strong>
-            <span>{{ networkReady && peer.ip ? peer.ip : '暂不可接收' }}</span>
-            <span v-if="peer.device_id && peer.device_id !== peer.device">{{ peer.device_id }}</span>
+            <span class="lan-avatar" aria-hidden="true">
+              <Monitor :size="22" />
+              <i class="lan-avatar__dot" />
+            </span>
+            <strong :title="peer.device">{{ peer.device }}</strong>
+            <span class="lan-ip">{{ networkReady && peer.ip ? peer.ip : '暂不可接收' }}</span>
+            <span v-if="peer.device_id && peer.device_id !== peer.device" class="lan-id">{{ peer.device_id }}</span>
             <span class="lan-send"><Upload v-if="hover === peer.id" :size="12" aria-hidden="true" />{{ hover === peer.id ? '松手发邀请' : '选文件发送' }}</span>
           </button>
         </li>
@@ -124,57 +142,85 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.lan-peers { display: grid; gap: 12px; min-width: 0; container-type: inline-size; }
-.lan-peer-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.lan-peer-toolbar .el-input { width: min(100%, 290px); }
+.lan-peers { display: grid; gap: 10px; min-width: 0; container-type: inline-size; }
 .lan-board {
-  display: grid; align-items: center; min-width: 0; min-height: 360px;
-  border: 1px solid var(--border); border-radius: var(--radius-card);
-  background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, var(--surface)) 1px, transparent 1px) 0 0 / 24px 24px, var(--surface);
+  display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 390px; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-card);
+  background:
+    radial-gradient(circle at 50% 56%, transparent 90px, color-mix(in srgb, var(--accent) 10%, transparent) 91px, transparent 92px, transparent 168px, color-mix(in srgb, var(--accent) 8%, transparent) 169px, transparent 170px, transparent 248px, color-mix(in srgb, var(--accent) 5%, transparent) 249px, transparent 250px),
+    radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
+    var(--surface);
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
-.lan-empty { display: grid; justify-items: center; gap: 8px; padding: 20px; text-align: center; color: var(--text-secondary); }
-.lan-empty svg { color: var(--accent); }
+.lan-board.is-dragging { border-style: dashed; border-color: var(--accent); background-color: var(--accent-soft); }
+.lan-stage-head {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px;
+  padding: 10px 14px; border-bottom: 1px solid var(--border-soft); background: var(--surface);
+}
+.lan-stage-title { display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-3); font-weight: 600; color: var(--text-secondary); }
+.lan-stage-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
+.lan-stage-dot.is-ready { background: var(--success); }
+.lan-stage-dot.is-drag { background: var(--accent); }
+.lan-stage-head .el-input { width: min(100%, 240px); }
+.lan-empty { display: grid; place-content: center; justify-items: center; gap: 8px; padding: 32px 20px; text-align: center; color: var(--text-secondary); font-size: var(--fs-3); }
 .lan-empty strong { color: var(--text); font-size: var(--fs-6); }
+.lan-sonar {
+  position: relative; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%;
+  background: var(--accent-fill); color: var(--accent); margin-bottom: 4px;
+}
+.lan-sonar.is-scanning::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%;
+  border: 1.5px solid var(--accent); animation: lan-sonar 2.4s ease-out infinite;
+}
+@keyframes lan-sonar {
+  from { transform: scale(1); opacity: 0.55; }
+  to { transform: scale(2); opacity: 0; }
+}
 .lan-peer-grid {
-  list-style: none; margin: 0; padding: 26px 12px;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
-  align-items: start; gap: 16px 6px;
+  list-style: none; margin: 0; padding: 18px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
+  align-content: start; gap: 12px;
 }
-.lan-peer {
-  display: grid; justify-items: center; gap: 4px; min-width: 0;
-  --device-ink: var(--accent-strong); --device-tint: var(--accent-fill);
-}
-.lan-peer:nth-child(4n + 2) { --device-ink: var(--success-strong); --device-tint: var(--success-fill); }
-.lan-peer:nth-child(4n + 3) { --device-ink: var(--warning); --device-tint: var(--warning-fill); }
-.lan-peer:nth-child(4n + 4) { --device-ink: var(--builtin); --device-tint: var(--builtin-fill); }
+.lan-peer { --d-ink: var(--accent-strong); --d-tint: var(--accent-fill); min-width: 0; }
+.lan-peer:nth-child(4n + 2) { --d-ink: var(--success-strong); --d-tint: var(--success-fill); }
+.lan-peer:nth-child(4n + 3) { --d-ink: var(--warning); --d-tint: var(--warning-fill); }
+.lan-peer:nth-child(4n + 4) { --d-ink: var(--builtin); --d-tint: var(--builtin-fill); }
 .lan-device {
-  display: grid; place-content: center; justify-items: center; gap: 3px;
-  width: min(100%, 136px); aspect-ratio: 1; padding: 6px; border: 0;
-  border-radius: 50%; clip-path: circle(50%); background: linear-gradient(var(--device-tint, var(--accent-fill)), var(--device-tint, var(--accent-fill))), var(--surface);
-  color: var(--device-ink, var(--accent-strong));
-  font: inherit; line-height: 1.2; cursor: pointer;
-  transition: transform 180ms cubic-bezier(.2, .8, .2, 1), box-shadow 180ms ease;
+  display: grid; justify-items: center; gap: 4px; width: 100%; padding: 16px 12px 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface);
+  color: var(--text); font: inherit; cursor: pointer;
+  transition: transform 160ms cubic-bezier(.2, .8, .2, 1), border-color 160ms ease, box-shadow 160ms ease;
 }
-.lan-device > * { max-width: 100%; }
-.lan-device strong, .lan-device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lan-device strong { font-size: var(--fs-3); }
-.lan-device span { font-size: var(--fs-2); }
-.lan-send { display: flex; align-items: center; gap: 3px; min-height: 14px; }
-.lan-device:is(:hover:not(:disabled), :focus-visible, .target) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
-.lan-device:is(:hover:not(:disabled), .target) { transform: translateY(-2px) scale(1.03); }
+.lan-avatar {
+  position: relative; display: grid; place-items: center; width: 46px; height: 46px;
+  border-radius: 50%; background: var(--d-tint, var(--accent-fill)); color: var(--d-ink, var(--accent-strong)); margin-bottom: 4px;
+}
+.lan-avatar__dot {
+  position: absolute; right: 1px; bottom: 1px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--success); border: 2px solid var(--surface);
+}
+.lan-device > strong, .lan-device > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-device strong { font-size: var(--fs-4); font-weight: 600; }
+.lan-ip, .lan-id { font-family: var(--font-mono); font-size: var(--fs-2); color: var(--text-muted); }
+.lan-id { padding: 0 6px; border-radius: 999px; background: var(--surface-sunken); }
+.lan-send {
+  display: inline-flex; align-items: center; gap: 4px; margin-top: 6px; padding: 3px 10px;
+  border-radius: 999px; background: var(--d-tint, var(--accent-fill)); color: var(--d-ink, var(--accent-strong)); font-size: var(--fs-2); font-weight: 500;
+}
+.lan-device:is(:hover:not(:disabled), :focus-visible, .target) {
+  outline: none; border-color: var(--accent); box-shadow: var(--shadow-card); transform: translateY(-2px);
+}
+.lan-device.target { box-shadow: 0 0 0 3px var(--accent-fill), var(--shadow-card); }
+.lan-device.target .lan-send { background: var(--accent); color: var(--on-accent); }
 .lan-device:active:not(:disabled) { transform: scale(0.98); }
-.lan-device:disabled { cursor: default; }
-.lan-device.offline { --device-tint: var(--overlay-soft); color: var(--text-muted); }
+.lan-device:disabled { cursor: default; opacity: 0.72; }
+.lan-device.offline .lan-avatar { background: var(--surface-sunken); color: var(--text-muted); }
+.lan-device.offline .lan-avatar__dot { background: var(--text-muted); }
 .lan-device.offline .lan-send { visibility: hidden; }
+.lan-drop-error { margin: 0; color: var(--danger-strong); font-size: var(--fs-3); }
 @media (prefers-reduced-motion: reduce) {
-  .lan-device { transition: none; }
-  .lan-device:is(:hover:not(:disabled), .target, :active:not(:disabled)) { transform: none; }
-}
-.lan-drop-error { margin: 0; color: var(--danger-strong); }
-@container (min-width: 480px) {
-  .lan-board { min-height: 440px; }
-  .lan-peer-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .lan-peer:nth-child(3n + 1) { margin-top: 22px; }
-  .lan-peer:nth-child(3n + 3) { margin-top: 34px; }
+  .lan-board, .lan-device { transition: none; }
+  .lan-sonar.is-scanning::after { animation: none; opacity: 0; }
+  .lan-device:is(:hover:not(:disabled), :focus-visible, .target, :active:not(:disabled)) { transform: none; }
 }
 </style>

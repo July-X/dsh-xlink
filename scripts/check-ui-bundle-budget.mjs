@@ -90,7 +90,11 @@ const JS_BUDGET = 1_544_000;
 // SessionQuotaStrip.vue、SessionQuotaPopover.vue、SubscriptionUsageCard.vue 多账号
 // 子卡片及 AccountsPanel.vue 精简重排的 scoped 样式，无新增前端依赖，产物 CSS 约 321 KB，
 // 余量留给后续真实样式需求。
-const CSS_BUDGET = 328_000;
+// 328000 → 340000（2026-12-28，P2 全局微交互 + 局域网传输 Kami 纸墨雷达工作台重构）：
+// LanTransferPanel / LanPeers / LanTransferActivity / LanTransferHistory 四个组件重构
+// （状态舱、同心雷达舞台、声呐扫描动画、设备卡、自定义进度条与历史表），无新增前端依赖，
+// 本轮实测 CSS 333,824 bytes（index.css gzip 37.35 kB），留 ~6 KB 余量。
+const CSS_BUDGET = 340_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

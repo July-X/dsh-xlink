@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
 import {
-  Check, Copy, FolderOpen, FolderPlus, History, Link, Monitor, Network, Power, RotateCcw, X,
+  AlertCircle, AlertTriangle, Check, ChevronRight, Copy, FileText, FolderOpen, FolderPlus,
+  History, Info, Link, Monitor, Network, Power, RotateCcw, X,
 } from '@lucide/vue';
 import { InfoFilled } from '@element-plus/icons-vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
@@ -32,6 +33,13 @@ const peerAddress = shallowRef('');
 const peerSearch = shallowRef('');
 const terminalNotice = shallowRef('');
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
+const networkReady = computed(() => Boolean(snapshot.value?.selected && !snapshot.value.network_error));
+const isLive = computed(() => Boolean(snapshot.value?.receiving && networkReady.value));
+const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
+let active = false;
+let refreshing = false;
+let revision = 0;
+let timer;
 
 async function copyDirectAddress() {
   const addr = snapshot.value?.direct_address;
@@ -43,11 +51,6 @@ async function copyDirectAddress() {
     toastActionError('复制失败', err, '请手动选中地址复制');
   }
 }
-const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
-let active = false;
-let refreshing = false;
-let revision = 0;
-let timer;
 
 async function refresh() {
   if (!active || refreshing || busy.value || latest.value?.supported === false) return;
@@ -146,52 +149,80 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-if="snapshot?.supported" class="lan-toolbar">
-        <el-button :icon="Link" aria-haspopup="dialog" @click="openDirect">直连设备</el-button>
-        <el-button :icon="History" aria-haspopup="dialog" @click="activeDialog = 'history'">历史记录</el-button>
-        <el-button :icon="FolderOpen" aria-haspopup="dialog" @click="activeDialog = 'folder'">保存位置</el-button>
+        <el-button size="small" :icon="Link" aria-haspopup="dialog" @click="openDirect">直连设备</el-button>
+        <el-button size="small" :icon="History" aria-haspopup="dialog" @click="activeDialog = 'history'">历史记录</el-button>
+        <el-button size="small" :icon="FolderOpen" aria-haspopup="dialog" @click="activeDialog = 'folder'">保存位置</el-button>
+        <span class="lan-sep" aria-hidden="true" />
         <el-tooltip
           placement="bottom-start"
           :show-after="80"
-          :disabled="snapshot.receiving || (!!snapshot.selected && !snapshot.network_error)"
+          :disabled="snapshot.receiving || networkReady"
           content="请先在网络设置中选择可用的物理网卡"
         >
-          <span :tabindex="!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error) ? 0 : undefined">
+          <span :tabindex="!snapshot.receiving && !networkReady ? 0 : undefined">
             <el-button
-              :type="snapshot.receiving ? 'default' : 'primary'" :icon="Power" :loading="busy"
-              :disabled="busy || (!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error))"
+              size="small" :type="snapshot.receiving ? 'default' : 'primary'" :icon="Power" :loading="busy"
+              :disabled="busy || (!snapshot.receiving && !networkReady)"
               @click="act('set_receive', { enabled: !snapshot.receiving })"
             >{{ snapshot.receiving ? '关闭接收' : '开启接收' }}</el-button>
           </span>
         </el-tooltip>
-        <button
-          class="lan-network" :class="{ connected: snapshot.receiving && snapshot.selected && !snapshot.network_error }" type="button"
-          aria-haspopup="dialog" aria-description="打开本机网络设置" @click="activeDialog = 'network'"
-        >
-          <strong><Network :size="15" aria-hidden="true" />
-            {{ snapshot.selected && !snapshot.network_error ? `局域网 IP ${snapshot.selected.address}` : '选择局域网网卡' }}
-          </strong>
-          <span><Monitor :size="14" aria-hidden="true" /> 本机 {{ snapshot.device }} · {{ snapshot.receiving ? '接收已开启' : '接收已关闭' }}</span>
-        </button>
       </div>
     </header>
 
-    <p v-if="visibleError && !activeDialog" class="lan-alert" role="alert">{{ visibleError }}</p>
-    <p v-if="!snapshot && !loadError" role="status">正在读取本机传输状态…</p>
-    <p v-else-if="snapshot && !snapshot.supported" role="status">此构建未启用局域网传输。当前仅支持 Windows 与 macOS。</p>
+    <div v-if="snapshot?.supported" class="lan-ribbon">
+      <button
+        class="lan-network" :class="{ connected: isLive, 'is-error': !!snapshot.network_error }" type="button"
+        aria-haspopup="dialog" aria-description="打开本机网络设置" @click="activeDialog = 'network'"
+      >
+        <span class="lan-dot" aria-hidden="true" />
+        <Network :size="14" aria-hidden="true" />
+        <strong>{{ networkReady ? `局域网 IP ${snapshot.selected.address}` : '选择局域网网卡' }}</strong>
+        <span class="lan-chip"><Monitor :size="12" aria-hidden="true" /> 本机 {{ snapshot.device }}</span>
+        <span class="lan-state">{{ snapshot.receiving ? '接收已开启' : '接收已关闭' }}</span>
+        <ChevronRight :size="14" class="lan-chev" aria-hidden="true" />
+      </button>
+      <div class="lan-quick">
+        <el-button
+          v-if="snapshot.direct_address && !snapshot.network_error"
+          text size="small" :icon="Copy" @click="copyDirectAddress"
+        >复制直连地址</el-button>
+        <button
+          v-if="snapshot.folder" type="button" class="lan-folder-chip"
+          :title="`保存位置：${snapshot.folder}`" @click="activeDialog = 'folder'"
+        >
+          <FolderOpen :size="12" aria-hidden="true" />
+          <span>{{ snapshot.folder }}</span>
+        </button>
+      </div>
+    </div>
+
+    <p v-if="visibleError && !activeDialog" class="lan-banner is-error" role="alert">
+      <AlertCircle :size="15" aria-hidden="true" /><span>{{ visibleError }}</span>
+    </p>
+    <p v-if="!snapshot && !loadError" class="lan-banner" role="status">
+      <Info :size="15" aria-hidden="true" /><span>正在读取本机传输状态…</span>
+    </p>
+    <p v-else-if="snapshot && !snapshot.supported" class="lan-banner" role="status">
+      <Info :size="15" aria-hidden="true" /><span>此构建未启用局域网传输。当前仅支持 Windows 与 macOS。</span>
+    </p>
     <template v-else-if="snapshot">
-      <div v-if="snapshot.network_error || snapshot.network_warning" class="lan-warning" role="status">
+      <div v-if="snapshot.network_error || snapshot.network_warning" class="lan-banner is-warn" role="status">
+        <AlertTriangle :size="15" aria-hidden="true" />
         <span>{{ snapshot.network_error ? `${snapshot.network_error} 请重新选择网卡。` : snapshot.network_warning }}</span>
         <el-button
           v-if="!snapshot.network_error && snapshot.local_network_blocked && snapshot.terminal_restart"
           link type="primary" :loading="busy" @click="restartFromTerminal"
         >在终端中重新启动</el-button>
       </div>
-      <p v-if="terminalNotice" class="lan-hint" role="status">{{ terminalNotice }}</p>
+      <p v-if="terminalNotice" class="lan-banner" role="status">
+        <Info :size="15" aria-hidden="true" /><span>{{ terminalNotice }}</span>
+      </p>
 
       <div class="lan-layout">
         <LanPeers
           v-model:search="peerSearch"
-          :peers="snapshot.peers" :busy="busy" :network-ready="!!snapshot.selected && !snapshot.network_error"
+          :peers="snapshot.peers" :busy="busy" :network-ready="networkReady"
           :online-peers="onlinePeers" @drag="freezeCards" @network="activeDialog = 'network'"
           @pick="act('pick_and_send', { peer: $event })"
           @drop="(peer, paths) => act('send_dropped', { peer, paths })"
@@ -199,21 +230,28 @@ onBeforeUnmount(() => {
 
         <aside v-if="snapshot.invitation || snapshot.transfers.length" class="lan-side" aria-label="文件接收和传输进度">
           <section v-if="snapshot.invitation" class="lan-invitation" aria-labelledby="lan-invitation-heading">
-            <h2 id="lan-invitation-heading">{{ snapshot.invitation.device }} 发来文件</h2>
-            <p>{{ snapshot.invitation.ip }} · {{ snapshot.invitation.device_id }}</p>
+            <div class="lan-inv-head">
+              <span class="lan-inv-badge">收到文件邀请</span>
+              <h2 id="lan-invitation-heading">{{ snapshot.invitation.device }} 发来文件</h2>
+              <p class="lan-mono">{{ snapshot.invitation.ip }} · {{ snapshot.invitation.device_id }}</p>
+            </div>
             <ul class="lan-files">
               <li v-for="(file, index) in snapshot.invitation.files" :key="index">
-                <span>{{ file.name }}</span><small>{{ formatBytes(file.size) }}</small>
+                <FileText :size="13" aria-hidden="true" />
+                <span :title="file.name">{{ file.name }}</span>
+                <small>{{ formatBytes(file.size) }}</small>
               </li>
             </ul>
-            <p>总大小：{{ formatBytes(snapshot.invitation.total) }}</p>
-            <p>保存到：{{ snapshot.invitation.folder }}</p>
-            <div class="lan-controls">
+            <div class="lan-inv-meta">
+              <span>总大小 <strong>{{ formatBytes(snapshot.invitation.total) }}</strong></span>
+              <span :title="snapshot.invitation.folder">保存到 {{ snapshot.invitation.folder }}</span>
+            </div>
+            <div class="lan-controls is-split">
+              <el-button :icon="X" :disabled="busy" @click="act('reject', { id: snapshot.invitation.id })">拒绝</el-button>
               <el-button
                 type="primary" :icon="Check" :disabled="busy"
                 @click="act('accept', { id: snapshot.invitation.id })"
               >接受</el-button>
-              <el-button :icon="X" :disabled="busy" @click="act('reject', { id: snapshot.invitation.id })">拒绝</el-button>
             </div>
           </section>
           <LanTransferActivity
@@ -230,8 +268,10 @@ onBeforeUnmount(() => {
         append-to-body align-center destroy-on-close @update:model-value="activeDialog = ''"
       >
         <div v-if="activeDialog === 'network'" class="lan-settings">
-          <p>本机名称：<strong>{{ snapshot.device }}</strong></p>
-          <p>本机设备编号：<strong>{{ snapshot.device_id }}</strong></p>
+          <div class="lan-kv">
+            <div><small>本机名称</small><strong>{{ snapshot.device }}</strong></div>
+            <div><small>本机设备编号</small><strong class="lan-mono">{{ snapshot.device_id }}</strong></div>
+          </div>
           <label for="lan-interface">物理网卡</label>
           <el-select
             id="lan-interface" class="lan-interface" popper-class="lan-interface-options" fit-input-width
@@ -243,13 +283,13 @@ onBeforeUnmount(() => {
               :label="`${binding.name} · ${binding.address}`" :value="interfaceKey(binding)"
             />
           </el-select>
-          <p v-if="snapshot.network_error || snapshot.network_warning">{{ snapshot.network_error || snapshot.network_warning }}</p>
-          <p v-else-if="snapshot.selected">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
-          <p v-else>未找到可用的物理网卡。请检查网络连接；虚拟网卡不参与传输。</p>
+          <p v-if="snapshot.network_error || snapshot.network_warning" class="lan-banner is-warn">{{ snapshot.network_error || snapshot.network_warning }}</p>
+          <p v-else-if="snapshot.selected" class="lan-hint">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
+          <p v-else class="lan-hint">未找到可用的物理网卡。请检查网络连接；虚拟网卡不参与传输。</p>
         </div>
 
         <form v-else-if="activeDialog === 'direct'" class="lan-settings" @submit.prevent="connectDirect">
-          <p>自动发现不到对方时，可以直连同一局域网的设备。接收文件仍需逐批确认。</p>
+          <p class="lan-hint">自动发现不到对方时，可以直连同一局域网的设备。接收文件仍需逐批确认。</p>
           <template v-if="snapshot.direct_address && !snapshot.network_error">
             <label for="lan-own-address">本机直连地址</label>
             <el-input id="lan-own-address" :model-value="snapshot.direct_address" readonly>
@@ -272,8 +312,8 @@ onBeforeUnmount(() => {
         </form>
 
         <div v-else-if="activeDialog === 'folder'" class="lan-settings">
-          <p>更改目录只影响之后接受的文件。已保存的文件不会移动。</p>
-          <strong class="lan-path">{{ snapshot.folder || '未设置' }}</strong>
+          <p class="lan-hint">更改目录只影响之后接受的文件。已保存的文件不会移动。</p>
+          <div class="lan-path"><FolderOpen :size="15" aria-hidden="true" /><strong class="lan-mono">{{ snapshot.folder || '未设置' }}</strong></div>
           <div class="lan-controls">
             <el-button :icon="RotateCcw" :disabled="busy" @click="act('reset_folder')">恢复默认目录</el-button>
             <el-button type="primary" :icon="FolderPlus" :disabled="busy" @click="act('pick_folder')">选择目录</el-button>
@@ -283,54 +323,71 @@ onBeforeUnmount(() => {
           v-else-if="activeDialog === 'history'" :history="snapshot.history" :busy="busy"
           @open-folder="act('open_folder', { id: $event })" @clear="act('clear_history')"
         />
-        <p v-if="visibleError" class="lan-alert" role="alert">{{ visibleError }}</p>
+        <p v-if="visibleError" class="lan-banner is-error" role="alert"><AlertCircle :size="15" aria-hidden="true" /><span>{{ visibleError }}</span></p>
       </el-dialog>
     </template>
   </section>
 </template>
 
 <style scoped>
-.lan-transfer { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
-.lan-warning, .lan-invitation p { margin: 0; color: var(--text-secondary); }
-.lan-toolbar, .lan-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.lan-transfer { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
+.lan-toolbar, .lan-controls, .lan-ribbon, .lan-quick { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .lan-toolbar .el-button + .el-button, .lan-controls .el-button + .el-button { margin-inline-start: 0; }
+.lan-sep { width: 1px; height: 18px; background: var(--border); margin-inline: 2px; }
+.lan-ribbon { justify-content: space-between; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
 .lan-network {
-  display: grid; gap: 3px; text-align: start; padding: 6px 10px; max-width: 100%;
-  border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--surface);
-  color: var(--text-secondary); font: inherit; font-size: var(--fs-3); cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; max-width: 100%; padding: 4px 6px;
+  border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: var(--fs-3); cursor: pointer; transition: background-color 140ms ease;
 }
-.lan-network.connected { border-color: var(--success); background: var(--success-fill); }
-.lan-network strong { color: var(--accent); }
-.lan-network.connected strong { color: var(--success-strong); }
-.lan-network :is(strong, span) { display: flex; align-items: center; gap: 5px; }
-.lan-network svg { flex: none; }
-.lan-network:hover, .lan-network:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lan-network:hover, .lan-network:focus-visible { background: var(--surface-subtle); outline: none; }
+.lan-network:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.lan-network strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.lan-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); flex: none; }
+.lan-network.connected .lan-dot { background: var(--success); box-shadow: 0 0 0 3px var(--success-fill); }
+.lan-network.is-error .lan-dot { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-fill); }
+.lan-chip, .lan-state, .lan-folder-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface-sunken); color: var(--text-secondary); font-size: var(--fs-2);
+}
+.lan-network.connected .lan-state { background: var(--success-fill); color: var(--success-strong); font-weight: 600; }
+.lan-chev { color: var(--text-muted); }
+.lan-folder-chip { max-width: 240px; border: 1px solid var(--border-soft); cursor: pointer; font-family: var(--font-mono); }
+.lan-folder-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-folder-chip:hover { border-color: var(--accent-line); color: var(--text); }
+.lan-banner {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; padding: 8px 12px;
+  border-radius: var(--radius-control); border: 1px solid var(--border); border-left: 3px solid var(--accent);
+  background: var(--surface); color: var(--text-secondary); font-size: var(--fs-3);
+}
+.lan-banner.is-error { border-left-color: var(--danger); background: var(--danger-fill); color: var(--danger-strong); }
+.lan-banner.is-warn { border-left-color: var(--warning); background: var(--warning-fill); color: var(--warning); }
 .lan-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
-.lan-side { display: grid; gap: 12px; }
-.lan-invitation { padding: 16px; display: grid; gap: 9px; border: 1px solid var(--accent-line); border-radius: var(--radius-card); background: var(--surface); }
-.lan-invitation h2 { font-size: var(--fs-6); margin: 0; }
+.lan-side { display: grid; gap: 12px; min-width: 0; }
+.lan-invitation { padding: 14px; display: grid; gap: 10px; border: 1px solid var(--accent-line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }
+.lan-inv-head { display: grid; gap: 3px; }
+.lan-inv-head h2 { margin: 0; font-size: var(--fs-6); }
+.lan-inv-head p, .lan-hint { margin: 0; color: var(--text-muted); font-size: var(--fs-2); line-height: 1.5; }
+.lan-inv-badge { justify-self: start; padding: 1px 8px; border-radius: 999px; background: var(--accent-fill); color: var(--accent-strong); font-size: var(--fs-1); font-weight: 600; }
 .lan-files { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 11rem; overflow: auto; }
-.lan-files li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: var(--radius-control); background: var(--surface-sunken); }
-.lan-files small { flex: none; color: var(--text-secondary); }
+.lan-files li { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius-control); background: var(--surface-sunken); font-size: var(--fs-3); }
+.lan-files li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-files small { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.lan-inv-meta { display: grid; gap: 2px; font-size: var(--fs-2); color: var(--text-secondary); overflow-wrap: anywhere; }
+.lan-controls.is-split { display: grid; grid-template-columns: 1fr 1fr; }
 .lan-settings { display: grid; justify-items: start; gap: 10px; overflow-wrap: anywhere; }
-.lan-settings p { margin: 0; }
-.lan-settings :is(form, .el-input) { width: 100%; }
-.lan-interface { width: 100%; min-width: 0; }
+.lan-settings label { font-size: var(--fs-3); font-weight: 600; color: var(--text-secondary); }
+.lan-settings :is(form, .el-input, .lan-interface, .lan-banner) { width: 100%; min-width: 0; }
+.lan-kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+.lan-kv > div { display: grid; gap: 2px; padding: 8px 10px; border-radius: var(--radius-control); background: var(--surface-sunken); }
+.lan-kv small { color: var(--text-muted); font-size: var(--fs-2); }
+.lan-path { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border-radius: var(--radius-control); background: var(--surface-sunken); color: var(--text); }
+.lan-mono { font-family: var(--font-mono); }
 .lan-interface :deep(.el-select__placeholder) { position: static; transform: none; }
 .lan-interface :deep(.el-select__placeholder),
-:global(.lan-interface-options .el-select-dropdown__item) {
-  white-space: normal; overflow-wrap: anywhere;
-}
+:global(.lan-interface-options .el-select-dropdown__item) { white-space: normal; overflow-wrap: anywhere; }
 :global(.lan-interface-options .el-select-dropdown__item) { height: auto; padding-block: 8px; line-height: 1.5; }
-.lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: var(--radius-control); }
-.lan-alert, .lan-warning { padding: 8px 12px; border-radius: var(--radius-control); }
-.lan-hint { color: var(--text-muted); font-size: var(--fs-3); line-height: 1.5; }
-.lan-transfer > .lan-alert { position: sticky; top: 0; z-index: 1; margin: 0; }
-.lan-alert { color: var(--danger-strong); background: var(--surface-raised); border: 1px solid var(--danger-line); }
-.lan-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--warning); background: var(--warning-fill); }
 @container (min-width: 760px) {
-  .lan-layout:has(.lan-side) { grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); }
-  .lan-side { margin-top: 44px; }
+  .lan-layout:has(.lan-side) { grid-template-columns: minmax(0, 1fr) minmax(272px, 320px); }
 }
 </style>
