@@ -8,7 +8,7 @@
 
 - **默认单次修改**：开发、提交和 PR 前运行 `npm run test:changed`，只执行变更命中的静态检查与受影响测试（Rust 源码变更只跑变更模块的相关单测，`--full-rust-tests` 才回退完整单测）；先看范围用 `npm run test:changed -- --plan`。按需计划不替代对实际界面、系统行为、恢复链和真实产物的验证。
   每条实际执行的命令独享临时目录（`TEMP`、`TMP`、`TMPDIR`），退出后即回收，包括失败退出。需保留的诊断证据请写到项目产物目录。
-- **合并前**：确认 `npm run test:changed -- --plan` 的计划覆盖本次改动影响面（跨切面或根配置变更会回退对应侧完整门禁），并在当前平台复跑命中项；CI `desktop-ci.yml` 用同一脚本按 PR base / push before 计算变更范围。
+- **合并前**：确认 `npm run test:changed -- --plan` 的计划覆盖本次改动影响面（跨切面或根配置变更会回退对应侧完整门禁），并在当前平台复跑命中项；CI `desktop-ci.yml` 用同一脚本按 PR base / 已通过的 main push 基准计算变更范围。
 - **发版前**：只有这时完整运行 `npm run check`；`desktop-release.yml` 的 `quality-js` / `quality-rust` 也保留完整全量命令（`pnpm run check:js`、`npm run check:rust:fmt`、`npm run check:rust:tests`），发布步骤见[发布手册](release.md)。
 
 只验协议夹具时用 `npm run build:protocol-fixture`，不需要编译 Tauri。
@@ -38,7 +38,7 @@
 - **Rust 迭代提速**：本仓是一个 crate（242 个源文件），改任何 Rust 文件都要重编整 crate，实测 130s；仓库默认 `incremental = false`（省磁盘，见「Rust 构建缓存与磁盘占用」）。连续迭代时用 `npm run test:changed -- --incremental`（脚本给 cargo 子进程设 `CARGO_PROFILE_DEV_INCREMENTAL=true`），同一份源码的后续重编译降到约 36s；代价是 `target/debug/incremental` 缓存约 6.5GB，按需清理。首次构建比不开更慢（约 189s），只验证一次不要开。
 - **完整 Rust 单测的耗时构成**：实测 `cargo test --locked --lib` 约 100s（2047 个用例 + 21 个忽略）。曾经约 257s，其中 `skills::builtin` 一组就占 100s——26 个用例各持全局 env 锁（`scoped_xlink_home`）所以串行，每个夹具还要物化 60 条技能，而 Windows 上每条技能一次 junction 就要起一个 `cmd /C mklink`。现在常规用例用 12 条技能的快照，生产规模（61 条）由 `first_seed_materializes_all_skills_with_mcode_off` 一条用例守住，整组降到约 26s。
 - **CI 的 rust 组不再单独跑 cargo check**：带 Clippy 时 `clippy --all-targets` 查的是同一份代码，而且是超集（lib / bin / test / example 都查），少一次整 crate 的元数据编译；Clippy 排在单测之前，类型错误与 lint 先报。不带 Clippy 的本地计划仍跑 `cargo check`（它是本地最快的类型信号）。
-- **CI 与本地**：`desktop-ci.yml` 的 `quality-js` / `quality-rust` / `windows-compile` 先以 `--github-output` detect，再按 `steps.scope.outputs.js` / `rust` 决定是否执行 `node scripts/test-impact.mjs --base ... --group ...`；base 取 `${{ github.event.pull_request.base.sha || github.event.before || '' }}`（在 workflow 的 shell 环境变量中传入），checkout 用 `fetch-depth: 0`。所有命令用 `process.execPath` / `cargo` 直接调用，不依赖 `npm` / `pnpm` 可执行名，Windows job 不装 pnpm。CI 与本地复用同一套映射，不添加 `paths` 过滤。
+- **CI 与本地**：Ubuntu 的 `scope` job 先运行 `scripts/ci-scope.mjs`，统一输出 base、js、rust、windows、native_ui。PR 比较真实 base；main push 从本 workflow 已成功、可达且启用新门禁的最近祖先比较，避免前一轮 Rust 变更随取消而丢失。历史不可用、首次启用、手动运行或调度门禁变更时用 `:full` 全文件范围。各下游 job 使用同一基准和 `test-impact.mjs` 映射；纯 UI 或文档改动无需申请 macOS/Windows runner。依赖锁和 Vite 配置变更需要在原有 Mac 双架构、Windows job 中实跑原生前端构建，Rust 仍按需运行。Ubuntu 的 `Quality gates` 仅接受 scope 明确计划的跳过，任何必需 job 缺失、失败或取消都判红。保留全平台 Rust 检查和现有 required-check 名称，不过滤 workflow 触发。
 
 `test:ui` 不使用 `--test-force-exit`：Node 24.22.1 下该选项会在文件末尾用例尚未完整报告时退出，同一文件集出现不同通过数。必须让测试自然结束；若遗留句柄阻止退出，应修复测试生命周期而不是强制退出。CI 的 Node 版本按 workflow 的 `node-version: 24`；本轮完整 TAP 与此前强制退出的计数不能作为同范围覆盖比较。
 

@@ -18,13 +18,43 @@ permissions:
   contents: read
 
 jobs:
-  quality-js:
-    name: JavaScript, protocol and UI
-    runs-on: macos-15-intel
+  scope:
+    name: Detect change scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      base: ${{ steps.scope.outputs.base }}
+      js: ${{ steps.scope.outputs.js }}
+      rust: ${{ steps.scope.outputs.rust }}
+      windows: ${{ steps.scope.outputs.windows }}
+      native_ui: ${{ steps.scope.outputs.native_ui }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          # 变更感知需要 PR base / push before 提交在本地对象库里。
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+
+      - name: Detect change scope
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci-scope.mjs
+
+  quality-js:
+    name: JavaScript, protocol and UI
+    needs: scope
+    if: needs.scope.outputs.js == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # 与 scope 使用同一基准；完整历史用于 merge-base。
           fetch-depth: 0
 
       # 版本由 package.json 的 `packageManager` 单点决定；两处同时写会让
@@ -40,15 +70,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
-      - name: Detect change scope
-        id: scope
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-        run: node scripts/test-impact.mjs --base "$BASE_SHA" --github-output
-
       - name: Cache Rust dependencies
-        if: steps.scope.outputs.js == 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri/protocol-fixture -> ../target
@@ -56,13 +78,11 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install JavaScript dependencies
-        if: steps.scope.outputs.js == 'true'
         run: pnpm install --frozen-lockfile --prefer-offline
 
       - name: Run changed-scope JavaScript checks
-        if: steps.scope.outputs.js == 'true'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          BASE_SHA: ${{ needs.scope.outputs.base }}
           # 显式传同一个镜像仓 tag：CI 不允许依赖脚本里的硬编码兜底
           # （CI=true 时脚本本身也会拒绝静默回退）。
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
@@ -70,6 +90,8 @@ jobs:
 
   quality-rust:
     name: macOS Rust tests + Clippy
+    needs: scope
+    if: needs.scope.outputs.rust == 'true' || needs.scope.outputs.native_ui == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -84,15 +106,8 @@ jobs:
         with:
           node-version: 24
 
-      - name: Detect change scope
-        id: scope
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-        run: node scripts/test-impact.mjs --base "$BASE_SHA" --github-output
-
       - name: Cache Rust dependencies
-        if: steps.scope.outputs.rust == 'true'
+        if: needs.scope.outputs.rust == 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
@@ -107,26 +122,46 @@ jobs:
         # CI 必须显式给镜像仓 tag（CI=true 时脚本拒绝静默回退）。
         # --full-rust-tests：本地默认只跑变更模块的相关测试（快 10 倍），
         # CI 仍是完整 --lib 单测，跨模块回归由这一层兜底。
-        if: steps.scope.outputs.rust == 'true'
+        if: needs.scope.outputs.rust == 'true'
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          BASE_SHA: ${{ needs.scope.outputs.base }}
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
         run: node scripts/test-impact.mjs --base "$BASE_SHA" --group rust --lint --full-rust-tests
 
-  # Preserve the existing required-check name. A failed/cancelled/skipped
-  # dependency must fail this gate rather than report a successful skip.
+      # Native Node bindings (e.g. Rolldown) need a real platform build when
+      # dependencies/build config change, without starting a second platform job.
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        if: needs.scope.outputs.native_ui == 'true'
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+
+      - name: Install native UI build dependencies
+        if: needs.scope.outputs.native_ui == 'true'
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Verify native UI build
+        if: needs.scope.outputs.native_ui == 'true'
+        run: pnpm run build:ui && pnpm run check:ui-bundle
+
+  # Preserve the required-check name. Only a skip explicitly authorized by
+  # a successful scope job is accepted; unexpected skips/failures fail closed.
   quality:
     name: Quality gates
     if: ${{ always() }}
-    needs: [quality-js, quality-rust]
-    runs-on: macos-15-intel
+    needs: [scope, quality-js, quality-rust, windows-compile]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+
       - name: Require every quality check to pass
         env:
+          QUALITY_MODE: ci
           QUALITY_RESULTS: ${{ toJSON(needs) }}
         run: node scripts/check-quality-results.mjs
 
@@ -145,24 +180,23 @@ jobs:
   # dist 目录，tauri-build 会校验 `frontendDist` 路径，因此先造一个最小 index.html。
   #
   # 2026-12 起改为变更感知：prep 与 cargo test 由 scripts/test-impact.mjs 按
-  # --group windows 直接安排（本 job 刻意不装 pnpm，也不跑 fmt / clippy）。
+  # --group windows 直接安排（仅原生 UI 构建输入变化时安装 pnpm；Rust 不跑 fmt / clippy）。
   windows-compile:
     name: Windows compile + tests
+    needs: scope
+    if: needs.scope.outputs.windows == 'true' || needs.scope.outputs.native_ui == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
-      - name: Detect change scope
-        id: scope
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-        run: node scripts/test-impact.mjs --base "$BASE_SHA" --github-output
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
 
       - name: Cache Rust dependencies
-        if: steps.scope.outputs.rust == 'true'
+        if: needs.scope.outputs.windows == 'true'
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
@@ -173,9 +207,24 @@ jobs:
         # 判据口径与本地一致（--locked），但不带 clippy / fmt；prep 由脚本用
         # node 直调脚本本体，不依赖 pnpm。Windows 专属代码只有这一层会跑，
         # 所以这里要完整 --lib 单测（--full-rust-tests）。
-        if: steps.scope.outputs.rust == 'true'
+        if: needs.scope.outputs.windows == 'true'
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          BASE_SHA: ${{ needs.scope.outputs.base }}
           PSTACK_BUNDLE_TAG: ${{ vars.PSTACK_BUNDLE_TAG || 'mirror/v0.15.51-aa9d1df' }}
         run: node scripts/test-impact.mjs --base "$BASE_SHA" --group windows --full-rust-tests
+
+      # Native Node bindings (e.g. Rolldown) need a real platform build when
+      # dependencies/build config change, without starting a second platform job.
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        if: needs.scope.outputs.native_ui == 'true'
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+
+      - name: Install native UI build dependencies
+        if: needs.scope.outputs.native_ui == 'true'
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Verify native UI build
+        if: needs.scope.outputs.native_ui == 'true'
+        run: pnpm run build:ui && pnpm run check:ui-bundle

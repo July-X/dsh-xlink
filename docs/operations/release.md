@@ -64,7 +64,7 @@
 
 - `setup-node` 为 pnpm store 建立缓存，依赖使用 `pnpm install --frozen-lockfile --prefer-offline`。
 - `Swatinem/rust-cache@v2` 的未签名 macOS Rust 质量检查统一使用 `ci-${runner.os}-${runner.arch}`，让日常 CI 在可信 `main` 保存的缓存可供发布质量检查恢复。轻量协议夹具使用独立 `protocol-fixture-*` key，只缓存其独立依赖图；签名构建保持原有 `release-*` key，不与质量检查共享编译缓存。工具链、清单、锁文件和相关环境仍由 action 纳入缓存键。
-- [macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 在 `main` 相关构建输入变更时触发。它在 `macos-15`（Apple Silicon）上为 `x86_64-apple-darwin` target 预热（交叉编译；`aarch64-apple-darwin` 条目暂时注释关闭），用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
+- [macOS 缓存预热](../../.github/workflows/desktop-release-cache.yml) 仅在 `main` Rust 工具链、Cargo 依赖、Cargo 配置或发布 workflow 变更时触发；纯前端依赖升级不再单独申请 Mac runner。它在 `macos-15`（Apple Silicon）上为 `x86_64-apple-darwin` target 预热（交叉编译；`aarch64-apple-darwin` 条目暂时注释关闭），用与签名构建相同的 runner、Rust 缓存配置和锁定的 Tauri 发布编译；精确命中时跳过编译，前缀命中时复用已有依赖并补齐缓存。它不读取签名密钥、不打包、不上传制品，缓存也不保存应用自身的编译产物；发版仍从 tag 对应的源码重编应用。
 - `macos-intel` target 使用 arm64 runner 交叉编译，Rust 缓存键用 `release-${{ runner.os }}-${{ matrix.target }}` 按 target 区分。`macos-15-intel` runner 排队更久、同一份壳的 release 编译实测 9～20 分钟，而 arm64 上约 5 分钟。首次启用交叉编译前先让 `main` 上的 `Warm macOS release cache` 跑完（或手动 `gh workflow run desktop-release-cache.yml --ref main`），再打 tag；否则 x86_64 依赖会在发布 job 里现编。
 - Rust 缓存仍只在 `main` 分支保存。PR 可以恢复允许的主分支缓存，但不保存；tag 可恢复默认分支上的匹配缓存，不保存只对本 tag 可见的新缓存。没有匹配键时正常冷构建，不把精确命中和前缀回退命中混为一谈。
 - `src-tauri/Cargo.toml` 使用 `lto = "thin"` 与 `codegen-units = 16`。这比完整 LTO 与单 codegen unit 更适合 CI 冷构建，同时保留 release 优化。
@@ -107,7 +107,7 @@
 | --- | --- | --- |
 | Windows x64 应用与 NSIS 安装包 | Authenticode 代码签名证书及私钥（或 Azure Trusted Signing 的账户 / 证书配置）；证书主体、指纹、有效期与续期负责人 | 未提供；`tauri.conf.json` 没有 `certificateThumbprint`，workflow 没有 `signtool` 步骤 |
 | macOS（当前发布仅 Intel）`.app` 与 `.dmg` | Apple Developer Program 的 Developer ID Application 证书与私钥、Team ID；notarization 凭据（App Store Connect API key 或 Apple ID + app-specific password） | 本机 keychain **0 valid identities**；CI secrets 只有 updater 两项；workflow 没有 `codesign` / `notarytool` / `stapler` 步骤 |
-| CI 注入与责任人 | 凭据作为受控 secrets 注入（不入库、不进入构建日志）；当前实际使用 `macos-15-intel`、`macos-15`（Apple Silicon，交叉编译 Intel 包）与 `windows-latest` | 仓库 Actions secrets 当前只有 `GITHUB_TOKEN`、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；证书归属、续期负责人与首次启用日期未登记 |
+| CI 注入与责任人 | 凭据作为受控 secrets 注入（不入库、不进入构建日志）；发布编排和 JS/协议校验使用 `ubuntu-latest`；原生发布仍使用 `macos-15`（Apple Silicon，交叉编译 Intel 包）与 `windows-latest` | 仓库 Actions secrets 当前只有 `GITHUB_TOKEN`、`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；证书归属、续期负责人与首次启用日期未登记 |
 
 将来接入时的顺序：先签应用与安装包 → macOS notarize 与 staple → 生成最终分发归档 → 再生成 updater 签名与 `latest.json`；被签名 / 摘要覆盖的字节此后不得修改。最终候选产物需要跑 `codesign --verify --deep --strict`、`spctl --assess`、`xcrun notarytool` / `stapler validate`，以及 Windows 的 `signtool verify /pa /all`（或 `Get-AuthenticodeSignature`），并核对 updater `.sig`、`latest.json` 与同一批字节。首次建立或更换签名身份的兼容影响（已安装用户、SmartScreen / Gatekeeper 信誉）必须单独记录，不能宣称签名会立刻消除所有提示。
 

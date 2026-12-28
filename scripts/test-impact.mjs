@@ -7,6 +7,7 @@
  *   - `--files a,b,c` 显式指定文件，不查 git；
  *   - `--base <ref>` 指定比较基准；空字符串或全 0 SHA 视为 `HEAD^`；
  *     无法解析时回退全文件范围并打印警告，不静默跳过；
+ *     `:full` 显式选择全文件范围（CI 缺少已验收基准时使用）；
  *   - `--plan` 只打印计划，不执行任何会写仓库或联网的命令；
  *   - `--json` 输出结构化 `{ base, changedFiles, commands, groups }`（同样只计划）；
  *   - `--group js|rust|windows|all` 选择执行组，本地默认 all；
@@ -125,6 +126,8 @@ export function resolveChangedFiles({ root = ROOT, baseRef, files = null } = {})
   if (files !== null && files !== undefined) {
     return { base: null, changedFiles: normalizeFileList(files), warning: null };
   }
+
+  if (baseRef === ':full') return fullScope(root, ':full', null);
 
   const explicit = baseRef !== undefined && baseRef !== null;
   let label = explicit ? String(baseRef) : 'origin/main';
