@@ -132,7 +132,7 @@ fn should_apply_resize(
     requested_provider: Option<&str>,
     current_provider: Option<&str>,
 ) -> bool {
-    wanted && gen_matches && requested_provider.map_or(true, |id| current_provider == Some(id))
+    wanted && gen_matches && requested_provider.is_none_or(|id| current_provider == Some(id))
 }
 
 fn state_provider_id(state: &serde_json::Value) -> Option<String> {
@@ -860,7 +860,10 @@ mod tests {
 
     #[test]
     fn popover_backdrop_is_transparent() {
-        assert_eq!(POPOVER_BACKDROP_TRANSPARENT, tauri::webview::Color(0, 0, 0, 0));
+        assert_eq!(
+            POPOVER_BACKDROP_TRANSPARENT,
+            tauri::webview::Color(0, 0, 0, 0)
+        );
     }
 
     #[test]

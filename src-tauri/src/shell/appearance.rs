@@ -473,10 +473,6 @@ pub(crate) fn shell_theme_preference() -> Option<Option<Theme>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(crate) fn shell_theme_is_light() -> bool {
-    shell_theme_preference() == Some(Some(Theme::Light))
-}
-
 #[cfg(target_os = "macos")]
 fn macos_system_theme() -> Option<Theme> {
     use objc2::{class, msg_send, runtime::AnyObject, MainThreadMarker};
