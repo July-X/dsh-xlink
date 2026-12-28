@@ -154,7 +154,9 @@ onBeforeUnmount(() => {
     @pointerenter="onPointerEnter"
     @pointerleave="onPointerLeave"
   >
-    <div ref="rootEl" class="quota-pop">
+    <div ref="rootEl" class="quota-pop-stage">
+      <div class="quota-pop-frame">
+        <div class="quota-pop">
       <div v-if="item" :key="item.id" class="quota-pop__inner">
         <header class="quota-pop__head">
           <span class="quota-pop__brand">
@@ -327,6 +329,8 @@ onBeforeUnmount(() => {
         </footer>
       </div>
       <div v-else class="quota-pop__empty">正在加载额度详情…</div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -337,12 +341,41 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100vh;
   overflow-y: auto;
-  background: var(--surface-raised);
+  background: transparent;
   color: var(--text);
-  border: 1px solid var(--border);
+  border: none;
   font-size: var(--fs-4);
   line-height: 1.4;
   user-select: none;
+}
+
+.quota-pop-stage {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 2px 8px 10px;
+}
+
+.quota-pop-frame {
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 5px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface-raised) 56%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  backdrop-filter: blur(10px) saturate(1.15);
+  box-shadow:
+    0 8px 20px -6px rgb(28 24 18 / 0.22),
+    0 2px 6px rgb(28 24 18 / 0.10),
+    inset 0 1px 0 rgb(255 255 255 / 0.65);
+}
+
+html.dark .quota-pop-frame {
+  background: color-mix(in srgb, var(--surface-raised) 58%, transparent);
+  border-color: color-mix(in srgb, var(--border) 82%, transparent);
+  box-shadow:
+    0 10px 24px -6px rgb(0 0 0 / 0.55),
+    0 2px 8px rgb(0 0 0 / 0.35),
+    inset 0 1px 0 rgb(255 255 255 / 0.10);
 }
 
 .quota-pop button:focus-visible {
@@ -354,6 +387,9 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   min-width: 0;
   padding: 10px 12px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-raised);
 }
 
 .quota-pop__inner {

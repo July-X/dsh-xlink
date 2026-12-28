@@ -338,6 +338,8 @@ test('SessionQuotaPopover 渲染完整多账号卡片、点击跳转立即隐藏
   const pop = readFileSync(new URL('../src/subscription/SessionQuotaPopover.vue', import.meta.url), 'utf8');
   const strip = readFileSync(new URL('../src/subscription/SessionQuotaStrip.vue', import.meta.url), 'utf8');
   assert.match(pop, /quota-pop-shell/);
+  assert.match(pop, /quota-pop-frame/);
+  assert.match(pop, /\.quota-pop\s*\{[\s\S]*?background:\s*var\(--surface-raised\);/);
   assert.match(pop, /nextTick/);
   assert.doesNotMatch(pop, /mode="out-in"/);
   assert.match(pop, /quota-pop__acct-card/);
