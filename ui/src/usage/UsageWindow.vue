@@ -437,7 +437,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--border);
   flex: none;
 }
@@ -463,8 +463,8 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   gap: 2px;
   margin-left: 6px;
   padding: 2px;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-extra-light);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-card);
 }
 .usage-range-btn {
@@ -512,6 +512,9 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   margin-top: 12px;
   flex-shrink: 0;
 }
+.usage-external-section:first-child {
+  margin-top: 0;
+}
 /* 外部工具标题栏由本组件渲染，所以布局 / 字号 / 提示色必须留在这里。
    UsageSourceStats 的 scoped 样式只作用于它自己的内部章节，不能借给这里。 */
 .usage-external-head {
@@ -542,8 +545,8 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   gap: 2px;
   margin-bottom: 10px;
   padding: 2px;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-extra-light);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-card);
 }
 .usage-source-tab {

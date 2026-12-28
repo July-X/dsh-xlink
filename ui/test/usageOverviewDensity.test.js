@@ -58,9 +58,9 @@ test('外部工具页签行保持紧凑，不再被 EP 的 32px 勾选框撑高'
 
 test('概览两栏与瓦片的间距收紧，但列数与跨列不变', () => {
   assert.equal(eff(['usagewin-main'], 'padding'), '8px 14px 8px', 'main 的上内边距回到 12px，标注区就高 4px');
-  assert.equal(eff(['usage-overview'], 'gap'), '24px', '概览 KPI 与热力图两栏间距按合同 §8.2 取 24px');
+  assert.equal(eff(['usage-overview'], 'gap'), '10px', '概览 KPI 与热力图两栏卡片间距取 10px');
   assert.equal(eff(['usage-overview-stats'], 'gap'), '5px', '瓦片之间的间距回到 6px');
-  assert.equal(eff(['usage-overview-heat'], 'padding-left'), '10px', '热力图左栏的留白回到 14px');
+  assert.equal(eff(['usage-overview-heat'], 'padding'), '7px 10px', '热力图卡片内边距保持紧凑');
   // 列数与跨列**不许动**：1 行放不下「最常用模型」的名字（会被截断），而且概览的
   // 高度由热力图那一栏支配，改成 1 行并不省高度。
   assert.equal(

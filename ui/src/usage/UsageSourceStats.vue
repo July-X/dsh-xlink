@@ -297,8 +297,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
     <el-empty v-if="empty && !note" :description="emptyDescription" />
 
     <template v-if="!empty">
-      <!-- 按天用量趋势 -->
-      <section class="usage-section">
+      <div class="usage-charts-grid">
+        <!-- 按天用量趋势 -->
+        <section class="usage-section usage-trend-section">
         <div class="usage-section-head">
           <h3>按天用量趋势</h3>
           <span class="usage-source-chip" :title="chipTitle">
@@ -414,6 +415,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
           </div>
         </div>
       </section>
+      </div>
     </template>
   </div>
 </template>
@@ -426,55 +428,64 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   flex-direction: column;
   min-width: 0;
   flex-shrink: 0;
+  container-type: inline-size;
 }
 .usage-source-stats--fill {
   flex: 1 0 auto;
 }
-/* 概览两栏：左栏整体信息（数字瓦片），右栏活跃热力图。
-   720px 最小窗宽下左 ~370 / 右 ~290，热力图 13 周列加图标配得下。 */
+/* 概览两栏：左栏整体信息（数字瓦片），右栏活跃热力图卡片。 */
 .usage-overview {
-  /* 合同 §8.2：KPI 与活跃热力图并排，左 1.4fr / 右 1fr。 */
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
-  gap: 24px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
   align-items: stretch;
 }
 .usage-overview-stats {
   flex: 1;
   min-width: 0;
   display: grid;
-  /* 3 列第一行（数字瓦片）+ 1 列第二行（最常用模型，整行宽）。
-     删掉「总用量」瓦片后 4 → 3+1，窄窗不会被挤换行；紧凑 padding 把
-     双行总高压到接近原本 4 卡单行的高度。 */
+  /* 3 列第一行（数字瓦片）+ 1 列第二行（最常用模型，跨 2 列）。 */
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
-  align-content: start;
+  align-content: stretch;
 }
-/* 右栏宽度贴热力图内容（不摊满剩余空间），空档归左栏的瓦片；
-   格子 9px + 2px 间距，13 周列约 143px，整块更紧凑。 */
+/* 右栏活跃热力图独立成一张 Kami 纸墨卡片。 */
 .usage-overview-heat {
-  flex: 0 0 auto;
   min-width: 0;
   position: relative;
-  border-left: 1px solid var(--el-border-color-extra-light);
-  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+  transition: border-color 0.16s ease;
+}
+.usage-overview-heat:hover {
+  border-color: var(--border);
 }
 .usage-summary-card.wide {
   grid-column: span 2;
 }
 .usage-summary-card {
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-extra-light);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-card);
-  /* 紧凑：4/8（之前 6/10），总高比单行 4 卡还省；
-     长标签交给 ellipsis + title。 */
   padding: 4px 9px;
   min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.usage-summary-card:hover {
+  border-color: var(--border);
+  box-shadow: 0 2px 6px var(--overlay-faint);
 }
 .usage-summary-label {
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
-  /* 行高压到 1.35：全局 1.5 的行高让这行占 18px（实测），一行标签省 3px。 */
+  color: var(--text-muted);
+  font-size: var(--fs-3);
   line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
@@ -484,6 +495,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   font-size: var(--fs-8);
   font-weight: 700;
   line-height: 1.3;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -496,23 +508,36 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   font-size: var(--fs-5);
   line-height: 1.6;
 }
+.usage-charts-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+  margin-top: 10px;
+  min-width: 0;
+  flex: 1 0 auto;
+}
 .usage-section {
-  margin-top: 12px;
-  /* main 里的各段**都不许被压扁**（`flex-shrink: 0`）：内容超出一屏时由 main
-     自己滚（`overflow-y: auto`），而不是把某一段挤成「内容比盒子高」——那一段
-     的内容于是溢出它的盒子，撞上下一段。
-     靠 `min-height: auto`（自动最小尺寸）托不住：自动最小尺寸按 **min-content**
-     算，而外部那一段里有**百分比高度**的日柱条（高度百分比在高度不定的祖先里
-     按 auto 处理），min-content 高度因此偏小，那一段照样会被压扁。 */
+  margin-top: 0;
+  padding: 11px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+  min-width: 0;
+  /* main 里的各段**都不许被压扁**（`flex-shrink: 0`）。 */
   flex-shrink: 0;
+  transition: border-color 0.16s ease;
+}
+.usage-section:hover {
+  border-color: var(--border);
+}
+.usage-trend-section {
+  display: flex;
+  flex-direction: column;
 }
 .usage-model-section {
   display: flex;
   flex-direction: column;
-  /* `flex: 1 1 auto` 而不是 `1 1 0`：有富余空间时这一段照样吸收（圆环保持垂直
-     居中），内容超出一屏时它**不许被压扁**——`flex-shrink: 0` 加上
-     `min-height: auto`（默认的自动最小尺寸）两道保险，超出部分交给
-     `.usagewin-main` 统一滚。 */
   flex: 1 0 auto;
 }
 .usage-model-section .usage-section-head {
@@ -524,13 +549,20 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   gap: 10px;
   margin-bottom: 10px;
 }
+.usage-charts-grid .usage-section-head {
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border-soft);
+}
 .usage-section-head h3 {
   margin: 0;
   font-size: var(--fs-subtitle);
 }
 .usage-section-hint {
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 /* 数据来源标记：工作台与外部页签各有自己的账，不能混。 */
 .usage-source-chip {
@@ -651,7 +683,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 .usage-trend-y {
   position: relative;
   width: 44px;
-  height: 130px;
+  height: 124px;
 }
 .usage-trend-y-label {
   position: absolute;
@@ -664,7 +696,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 .usage-trend-plot {
   position: relative;
   flex: 1;
-  height: 150px;
+  height: 144px;
 }
 .usage-trend-grids {
   position: absolute;
@@ -782,24 +814,21 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 }
 .usage-models {
   display: flex;
-  gap: 24px;
-  align-items: stretch;
-  /* 模型区按内容高度排：内部不再自带滚动，超出部分由 `.usagewin-main` 统一滚。
-     `overflow: hidden` 必须去掉——它把这个盒子变成滚动容器，而**滚动容器的
-     min-content 高度按 0 算**，于是它上面那一段的自动最小尺寸塌成 0，整段被
-     压扁、底部被裁。改成 `visible` 之后，自动最小尺寸按内容算，压不下去。 */
+  gap: 14px;
+  align-items: center;
+  /* 模型区按内容高度排：内部不再自带滚动，超出部分由 `.usagewin-main` 统一滚。 */
   flex: 1 1 auto;
   overflow: visible;
 }
 .usage-donut-wrap {
-  flex: 0 0 170px;
+  flex: 0 0 128px;
   display: flex;
   justify-content: center;
   align-items: center;
 }
 .usage-donut {
-  width: 170px;
-  height: 170px;
+  width: 128px;
+  height: 128px;
 }
 .usage-donut circle {
   fill: none;
@@ -819,15 +848,19 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   flex: 1;
   min-width: 0;
   /* 列表**全部展示**，不出内部纵向滚动条（2026-10-25 用户要求）。 */
-  margin-bottom: 8px;
+  margin-bottom: 0;
 }
 .usage-model-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 2px 2px;
-  border-bottom: 1px solid var(--el-border-color-extra-light);
-  font-size: var(--fs-5);
+  padding: 4px 2px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: var(--fs-4);
+  font-variant-numeric: tabular-nums;
+}
+.usage-model-row:last-child {
+  border-bottom: none;
 }
 .usage-model-chip {
   width: 10px;
@@ -843,9 +876,9 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   text-overflow: ellipsis;
 }
 .usage-model-provider {
-  color: var(--text-secondary);
-  font-size: var(--fs-5);
-  max-width: 30%;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+  max-width: 28%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -859,5 +892,26 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   color: var(--text-secondary);
   min-width: 52px;
   text-align: right;
+}
+@container (max-width: 799px) {
+  .usage-charts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container (max-width: 639px) {
+  .usage-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .usage-models {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-summary-card,
+  .usage-overview-heat,
+  .usage-section {
+    transition: none;
+  }
 }
 </style>
