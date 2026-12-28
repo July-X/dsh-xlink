@@ -826,7 +826,7 @@ async function onSubmitAdd({ label, apiKey }) {
 .accounts-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   width: 100%;
   max-width: 1120px;
   min-width: 0;
@@ -835,7 +835,7 @@ async function onSubmitAdd({ label, apiKey }) {
 .accounts-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 310px;
-  gap: 16px;
+  gap: 14px;
   align-items: start;
   min-width: 0;
 }
@@ -843,7 +843,7 @@ async function onSubmitAdd({ label, apiKey }) {
 .accounts-main {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -863,12 +863,12 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-banner {
-  padding: 12px 16px;
+  padding: 8px 14px;
 }
 
 .accounts-card {
-  padding: 15px 18px;
-  gap: 12px;
+  padding: 10px 14px;
+  gap: 8px;
   transition: border-color 0.16s ease;
 }
 
@@ -877,13 +877,13 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-history {
-  padding: 15px 16px;
-  gap: 10px;
+  padding: 10px 14px;
+  gap: 8px;
 }
 
 .accounts-card .card-head,
 .accounts-history .card-head {
-  padding-bottom: 10px;
+  padding-bottom: 7px;
 }
 
 .accounts-card .card-head::before,
@@ -904,7 +904,7 @@ async function onSubmitAdd({ label, apiKey }) {
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  padding: 28px 10px;
+  padding: 18px 10px;
   text-align: center;
   color: var(--text-secondary);
   font-size: var(--fs-4);
@@ -921,7 +921,7 @@ async function onSubmitAdd({ label, apiKey }) {
   padding: 0;
   display: flex;
   flex-direction: column;
-  max-height: 520px;
+  max-height: 440px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -931,7 +931,7 @@ async function onSubmitAdd({ label, apiKey }) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 10px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--border-soft);
   min-width: 0;
 }
@@ -1091,7 +1091,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 .accounts-guard {
   display: flex;
   flex-direction: column;
-  padding: 7px 12px;
+  padding: 5px 10px;
   background: var(--overlay-faint);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
@@ -1291,8 +1291,8 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 14px;
-  padding: 11px 14px;
+  gap: 6px 12px;
+  padding: 7px 12px;
   border-top: 1px solid var(--border-soft);
   border-radius: 0;
   min-width: 0;
@@ -1334,9 +1334,10 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 
 .accounts-row__main {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   min-width: 0;
   flex: 1 1 240px;
 }
@@ -1354,8 +1355,8 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  padding-left: 26px;
+  gap: 4px 8px;
+  padding-left: 0;
   min-width: 0;
   max-width: 100%;
 }

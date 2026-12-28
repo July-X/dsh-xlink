@@ -329,14 +329,16 @@ watch(
             <div class="plan-provider-content">
               <div v-for="(item, index) in row.balances" :key="index" :title="item.tip" class="plan-balance-block">
                 <div class="plan-balance">
-                  <span class="plan-balance-label">{{ item.label }}</span>
+                  <div class="plan-balance-left">
+                    <span class="plan-balance-label">{{ item.label }}</span>
+                    <span v-if="item.parts.length" class="plan-balance-detail">
+                      <span v-for="part in item.parts" :key="part">{{ part }}</span>
+                    </span>
+                  </div>
                   <span v-if="row.provider.is_available === false" class="plan-balance-unavailable">
                     {{ unavailableText(row.provider) }}
                   </span>
                   <strong class="plan-balance-total">{{ item.total }}</strong>
-                </div>
-                <div v-if="item.parts.length" class="plan-balance-detail">
-                  <span v-for="part in item.parts" :key="part">{{ part }}</span>
                 </div>
               </div>
               <PartitionErrorTip :provider="row.provider" />
@@ -463,7 +465,7 @@ watch(
 /* 本卡沿用概览页的紧凑内边距：整页只有这一张卡，默认 16px 会把它撑得比
    原概览里松一档，读数与进度条的密度会变。 */
 .card {
-  padding: 6px 8px;
+  padding: 2px 0;
   gap: 4px;
 }
 /* 分区刷新按钮：复用年龄胶囊外观，但可点击；禁用（查询中）降透明度。 */
@@ -504,27 +506,27 @@ watch(
 .plan-table {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-top: 6px;
+  gap: 10px;
+  padding-top: 4px;
 }
 .plan-skeleton {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 .plan-balance-grid,
 .plan-quota-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
   align-items: stretch;
 }
 .plan-provider {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
-  padding: 14px 16px;
+  padding: 11px 14px;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-card);
   background: var(--surface-raised);
@@ -535,7 +537,8 @@ watch(
   box-shadow: 0 2px 8px var(--overlay-faint);
 }
 .plan-provider--balance {
-  gap: 10px;
+  gap: 6px;
+  padding: 10px 14px;
 }
 .plan-provider-head {
   display: flex;
@@ -545,7 +548,7 @@ watch(
   min-width: 0;
 }
 .plan-provider-head--divided {
-  padding-bottom: 10px;
+  padding-bottom: 7px;
   border-bottom: 1px solid var(--border-soft);
 }
 .plan-provider-sub {
@@ -564,15 +567,15 @@ watch(
 .plan-accounts-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 .plan-account-group {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
   min-width: 0;
-  padding: 9px 12px;
+  padding: 7px 10px;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
   background: var(--surface);
@@ -655,7 +658,7 @@ watch(
 .plan-account-tiers {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
   min-width: 0;
 }
 .plan-account-tier-line {
@@ -679,14 +682,14 @@ watch(
 .plan-tiers-bars {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 6px;
   min-width: 0;
 }
 .plan-provider-time {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 9px;
+  gap: 6px;
   min-width: 78px;
   color: var(--text-muted);
   font-size: var(--fs-2);
@@ -694,7 +697,7 @@ watch(
   text-align: right;
 }
 .plan-provider-reset {
-  min-height: 20px;
+  min-height: 18px;
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
@@ -783,7 +786,7 @@ watch(
   grid-template-columns: 32px minmax(0, 1fr) 64px;
   align-items: center;
   gap: 10px;
-  min-height: 20px;
+  min-height: 18px;
 }
 .plan-tier-row .plan-bar {
   margin-top: 0;
@@ -833,8 +836,8 @@ watch(
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: rgba(var(--logo-rgb, 46, 118, 246), 0.12);
 }
@@ -948,6 +951,13 @@ html.dark .plan-provider-logo--opencode_go .plan-provider-mark {
   gap: 10px;
   margin-top: 0;
 }
+.plan-balance-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  min-width: 0;
+}
 .plan-balance-label {
   color: var(--text-muted);
   font-size: var(--fs-4);
@@ -966,14 +976,13 @@ html.dark .plan-provider-logo--opencode_go .plan-provider-mark {
   font-size: var(--fs-4);
 }
 .plan-balance-detail {
-  display: flex;
-  align-items: center;
+  display: inline-flex;
+  align-items: baseline;
   flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 6px 14px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border-soft);
+  gap: 2px 10px;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
   color: var(--text-secondary);
   font-size: var(--fs-4);
   font-variant-numeric: tabular-nums;
