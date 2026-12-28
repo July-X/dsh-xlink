@@ -9,8 +9,6 @@ on:
       - 'rust-toolchain.toml'
       - '**/.cargo/config*'
       - 'src-tauri/Cargo.*'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
       - '.github/workflows/desktop-release*.yml'
   workflow_dispatch:
 

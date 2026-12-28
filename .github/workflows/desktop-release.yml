@@ -30,7 +30,7 @@ concurrency:
 jobs:
   preflight:
     name: Preflight
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -41,6 +41,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
 
       - name: Resolve pstack bundle tag
         id: pstack
@@ -99,10 +103,6 @@ jobs:
           fi
           echo "pstack bundle tag: $tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 24
 
       - name: Validate source and version
         id: meta
@@ -198,7 +198,7 @@ jobs:
   quality-js:
     name: JavaScript, protocol and UI
     needs: preflight
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -279,9 +279,13 @@ jobs:
     name: Quality gates
     if: ${{ always() }}
     needs: [quality-js, quality-rust]
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
 
       - name: Require every quality check to pass
         env:
@@ -510,7 +514,7 @@ jobs:
     name: Publish release
     needs: [preflight, quality, build]
     if: ${{ always() && needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.build.result == 'success' }}
-    runs-on: macos-15-intel
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:

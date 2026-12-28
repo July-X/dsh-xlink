@@ -111,10 +111,8 @@ test('发布 quality job 保留完整清单并先生成内置资源；日常 CI 
       runs.some((run) => run.startsWith('node scripts/test-impact.mjs') && /--base\b/.test(run) && groupPattern.test(run)),
       `desktop-ci/${job} 必须通过 test-impact 按 --base 变更范围执行`,
     );
-    assert.ok(
-      runs.some((run) => run.startsWith('node scripts/test-impact.mjs') && /--github-output\b/.test(run)),
-      `desktop-ci/${job} 必须先 detect 变更范围`,
-    );
+    assert.match(quality, /needs: scope/, `desktop-ci/${job} 必须在 Runner 分配前完成范围检测`);
+    assert.match(quality, /BASE_SHA: \$\{\{ needs.scope.outputs.base \}\}/);
     assert.ok(!runs.some((run) => /^(?:pnpm|npm) run check:js\b|^npm run check:rust:(?:fmt|tests)\b/.test(run)));
     assert.ok(!runs.some((run) => /^cargo\b/.test(run)), 'Rust 检查由 test-impact 脚本安排');
   }
