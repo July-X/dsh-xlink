@@ -142,7 +142,7 @@ test('体验开关行：名称 + 实验 chip + ⓘ + 开关，落在端口分组
   const row = experienceRow();
   assert.match(row, /<span class="minimax-wordmark">MiniMax<\/span> 内核体验/,
     '「MiniMax」用手写体类挂在词本身，中文说明仍是正文字族');
-  assert.match(row, /class="origin-chip settings-experience-chip">实验</,
+  assert.match(row, /class="origin-chip settings-experience-chip">Beta</,
     '「实验」chip 复用来源 chip 的现有形状');
   assert.match(row, /class="card-info-icon" tabindex="0" :aria-label="EXPERIENCE_NOTE"/,
     'ⓘ 必须可聚焦，可访问名与 tooltip 内容取同一常量');

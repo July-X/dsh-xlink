@@ -57,8 +57,8 @@ watch(() => [store.activePanel, mcodeExperience.value], ([panel, experience]) =>
 // main.js 同步打在 body 上的平台类决定「环境回退与诊断」落哪栏——不用异步的
 // avTrustStore.supported，免得首帧先画在一栏、状态回来后整张卡跳到另一栏。
 const isWindowsPlatform = document.body.classList.contains('platform-windows');
-const WINDOWS_RENDERING_LABEL = '字体显示优化（实验）';
-const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）';
+const WINDOWS_RENDERING_LABEL = '字体显示优化（Beta）';
+const GRAYSCALE_AA_LABEL = '灰度抗锯齿（Beta）';
 const GRAYSCALE_AA_RESTART_HINT = '重启 dsh-xlink 后生效。';
 const port = ref(undefined);
 // 固定值（默认 web）：保存时仍要原样回传，否则 Rust 侧的合并会把 profile 覆盖。
@@ -361,7 +361,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
         <div class="settings-experience">
           <span class="settings-experience__name">
             <span class="minimax-wordmark">MiniMax</span> 内核体验
-            <span class="origin-chip settings-experience-chip">实验</span>
+            <span class="origin-chip settings-experience-chip">Beta</span>
             <el-tooltip placement="bottom-start" :show-after="80">
               <template #content>
                 <div class="card-info-tooltip">{{ EXPERIENCE_NOTE }}</div>
@@ -382,7 +382,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
         <fieldset class="settings-port-group settings-acp-group">
           <legend>
             <span class="gemini-wordmark">Gemini · Antigravity</span>
-            <span class="settings-port-kind">实验</span>
+            <span class="settings-port-kind">Beta</span>
             <el-tooltip placement="bottom-start" :show-after="80">
               <template #content>
                 <div class="card-info-tooltip">{{ ACP_NOTE }}</div>
@@ -410,7 +410,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
           </el-form-item>
         </fieldset>
         <fieldset v-if="mcodeExperience" class="settings-port-group settings-port-group--experimental">
-          <legend><span class="minimax-wordmark">MiniMax</span> <span class="settings-port-kind">实验内核</span></legend>
+          <legend><span class="minimax-wordmark">MiniMax</span> <span class="settings-port-kind">Beta 内核</span></legend>
           <el-form-item label="Web UI 端口">
             <div class="btn-row settings-port-row">
               <el-input-number

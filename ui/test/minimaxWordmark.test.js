@@ -113,7 +113,7 @@ test('设置页端口分组标题的 MiniMax 也用手写体', () => {
   const settings = read('ui/src/shell/SettingsPanel.vue');
   assert.match(
     settings,
-    /<legend><span class="minimax-wordmark">MiniMax<\/span> <span class="settings-port-kind">实验内核<\/span><\/legend>/,
+    /<legend><span class="minimax-wordmark">MiniMax<\/span> <span class="settings-port-kind">Beta 内核<\/span><\/legend>/,
   );
 });
 

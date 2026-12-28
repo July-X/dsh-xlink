@@ -59,7 +59,7 @@ test('设置页只在 Windows 显示灰度抗锯齿开关，并明确提示重�
   assert.match(block, /OLED \/ 高 DPI 可试/);
   assert.match(block, /\{\{\s*GRAYSCALE_AA_RESTART_HINT\s*\}\}/);
   assert.doesNotMatch(block, /dev \/ release/, '面向用户的说明不介绍构建形态');
-  assert.match(script, /const GRAYSCALE_AA_LABEL = '灰度抗锯齿（实验）'/);
+  assert.match(script, /const GRAYSCALE_AA_LABEL = '灰度抗锯齿（Beta）'/);
   assert.match(
     script,
     /const GRAYSCALE_AA_RESTART_HINT = '重启 dsh-xlink 后生效。'/,

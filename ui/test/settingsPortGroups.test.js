@@ -11,7 +11,7 @@ const luminance = (hex) => {
 };
 
 test('实验标识与边框共用主题色，明暗下文字满足 4.5:1', () => {
-  assert.match(panel, /实验内核/);
+  assert.match(panel, /Beta 内核/);
   assert.match(panel, /稳定内核/);
   assert.doesNotMatch(panel, /\.settings-port-group--experimental\s*\{[^}]*border-color/);
   assert.match(panel, /\.settings-port-group--experimental legend\s*\{[^}]*color: var\(--experimental\)/);
@@ -49,10 +49,10 @@ test('Antigravity 分组用 Gemini 品牌色，不沿用实验粉，标识只写
   assert.match(panel, /\.settings-acp-group\s*\{[^}]*border-color: var\(--brand-gemini\)/);
   const legend = panel.match(/<fieldset class="settings-port-group settings-acp-group">[\s\S]*?<legend>([\s\S]*?)<\/legend>/)?.[1] ?? '';
   assert.match(legend, /<span class="gemini-wordmark">Gemini · Antigravity<\/span>/);
-  assert.match(legend, /<span class="settings-port-kind">实验<\/span>/);
+  assert.match(legend, /<span class="settings-port-kind">Beta<\/span>/);
   assert.match(theme, /\.gemini-wordmark\s*\{[^}]*font-family: var\(--font-hand\)/);
   assert.match(theme, /\.gemini-wordmark\s*\{[^}]*color: var\(--brand-gemini\)/);
-  assert.doesNotMatch(legend, /实验内核/);
+  assert.doesNotMatch(legend, /Beta 内核/);
   assert.doesNotMatch(legend, /experimental/);
   const blocks = [theme.split('html.dark {')[0], theme.split('html.dark {')[1]];
   for (const block of blocks) {

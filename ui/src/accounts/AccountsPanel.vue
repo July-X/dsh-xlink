@@ -334,7 +334,7 @@ async function onSubmitAdd({ label, apiKey }) {
           <h2>
             <span class="card-title-icon" aria-hidden="true"><el-icon><User /></el-icon></span>
             自动切换账号
-            <el-tag size="small" type="info" effect="plain">实验</el-tag>
+            <el-tag size="small" type="info" effect="plain">Beta</el-tag>
             <el-tooltip placement="bottom-start" :show-after="80" :content="POLICY_TIP">
               <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="POLICY_TIP"><InfoFilled /></el-icon>
             </el-tooltip>
