@@ -33,6 +33,7 @@ const OPEN_DELAY_MS = 100;
 const CLOSE_DELAY_MS = 180;
 const POLL_INTERVAL_MS = 5 * 60_000;
 const SWITCH_PULSE_MS = 2200;
+const CAROUSEL_INTERVAL_MS = 3500;
 
 const stripEl = useTemplateRef('stripEl');
 const hoveredProviderId = shallowRef(null);
@@ -40,6 +41,8 @@ const justSwitchedId = shallowRef(null);
 const popoverOpen = shallowRef(false);
 const popoverInside = shallowRef(false);
 const lastAnchor = shallowRef(null);
+const carouselTick = shallowRef(0);
+const prefersReducedMotion = shallowRef(false);
 let keyboardTrigger = null;
 let pushSeq = 0;
 
@@ -47,6 +50,8 @@ let openTimer = null;
 let closeTimer = null;
 let pulseTimer = null;
 let pollTimer = null;
+let carouselTimer = null;
+let reducedMotionMql = null;
 let disposeAccounts;
 // 挂载时读回的是持久化的上次切换（可能几天前），只对挂载之后的新切换闪烁。
 let lastSeenSwitchAt = Date.now();
@@ -57,6 +62,32 @@ const items = computed(() => buildSessionQuotaItems(subscription.data, accountsS
 const visible = computed(() => items.value.length > 0);
 const isRefreshingAll = computed(() => subscription.loading || subscription.initialLoading);
 const hoveredItem = computed(() => items.value.find((entry) => entry.id === hoveredProviderId.value) ?? null);
+const hasCarousel = computed(() => items.value.some((entry) => Array.isArray(entry.slides) && entry.slides.length > 1));
+const carouselPaused = computed(() => hoveredProviderId.value !== null || popoverOpen.value || prefersReducedMotion.value);
+
+function syncCarouselTimer() {
+  if (carouselTimer) {
+    clearInterval(carouselTimer);
+    carouselTimer = null;
+  }
+  if (!hasCarousel.value || carouselPaused.value || disposed) return;
+  carouselTimer = setInterval(() => {
+    if (!document.hidden) carouselTick.value += 1;
+  }, CAROUSEL_INTERVAL_MS);
+}
+
+function onReducedMotionChange(event) {
+  prefersReducedMotion.value = Boolean(event?.matches);
+}
+
+function activeSlide(entry) {
+  const slides = entry.slides;
+  if (!Array.isArray(slides) || slides.length === 0) {
+    return { key: 'summary', label: '', fullLabel: '', value: entry.summaryText, tone: entry.summaryTone };
+  }
+  if (slides.length === 1) return slides[0];
+  return slides[carouselTick.value % slides.length];
+}
 
 function registerListener(event, handler) {
   let pending;
@@ -211,6 +242,10 @@ function onRefreshAll() {
 }
 
 function chipTitle(entry) {
+  if (Array.isArray(entry.slides) && entry.slides.length > 1) {
+    const detail = entry.slides.map((s) => (s.fullLabel || s.label ? `${s.fullLabel || s.label} ${s.value}` : s.value)).join('，');
+    return `${entry.label} 剩余 ${detail}`;
+  }
   return `${entry.label} 剩余 ${entry.summaryText}`;
 }
 
@@ -291,7 +326,17 @@ watch(
   },
 );
 
+watch([hasCarousel, carouselPaused], () => {
+  syncCarouselTimer();
+}, { immediate: true });
+
 onMounted(() => {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    reducedMotionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    prefersReducedMotion.value = Boolean(reducedMotionMql?.matches);
+    reducedMotionMql?.addEventListener?.('change', onReducedMotionChange);
+  }
+  syncCarouselTimer();
   loadSubscriptionSummary();
   disposeAccounts = followAccounts();
   registerListener('account-switch-changed', () => {
@@ -339,8 +384,12 @@ onBeforeUnmount(() => {
   clearTimers();
   if (pulseTimer) clearTimeout(pulseTimer);
   if (pollTimer) clearInterval(pollTimer);
+  if (carouselTimer) clearInterval(carouselTimer);
   pulseTimer = null;
   pollTimer = null;
+  carouselTimer = null;
+  reducedMotionMql?.removeEventListener?.('change', onReducedMotionChange);
+  reducedMotionMql = null;
   disposeAccounts?.();
   for (const off of unlisteners.splice(0)) {
     try {
@@ -363,7 +412,7 @@ onBeforeUnmount(() => {
       type="button"
       class="session-quota-chip"
       :class="[
-        `is-${entry.summaryTone}`,
+        `is-${activeSlide(entry).tone}`,
         {
           'is-hovered': hoveredProviderId === entry.id && popoverOpen,
           'is-just-switched': justSwitchedId === entry.id,
@@ -386,7 +435,24 @@ onBeforeUnmount(() => {
         <img class="session-quota-chip__mark" :src="entry.logo" alt="" />
       </span>
       <span v-if="entry.regionTag" class="session-quota-chip__region">{{ entry.regionTag }}</span>
-      <span class="session-quota-chip__val">{{ entry.summaryText }}</span>
+      <span v-if="entry.slides && entry.slides.length > 1" class="session-quota-chip__ticker">
+        <span
+          v-for="s in entry.slides"
+          :key="`sz-${s.key}`"
+          class="session-quota-chip__sizer"
+          aria-hidden="true"
+        >
+          <span v-if="s.label" class="session-quota-chip__slide-label">{{ s.label }}</span>
+          <span class="session-quota-chip__val">{{ s.value }}</span>
+        </span>
+        <Transition name="quota-slide">
+          <span :key="activeSlide(entry).key" class="session-quota-chip__slide">
+            <span v-if="activeSlide(entry).label" class="session-quota-chip__slide-label">{{ activeSlide(entry).label }}</span>
+            <span class="session-quota-chip__val">{{ activeSlide(entry).value }}</span>
+          </span>
+        </Transition>
+      </span>
+      <span v-else class="session-quota-chip__val">{{ activeSlide(entry).value }}</span>
       <span
         v-if="entry.hasWarning"
         class="session-quota-chip__dot is-warn"
@@ -519,6 +585,57 @@ html.dark .session-quota-chip__logo--opencode_go .session-quota-chip__mark {
   line-height: 1;
 }
 
+.session-quota-chip__ticker {
+  position: relative;
+  display: inline-grid;
+  align-items: center;
+  height: 18px;
+  overflow: hidden;
+}
+
+.session-quota-chip__sizer {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.session-quota-chip__slide {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 3px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.session-quota-chip__slide-label {
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.quota-slide-enter-active,
+.quota-slide-leave-active {
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.quota-slide-enter-from {
+  opacity: 0;
+  transform: translateY(7px);
+}
+
+.quota-slide-leave-to {
+  opacity: 0;
+  transform: translateY(-7px);
+}
+
 .session-quota-chip__dot {
   flex: none;
   width: 5px;
@@ -597,7 +714,9 @@ html.dark .session-quota-chip__logo--opencode_go .session-quota-chip__mark {
 
 @media (prefers-reduced-motion: reduce) {
   .session-quota-chip,
-  .session-quota-strip__refresh {
+  .session-quota-strip__refresh,
+  .quota-slide-enter-active,
+  .quota-slide-leave-active {
     transition: none;
   }
   .session-quota-chip.is-just-switched,

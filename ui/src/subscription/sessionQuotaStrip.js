@@ -69,6 +69,28 @@ export function guardThresholdForTier(tierName, guard) {
   return null;
 }
 
+export function compactTierLabel(tierName) {
+  const raw = String(tierName || '').trim();
+  if (!raw) return '';
+  return raw
+    .replace(/^Claude\/GPT\b/i, 'C/G')
+    .replace(/^Gemini\b/i, 'Gem');
+}
+
+function tierSlideTone(tier, accountContext) {
+  if (accountContext?.conflict) return 'danger';
+  if (tier.unlimited) return 'normal';
+  if (!Number.isFinite(tier.percent)) return 'muted';
+  if (tier.percent < 20) return 'danger';
+  const nearGuard = Boolean(
+    accountContext?.autoSwitchEnabled &&
+    tier.guardRemainingThreshold != null &&
+    tier.percent <= tier.guardRemainingThreshold + 10,
+  );
+  if (tier.percent < 40 || nearGuard) return 'warning';
+  return 'normal';
+}
+
 export function buildProviderAccountContext(providerId, accountsState, now = Date.now()) {
   const mapping = SUBSCRIPTION_ACCOUNT_POOL[providerId];
   if (!mapping || !accountsState) return null;
@@ -315,6 +337,32 @@ export function buildSessionQuotaItems(subscriptionData, accountsState, now = Da
     );
     const hasAutoSwitch = Boolean(accountContext?.autoSwitchEnabled && accountContext.totalCount > 1);
 
+    let slides;
+    if (provider.kind === PLAN_KIND) {
+      const valid = tiers.filter((tier) => !tier.missing && (tier.unlimited || Number.isFinite(tier.percent)));
+      if (valid.length >= 2) {
+        slides = valid.map((tier) => ({
+          key: tier.name,
+          label: compactTierLabel(tier.name),
+          fullLabel: tier.name,
+          value: tier.unlimited ? '∞' : `${tier.percent}%`,
+          tone: tierSlideTone(tier, accountContext),
+        }));
+      } else {
+        slides = [{ key: 'summary', label: '', fullLabel: '', value: summaryText, tone: summaryTone }];
+      }
+    } else if (balances.length >= 2) {
+      slides = balances.map((b, i) => ({
+        key: `${b.label}-${i}`,
+        label: b.label,
+        fullLabel: b.label,
+        value: b.total,
+        tone: summaryTone,
+      }));
+    } else {
+      slides = [{ key: 'summary', label: '', fullLabel: '', value: summaryText, tone: summaryTone }];
+    }
+
     return {
       id: provider.id,
       label: provider.label,
@@ -323,6 +371,7 @@ export function buildSessionQuotaItems(subscriptionData, accountsState, now = Da
       regionTag,
       summaryText,
       summaryTone,
+      slides,
       hasWarning,
       hasAutoSwitch,
       shortState,

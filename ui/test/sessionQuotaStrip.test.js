@@ -30,6 +30,7 @@ Object.defineProperty(globalThis, 'navigator', {
 const { hideProvider } = await import('../src/subscription/subscription.js');
 const {
   buildSessionQuotaItems,
+  compactTierLabel,
   formatAccountQuotaInline,
   formatCooldownCompact,
   formatProviderQuotaInline,
@@ -352,7 +353,7 @@ test('SubscriptionUsageCard 多账号模式只展示逐账号额度，不混入�
   const card = readFileSync(new URL('../src/subscription/SubscriptionUsageCard.vue', import.meta.url), 'utf8');
   assert.match(card, /plan-accounts-list/);
   assert.match(card, /plan-account-group/);
-  assert.match(card, /plan-account-meta-col/);
+  assert.match(card, /plan-account-meta/);
   assert.match(card, /plan-account-tiers/);
   assert.match(card, /is-active/);
   assert.match(card, /plan-account-active/);
@@ -368,4 +369,88 @@ test('SessionQuotaStrip 点击套餐详情跳转到「套餐额度」页签', ()
     strip,
     /payload\.type === 'open-usage'[\s\S]{0,120}pendingUsageTab\.value = 'subscription';/
   );
+});
+
+test('compactTierLabel 缩写长分组前缀并保留短窗口名', () => {
+  assert.equal(compactTierLabel('Gemini 7d'), 'Gem 7d');
+  assert.equal(compactTierLabel('Gemini 5h'), 'Gem 5h');
+  assert.equal(compactTierLabel('Claude/GPT 7d'), 'C/G 7d');
+  assert.equal(compactTierLabel('Claude/GPT 5h'), 'C/G 5h');
+  assert.equal(compactTierLabel('5h'), '5h');
+  assert.equal(compactTierLabel('7d'), '7d');
+  assert.equal(compactTierLabel('1mo'), '1mo');
+});
+
+test('buildSessionQuotaItems 为多窗口输出独立 slides 与语义色，单窗口/余额/错误仅输出 1 项', () => {
+  const now = 1_700_000_000_000;
+  const items = buildSessionQuotaItems(
+    {
+      providers: [
+        {
+          id: 'antigravity',
+          label: 'Antigravity',
+          kind: 'plan',
+          configured: true,
+          tiers: [
+            { name: 'Gemini 7d', remaining_percent: 71 },
+            { name: 'Gemini 5h', remaining_percent: 87 },
+            { name: 'Claude/GPT 7d', remaining_percent: 13 },
+            { name: 'Claude/GPT 5h', remaining_percent: 100 },
+          ],
+        },
+        {
+          id: 'minimax_cn',
+          label: 'MiniMax-CN',
+          kind: 'plan',
+          configured: true,
+          tiers: [
+            { name: '5h', remaining_percent: 90 },
+            { name: '7d', remaining_percent: 32 },
+          ],
+        },
+        {
+          id: 'openai_codex',
+          label: 'Codex',
+          kind: 'plan',
+          configured: true,
+          tiers: [{ name: '7d', remaining_percent: 80 }],
+        },
+        {
+          id: 'deepseek',
+          label: 'DeepSeek',
+          kind: 'balance',
+          configured: true,
+          is_available: true,
+          balances: [{ currency: 'CNY', total: '33.21' }],
+        },
+      ],
+    },
+    baseAccounts(),
+    now,
+  );
+
+  assert.deepEqual(
+    items[0].slides.map((s) => ({ label: s.label, value: s.value, tone: s.tone })),
+    [
+      { label: 'Gem 7d', value: '71%', tone: 'normal' },
+      { label: 'Gem 5h', value: '87%', tone: 'normal' },
+      { label: 'C/G 7d', value: '13%', tone: 'danger' },
+      { label: 'C/G 5h', value: '100%', tone: 'normal' },
+    ],
+  );
+  assert.equal(items[0].hasWarning, true, '任一窗口 danger 时芯片仍保留预警红点');
+  assert.equal(items[1].slides.length, 2);
+  assert.equal(items[1].slides[1].tone, 'warning');
+  assert.equal(items[2].slides.length, 1);
+  assert.equal(items[3].slides.length, 1);
+});
+
+test('SessionQuotaStrip 多窗口轮播包含等宽占位、纵向过渡与悬停/动效降级暂停', () => {
+  const strip = readFileSync(new URL('../src/subscription/SessionQuotaStrip.vue', import.meta.url), 'utf8');
+  assert.match(strip, /session-quota-chip__ticker/);
+  assert.match(strip, /session-quota-chip__sizer/);
+  assert.match(strip, /<Transition name="quota-slide">/);
+  assert.match(strip, /hoveredProviderId\.value !== null \|\| popoverOpen\.value \|\| prefersReducedMotion\.value/);
+  assert.match(strip, /reducedMotionMql\?\.removeEventListener\?\.\('change', onReducedMotionChange\)/);
+  assert.match(strip, /quota-slide-enter-active/);
 });
