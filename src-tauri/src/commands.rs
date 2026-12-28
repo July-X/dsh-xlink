@@ -568,6 +568,60 @@ pub async fn open_data_dir(app: AppHandle) -> Result<(), String> {
     .await
 }
 
+// Global rules: these commands accept no arbitrary filesystem path. The backend resolves registered homes.
+#[tauri::command]
+pub async fn get_global_agents() -> Result<shell::global_agents::GlobalView, String> {
+    blocking(shell::global_agents::get).await
+}
+
+#[tauri::command]
+pub async fn save_global_agents(
+    text: String,
+    expected_revision: Option<String>,
+) -> Result<shell::global_agents::GlobalView, String> {
+    blocking(move || shell::global_agents::save(text, expected_revision)).await
+}
+
+#[tauri::command]
+pub async fn preview_global_agents(
+    family: String,
+    id: String,
+) -> Result<shell::global_agents::Preview, String> {
+    blocking(move || shell::global_agents::preview(&family, &id)).await
+}
+
+#[tauri::command]
+pub async fn resolve_global_agents_conflict(
+    family: String,
+    id: String,
+    mode: shell::global_agents::ResolutionMode,
+    expected_revision: String,
+    expected_file_digest: String,
+) -> Result<shell::global_agents::GlobalView, String> {
+    blocking(move || {
+        shell::global_agents::resolve_conflict(
+            &family,
+            &id,
+            mode,
+            expected_revision,
+            expected_file_digest,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_global_agents_dir(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    blocking(move || {
+        let path = shell::global_agents::open_dir()?;
+        app.opener()
+            .open_path(path.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|e| format!("无法打开全局规则目录：{e}"))
+    })
+    .await
+}
+
 // --- Shell 自我更新 ---------------------------------------------------------
 
 /// 从 GitHub 检查是否有新的 Shell 发行版（手动的「检查更新」按钮）。

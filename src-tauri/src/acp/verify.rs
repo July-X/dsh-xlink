@@ -158,6 +158,7 @@ pub(crate) struct AgentHandshake {
     pub(crate) resume: bool,
     pub(crate) close: bool,
     pub(crate) fork: bool,
+    pub(crate) system_prompt: bool,
 }
 
 /// 起一条短连接做 `initialize`，校验协议与能力后立刻回收。
@@ -241,6 +242,9 @@ pub(crate) fn parse_handshake(response: &Value) -> AgentHandshake {
         close: supported("close"),
         fork: session_capabilities
             .get("fork")
+            .is_some_and(Value::is_object),
+        system_prompt: session_capabilities
+            .get("systemPrompt")
             .is_some_and(Value::is_object),
     }
 }

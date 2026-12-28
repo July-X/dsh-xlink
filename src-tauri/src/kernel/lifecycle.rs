@@ -1484,6 +1484,11 @@ pub fn start_instance(
     // 内核 stdout/stderr 落 [`logs_dir`]（= `paths::shell_logs_dir`，按构建
     // 模式分目录）——日志面板（`read_log_file_list`）只扫这一处；适配器里
     // 默认的 shell 日志目录与这里是同一路径，显式传参只为不依赖该默认值。
+    crate::shell::global_agents::apply_before_start(family, id).map_err(|e| {
+        AppError::Kernel(format!(
+            "全局规则未应用：{e}。请在设置 → 全局规则中处理后重试"
+        ))
+    })?;
     let child = match adapter.start(&record, &install_root, node, &logs_dir(kernel_install_root)) {
         Ok(child) => child,
         Err(error) => {

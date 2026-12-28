@@ -2025,6 +2025,7 @@ fn connect(
     };
     let mut forked = false;
     let mut restoring = false;
+    let mut global_revision = None;
     let outcome = match servers {
         None => {
             close_independent();
@@ -2060,7 +2061,15 @@ fn connect(
             } else {
                 restoring = resume_id.is_some();
                 session_request(&handshake, &project, resume_id, is_native(&id), servers).and_then(
-                    |(method, params)| {
+                    |(method, mut params)| {
+                        // ACP v1 permits systemPrompt only on these setup methods and only
+                        // after capability negotiation. Never put rules into a user prompt.
+                        if handshake.system_prompt {
+                            let snapshot = crate::shell::global_agents::acp_snapshot()
+                                .map_err(RpcError::transport)?;
+                            global_revision =
+                                attach_global_rules(&mut params, handshake.system_prompt, snapshot);
+                        }
                         let replay = method == "session/load" && !is_native(&id);
                         if replay {
                             with_inner(&state, |inner| {
@@ -2158,6 +2167,16 @@ fn connect(
                     }
                 }
                 live.full_access = full_access;
+                if !forked {
+                    if let Some(revision) = global_revision.as_ref() {
+                        live.config_values
+                            .insert("__xlink_global_agents_revision".into(), revision.clone());
+                    } else if resume_id.is_none() {
+                        // On resume, omission can preserve the prior system prompt. Do not
+                        // claim that saving an empty central file clears a restored session.
+                        live.config_values.remove("__xlink_global_agents_revision");
+                    }
+                }
                 if !options.is_empty() {
                     for option in &options {
                         live.config_values
@@ -2304,6 +2323,23 @@ fn fork_session(
             "Antigravity fork returned an invalid session ID",
         ))
     }
+}
+
+/// Called only after the official `sessionCapabilities.systemPrompt` object was advertised.
+fn attach_global_rules(
+    params: &mut Value,
+    supported: bool,
+    snapshot: Option<(String, String)>,
+) -> Option<String> {
+    if !supported {
+        return None;
+    }
+    let (text, revision) = snapshot?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    params["systemPrompt"] = json!({"mode":"append", "content":[{"type":"text", "text":text}]});
+    Some(revision)
 }
 
 fn session_request(
@@ -4517,6 +4553,7 @@ mod tests {
             resume: true,
             close: true,
             fork: false,
+            system_prompt: false,
         };
         let project = Path::new("isolated-project");
         for (id, method, resume) in [
@@ -4536,6 +4573,37 @@ mod tests {
             let (_, request) = session_request(&handshake, project, id, native, None).unwrap();
             assert_eq!(request["mcpServers"], json!([]));
         }
+    }
+
+    #[test]
+    fn global_agents_acp_appends_only_on_negotiated_capability() {
+        let plain = verify::parse_handshake(
+            &json!({"protocolVersion":1, "agentCapabilities":{"sessionCapabilities":{}}}),
+        );
+        let invalid = verify::parse_handshake(
+            &json!({"protocolVersion":1, "agentCapabilities":{"sessionCapabilities":{"systemPrompt":false}}}),
+        );
+        let supported = verify::parse_handshake(
+            &json!({"protocolVersion":1, "agentCapabilities":{"sessionCapabilities":{"systemPrompt":{}}}}),
+        );
+        assert!(!plain.system_prompt && !invalid.system_prompt && supported.system_prompt);
+        let mut params = json!({"cwd":"/project", "mcpServers": []});
+        let original = params.clone();
+        assert!(
+            attach_global_rules(&mut params, false, Some(("rule".into(), "rev".into()))).is_none()
+        );
+        assert_eq!(params, original);
+        assert!(attach_global_rules(&mut params, true, Some(("".into(), "rev".into()))).is_none());
+        assert_eq!(params, original);
+        assert_eq!(
+            attach_global_rules(&mut params, true, Some(("rule".into(), "rev".into()))).as_deref(),
+            Some("rev")
+        );
+        assert_eq!(
+            params["systemPrompt"],
+            json!({"mode":"append", "content":[{"type":"text","text":"rule"}]})
+        );
+        assert_eq!(params["cwd"], original["cwd"]);
     }
 
     #[test]
