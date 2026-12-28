@@ -485,7 +485,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
                     <div>{{ nodeRequirementText }}</div>
                   </div>
                 </template>
-                <el-icon class="card-info-icon"><InfoFilled /></el-icon>
+                <el-icon class="card-info-icon" tabindex="0" role="note" :aria-label="nodeRequirementText"><InfoFilled /></el-icon>
               </el-tooltip>
             </h2>
             <!-- 主操作在卡头右侧，与标题同一行（2026-10-07 用户要求：原先两个
@@ -740,7 +740,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
                   text
                   :icon="FolderOpened"
                   :loading="isLoading('openDataDir')"
-                  title="打开数据文件夹（~/.dsh-xlink）"
+                  title="打开数据文件夹"
                   @click="openDataDir"
                 >
                   打开
@@ -838,12 +838,13 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
               <template #content>
                 <div class="card-info-tooltip">{{ usageDayTip }}</div>
               </template>
-              <el-icon class="card-info-icon"><InfoFilled /></el-icon>
+              <el-icon class="card-info-icon" tabindex="0" role="note" :aria-label="usageDayTip"><InfoFilled /></el-icon>
             </el-tooltip>
           </h2>
           <span class="usage-today-total" :title="usageDayTip">
             <strong class="usage-today-value">{{ usageDayText }}</strong>
             <span class="usage-today-requests">{{ usageTodayRequestsText }}</span>
+            <el-button text size="small" type="primary" @click="store.activePanel = 'usage'">查看详情</el-button>
           </span>
         </div>
         <ol v-if="todayRows.length" class="usage-top-list">

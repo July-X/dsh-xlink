@@ -405,7 +405,9 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
           </template>
 
           <!-- 三个来源都没安装：整组页签与统计面板都不渲染，只说明支持范围。 -->
-          <el-empty v-else :description="NO_EXTERNAL_SOURCES_TIP" />
+          <el-empty v-else :description="NO_EXTERNAL_SOURCES_TIP">
+            <el-button size="small" :icon="Refresh" :loading="refreshBusy" @click="onRefresh">重新检测</el-button>
+          </el-empty>
         </section>
       </template>
     </main>

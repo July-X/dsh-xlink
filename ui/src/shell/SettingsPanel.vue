@@ -73,6 +73,7 @@ const savedMcodePorts = ref('');
 const portDirty = ref(false);
 const mcodePortDirty = ref(false);
 const mcodeMiniappDirty = ref(false);
+const portsDirty = computed(() => portDirty.value || mcodePortDirty.value || mcodeMiniappDirty.value);
 let portRevision = 0;
 let mcodePortRevision = 0;
 let mcodeMiniappRevision = 0;
@@ -348,7 +349,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
                 : '修改端口后，需重启工作台生效。Node.js 环境可在「概览」页查看。' }}
             </div>
           </template>
-          <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="工作台端口说明"><QuestionFilled /></el-icon>
         </el-tooltip>
       </h2>
       <el-form
@@ -450,11 +451,12 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               type="primary"
               :icon="Check"
               :loading="isLoading('savePorts')"
-              :disabled="globalBusy"
+              :disabled="globalBusy || !portsDirty"
               @click="onSavePorts"
             >
               保存端口
             </el-button>
+            <span v-if="portsDirty" class="muted">有未保存更改</span>
           </div>
         </el-form-item>
       </el-form>
@@ -472,14 +474,14 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               「开机自启动」仅在后台静默启动应用；同时开启「开机启动工作台」才会在开机时自动启动工作台。
             </div>
           </template>
-          <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="后台常驻说明"><QuestionFilled /></el-icon>
         </el-tooltip>
       </h2>
       <el-form class="notify-form" label-width="152px" label-position="left">
         <el-form-item label="关窗后留在后台">
           <div class="notify-inline">
-            <el-switch :model-value="true" disabled />
-            <span class="muted">默认开启</span>
+            <el-tag size="small" type="info" effect="plain">默认开启</el-tag>
+            <span class="muted">关闭窗口后留在托盘 / 菜单栏运行</span>
           </div>
         </el-form-item>
         <el-form-item label="开机自启动">
@@ -490,11 +492,15 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
           />
         </el-form-item>
         <el-form-item label="开机启动工作台">
-          <el-switch
-            :model-value="autostartStore.kernel"
-            :loading="isLoading('autostartSetKernel')"
-            @change="(value) => setAutostartKernel(value)"
-          />
+          <div class="notify-inline">
+            <el-switch
+              :model-value="autostartStore.kernel"
+              :disabled="!autostartStore.enabled"
+              :loading="isLoading('autostartSetKernel')"
+              @change="(value) => setAutostartKernel(value)"
+            />
+            <span v-if="!autostartStore.enabled" class="muted">需先开启开机自启动</span>
+          </div>
         </el-form-item>
       </el-form>
       <el-alert
@@ -519,7 +525,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               将数据目录加入 Microsoft Defender 排除项，可明显加快工作台启动速度；添加时会请求管理员权限。
             </div>
           </template>
-          <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="Defender 排除项说明"><QuestionFilled /></el-icon>
         </el-tooltip>
       </h2>
       <div class="av-trust-body">
@@ -535,24 +541,30 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
           </p>
         </div>
         <div class="btn-row av-trust-actions">
-          <el-button
-            size="small"
-            :loading="isLoading('defenderExclusion')"
-            :disabled="avAddDisabled"
-            :title="avAddHint"
-            @click="setAvExclusion(true)"
-          >
-            加入排除项
-          </el-button>
-          <el-button
-            size="small"
-            :loading="isLoading('defenderExclusion')"
-            :disabled="avRemoveDisabled"
-            :title="avRemoveHint"
-            @click="setAvExclusion(false)"
-          >
-            移除排除项
-          </el-button>
+          <el-tooltip placement="bottom-start" :show-after="80" :disabled="!avAddDisabled || !avAddHint" :content="avAddHint || ''">
+            <span :tabindex="avAddDisabled && avAddHint ? 0 : undefined">
+              <el-button
+                size="small"
+                :loading="isLoading('defenderExclusion')"
+                :disabled="avAddDisabled"
+                @click="setAvExclusion(true)"
+              >
+                加入排除项
+              </el-button>
+            </span>
+          </el-tooltip>
+          <el-tooltip placement="bottom-start" :show-after="80" :disabled="!avRemoveDisabled || !avRemoveHint" :content="avRemoveHint || ''">
+            <span :tabindex="avRemoveDisabled && avRemoveHint ? 0 : undefined">
+              <el-button
+                size="small"
+                :loading="isLoading('defenderExclusion')"
+                :disabled="avRemoveDisabled"
+                @click="setAvExclusion(false)"
+              >
+                移除排除项
+              </el-button>
+            </span>
+          </el-tooltip>
         </div>
       </div>
       <div class="av-trust-notes">
@@ -618,7 +630,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               DeepSeek 与 MiniMax 工作台任务完成时都会通知，下方列表会标出来源。
             </div>
           </template>
-          <el-icon class="card-info-icon"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="任务通知说明"><QuestionFilled /></el-icon>
         </el-tooltip>
       </h2>
       <el-form class="notify-form" label-width="152px" label-position="left">

@@ -101,6 +101,7 @@ onUnmounted(() => {
       v-show="popoverOpen"
       :id="popoverId"
       class="usage-coverage-popover"
+      role="dialog"
       aria-label="来源覆盖"
     >
       <div class="usage-coverage-head">

@@ -9,7 +9,7 @@
 //
 // 菜单激活项由 store.activePanel 驱动。第三方来源的安全提示不在这里：它是
 // 插件页的语境提示，由 PluginsPanel 顶部渲染（见 theme.css 的 .panel-notice）。
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   Odometer, Refresh, Fold, Expand } from '@element-plus/icons-vue';
 import { PAGE_ICONS } from './pageIcons.js';
@@ -101,6 +101,21 @@ const visibleGroups = computed(() =>
 // 每次启动都退回展开会让「收起」这件事失去意义。
 const COLLAPSE_KEY = 'dsh-xlink:sidebar-collapsed';
 const collapsed = ref(readCollapsed());
+const compactViewport = ref(false);
+const effectiveCollapsed = computed(() => collapsed.value || compactViewport.value);
+let compactMq = null;
+function onCompactChange(event) {
+  compactViewport.value = Boolean(event?.matches);
+}
+onMounted(() => {
+  compactMq = window.matchMedia?.('(max-width: 899px)') || null;
+  if (!compactMq) return;
+  compactViewport.value = Boolean(compactMq.matches);
+  compactMq.addEventListener?.('change', onCompactChange);
+});
+onBeforeUnmount(() => {
+  compactMq?.removeEventListener?.('change', onCompactChange);
+});
 
 function readCollapsed() {
   try {
@@ -153,8 +168,8 @@ watch(collapsed, (value) => {
           class="nav-item"
           :class="{ 'is-active': store.activePanel === item.id }"
           :aria-current="store.activePanel === item.id ? 'page' : undefined"
-          :aria-label="collapsed ? item.label : undefined"
-          :title="collapsed ? item.label : undefined"
+          :aria-label="effectiveCollapsed ? item.label : undefined"
+          :title="effectiveCollapsed ? item.label : undefined"
           @click="store.activePanel = item.id"
         >
           <span v-if="store.activePanel === item.id" class="selection-ink" aria-hidden="true"></span>
@@ -195,12 +210,13 @@ watch(collapsed, (value) => {
         <button
           type="button"
           class="sidebar__icon-btn"
-          :title="collapsed ? '展开侧栏' : '收起侧栏'"
-          :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
-          :aria-expanded="!collapsed"
+          :disabled="compactViewport"
+          :title="compactViewport ? '窗口较窄时自动收起侧栏' : (collapsed ? '展开侧栏' : '收起侧栏')"
+          :aria-label="compactViewport ? '窗口较窄时自动收起侧栏' : (collapsed ? '展开侧栏' : '收起侧栏')"
+          :aria-expanded="!effectiveCollapsed"
           @click="toggleCollapsed"
         >
-          <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
+          <el-icon><component :is="effectiveCollapsed ? Expand : Fold" /></el-icon>
         </button>
         <button
           type="button"

@@ -74,6 +74,14 @@ function clearSearch() {
   applyFilter();
 }
 
+function clearAllFilters() {
+  if (searchTimer.value) {
+    clearTimeout(searchTimer.value);
+    searchTimer.value = null;
+  }
+  return setInboxFilter({ endpoint_id: '', state: '', kind: '', q: '' });
+}
+
 function open(row) {
   detailVisible.value = true;
   openEvent(row.id);
@@ -141,6 +149,7 @@ onUnmounted(() => {
         @clear="clearSearch"
         @keyup.enter="applyFilter"
       />
+      <el-button v-if="filtersActive" text size="small" @click="clearAllFilters">清空筛选</el-button>
       <el-button text :icon="Refresh" :loading="inbox.loading" @click="refreshInbox">刷新</el-button>
     </div>
 
@@ -225,6 +234,10 @@ onUnmounted(() => {
 }
 .hook-row {
   cursor: pointer;
+}
+.hook-row:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 .hook-row__title {
   font-size: var(--fs-4);

@@ -1,12 +1,12 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
 import {
-  Check, FolderOpen, FolderPlus, History, Link, Monitor, Network, Power, RotateCcw, X,
+  Check, Copy, FolderOpen, FolderPlus, History, Link, Monitor, Network, Power, RotateCcw, X,
 } from '@lucide/vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { formatBytes } from '../shell/labels.js';
-import { confirmDialog, formatActionError } from '../shell/notify.js';
+import { confirmDialog, formatActionError, toastActionError, toastSuccess } from '../shell/notify.js';
 import LanPeers from './LanPeers.vue';
 import LanTransferActivity from './LanTransferActivity.vue';
 import LanTransferHistory from './LanTransferHistory.vue';
@@ -30,6 +30,17 @@ const peerAddress = shallowRef('');
 const peerSearch = shallowRef('');
 const terminalNotice = shallowRef('');
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
+
+async function copyDirectAddress() {
+  const addr = snapshot.value?.direct_address;
+  if (!addr) return;
+  try {
+    await navigator.clipboard.writeText(addr);
+    toastSuccess('已复制本机直连地址');
+  } catch (err) {
+    toastActionError('复制失败', err, '请手动选中地址复制');
+  }
+}
 const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
 let active = false;
 let refreshing = false;
@@ -131,11 +142,20 @@ onBeforeUnmount(() => {
         <el-button :icon="Link" aria-haspopup="dialog" @click="openDirect">直连设备</el-button>
         <el-button :icon="History" aria-haspopup="dialog" @click="activeDialog = 'history'">历史记录</el-button>
         <el-button :icon="FolderOpen" aria-haspopup="dialog" @click="activeDialog = 'folder'">保存位置</el-button>
-        <el-button
-          :type="snapshot.receiving ? 'default' : 'primary'" :icon="Power" :loading="busy"
-          :disabled="busy || (!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error))"
-          @click="act('set_receive', { enabled: !snapshot.receiving })"
-        >{{ snapshot.receiving ? '关闭接收' : '开启接收' }}</el-button>
+        <el-tooltip
+          placement="bottom-start"
+          :show-after="80"
+          :disabled="snapshot.receiving || (!!snapshot.selected && !snapshot.network_error)"
+          content="请先在网络设置中选择可用的物理网卡"
+        >
+          <span :tabindex="!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error) ? 0 : undefined">
+            <el-button
+              :type="snapshot.receiving ? 'default' : 'primary'" :icon="Power" :loading="busy"
+              :disabled="busy || (!snapshot.receiving && (!snapshot.selected || !!snapshot.network_error))"
+              @click="act('set_receive', { enabled: !snapshot.receiving })"
+            >{{ snapshot.receiving ? '关闭接收' : '开启接收' }}</el-button>
+          </span>
+        </el-tooltip>
         <button
           class="lan-network" :class="{ connected: snapshot.receiving && snapshot.selected && !snapshot.network_error }" type="button"
           aria-haspopup="dialog" aria-description="打开本机网络设置" @click="activeDialog = 'network'"
@@ -225,7 +245,11 @@ onBeforeUnmount(() => {
           <p>自动发现不到对方时，可以直连同一局域网的设备。接收文件仍需逐批确认。</p>
           <template v-if="snapshot.direct_address && !snapshot.network_error">
             <label for="lan-own-address">本机直连地址</label>
-            <el-input id="lan-own-address" :model-value="snapshot.direct_address" readonly />
+            <el-input id="lan-own-address" :model-value="snapshot.direct_address" readonly>
+              <template #append>
+                <el-button :icon="Copy" @click="copyDirectAddress">复制地址</el-button>
+              </template>
+            </el-input>
             <p class="lan-hint">通过可信渠道把这整行地址发给对方；地址包含用于校验本机身份的公钥指纹。</p>
           </template>
           <p v-else class="lan-hint">要分享本机地址，请先在上方开启接收。</p>

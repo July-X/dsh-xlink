@@ -979,7 +979,7 @@ test('收起开关在底部控件行，排在刷新之前；品牌行不再有�
   // 2026-10-07 用户要求：收起开关从品牌行右端移到底部（覆盖设计稿——稿子的
   // `.sidebar-footer` 只有标签/版本/刷新/主题四个元素，`.sidebar-toggle` 画在
   // `.brand` 右端）。判据钉的是**位置与顺序**这两件事实。
-  const collapseAt = sidebar.indexOf(':aria-expanded="!collapsed"');
+  const collapseAt = sidebar.indexOf(':aria-expanded="!effectiveCollapsed"');
   const refreshAt = sidebar.indexOf('检查应用更新');
   const footerAt = sidebar.indexOf('class="sidebar__footer"');
   assert.ok(collapseAt > 0, '应有收起开关');

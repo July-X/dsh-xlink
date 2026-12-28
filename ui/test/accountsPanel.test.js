@@ -661,6 +661,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         formatResult: () => '14:22 · ChatGPT · 额度用尽，已自动切换',
         formatCooldown: () => '约 1h 后恢复',
         loadAccounts() {},
+        refreshAll() {},
         setAutoSwitchEnabled() {},
         addChatgptAccount() {},
         cancelChatgptAuthorize() {},

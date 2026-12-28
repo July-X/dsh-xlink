@@ -461,8 +461,8 @@ test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () =>
   );
   assert.equal(
     (template.match(/@click="onRefresh"/g) || []).length,
-    2,
-    '两处刷新按钮都走 onRefresh'
+    3,
+    '外层、外部标题行与无来源空态的刷新按钮都走 onRefresh'
   );
   // 脚本里 onMounted 那次：默认（不吃优待）。页面级两页签共用正文时由页面统一
   // 刷新一次（传 `auto-refresh="false"`），独立窗口保持默认真。
@@ -1133,8 +1133,8 @@ test('独立窗口的外部来源标题行有独立的立即刷新入口（页�
   );
   assert.equal(
     (template.match(/:loading="refreshBusy"/g) || []).length,
-    2,
-    '外层与外部标题行的刷新按钮都要绑定 refreshBusy'
+    3,
+    '外层、外部标题行与无来源空态的刷新按钮都要绑定 refreshBusy'
   );
 });
 

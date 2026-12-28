@@ -373,7 +373,6 @@ const installActionsTip =
               <el-tooltip placement="top" effect="dark" :content="builtinStateTip(builtin)">
                 <span
                   class="plugin-status-text"
-                  :title="builtinStateTip(builtin)"
                   :aria-label="builtinStateTip(builtin)"
                   tabindex="0"
                 >{{ builtinStateText(builtin) }}</span>
@@ -400,7 +399,6 @@ const installActionsTip =
                 :content="builtinUpstreamText(builtin)">
                 <span
                   class="plugin-version"
-                  :title="builtinUpstreamText(builtin)"
                   :aria-label="builtinUpstreamText(builtin)"
                   tabindex="0"
                 >{{ builtinUpstreamShortText(builtin) }}</span>

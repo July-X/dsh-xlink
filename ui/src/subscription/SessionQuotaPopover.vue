@@ -86,9 +86,11 @@ function onPointerLeave() {
   emit('session-quota-popover-hover', { inside: false });
 }
 
-// 窗口激活由壳负责。只在新一轮键盘打开时放置 DOM 焦点，数据刷新不能打断 Tab。
+// 窗口激活由壳负责。只在新一轮键盘打开时放置 DOM 焦点，鼠标点击固定或数据刷新不能打断当前焦点。
 watch(() => snapshot.value?.keyboardId, (id) => {
-  if (id) rootEl.value?.querySelector('button:enabled')?.focus();
+  if (id && snapshot.value?.focusFirst !== false) {
+    rootEl.value?.querySelector('button:enabled')?.focus();
+  }
 }, { flush: 'post' });
 
 function onKeydown(event) {
@@ -529,6 +531,8 @@ html.dark .quota-pop__logo--opencode_go .quota-pop__mark {
 .quota-pop__acct-err {
   color: var(--warning);
   font-size: var(--fs-2);
+  user-select: text;
+  cursor: text;
 }
 
 .quota-pop__acct-empty {
@@ -646,6 +650,8 @@ html.dark .quota-pop__logo--opencode_go .quota-pop__mark {
   border: 1px solid var(--border);
   font-size: var(--fs-2);
   overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
 }
 
 .quota-pop__alert.is-warning {

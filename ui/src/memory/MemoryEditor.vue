@@ -139,13 +139,13 @@ onUnmounted(() => { if (memoryStore.editorVisible) closeMemoryEditor(); });
       <template v-if="draft.kind === 'experience'">
         <p class="memory-note">通用经验会用于所有项目。保存前确认情境和正文不含项目专有路径、客户名或凭据；项目专用做法请选项目范围。</p>
         <label v-for="field in experienceFields" :key="field.key" class="memory-body">
-          <span>{{ field.label }}（{{ byteLength(draft[field.key]) }} / 2048 字节）</span>
+          <span :class="{ 'memory-over-limit': byteLength(draft[field.key]) > 2048 }">{{ field.label }}（{{ byteLength(draft[field.key]) }} / 2048 字节）</span>
           <el-input v-model="draft[field.key]" type="textarea" :rows="2" :aria-label="field.label" />
         </label>
       </template>
       <template v-if="draft.kind === 'handoff'">
         <label class="memory-body">
-          <span>目标（{{ byteLength(draft.goal) }} / 2048 字节）</span>
+          <span :class="{ 'memory-over-limit': byteLength(draft.goal) > 2048 }">目标（{{ byteLength(draft.goal) }} / 2048 字节）</span>
           <el-input v-model="draft.goal" type="textarea" :rows="2" aria-label="交接目标" />
         </label>
         <label v-for="field in handoffLists" :key="field.key" class="memory-body">

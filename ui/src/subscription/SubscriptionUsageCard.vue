@@ -23,6 +23,7 @@ import {
   isProviderRefreshing,
   isProviderHidden,
   hideProvider,
+  unhideAllProviders,
   providerShortState,
   failurePromptPending,
   markFailurePrompted,
@@ -171,6 +172,10 @@ const allHidden = computed(
 function onRefreshPlan() {
   refreshSubscription();
 }
+function onUnhideAll() {
+  unhideAllProviders();
+  loadSubscriptionSummary();
+}
 // 分区标题旁的刷新 icon：只重新查询这一个 provider（在途去重 + 旋转加载态）。
 function onRefreshProvider(id) {
   refreshSubscriptionProvider(id);
@@ -283,6 +288,14 @@ watch(
         <p v-if="!subscription.errors.length" class="muted" style="margin: 0">
           尚未配置模型 API Key，请前往工作台「模型设置」添加后查看套餐额度与余额。
         </p>
+        <el-button
+          v-if="!subscription.errors.length"
+          size="small"
+          type="primary"
+          @click="openHarnessWindow"
+        >
+          前往模型设置
+        </el-button>
       </div>
       <div v-else key="body" class="plan-body">
       <!-- 2026-10-07 按设计稿改成单一三列栅格：原先是「余额类竖着列一块 +
@@ -410,6 +423,7 @@ watch(
       </div>
       <p v-if="allHidden" class="muted" style="margin: 0">
         异常项已隐藏；密钥恢复有效并重新查询后会自动显示。
+        <el-button text size="small" type="primary" @click="onUnhideAll">恢复显示全部</el-button>
       </p>
       <p v-else-if="!planRows.length" class="muted" style="margin: 0">尚未查询，点击「刷新」获取。</p>
     </div>

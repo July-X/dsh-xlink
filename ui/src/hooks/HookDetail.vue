@@ -241,12 +241,19 @@ async function remove() {
           :loading="isLoading('hooksDeleteEvent')"
           @click="remove"
         >永久删除</el-button>
-        <el-button
-          type="primary"
-          :disabled="!analysisReady"
-          :title="analysisBlockedReason || '将所选内容带入 DeepSeek 工作台；只会预填草稿，不会自动发送'"
-          @click="openAnalysis('prepare')"
-        >交给 AI 分析</el-button>
+        <el-tooltip
+          placement="bottom-start"
+          :show-after="80"
+          :content="analysisBlockedReason || '将所选内容带入 DeepSeek 工作台；只会预填草稿，不会自动发送'"
+        >
+          <span :tabindex="!analysisReady ? 0 : undefined">
+            <el-button
+              type="primary"
+              :disabled="!analysisReady"
+              @click="openAnalysis('prepare')"
+            >交给 AI 分析</el-button>
+          </span>
+        </el-tooltip>
       </div>
     </template>
   </el-dialog>

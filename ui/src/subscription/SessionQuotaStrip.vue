@@ -87,6 +87,7 @@ function popoverPayload(target) {
     item: target,
     openSeq: pushSeq,
     keyboardId: keyboardTrigger?.id ?? null,
+    focusFirst: keyboardTrigger ? keyboardTrigger.focusFirst !== false : false,
     refreshing: isProviderRefreshing(target.id) || subscription.loading,
     busy: accountsStore.busy,
     error: accountsStore.error,
@@ -146,9 +147,35 @@ function scheduleHide() {
 }
 
 function onChipEnter(entry, event) {
+  const isClick = event.type === 'click';
   // 原生按钮的 Enter、空格与辅助技术激活产生 detail=0 的 click。
-  const keyboard = event.type === 'click' && event.detail === 0;
-  if (keyboardTrigger || (event.type === 'click' && !keyboard)) return;
+  const keyboard = isClick && event.detail === 0;
+  if (isClick) {
+    if (keyboardTrigger && hoveredProviderId.value === entry.id) {
+      hidePopoverNow(true, keyboard);
+      return;
+    }
+    clearTimers();
+    const rect = event.currentTarget?.getBoundingClientRect();
+    if (!rect) return;
+    const anchor = {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+    hoveredProviderId.value = entry.id;
+    lastAnchor.value = anchor;
+    keyboardTrigger = {
+      id: String(performance.now()),
+      button: event.currentTarget,
+      restoreFocus: keyboard,
+      focusFirst: keyboard,
+    };
+    pushPopover(entry, anchor);
+    return;
+  }
+  if (keyboardTrigger) return;
   clearTimers();
   const rect = event.currentTarget?.getBoundingClientRect();
   if (!rect) return;
@@ -160,8 +187,7 @@ function onChipEnter(entry, event) {
   };
   hoveredProviderId.value = entry.id;
   lastAnchor.value = anchor;
-  if (keyboard) keyboardTrigger = { id: String(performance.now()), button: event.currentTarget };
-  if (keyboard || popoverOpen.value) {
+  if (popoverOpen.value) {
     pushPopover(entry, anchor);
     return;
   }
@@ -297,7 +323,7 @@ onMounted(() => {
     popoverOpen.value = false;
     popoverInside.value = false;
     hoveredProviderId.value = null;
-    if (event?.payload?.restoreFocus && store.activePanel === 'sessions') {
+    if (event?.payload?.restoreFocus && trigger?.restoreFocus && store.activePanel === 'sessions') {
       trigger?.button.focus({ preventScroll: true });
     }
   });

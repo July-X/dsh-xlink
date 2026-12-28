@@ -505,9 +505,9 @@ onUnmounted(() => {
 
     <!-- 新建接入点：不展示地址与令牌，创建成功后再一次性显示。 -->
     <el-dialog v-model="createVisible" title="新建接入点" width="440px">
-      <el-form label-width="84px">
+      <el-form label-width="84px" @submit.prevent="submitCreate">
         <el-form-item label="名称">
-          <el-input v-model="draftName" maxlength="64" placeholder="例如：Jenkins 构建" />
+          <el-input v-model="draftName" maxlength="64" placeholder="例如：Jenkins 构建" @keyup.enter="submitCreate" />
         </el-form-item>
         <el-form-item label="来源类型">
           <el-radio-group v-model="sourceType">

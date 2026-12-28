@@ -313,8 +313,8 @@ test('状态保留：四个页签用 v-show 常挂载，时间范围与外部来
   const winScript = winSrc.slice(winSrc.indexOf('<script setup>'), winSrc.indexOf('</script>'));
   assert.equal(
     (winTpl.match(/@click="onRefresh"/g) || []).length,
-    2,
-    '工作台与外部工具各自的刷新按钮都要走 onRefresh',
+    3,
+    '工作台、外部工具与无来源空态的刷新按钮都要走 onRefresh',
   );
   assert.match(
     winScript,

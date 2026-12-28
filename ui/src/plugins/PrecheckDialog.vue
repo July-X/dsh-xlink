@@ -180,10 +180,9 @@ function close() {
            el-tooltip **照样弹出一个空的 popper**，用户看到的是按钮上方一个
            没有字的气泡（2026-10-07 实机）。要「什么都不说」就得让 tooltip
            整个不出现。`PluginDiagnosis.vue` 那一处是同一份，两边要一起改。 -->
-      <el-tooltip :content="applyDisabledReason" :disabled="canApply" placement="top">
-        <span>
+      <el-tooltip v-if="!report.installed" :content="applyDisabledReason" :disabled="canApply" placement="top">
+        <span :tabindex="!canApply ? 0 : undefined">
           <el-button
-            v-if="!report.installed"
             type="primary"
             :icon="Check"
             :disabled="!canApply"

@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue';
 import { ArrowDown, ArrowUp, EditPen, InfoFilled, Plus, Refresh, User } from '@element-plus/icons-vue';
 import { confirmDialog } from '../shell/notify.js';
 import { openHarnessWindow } from '../store.js';
-import { loadSubscriptionSummary, providerLogo, subscription } from '../subscription/subscription.js';
+import { loadSubscriptionSummary, providerLogo, refreshSubscription, subscription } from '../subscription/subscription.js';
 import { formatAccountQuotaInline, formatProviderQuotaInline } from '../subscription/sessionQuotaStrip.js';
 import AddOpencodeKeyDialog from './AddOpencodeKeyDialog.vue';
 import {
@@ -122,6 +122,11 @@ onMounted(() => {
 onUnmounted(() => {
   dispose?.();
 });
+
+function refreshAll() {
+  loadAccounts();
+  refreshSubscription();
+}
 
 function accountQuotaText(subscriptionId, item) {
   const provider = subscription.data?.providers?.find((entry) => entry.id === subscriptionId);
@@ -356,7 +361,7 @@ async function onSubmitAdd({ label, apiKey }) {
             :icon="Refresh"
             :loading="accountsStore.loading"
             :disabled="accountsStore.busy"
-            @click="loadAccounts"
+            @click="refreshAll"
           >
             刷新
           </el-button>
@@ -420,18 +425,27 @@ async function onSubmitAdd({ label, apiKey }) {
           >
             取消登录
           </el-button>
-          <el-button
+          <el-tooltip
             v-else
-            size="small"
-            type="primary"
-            :icon="Plus"
-            :loading="accountsStore.busy"
-            :disabled="!!accountsStore.chatgpt.readError || accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
-            :title="accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
-            @click="addChatgptAccount"
+            placement="bottom-start"
+            :show-after="80"
+            :disabled="accountsStore.chatgpt.accounts.length < MAX_ACCOUNTS_PER_PROVIDER"
+            content="每个厂商最多配置 2 个账号，请先移除现有账号后再添加"
           >
-            添加账号
-          </el-button>
+            <span :tabindex="accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? 0 : undefined">
+              <el-button
+                size="small"
+                type="primary"
+                :icon="Plus"
+                :loading="accountsStore.busy"
+                :disabled="!!accountsStore.chatgpt.readError || accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
+                :title="accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
+                @click="addChatgptAccount"
+              >
+                添加账号
+              </el-button>
+            </span>
+          </el-tooltip>
         </div>
       </div>
 
@@ -545,16 +559,25 @@ async function onSubmitAdd({ label, apiKey }) {
           <span class="accounts-hint">{{ section.hint }}</span>
         </h2>
         <div class="accounts-head-actions">
-          <el-button
-            size="small"
-            type="primary"
-            :icon="Plus"
-            :disabled="accountsStore.busy || !!accountsStore[section.key].readError || accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
-            :title="accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
-            @click="openAdd(section)"
+          <el-tooltip
+            placement="bottom-start"
+            :show-after="80"
+            :disabled="accountsStore[section.key].accounts.length < MAX_ACCOUNTS_PER_PROVIDER"
+            content="每个厂商最多配置 2 个账号，请先移除现有账号后再添加"
           >
-            {{ section.addLabel }}
-          </el-button>
+            <span :tabindex="accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? 0 : undefined">
+              <el-button
+                size="small"
+                type="primary"
+                :icon="Plus"
+                :disabled="accountsStore.busy || !!accountsStore[section.key].readError || accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
+                :title="accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
+                @click="openAdd(section)"
+              >
+                {{ section.addLabel }}
+              </el-button>
+            </span>
+          </el-tooltip>
         </div>
       </div>
 
@@ -600,7 +623,7 @@ async function onSubmitAdd({ label, apiKey }) {
                   :precision="0"
                   :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
                   controls-position="right"
-                  aria-label="7 天额度已用百分比阈值"
+                  :aria-label="section.key === 'minimaxCn' ? '周额度已用百分比阈值' : '7 天额度已用百分比阈值'"
                   @change="value => onThresholdChange(section, 'sevenDayPercent', value)"
                 />
                 <span>%</span>
@@ -1269,7 +1292,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   height: 22px;
   padding: 0;
   color: var(--text-muted);
-  opacity: 0.35;
+  opacity: 0.62;
 }
 
 .accounts-row__auto {
@@ -1286,7 +1309,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 .accounts-row__reorder {
   display: inline-flex;
   align-items: center;
-  opacity: 0.35;
+  opacity: 0.62;
 }
 
 .accounts-row__edit,

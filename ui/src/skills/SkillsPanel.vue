@@ -331,7 +331,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           <span role="columnheader">启用范围</span>
           <span role="columnheader">操作</span>
         </div>
-        <el-empty v-if="!view || !view.rows || view.rows.length === 0" description="尚未安装任何技能包。" :image-size="48" />
+        <el-empty v-if="view && (!view.rows || view.rows.length === 0)" description="尚未安装任何技能包。" :image-size="48" />
         <div v-for="row in view ? view.rows : []" :key="row.id" class="skills-row" role="row">
           <div class="skills-row__main" role="cell">
             <div class="entity-head">

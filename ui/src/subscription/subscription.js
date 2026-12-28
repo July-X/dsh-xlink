@@ -104,6 +104,13 @@ function unhideProvider(id) {
   persistHiddenIds();
 }
 
+/** 恢复显示全部被用户隐藏的 provider。 */
+export function unhideAllProviders() {
+  if (!hiddenProviderIds.length) return;
+  hiddenProviderIds.splice(0, hiddenProviderIds.length);
+  persistHiddenIds();
+}
+
 // --- 纯展示函数 ---------------------------------------------------------------
 
 /** 剩余百分比 → 配色档位：≥70 绿 / 40–69.99 橙 / <39.99 红。 */

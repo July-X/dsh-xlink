@@ -194,4 +194,17 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   await nextTick();
   assert.equal(hideCalls.length, 1, '跳转动作只应发送一次 hide_session_quota_popover');
   assert.equal(hideCalls[0]?.restoreFocus, true, '键盘打开跳转时应归还主窗焦点');
+
+  // 4) 鼠标点击可固定浮窗且不强抢焦点，再次点击同一芯片切换关闭
+  chip.props.onClick({ type: 'click', currentTarget: chip, detail: 1 });
+  await nextTick();
+  assert.ok(latest?.keyboardId, '鼠标点击应固定浮窗');
+  assert.equal(latest.focusFirst, false, '鼠标点击固定不应强抢按钮焦点');
+  chip.props.onPointerleave();
+  emit('session-quota-popover-hover', { inside: false });
+  await wait(220);
+  assert.ok(latest?.keyboardId, '鼠标点击固定后离开不应自动关闭');
+  chip.props.onClick({ type: 'click', currentTarget: chip, detail: 1 });
+  await nextTick();
+  assert.equal(latest, null, '再次点击同一芯片应关闭已固定的浮窗');
 });

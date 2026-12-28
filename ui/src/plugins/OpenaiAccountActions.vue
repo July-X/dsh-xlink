@@ -22,7 +22,7 @@ onUnmounted(() => dispose?.());
         :class="{ 'is-authorizing': phase === 'authorizing' }"
         role="status"
         aria-live="polite"
-        :title="accountText()"
+        :aria-label="accountText()"
         tabindex="0"
       >{{ accountText() }}</span>
     </el-tooltip>
