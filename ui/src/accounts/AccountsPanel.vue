@@ -435,6 +435,7 @@ async function onSubmitAdd({ label, apiKey }) {
               <el-button
                 size="small"
                 type="primary"
+                :plain="accountsStore.chatgpt.accounts.length > 0"
                 :icon="Plus"
                 :loading="accountsStore.busy"
                 :disabled="!!accountsStore.chatgpt.readError || accountsStore.chatgpt.accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
@@ -472,27 +473,34 @@ async function onSubmitAdd({ label, apiKey }) {
           :class="{ 'is-active': item.active }"
         >
           <div class="accounts-row__main">
-            <span class="accounts-row__index">#{{ index + 1 }}</span>
-            <span class="accounts-row__label" :title="chatLabel(item)">{{ chatLabel(item) }}</span>
-            <span v-if="item.alias && item.email" class="accounts-row__sub" :title="item.email">{{ item.email }}</span>
-            <el-button
-              class="accounts-row__edit"
-              size="small"
-              text
-              :icon="EditPen"
-              :disabled="accountsStore.busy || accountsStore.authorizing"
-              title="修改别名"
-              :aria-label="`修改 ${chatLabel(item)} 的别名`"
-              @click="openRename('chatgpt', item)"
-            />
-            <el-tag v-if="item.reauthRequired" size="small" type="danger" effect="light">需重新登录</el-tag>
-            <template v-else-if="item.cooldownUntil">
-              <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
-              <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearAccountCooldown('chatgpt', item.id)">解除冷却</el-button>
-            </template>
-            <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
-            <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
-            <span v-if="item.active && accountQuotaText('openai_codex', item)" class="accounts-row__quota" title="当前窗口已用百分比">{{ accountQuotaText('openai_codex', item) }}</span>
+            <div class="accounts-row__primary">
+              <span class="accounts-row__index">#{{ index + 1 }}</span>
+              <span class="accounts-row__label" :title="chatLabel(item)">{{ chatLabel(item) }}</span>
+              <el-button
+                class="accounts-row__edit"
+                size="small"
+                text
+                :icon="EditPen"
+                :disabled="accountsStore.busy || accountsStore.authorizing"
+                title="修改别名"
+                :aria-label="`修改 ${chatLabel(item)} 的别名`"
+                @click="openRename('chatgpt', item)"
+              />
+              <el-tag v-if="item.reauthRequired" size="small" type="danger" effect="light">需重新登录</el-tag>
+              <template v-else-if="item.cooldownUntil">
+                <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
+                <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearAccountCooldown('chatgpt', item.id)">解除冷却</el-button>
+              </template>
+              <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
+              <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
+            </div>
+            <div
+              v-if="(item.alias && item.email) || (item.active && accountQuotaText('openai_codex', item))"
+              class="accounts-row__meta"
+            >
+              <span v-if="item.alias && item.email" class="accounts-row__sub" :title="item.email">{{ item.email }}</span>
+              <span v-if="item.active && accountQuotaText('openai_codex', item)" class="accounts-row__quota" title="当前窗口已用百分比">{{ accountQuotaText('openai_codex', item) }}</span>
+            </div>
           </div>
           <div class="accounts-row__actions">
             <el-button
@@ -568,6 +576,7 @@ async function onSubmitAdd({ label, apiKey }) {
               <el-button
                 size="small"
                 type="primary"
+                :plain="accountsStore[section.key].accounts.length > 0"
                 :icon="Plus"
                 :disabled="accountsStore.busy || !!accountsStore[section.key].readError || accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER"
                 :title="accountsStore[section.key].accounts.length >= MAX_ACCOUNTS_PER_PROVIDER ? '每个厂商最多配置 2 个账号，请先移除现有账号后再添加' : ''"
@@ -674,26 +683,33 @@ async function onSubmitAdd({ label, apiKey }) {
           :class="{ 'is-active': item.active }"
         >
           <div class="accounts-row__main">
-            <span class="accounts-row__index">#{{ index + 1 }}</span>
-            <span class="accounts-row__label" :title="item.label">{{ item.label }}</span>
-            <el-button
-              class="accounts-row__edit"
-              size="small"
-              text
-              :icon="EditPen"
-              :disabled="accountsStore.busy"
-              title="修改别名"
-              :aria-label="`修改 ${item.label} 的别名`"
-              @click="openRename(section.provider, item)"
-            />
-            <span class="accounts-row__mask">{{ item.maskedKey }}</span>
-            <template v-if="item.cooldownUntil">
-              <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
-              <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearAccountCooldown(section.provider, item.id)">解除冷却</el-button>
-            </template>
-            <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
-            <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
-            <span v-if="accountQuotaText(section.subscriptionId, item)" class="accounts-row__quota" title="当前窗口已用百分比">{{ accountQuotaText(section.subscriptionId, item) }}</span>
+            <div class="accounts-row__primary">
+              <span class="accounts-row__index">#{{ index + 1 }}</span>
+              <span class="accounts-row__label" :title="item.label">{{ item.label }}</span>
+              <el-button
+                class="accounts-row__edit"
+                size="small"
+                text
+                :icon="EditPen"
+                :disabled="accountsStore.busy"
+                title="修改别名"
+                :aria-label="`修改 ${item.label} 的别名`"
+                @click="openRename(section.provider, item)"
+              />
+              <template v-if="item.cooldownUntil">
+                <el-tag size="small" type="warning" effect="light">冷却中 · {{ formatCooldown(item.cooldownUntil) }}</el-tag>
+                <el-button size="small" text type="primary" :disabled="accountsStore.busy" @click="clearAccountCooldown(section.provider, item.id)">解除冷却</el-button>
+              </template>
+              <el-tag v-else-if="item.active" size="small" type="success" effect="light">当前生效</el-tag>
+              <el-tag v-else-if="item.paused" size="small" type="info" effect="plain">已暂停自动</el-tag>
+            </div>
+            <div
+              v-if="item.maskedKey || accountQuotaText(section.subscriptionId, item)"
+              class="accounts-row__meta"
+            >
+              <span v-if="item.maskedKey" class="accounts-row__mask">{{ item.maskedKey }}</span>
+              <span v-if="accountQuotaText(section.subscriptionId, item)" class="accounts-row__quota" title="当前窗口已用百分比">{{ accountQuotaText(section.subscriptionId, item) }}</span>
+            </div>
           </div>
           <div class="accounts-row__actions">
             <el-button
@@ -819,7 +835,7 @@ async function onSubmitAdd({ label, apiKey }) {
 .accounts-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 310px;
-  gap: 24px;
+  gap: 16px;
   align-items: start;
   min-width: 0;
 }
@@ -827,7 +843,7 @@ async function onSubmitAdd({ label, apiKey }) {
 .accounts-main {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
 }
 
@@ -835,8 +851,52 @@ async function onSubmitAdd({ label, apiKey }) {
   position: sticky;
   top: 0;
   min-width: 0;
-  border-left: 1px solid var(--border-soft);
-  padding-left: 20px;
+}
+
+.accounts-banner,
+.accounts-card,
+.accounts-history {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  box-shadow: none;
+}
+
+.accounts-banner {
+  padding: 12px 16px;
+}
+
+.accounts-card {
+  padding: 15px 18px;
+  gap: 12px;
+  transition: border-color 0.16s ease;
+}
+
+.accounts-card:hover {
+  border-color: var(--border);
+}
+
+.accounts-history {
+  padding: 15px 16px;
+  gap: 10px;
+}
+
+.accounts-card .card-head,
+.accounts-history .card-head {
+  padding-bottom: 10px;
+}
+
+.accounts-card .card-head::before,
+.accounts-history .card-head::before {
+  background: var(--border-soft);
+}
+
+.accounts-history .card-head h2 {
+  width: 100%;
+}
+
+.accounts-history .accounts-count {
+  margin-left: auto;
 }
 
 .accounts-history-empty {
@@ -867,10 +927,11 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-history-item {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 9px 0;
+  padding: 10px 0;
   border-top: 1px solid var(--border-soft);
   min-width: 0;
 }
@@ -938,8 +999,16 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-history-item__route {
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--overlay-faint);
+  font-family: var(--font-mono);
   font-size: var(--fs-2);
-  color: var(--text-muted);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -953,8 +1022,6 @@ async function onSubmitAdd({ label, apiKey }) {
 
   .accounts-aside {
     position: static;
-    border-left: none;
-    padding-left: 0;
   }
 }
 
@@ -1024,8 +1091,9 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 .accounts-guard {
   display: flex;
   flex-direction: column;
-  padding: 6px 10px;
+  padding: 7px 12px;
   background: var(--overlay-faint);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
 }
 
@@ -1085,7 +1153,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-guard :deep(.el-input-number) {
-  width: 72px;
+  width: 68px;
 }
 
 .accounts-instances {
@@ -1097,8 +1165,8 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 .accounts-pill {
   font-size: var(--fs-3);
   color: var(--text-secondary);
-  background: transparent;
-  border: 1px solid var(--border);
+  background: var(--overlay-faint);
+  border: 1px solid var(--border-soft);
   border-radius: 999px;
   padding: 2px 10px;
 }
@@ -1149,8 +1217,12 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 
 .accounts-count {
   margin-left: 6px;
-  font-size: var(--fs-4);
-  font-weight: 400;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--overlay-faint);
+  border: 1px solid var(--border-soft);
+  font-size: var(--fs-2);
+  font-weight: 500;
   color: var(--text-secondary);
 }
 
@@ -1207,7 +1279,11 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  overflow: hidden;
 }
 
 .accounts-row {
@@ -1215,10 +1291,10 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 9px 12px;
+  gap: 8px 14px;
+  padding: 11px 14px;
   border-top: 1px solid var(--border-soft);
-  border-radius: var(--radius-control);
+  border-radius: 0;
   min-width: 0;
   transition: background-color 0.14s ease;
 }
@@ -1233,12 +1309,12 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 
 .accounts-row.is-active {
   background: var(--accent-soft);
-  border-top-color: transparent;
+  border-top-color: var(--accent-line);
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .accounts-row.is-active + .accounts-row {
-  border-top-color: transparent;
+  border-top-color: var(--border-soft);
 }
 
 .accounts-row.is-active .accounts-row__label {
@@ -1246,7 +1322,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-row__quota {
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
   border: 1px solid var(--border-soft);
   background: var(--overlay-faint);
@@ -1258,17 +1334,38 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 
 .accounts-row__main {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
   flex: 1 1 240px;
+}
+
+.accounts-row__primary {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.accounts-row__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-left: 26px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .accounts-row__index {
   flex: 0 0 auto;
+  min-width: 18px;
+  font-family: var(--font-mono);
   font-size: var(--fs-4);
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1345,6 +1442,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .accounts-card,
   .accounts-row,
   .accounts-row__edit,
   .accounts-row__reorder,

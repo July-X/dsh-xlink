@@ -813,23 +813,28 @@ test('「数据目录」那一格指向应用根 ~/.dsh-xlink，实例目录退�
 // 2026-10-28：这张卡从概览整体迁到侧栏「用量分析」页，模板与 scoped 样式都
 // 住在 `ui/src/subscription/SubscriptionUsageCard.vue`；判据读那份文件。
 
-test('用量分析页套餐卡改整宽横向行：厂商 210 / 内容 1fr / 时间 180', () => {
+test('用量分析页套餐卡改为双列 Bento 卡片布局：余额与额度分网格，卡片带纸墨表面', () => {
   assert.equal(
-    effectiveDeclaration(['plan-provider'], RULES, 'grid-template-columns'),
-    '210px minmax(200px, 1fr) 180px',
+    effectiveDeclaration(['plan-balance-grid'], RULES, 'grid-template-columns'),
+    'repeat(2, minmax(0, 1fr))',
   );
-  assert.equal(effectiveDeclaration(['plan-provider'], RULES, 'min-height'), '48px');
+  assert.equal(
+    effectiveDeclaration(['plan-quota-grid'], RULES, 'grid-template-columns'),
+    'repeat(2, minmax(0, 1fr))',
+  );
+  assert.equal(effectiveDeclaration(['plan-provider'], RULES, 'border-radius'), 'var(--radius-card)');
+  assert.equal(effectiveDeclaration(['plan-provider'], RULES, 'background'), 'var(--surface-raised)');
   assert.match(
     stripComments(scopedStyle(subscriptionCard)),
     /\.plan-table\s*\{/,
-    '整宽横表规则应住在 SubscriptionUsageCard 的 scoped 块',
+    '卡片网格规则应住在 SubscriptionUsageCard 的 scoped 块',
   );
 });
 
-test('额度行是设计稿的一行栅格「名称 22px | 进度条 1fr | 百分比 auto」，不是两行', () => {
+test('额度行是一行栅格「名称 32px | 进度条 1fr | 百分比 64px」，不是两行', () => {
   assert.equal(
     effectiveDeclaration(['plan-tier-row'], RULES, 'grid-template-columns'),
-    '22px minmax(0, 1fr) auto'
+    '32px minmax(0, 1fr) 64px',
   );
   assert.equal(effectiveDeclaration(['plan-bar'], RULES, 'height'), '6px');
   // 百分比在条外右对齐；曾经它被绝对定位压在条中央（`.plan-bar-percent`），
@@ -838,8 +843,8 @@ test('额度行是设计稿的一行栅格「名称 22px | 进度条 1fr | 百�
   assert.ok(subscriptionCard.includes('class="plan-tier-value"'), '套餐卡模板应渲染条外百分比');
 });
 
-test('余额区总额是 14px 粗体主读数，赠金 / 充值降到第二行 10px', () => {
-  assert.equal(effectiveDeclaration(['plan-balance-total'], RULES, 'font-size'), 'var(--fs-5)');
+test('余额区总额是 18px 粗体主读数，赠金 / 充值降到第二行 13px', () => {
+  assert.equal(effectiveDeclaration(['plan-balance-total'], RULES, 'font-size'), 'var(--fs-9)');
   assert.equal(effectiveDeclaration(['plan-balance-total'], RULES, 'font-weight'), '700');
   assert.equal(effectiveDeclaration(['plan-balance-label'], RULES, 'font-size'), 'var(--fs-4)');
   assert.equal(effectiveDeclaration(['plan-balance-detail'], RULES, 'font-size'), 'var(--fs-4)');
