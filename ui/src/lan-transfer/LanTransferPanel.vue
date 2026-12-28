@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue';
 import {
   AlertCircle, AlertTriangle, Check, ChevronRight, Copy, FileText, FolderOpen, FolderPlus,
   History, Info, Link, Monitor, Network, Power, RotateCcw, X,
@@ -35,6 +35,21 @@ const terminalNotice = shallowRef('');
 const visibleError = computed(() => dragSnapshot.value?.error ?? (actionError.value || loadError.value));
 const networkReady = computed(() => Boolean(snapshot.value?.selected && !snapshot.value.network_error));
 const isLive = computed(() => Boolean(snapshot.value?.receiving && networkReady.value));
+const isAutoSwitchNotice = computed(() => Boolean(
+  snapshot.value
+  && !snapshot.value.network_error
+  && !snapshot.value.local_network_blocked
+  && !snapshot.value.receiving
+  && snapshot.value.network_warning?.includes('自动切换')
+));
+const dismissedWarning = shallowRef('');
+watch(() => snapshot.value?.network_warning, (next) => {
+  if (!next || next !== dismissedWarning.value) dismissedWarning.value = '';
+});
+const showMainWarning = computed(() => Boolean(
+  snapshot.value?.network_error
+  || (snapshot.value?.network_warning && (!isAutoSwitchNotice.value || dismissedWarning.value !== snapshot.value.network_warning))
+));
 const onlinePeers = computed(() => latest.value?.selected && !latest.value.network_error && !loadError.value ? latest.value.peers : []);
 let active = false;
 let refreshing = false;
@@ -207,11 +222,22 @@ onBeforeUnmount(() => {
       <Info :size="15" aria-hidden="true" /><span>此构建未启用局域网传输。当前仅支持 Windows 与 macOS。</span>
     </p>
     <template v-else-if="snapshot">
-      <div v-if="snapshot.network_error || snapshot.network_warning" class="lan-banner is-warn" role="status">
-        <AlertTriangle :size="15" aria-hidden="true" />
+      <div v-if="showMainWarning" class="lan-banner" :class="{ 'is-warn': !isAutoSwitchNotice }" role="status">
+        <Info v-if="isAutoSwitchNotice" :size="15" aria-hidden="true" />
+        <AlertTriangle v-else :size="15" aria-hidden="true" />
         <span>{{ snapshot.network_error ? `${snapshot.network_error} 请重新选择网卡。` : snapshot.network_warning }}</span>
+        <template v-if="isAutoSwitchNotice">
+          <el-button
+            size="small" link type="primary" :loading="busy"
+            @click="act('set_receive', { enabled: true })"
+          >重新开启接收</el-button>
+          <button
+            type="button" class="lan-banner__close" title="关闭提示" aria-label="关闭提示"
+            @click="dismissedWarning = snapshot.network_warning"
+          ><X :size="14" aria-hidden="true" /></button>
+        </template>
         <el-button
-          v-if="!snapshot.network_error && snapshot.local_network_blocked && snapshot.terminal_restart"
+          v-else-if="!snapshot.network_error && snapshot.local_network_blocked && snapshot.terminal_restart"
           link type="primary" :loading="busy" @click="restartFromTerminal"
         >在终端中重新启动</el-button>
       </div>
@@ -222,7 +248,7 @@ onBeforeUnmount(() => {
       <div class="lan-layout">
         <LanPeers
           v-model:search="peerSearch"
-          :peers="snapshot.peers" :busy="busy" :network-ready="networkReady"
+          :peers="snapshot.peers" :busy="busy" :network-ready="networkReady" :receiving="snapshot.receiving"
           :online-peers="onlinePeers" @drag="freezeCards" @network="activeDialog = 'network'"
           @pick="act('pick_and_send', { peer: $event })"
           @drop="(peer, paths) => act('send_dropped', { peer, paths })"
@@ -283,7 +309,7 @@ onBeforeUnmount(() => {
               :label="`${binding.name} · ${binding.address}`" :value="interfaceKey(binding)"
             />
           </el-select>
-          <p v-if="snapshot.network_error || snapshot.network_warning" class="lan-banner is-warn">{{ snapshot.network_error || snapshot.network_warning }}</p>
+          <p v-if="snapshot.network_error || (snapshot.network_warning && !isAutoSwitchNotice)" class="lan-banner is-warn">{{ snapshot.network_error || snapshot.network_warning }}</p>
           <p v-else-if="snapshot.selected" class="lan-hint">当前绑定：{{ snapshot.selected.address }}（{{ snapshot.selected.cidr }}）</p>
           <p v-else class="lan-hint">未找到可用的物理网卡。请检查网络连接；虚拟网卡不参与传输。</p>
         </div>
@@ -362,6 +388,13 @@ onBeforeUnmount(() => {
 }
 .lan-banner.is-error { border-left-color: var(--danger); background: var(--danger-fill); color: var(--danger-strong); }
 .lan-banner.is-warn { border-left-color: var(--warning); background: var(--warning-fill); color: var(--warning); }
+.lan-banner > span:nth-child(2) { flex: 1; min-width: 0; }
+.lan-banner__close {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: var(--radius-control); background: transparent;
+  color: var(--text-muted); cursor: pointer;
+}
+.lan-banner__close:hover { background: var(--overlay-soft); color: var(--text); }
 .lan-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .lan-side { display: grid; gap: 12px; min-width: 0; }
 .lan-invitation { padding: 14px; display: grid; gap: 10px; border: 1px solid var(--accent-line); border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-card); }

@@ -8,6 +8,7 @@ const props = defineProps({
   peers: { type: Array, required: true },
   onlinePeers: { type: Array, required: true },
   networkReady: Boolean,
+  receiving: Boolean,
   busy: Boolean,
 });
 const emit = defineEmits(['network', 'pick', 'drop', 'drag']);
@@ -28,7 +29,8 @@ const matchingPeers = computed(() => {
 const statusText = computed(() => {
   if (!props.networkReady) return '等待连接局域网网卡';
   if (dragging.value) return '松手放到设备卡片即可发送';
-  return matchingPeers.value.length ? `已发现 ${matchingPeers.value.length} 台附近设备` : '正在雷达发现附近设备';
+  if (matchingPeers.value.length) return `已发现 ${matchingPeers.value.length} 台附近设备`;
+  return props.receiving ? '正在雷达发现附近设备' : '仅发送模式 · 查找附近可接收设备';
 });
 
 function hit(position) {
@@ -97,7 +99,7 @@ onBeforeUnmount(() => {
     <div class="lan-board" :class="{ 'is-dragging': dragging }">
       <div class="lan-stage-head">
         <div class="lan-stage-title">
-          <span class="lan-stage-dot" :class="{ 'is-ready': networkReady, 'is-drag': dragging }" aria-hidden="true" />
+          <span class="lan-stage-dot" :class="{ 'is-ready': networkReady && receiving, 'is-drag': dragging }" aria-hidden="true" />
           <span>{{ statusText }}</span>
         </div>
         <el-input
@@ -107,13 +109,14 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="!matchingPeers.length" class="lan-empty" role="status">
-        <div class="lan-sonar" :class="{ 'is-scanning': networkReady && !peers.length }">
+        <div class="lan-sonar" :class="{ 'is-scanning': networkReady && receiving && !peers.length, 'is-idle': networkReady && !receiving }">
           <WifiOff v-if="!networkReady" :size="24" aria-hidden="true" />
           <Radio v-else :size="24" aria-hidden="true" />
         </div>
         <strong>{{ peers.length ? '没有符合筛选条件的设备' : networkReady ? '正在查找附近设备' : '未连接到用于传输的网卡' }}</strong>
         <span v-if="peers.length">试试其他设备名称或 IP。</span>
-        <span v-else-if="networkReady">让对方在 Dsh-Xlink 点「开启接收」。两台设备须在同一局域网。</span>
+        <span v-else-if="networkReady && receiving">让对方在 Dsh-Xlink 点「开启接收」。两台设备须在同一局域网。</span>
+        <span v-else-if="networkReady">当前接收已关闭；可向附近开启接收的设备发送文件，如需接收请点右上角「开启接收」。</span>
         <el-button v-else size="small" type="primary" @click="emit('network')">选择局域网网卡</el-button>
       </div>
 
@@ -172,12 +175,8 @@ onBeforeUnmount(() => {
   background: var(--accent-fill); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
   color: var(--accent); margin-bottom: 8px;
 }
-.lan-sonar::before {
-  content: ''; position: absolute; inset: -180px; pointer-events: none; z-index: -1;
-  background: radial-gradient(circle at 50% 50%,
-    transparent 61px, color-mix(in srgb, var(--accent) 13%, transparent) 62px, transparent 63px,
-    transparent 117px, color-mix(in srgb, var(--accent) 8.5%, transparent) 118px, transparent 119px,
-    transparent 173px, color-mix(in srgb, var(--accent) 4.5%, transparent) 174px, transparent 175px);
+.lan-sonar.is-idle {
+  background: var(--surface-sunken); border-color: var(--border); color: var(--text-muted);
 }
 .lan-sonar.is-scanning::after {
   content: ''; position: absolute; inset: -16px; border-radius: 50%; pointer-events: none; z-index: -1;
