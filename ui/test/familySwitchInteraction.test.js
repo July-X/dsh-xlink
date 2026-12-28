@@ -96,6 +96,24 @@ test('方向键循环切换，Home / End 定位首尾，启动回填不抢焦点
   } finally { state.scope.stop(); }
 });
 
+test('行内操作按钮仅在传入 actions 时渲染，且与 tab 按钮平级、不劫持方向键', () => {
+  const tpl = source.slice(source.indexOf('<template>'), source.indexOf('<style'));
+  assert.match(source, /actions:\s*\{\s*type:\s*Object,\s*default:\s*null\s*\}/);
+  assert.match(tpl, /v-if="actions && actions\[item\.id\]"/);
+  assert.match(tpl, /class="family-switch__action"/);
+  assert.match(tpl, /:aria-label="actions\[item\.id\]\.title"/);
+  assert.match(tpl, /:title="actions\[item\.id\]\.title"/);
+  assert.match(tpl, /:disabled="actions\[item\.id\]\.disabled \|\| actions\[item\.id\]\.loading"/);
+  assert.match(tpl, /@click\.stop="actions\[item\.id\]\.onClick"/);
+  // tab 按钮必须在行内操作按钮之前闭合，避免合法性错误的嵌套 <button>。
+  const tabClose = tpl.indexOf('</button>');
+  const actionOpen = tpl.indexOf('class="family-switch__action"');
+  assert.ok(tabClose > 0 && actionOpen > tabClose, '行内操作按钮必须与 role="tab" 按钮为同级兄弟');
+  // 方向键监听挂在 tab 按钮上，而不是外层容器。
+  assert.doesNotMatch(tpl, /class="family-switch__options"[^>]*@keydown=/);
+  assert.match(tpl, /role="tab"[\s\S]*?@keydown="move\(\$event\)"/);
+});
+
 test('版本页进入与每次切入 MiniMax 均加载状态 / 版本 / 发布列表，切回 DSH 不触发 MiniMax 读取', async () => {
   const panel = readFileSync(new URL('../src/kernel/VersionsPanel.vue', import.meta.url), 'utf8');
   const watcher = panel.match(/watch\(isMcode, \(selected\) => \{[\s\S]*?\}, \{ immediate: true \}\);/);

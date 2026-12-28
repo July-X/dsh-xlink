@@ -103,6 +103,7 @@ const isWindows = /Windows NT/.test(navigator.userAgent);
 if (isWindows) {
   document.body.classList.add('platform-windows');
 }
+if (isQuotaPopover) document.body.classList.add('is-quota-popover');
 if (!isChatStrip) initWindowsTextRendering(isWindows, !isMainShell);
 // 控制台通道在**任何组件挂载之前**装好：它要接住的第一批日志恰恰是最早的
 // 那批（主题类缺失、bridge 未注入、URL 参数解析）。壳自己的所有窗口共用

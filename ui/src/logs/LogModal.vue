@@ -6,9 +6,10 @@
 // 「全屏」打开一个独立的可缩放 OS 窗口展示同样的分类列表（见 LogViewerWindow.vue）。
 // 分类侧栏的渲染由 LogSidebar 共享组件承担；侧栏与正文之间是 6px 可拖拽分隔条。
 import { computed, nextTick, onBeforeUnmount, onUnmounted, ref, watch } from 'vue';
-import { Refresh, Close, FullScreen } from '@element-plus/icons-vue';
+import { Bottom, CopyDocument, Refresh, Close, FullScreen } from '@element-plus/icons-vue';
 import { mcodeExperience } from '../kernel/experience.js';
 import { isLoading } from '../shell/loading.js';
+import { toastError, toastSuccess } from '../shell/notify.js';
 import {
   bindScrollAutoHide,
   groupLogFiles,
@@ -25,6 +26,24 @@ import PaneSplitter from '../shell/PaneSplitter.vue';
 
 const mainBox = ref(null);
 const tabsBox = ref(null);
+const contentBox = ref(null);
+const wrapLines = ref(true);
+
+async function copyContent() {
+  if (!logModal.content) return;
+  try {
+    await navigator.clipboard.writeText(logModal.content);
+    toastSuccess('已复制日志内容');
+  } catch (e) {
+    toastError('复制失败：' + (e && e.message ? e.message : String(e)));
+  }
+}
+
+function scrollToBottom() {
+  const el = contentBox.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+}
 const groups = computed(() => groupLogFiles(logModal.files));
 const source = ref('all');
 const pinnedName = computed(() => {
@@ -161,8 +180,9 @@ onBeforeUnmount(() => {
     append-to-body
   >
     <template #header>
-      <div style="display: flex; align-items: center; gap: 8px">
-        <span style="font-weight: 700; font-size: var(--fs-6)">日志</span>
+      <div class="log-dialog-head">
+        <span class="log-dialog-title">日志</span>
+        <span v-if="logModal.activeName" class="log-dialog-file" :title="logModal.activeName">{{ logModal.activeName }}</span>
         <span style="flex: 1"></span>
         <!-- 「全屏」显式传当前签，不能裸写 `openLogWindow`：`openLogWindow(name)`
              搬去共享层之后有了形参，裸引用会把 MouseEvent 当文件名送进后端
@@ -170,20 +190,59 @@ onBeforeUnmount(() => {
              能过 `validate_log_name`，于是窗口标题会真的变成
              「日志 · [object PointerEvent]」）。clickHandlerArity 守这条。
              注释放标签外：属性之间插 HTML 注释会让 SFC 解析失败。 -->
-        <el-button
-          text
-          :icon="FullScreen"
-          :disabled="!logModal.activeName"
-          :loading="isLoading('openLogWindow')"
-          title="在独立窗口中查看日志（可自由调整大小）"
-          @click="openLogWindow(logModal.activeName)"
-        >
-          独立窗口
-        </el-button>
-        <el-button text :icon="Refresh" :loading="logModal.loadingName === logModal.activeName && !!logModal.activeName" title="重新读取当前日志" @click="loadActiveLog">
-          刷新
-        </el-button>
-        <el-button text :icon="Close" @click="logModal.visible = false">关闭</el-button>
+        <div class="log-dialog-actions">
+          <el-button
+            size="small"
+            text
+            :class="{ 'is-active': wrapLines }"
+            title="切换长行自动换行"
+            @click="wrapLines = !wrapLines"
+          >
+            换行
+          </el-button>
+          <el-button
+            size="small"
+            text
+            :icon="Bottom"
+            :disabled="!logModal.content"
+            title="滚动到日志底部"
+            @click="scrollToBottom"
+          >
+            底部
+          </el-button>
+          <el-button
+            size="small"
+            text
+            :icon="CopyDocument"
+            :disabled="!logModal.content"
+            title="复制当前日志全文"
+            @click="copyContent"
+          >
+            复制
+          </el-button>
+          <el-button
+            size="small"
+            text
+            :icon="FullScreen"
+            :disabled="!logModal.activeName"
+            :loading="isLoading('openLogWindow')"
+            title="在独立窗口中查看日志（可自由调整大小）"
+            @click="openLogWindow(logModal.activeName)"
+          >
+            独立窗口
+          </el-button>
+          <el-button
+            size="small"
+            text
+            :icon="Refresh"
+            :loading="logModal.loadingName === logModal.activeName && !!logModal.activeName"
+            title="重新读取当前日志"
+            @click="loadActiveLog"
+          >
+            刷新
+          </el-button>
+          <el-button size="small" text :icon="Close" @click="logModal.visible = false">关闭</el-button>
+        </div>
       </div>
     </template>
 
@@ -212,7 +271,7 @@ onBeforeUnmount(() => {
         <p v-if="railCollapsed && logModal.activeName" class="log-active-name" :title="logModal.activeName">
           {{ logModal.activeName }}
         </p>
-        <pre class="log-content">{{ logModal.content }}</pre>
+        <pre ref="contentBox" class="log-content" :class="{ 'log-content--nowrap': !wrapLines }">{{ logModal.content }}</pre>
       </div>
     </div>
   </el-dialog>

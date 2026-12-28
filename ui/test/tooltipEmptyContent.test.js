@@ -40,6 +40,14 @@ function tooltipOpenTags(source) {
   return source.match(/<el-tooltip\b[^>]*>/g) || [];
 }
 
+/** tooltip 的 content 是否为空属性，或三元任一分支落到空串。 */
+function hasEmptyContent(tag) {
+  const attr = /content\s*=\s*"([^"]*)"/.exec(tag) || /content\s*=\s*'([^']*)'/.exec(tag);
+  if (!attr) return false;
+  const content = attr[1].trim();
+  return !content || content.includes("''") || content.includes('""');
+}
+
 const ALL_TOOLTIPS = vueFiles().flatMap((file) =>
   tooltipOpenTags(readFileSync(file, 'utf8')).map((tag) => ({ file, tag })),
 );
@@ -51,19 +59,19 @@ test('这个扫描本身抓得到东西（空标签列表说明正则写错了�
 });
 
 test('没有任何 el-tooltip 用空 content 表达「没什么要说」', () => {
-  const offenders = ALL_TOOLTIPS.filter(
-    ({ tag }) =>
-      // 三元落到空串：`x ? '' : y` / `x ? y : ''` / 只有 `''`
-      /:content\s*=\s*"[^"]*['"]['"][^"]*"/.test(tag) ||
-      /\?[^"]*['"]['"]/.test(tag) ||
-      /:\s*['"]['"]/.test(tag) ||
-      /^\s*content\s*=\s*['"]['"]/.test(tag),
-  );
+  const offenders = ALL_TOOLTIPS.filter(({ tag }) => hasEmptyContent(tag));
   assert.deepEqual(
     offenders.map(({ file, tag }) => `${file.replace(UI_SRC, '')}: ${tag}`),
     [],
     '空 content 仍会弹出空壳气泡，改用 :disabled',
   );
+});
+
+test('空 content 判据能抓到空属性与三元落空串，不误报非空三元', () => {
+  assert.equal(hasEmptyContent('<el-tooltip content="" />'), true);
+  assert.equal(hasEmptyContent('<el-tooltip :content="ok ? \'\' : reason" />'), true);
+  assert.equal(hasEmptyContent('<el-tooltip :content="ok ? reason : \'\'" />'), true);
+  assert.equal(hasEmptyContent('<el-tooltip :content="a ? \'甲\' : b ? \'乙\' : \'丙\'" />'), false);
 });
 
 test('「应用变更」两处都用 :disabled 而非空 content 表达「可点」', () => {

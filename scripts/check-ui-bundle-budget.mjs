@@ -97,7 +97,11 @@ const JS_BUDGET = 1_544_000;
 // 340000 → 352000（2026-12-28，内核版本/插件/技能/概览/记忆/Hook/设置全站视觉收官升级）：
 // 完成剩余全部主面板的现代 Kami 纸墨质感与微交互升级，无新增前端依赖；实测 CSS
 // 344,717 bytes（index.css gzip 38.52 kB），留 ~7 KB 余量。
-const CSS_BUDGET = 352_000;
+// 352000 → 362000（2026-12-28，用量分析四页签、概览驾驶舱与日志阅读窗口 Kami Bento 升级）：
+// 完成 SubscriptionUsageCard / AccountsPanel / UsageSourceStats / OverviewPanel / LogViewer
+// 卡片化与阅读器工具栏升级，无新增前端依赖；实测 CSS 355,396 bytes（index.css gzip 39.81 kB），
+// 留 ~6.6 KB 余量。
+const CSS_BUDGET = 362_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

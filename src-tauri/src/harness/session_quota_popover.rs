@@ -19,7 +19,7 @@ use super::session_surface;
 use crate::shell::{shell_events, window};
 
 pub(crate) const LABEL: &str = "session-quota-popover";
-const DEFAULT_WIDTH: f64 = 328.0;
+const DEFAULT_WIDTH: f64 = 348.0;
 const DEFAULT_HEIGHT: f64 = 180.0;
 const MIN_HEIGHT: f64 = 84.0;
 const MAX_HEIGHT: f64 = 560.0;
@@ -27,20 +27,7 @@ const ANCHOR_GAP: f64 = 6.0;
 const WORK_AREA_MARGIN: f64 = 8.0;
 const UPDATE_EVENT: &str = "session-quota-popover-update";
 const HIDDEN_EVENT: &str = "session-quota-popover-hidden";
-const POPOVER_BACKDROP_LIGHT: tauri::webview::Color = tauri::webview::Color(0xff, 0xfd, 0xf7, 0xff);
-const POPOVER_BACKDROP_DARK: tauri::webview::Color = tauri::webview::Color(0x29, 0x32, 0x3e, 0xff);
-const POPOVER_OPACITY: f64 = 0.86;
-
-// Windows 的分层窗口透明度换算用；其它平台的单元测试直接验证同一套取整。
-#[cfg(any(target_os = "windows", test))]
-fn opacity_to_alpha_byte(opacity: f64) -> u8 {
-    let clamped = if opacity.is_finite() {
-        opacity.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    (clamped * 255.0).round() as u8
-}
+const POPOVER_BACKDROP_TRANSPARENT: tauri::webview::Color = tauri::webview::Color(0, 0, 0, 0);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +53,7 @@ pub struct ShowPopoverRequest {
     #[serde(default)]
     pub strip_rect: Option<PopoverAnchor>,
     #[serde(default)]
+    #[allow(dead_code)]
     pub theme: Option<String>,
     pub state: serde_json::Value,
     #[serde(default)]
@@ -87,7 +75,6 @@ const KEYBOARD_FOCUS_GRACE_MS: u64 = 800;
 static WATCHDOG_RUNNING: AtomicBool = AtomicBool::new(false);
 
 static LATEST_STATE: Mutex<Option<serde_json::Value>> = Mutex::new(None);
-static LAST_BACKDROP: Mutex<Option<tauri::webview::Color>> = Mutex::new(None);
 static LAST_PROVIDER_ID: Mutex<Option<String>> = Mutex::new(None);
 static PROVIDER_HEIGHTS: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
 static LAST_ANCHOR: Mutex<Option<PopoverAnchor>> = Mutex::new(None);
@@ -95,23 +82,6 @@ static LAST_STRIP_RECT: Mutex<Option<PopoverAnchor>> = Mutex::new(None);
 static LAST_POP_PHYSICAL: Mutex<Option<WorkAreaRect>> = Mutex::new(None);
 static LAST_WIDTH: Mutex<f64> = Mutex::new(DEFAULT_WIDTH);
 static LAST_HEIGHT: Mutex<f64> = Mutex::new(DEFAULT_HEIGHT);
-
-fn backdrop_for_theme(theme: Option<&str>) -> tauri::webview::Color {
-    match theme {
-        Some("light") => POPOVER_BACKDROP_LIGHT,
-        Some("dark") => POPOVER_BACKDROP_DARK,
-        _ if crate::shell::appearance::shell_theme_is_light() => POPOVER_BACKDROP_LIGHT,
-        _ => POPOVER_BACKDROP_DARK,
-    }
-}
-
-fn sync_backdrop(pop: &WebviewWindow, backdrop: tauri::webview::Color) {
-    let mut guard = crate::lock(&LAST_BACKDROP);
-    if *guard != Some(backdrop) {
-        let _ = pop.set_background_color(Some(backdrop));
-        *guard = Some(backdrop);
-    }
-}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -162,7 +132,7 @@ fn should_apply_resize(
     requested_provider: Option<&str>,
     current_provider: Option<&str>,
 ) -> bool {
-    wanted && gen_matches && requested_provider.map_or(true, |id| current_provider == Some(id))
+    wanted && gen_matches && requested_provider.is_none_or(|id| current_provider == Some(id))
 }
 
 fn state_provider_id(state: &serde_json::Value) -> Option<String> {
@@ -396,41 +366,6 @@ fn hide_native(pop: &WebviewWindow) {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_window_opacity(pop: &WebviewWindow) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetLayeredWindowAttributes, SetWindowLongW, GWL_EXSTYLE, LWA_ALPHA,
-        WS_EX_LAYERED,
-    };
-    let Ok(tauri_hwnd) = pop.hwnd() else {
-        return;
-    };
-    let hwnd = tauri_hwnd.0 as isize as *mut core::ffi::c_void;
-    unsafe {
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        SetWindowLongW(hwnd, GWL_EXSTYLE, ex | (WS_EX_LAYERED as i32));
-        SetLayeredWindowAttributes(hwnd, 0, opacity_to_alpha_byte(POPOVER_OPACITY), LWA_ALPHA);
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn apply_window_opacity(pop: &WebviewWindow) {
-    use objc2::{msg_send, runtime::AnyObject};
-    if let Ok(ns_window) = pop.ns_window() {
-        let ns_window = ns_window.cast::<AnyObject>();
-        unsafe {
-            if let Some(win) = ns_window.as_ref() {
-                let _: () = msg_send![win, setAlphaValue: POPOVER_OPACITY];
-            }
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn apply_window_opacity(pop: &WebviewWindow) {
-    let _ = pop;
-}
-
-#[cfg(target_os = "windows")]
 fn ensure_cursor_watchdog(app: AppHandle) {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
@@ -509,10 +444,7 @@ fn ensure_cursor_watchdog(app: AppHandle) {
 #[cfg(not(target_os = "windows"))]
 fn ensure_cursor_watchdog(_app: AppHandle) {}
 
-fn ensure_window(
-    app: &AppHandle,
-    backdrop: tauri::webview::Color,
-) -> Result<WebviewWindow, String> {
+fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(LABEL) {
         return Ok(existing);
     }
@@ -530,19 +462,17 @@ fn ensure_window(
     .closable(false)
     .skip_taskbar(true)
     .always_on_top(true)
-    .shadow(true)
-    .transparent(false)
+    .shadow(false)
+    .transparent(true)
     .visible(false)
     .focused(false)
     .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
-    .background_color(backdrop);
+    .background_color(POPOVER_BACKDROP_TRANSPARENT);
     let pop = builder.build().map_err(|e| {
         let msg = format!("创建额度详情浮窗失败：{e}");
         shell_events::record("session-quota-popover", &msg);
         msg
     })?;
-    apply_window_opacity(&pop);
-    *crate::lock(&LAST_BACKDROP) = Some(backdrop);
     let handle = app.clone();
     pop.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
@@ -566,7 +496,6 @@ fn ensure_window(
             POPOVER_READY.store(false, Ordering::SeqCst);
             POPOVER_VISIBLE.store(false, Ordering::SeqCst);
             POPOVER_WANTED.store(false, Ordering::SeqCst);
-            *crate::lock(&LAST_BACKDROP) = None;
         }
         _ => {}
     });
@@ -650,7 +579,6 @@ pub async fn show_session_quota_popover(
     } else {
         POPOVER_GEN.fetch_add(1, Ordering::SeqCst) + 1
     };
-    let backdrop = backdrop_for_theme(request.theme.as_deref());
     let provider_id = state_provider_id(&request.state);
     let width = clamp_width(request.width.unwrap_or(DEFAULT_WIDTH));
     let height = request
@@ -674,7 +602,7 @@ pub async fn show_session_quota_popover(
             {
                 return Ok(());
             }
-            let pop = ensure_window(&handle, backdrop)?;
+            let pop = ensure_window(&handle)?;
             *crate::lock(&LATEST_STATE) = Some(state.clone());
             *crate::lock(&LAST_PROVIDER_ID) = provider_id;
             *crate::lock(&LAST_ANCHOR) = Some(anchor);
@@ -682,7 +610,6 @@ pub async fn show_session_quota_popover(
             *crate::lock(&LAST_WIDTH) = width;
             *crate::lock(&LAST_HEIGHT) = height;
             POPOVER_WANTED.store(true, Ordering::SeqCst);
-            sync_backdrop(&pop, backdrop);
             apply_position(&handle, &pop, anchor, width, height);
             let _ = handle.emit_to(EventTarget::webview(LABEL), UPDATE_EVENT, state);
             if POPOVER_GEN.load(Ordering::SeqCst) != gen {
@@ -932,19 +859,11 @@ mod tests {
     }
 
     #[test]
-    fn backdrop_matches_requested_theme() {
-        assert_eq!(backdrop_for_theme(Some("light")), POPOVER_BACKDROP_LIGHT);
-        assert_eq!(backdrop_for_theme(Some("dark")), POPOVER_BACKDROP_DARK);
-    }
-
-    #[test]
-    fn opacity_to_alpha_byte_clamps_and_rounds() {
-        assert_eq!(opacity_to_alpha_byte(0.86), 219);
-        assert_eq!(opacity_to_alpha_byte(0.0), 0);
-        assert_eq!(opacity_to_alpha_byte(1.0), 255);
-        assert_eq!(opacity_to_alpha_byte(1.5), 255);
-        assert_eq!(opacity_to_alpha_byte(-0.2), 0);
-        assert_eq!(opacity_to_alpha_byte(f64::NAN), 255);
+    fn popover_backdrop_is_transparent() {
+        assert_eq!(
+            POPOVER_BACKDROP_TRANSPARENT,
+            tauri::webview::Color(0, 0, 0, 0)
+        );
     }
 
     #[test]

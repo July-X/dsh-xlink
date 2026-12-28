@@ -118,7 +118,7 @@
 | 投影原型 | 未启用不写、同 revision 不重复写、跨内核切换、异常区块/移除标记不覆盖、超限失败、空规则清除保留 BOM/CRLF、拒绝 symlink 目标 |
 | ACP 形状 fixture | 缺能力省略字段，能力存在只用 `append`，空文本省略；真实 Agy 的 handshake / 模型读入未验证 |
 
-全部 **16 项探针通过**（每项可有多个断言）；在独立检出按锁文件安装依赖后，`npm run test:changed` 命中的 `check-invariants` 全部通过。这不是桌面 UI 或模型行为验收。脚本：[global-agents-feasibility.mjs](../../../scripts/probes/global-agents-feasibility.mjs)。复现（shell 只使用临时目录和当前 repo；原生依赖不执行安装脚本，不启动服务，Windows 上链接创建可能需开发者模式，不能用禁用保护解决）：
+全部 **16 项探针通过**（每项可有多个断言）；在独立检出按锁文件安装依赖后，`npm run test:changed` 命中的 `check-invariants` 全部通过。推送前同步到 0.8.9 基线 `47040c7d260b87dc63dff41c05016bdc697938bf`，相关适配器、启动链和路径代码未改变；16 项探针及按需检查再次通过。这不是桌面 UI 或模型行为验收。脚本：[global-agents-feasibility.mjs](../../../scripts/probes/global-agents-feasibility.mjs)。复现（shell 只使用临时目录和当前 repo；原生依赖不执行安装脚本，不启动服务，Windows 上链接创建可能需开发者模式，不能用禁用保护解决）：
 
 ```sh
 repo=$(pwd)

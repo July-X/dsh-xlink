@@ -39,6 +39,7 @@ import {
   CircleClose,
   VideoPlay,
   VideoPause,
+  Loading,
   Refresh,
   FolderOpened,
   Download,
@@ -391,6 +392,85 @@ function onToggle() {
   }
 }
 
+const dshAction = computed(() =>
+  running.value
+    ? {
+        icon: store.starting ? Loading : VideoPause,
+        text: '停止',
+        danger: true,
+        primary: false,
+        loading: store.starting,
+        disabled: toggleDisabled.value,
+        title: '停止 DeepSeek 工作台',
+        onClick: onToggle,
+      }
+    : {
+        icon: store.starting ? Loading : VideoPlay,
+        text: store.starting ? '启动中' : '启动',
+        danger: false,
+        primary: true,
+        loading: store.starting,
+        disabled: toggleDisabled.value,
+        title: canStart.value ? '启动 DeepSeek 工作台' : '尚未安装可用的 DeepSeek 内核',
+        onClick: onToggle,
+      },
+);
+
+const mcodeAction = computed(() => {
+  if (!mcodeExperience.value) return null;
+  if (mcodeView.value?.recovery_snapshot) {
+    const loading = isLoading('discardMcodeRunRecord');
+    return {
+      icon: loading ? Loading : Delete,
+      text: '清理',
+      danger: true,
+      primary: false,
+      loading,
+      disabled: mcodeBusy.value,
+      title: '清理 MiniMax 残留运行记录（不会结束正在运行的进程）',
+      onClick: discardMcodeRunRecord,
+    };
+  }
+  if (mcodeView.value?.running) {
+    const loading = isLoading('stopMcode');
+    return {
+      icon: loading ? Loading : VideoPause,
+      text: loading ? '停止中' : '停止',
+      danger: true,
+      primary: false,
+      loading,
+      disabled: mcodeBusy.value,
+      title: '停止 MiniMax 工作台（会中断正在执行的任务）',
+      onClick: stopMcode,
+    };
+  }
+  if (mcodeView.value?.stop_required) {
+    const loading = isLoading('stopMcode');
+    return {
+      icon: loading ? Loading : VideoPause,
+      text: '重试停止',
+      danger: true,
+      primary: false,
+      loading,
+      disabled: mcodeBusy.value,
+      title: '重试停止 MiniMax 服务',
+      onClick: stopMcode,
+    };
+  }
+  return {
+    icon: VideoPlay,
+    text: '启动',
+    danger: false,
+    primary: true,
+    loading: false,
+    disabled: mcodeBusy.value || !mcodeView.value?.installed,
+    title: mcodeView.value?.installed ? '启动 MiniMax 工作台' : '尚未安装 MiniMax 内核',
+    onClick: startMcode,
+  };
+});
+
+const familyActions = computed(() => ({ dsh: dshAction.value, mcode: mcodeAction.value }));
+
 // 「选择并安装内核」跳到版本页并顺手拉取发布列表，
 // 用户到达时 npm 版本列表已就位。
 function goVersions() {
@@ -432,7 +512,27 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
       >
         官网网页版
       </el-button>
-      <FamilySwitch :model-value="family" :statuses="familyStatuses" @update:model-value="pickFamily" />
+      <FamilySwitch :model-value="family" :statuses="familyStatuses" :actions="familyActions" @update:model-value="pickFamily" />
+      <div v-if="!mcodeExperience" class="kernel-single-control">
+        <span class="deepseek-wordmark">DeepSeek</span>
+        <span class="kernel-single-control__status" :class="dshKernelStatus.cls">
+          <span class="dot"></span>{{ dshKernelStatus.text }}
+        </span>
+        <button
+          type="button"
+          class="kernel-single-control__action"
+          :class="{ 'is-danger': dshAction.danger, 'is-primary': dshAction.primary }"
+          :disabled="dshAction.disabled || dshAction.loading"
+          :aria-label="dshAction.title"
+          :title="dshAction.title"
+          @click="dshAction.onClick"
+        >
+          <el-icon class="kernel-single-control__action-icon" :class="{ 'is-loading': dshAction.loading }">
+            <component :is="dshAction.icon" />
+          </el-icon>
+          <span>{{ dshAction.text }}</span>
+        </button>
+      </div>
     </div>
 
     <!-- 概览主栅格：设计稿的 `.grid`（1.25fr / 0.75fr），行序由各卡的
@@ -495,9 +595,9 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
                  2026-11-08：官网网页版已经提到页头当壳级按钮，这张卡里的动作
                  只剩会启停当前内核的那几个。 -->
             <div class="kernel-header-actions">
-              <!-- MiniMax 的主操作与 DSH 同位置：工作台（启动 / 打开 / 停止）、
-                   安装内核。 -->
-              <template v-if="isMcode">
+              <!-- 常规启停按钮已并入页头动作排的具体内核胶囊内；这里只留
+                   MiniMax 非运行异常/未安装时的恢复与安装入口。 -->
+              <template v-if="isMcode && !mcodeView?.running">
                 <el-button
                   v-if="mcodeView?.recovery_snapshot"
                   class="btn-action"
@@ -509,23 +609,6 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
                   @click="discardMcodeRunRecord"
                 >
                   清理残留记录
-                </el-button>
-                <!-- 主按钮与 DSH 同一台状态机：文案恒为「工作台」，▶ 启动 / ⏸ 停止，
-                     窗口入口放次级排（2026-11-09 用户要求：MiniMax 也长出和 DSH
-                     一样的快捷按钮，两张卡不再一个把「打开工作台」当主按钮、一个
-                     把启停当主按钮）。运行中排在 stop_required 之前：后端那个字段
-                     的含义是「有进程要停」（运行中也算），它撑不起主按钮的语义。 -->
-                <el-button
-                  v-else-if="mcodeView?.running"
-                  class="btn-action btn-danger"
-                  size="small"
-                  :icon="VideoPause"
-                  :loading="isLoading('stopMcode')"
-                  :disabled="mcodeBusy"
-                  title="停止 MiniMax 工作台（会中断正在执行的任务）"
-                  @click="stopMcode"
-                >
-                  工作台
                 </el-button>
                 <el-button
                   v-else-if="mcodeView?.stop_required"
@@ -540,18 +623,6 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
                   重试停止
                 </el-button>
                 <el-button
-                  v-else
-                  class="btn-action"
-                  type="primary"
-                  size="small"
-                  :icon="VideoPlay"
-                  :disabled="mcodeBusy || !mcodeView?.installed"
-                  title="启动 MiniMax 工作台"
-                  @click="startMcode"
-                >
-                  工作台
-                </el-button>
-                <el-button
                   v-if="mcodeView && !mcodeView.installed"
                   class="btn-action"
                   size="small"
@@ -560,20 +631,6 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
                   @click="goVersions"
                 >
                   安装内核
-                </el-button>
-              </template>
-              <template v-else>
-                <el-button
-                  class="btn-action"
-                  :class="{ 'btn-danger': running }"
-                  size="small"
-                  :icon="running ? VideoPause : VideoPlay"
-                  :loading="store.starting"
-                  :disabled="toggleDisabled"
-                  :title="running ? '停止工作台' : '启动工作台'"
-                  @click="onToggle"
-                >
-                  工作台
                 </el-button>
               </template>
             </div>
@@ -927,6 +984,80 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-card);
 }
+.kernel-single-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface-sunken);
+  font-size: var(--fs-5);
+}
+.kernel-single-control__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+}
+.kernel-single-control__status .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.kernel-single-control__status.ok .dot { background: var(--success); }
+.kernel-single-control__status.bad .dot { background: var(--danger); }
+.kernel-single-control__action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-control) - 1px);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--fs-3);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.kernel-single-control__action.is-primary {
+  border-color: var(--accent-line);
+  color: var(--accent-strong);
+}
+.kernel-single-control__action.is-primary:enabled:hover {
+  border-color: var(--primary-bg);
+  background: var(--primary-bg);
+  color: var(--primary-text);
+}
+.kernel-single-control__action.is-primary:enabled:active {
+  border-color: var(--primary-bg-active);
+  background: var(--primary-bg-active);
+  color: var(--primary-text);
+}
+.kernel-single-control__action.is-danger {
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.kernel-single-control__action.is-danger:enabled:hover {
+  border-color: var(--danger);
+  background: var(--danger-fill);
+  color: var(--danger-strong);
+}
+.kernel-single-control__action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.kernel-single-control__action:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.kernel-single-control__action-icon { font-size: var(--fs-4); }
 /* 信息行文本行高居中：胶囊 / 按钮与文本垂直对齐（grid 行默认顶对齐）。 */
 .kv dt,
 .kv dd {
@@ -1184,6 +1315,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   transition: width 280ms cubic-bezier(.2, .8, .2, 1);
 }
 @media (prefers-reduced-motion: reduce) {
+  .kernel-single-control__action,
   .usage-top-row,
   .usage-model-bar-fill,
   .overview-grid > .card,

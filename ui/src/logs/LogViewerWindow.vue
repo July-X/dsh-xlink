@@ -8,9 +8,9 @@
 import ViewerShell from '../shell/ViewerShell.vue';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue';
 import { loadMcodeExperience } from '../kernel/experience.js';
-import { Refresh } from '@element-plus/icons-vue';
+import { Bottom, CopyDocument, Refresh } from '@element-plus/icons-vue';
 import { invoke } from '../shell/bridge.js';
-import { toastError, toastActionError } from '../shell/notify.js';
+import { toastError, toastActionError, toastSuccess } from '../shell/notify.js';
 import { ioActive, isLoading, withLoading } from '../shell/loading.js';
 import {
   bindScrollAutoHide,
@@ -134,6 +134,24 @@ function refreshAll() {
 }
 
 const tabsBox = ref(null);
+const contentBox = ref(null);
+const wrapLines = ref(true);
+
+async function copyContent() {
+  if (!content.value) return;
+  try {
+    await navigator.clipboard.writeText(content.value);
+    toastSuccess('已复制日志内容');
+  } catch (e) {
+    toastError('复制失败：' + (e && e.message ? e.message : String(e)));
+  }
+}
+
+function scrollToBottom() {
+  const el = contentBox.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+}
 
 // 宽度低于该阈值时侧栏自动收缩（仅在没有手动覆盖时生效）。
 const RAIL_COLLAPSE_WIDTH = 560;
@@ -222,15 +240,47 @@ onBeforeUnmount(() => {
         {{ groups.find((g) => g.id === activeCategory)?.label }}
       </span>
       <span style="flex: 1"></span>
-      <el-button
-        text
-        :icon="Refresh"
-        :loading="isLoading('logwinRefresh')"
-        title="重新读取当前日志"
-        @click="withLoading('logwinRefresh', () => refreshAll())"
-      >
-        刷新
-      </el-button>
+      <div class="logwin-actions">
+        <el-button
+          size="small"
+          text
+          :class="{ 'is-active': wrapLines }"
+          title="切换长行自动换行"
+          @click="wrapLines = !wrapLines"
+        >
+          换行
+        </el-button>
+        <el-button
+          size="small"
+          text
+          :icon="Bottom"
+          :disabled="!content"
+          title="滚动到日志底部"
+          @click="scrollToBottom"
+        >
+          底部
+        </el-button>
+        <el-button
+          size="small"
+          text
+          :icon="CopyDocument"
+          :disabled="!content"
+          title="复制当前日志全文"
+          @click="copyContent"
+        >
+          复制
+        </el-button>
+        <el-button
+          size="small"
+          text
+          :icon="Refresh"
+          :loading="isLoading('logwinRefresh')"
+          title="重新读取当前日志"
+          @click="withLoading('logwinRefresh', () => refreshAll())"
+        >
+          刷新
+        </el-button>
+      </div>
     </header>
     <div class="logwin-main">
       <LogSidebar
@@ -254,7 +304,12 @@ onBeforeUnmount(() => {
         @drag-end="onSidebarDragEnd"
       />
       <main class="log-body logwin-body" @click="collapseRailOnContentClick">
-        <pre v-if="content" class="log-content logwin-content">{{ content }}</pre>
+        <pre
+          v-if="content"
+          ref="contentBox"
+          class="log-content logwin-content"
+          :class="{ 'log-content--nowrap': !wrapLines }"
+        >{{ content }}</pre>
         <div v-else class="logwin-empty">
           <span>请从左侧选择日志文件</span>
           <span class="logwin-empty-hint">或点击右上角「刷新」重新加载列表</span>

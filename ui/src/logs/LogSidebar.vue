@@ -12,9 +12,17 @@ import {
   collapsedLogGroups,
   expandLogGroup,
   filterLogFiles,
+  formatLogEntry,
   formatLogSize,
   toggleLogGroup,
 } from './logs.js';
+
+const SOURCE_OPTIONS = [
+  { value: 'all', label: '全部', title: '显示全部日志' },
+  { value: 'dsh', label: '工作台', title: '工作台 + 公共日志' },
+  { value: 'mcode', label: 'MiniMax', title: 'MiniMax + 公共日志' },
+  { value: 'shared', label: '公共', title: '仅公共日志' },
+];
 
 const props = defineProps({
   groups: { type: Array, required: true },
@@ -35,10 +43,14 @@ const emit = defineEmits(['select', 'toggle-rail', 'source-change']);
 const rows = computed(() =>
   props.groups.map((group) => ({
     ...group,
-    files: filterLogFiles(group.files, props.source, props.pinnedName),
+    files: filterLogFiles(group.files, props.source, props.pinnedName).map((file) => ({
+      ...file,
+      entry: formatLogEntry(file.name),
+    })),
     collapsed: collapsedLogGroups.has(group.id),
   })).filter(group => group.files.length)
 );
+const totalFiles = computed(() => rows.value.reduce((sum, g) => sum + g.files.length, 0));
 const pinnedOutsideSource = computed(() => !!props.pinnedName && !filterLogFiles([{ name: props.pinnedName }], props.source).length);
 
 /** 被收起的文件列 id：标题用 `aria-controls` 指过去。 */
@@ -83,27 +95,36 @@ watch(
     role="tablist"
     aria-orientation="vertical"
   >
-    <button
-      type="button"
-      class="rail-toggle"
-      :title="railCollapsed ? '展开日志列表' : '收起日志列表'"
-      :aria-label="railCollapsed ? '展开日志列表' : '收起日志列表'"
-      @click="emit('toggle-rail')"
-    >
-      <el-icon><Expand v-if="railCollapsed" /><Fold v-else /></el-icon>
-    </button>
+    <div class="log-sidebar-head">
+      <span v-if="!railCollapsed" class="log-sidebar-title">日志文件</span>
+      <span v-if="!railCollapsed && totalFiles" class="log-sidebar-count">{{ totalFiles }}</span>
+      <button
+        type="button"
+        class="rail-toggle"
+        :title="railCollapsed ? '展开日志列表' : '收起日志列表'"
+        :aria-label="railCollapsed ? '展开日志列表' : '收起日志列表'"
+        @click="emit('toggle-rail')"
+      >
+        <el-icon><Expand v-if="railCollapsed" /><Fold v-else /></el-icon>
+      </button>
+    </div>
     <template v-if="!railCollapsed">
-      <label v-if="sourceFilterEnabled" class="log-source-filter">
-        <span>日志来源（公共日志始终显示）</span>
-        <select :value="source" @change="emit('source-change', $event.target.value)">
-          <option value="all">全部</option>
-          <option value="dsh">工作台 + 公共日志</option>
-          <option value="mcode">MiniMax + 公共日志</option>
-          <option value="shared">仅公共日志</option>
-        </select>
-      </label>
-      <span v-if="pinnedOutsideSource" class="log-tab-size">当前查看的诊断日志会固定显示</span>
-      <span v-if="!rows.length" class="log-tab-size">{{ source === 'all' ? '（暂无日志文件）' : '（当前范围没有日志）' }}</span>
+      <div v-if="sourceFilterEnabled" class="log-source-filter" role="group" aria-label="日志来源筛选">
+        <button
+          v-for="opt in SOURCE_OPTIONS"
+          :key="opt.value"
+          type="button"
+          class="log-source-btn"
+          :class="{ 'is-active': source === opt.value }"
+          :aria-pressed="source === opt.value ? 'true' : 'false'"
+          :title="opt.title"
+          @click="emit('source-change', opt.value)"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+      <span v-if="pinnedOutsideSource" class="log-tab-note">当前查看的诊断日志会固定显示</span>
+      <span v-if="!rows.length" class="log-tab-note">{{ source === 'all' ? '（暂无日志文件）' : '（当前范围没有日志）' }}</span>
       <div
         v-for="group in rows"
         :key="group.id"
@@ -135,8 +156,18 @@ watch(
             :title="f.name"
             @click="emit('select', f.name)"
           >
-            <span class="log-tab-name">{{ f.name }}</span>
-            <span v-if="typeof f.size === 'number'" class="log-tab-size">{{ formatLogSize(f.size) }}</span>
+            <span class="log-tab-top">
+              <span class="log-tab-name">{{ f.entry.title }}</span>
+              <span
+                v-if="f.entry.badge"
+                class="log-tab-badge"
+                :class="'log-tab-badge--' + f.entry.source"
+              >{{ f.entry.badge }}</span>
+            </span>
+            <span class="log-tab-meta">
+              <span v-if="f.entry.meta" class="log-tab-date">{{ f.entry.meta }}</span>
+              <span v-if="typeof f.size === 'number'" class="log-tab-size">{{ formatLogSize(f.size) }}</span>
+            </span>
           </button>
         </div>
       </div>
@@ -145,6 +176,123 @@ watch(
 </template>
 
 <style scoped>
-.log-source-filter { display: grid; gap: 4px; padding: 6px 8px; color: var(--text-secondary); font-size: var(--fs-3); }
-.log-source-filter select { width: 100%; min-width: 0; color: var(--text); background: var(--surface-raised); border: 1px solid var(--border); }
+.log-sidebar-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 4px;
+  min-width: 0;
+}
+.log-tabs.collapsed .log-sidebar-head {
+  justify-content: center;
+  padding: 2px 0;
+}
+.log-sidebar-title {
+  font-size: var(--fs-3);
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.log-sidebar-count {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--overlay-soft);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  font-variant-numeric: tabular-nums;
+}
+.log-sidebar-head .rail-toggle {
+  margin-left: auto;
+}
+.log-tabs.collapsed .log-sidebar-head .rail-toggle {
+  margin-left: 0;
+}
+.log-source-filter {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  margin: 0 0 2px;
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
+}
+.log-source-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--fs-2);
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 3px 2px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.log-source-btn:hover {
+  color: var(--text);
+}
+.log-source-btn.is-active {
+  background: var(--surface-raised);
+  border-color: var(--border-soft);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px var(--overlay-faint);
+}
+.log-source-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.log-tab-note {
+  padding: 4px 6px;
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+}
+.log-tab-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.log-tab-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: var(--fs-1);
+  font-weight: 500;
+  line-height: 1.45;
+  background: var(--overlay-soft);
+  color: var(--text-secondary);
+}
+.log-tab-badge--dsh {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.log-tab-badge--mcode {
+  background: var(--warning-fill);
+  color: var(--warning);
+}
+.log-tab-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.log-tab-date {
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .log-source-btn {
+    transition: none;
+  }
+}
 </style>

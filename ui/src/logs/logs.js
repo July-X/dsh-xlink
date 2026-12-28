@@ -112,6 +112,60 @@ export function filterLogFiles(files, source, pinnedName = '') {
   });
 }
 
+const LOG_SOURCE_BADGES = {
+  dsh: 'DeepSeek',
+  mcode: 'MiniMax',
+  shared: '公共',
+};
+
+// 将长文件名格式化为易读的侧栏条目：{ title, meta, badge, source }。
+// 原始文件名保留在 :title / tooltip，不丢失排查信息。
+export function formatLogEntry(filename) {
+  const raw = String(filename || '');
+  const dateMatch = raw.match(/-(\d{4}-\d{2}-\d{2})(?:\.(\d+))?\.log(?:\.(\d+))?$/i);
+  if (!dateMatch) {
+    return { title: raw, meta: '', badge: '', source: 'unknown' };
+  }
+  const date = dateMatch[1];
+  const shortDate = date.slice(5);
+  const gen = dateMatch[2] || dateMatch[3] || '';
+  const genSuffix = gen ? ` #${gen}` : '';
+  const dateWithGen = `${date}${genSuffix}`;
+  const shortWithGen = `${shortDate}${genSuffix}`;
+  const logical = parseLogFilename(raw).name;
+  const source = logFileSource(raw);
+  const badge = LOG_SOURCE_BADGES[source] || '';
+
+  if (logical === 'kernel') {
+    return { title: dateWithGen, meta: '', badge, source };
+  }
+  if (logical.startsWith('install-')) {
+    return { title: logical.slice('install-'.length), meta: shortWithGen, badge, source };
+  }
+  if (logical === 'mcode-install') {
+    return { title: 'MiniMax 安装', meta: shortWithGen, badge, source };
+  }
+  if (logical === 'mcode-ponytail') {
+    return { title: 'Ponytail', meta: shortWithGen, badge, source };
+  }
+  if (logical === 'mcode-memory') {
+    return { title: '记忆模块', meta: shortWithGen, badge, source };
+  }
+  if (logical === 'mcode-lifecycle') {
+    return { title: '生命周期', meta: shortWithGen, badge, source };
+  }
+  if (logical === 'plugin-wiring') {
+    return { title: date, meta: gen ? `#${gen}` : '', badge, source };
+  }
+  if (logical.startsWith('plugin-')) {
+    return { title: logical.slice('plugin-'.length), meta: shortWithGen, badge, source };
+  }
+  if (logical.startsWith('pnpm-install-') || logical === 'node-install' || logical === 'shell-update-cleanup') {
+    return { title: dateWithGen, meta: '', badge, source };
+  }
+  return { title: dateWithGen, meta: logical, badge, source };
+}
+
 export function selectedLogForSource(files, source, activeName, pinnedName = '') {
   const visible = filterLogFiles(files, source, pinnedName);
   return visible.some(file => file.name === activeName) ? activeName : visible[0]?.name || '';
