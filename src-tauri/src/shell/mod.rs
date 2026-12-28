@@ -12,6 +12,7 @@ pub(crate) mod child_priority;
 pub(crate) mod digest;
 pub(crate) mod env;
 pub(crate) mod error;
+pub(crate) mod global_agents;
 pub(crate) mod instance;
 #[cfg(test)]
 pub(crate) mod ipc_contract;

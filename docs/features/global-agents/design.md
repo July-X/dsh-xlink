@@ -122,7 +122,10 @@
 
 ```sh
 repo=$(pwd)
-probe=$(mktemp -d)
+probe=$(mktemp -d "${TMPDIR:-/tmp}/xlink-global-agents-repro.XXXXXX") || exit 1
+trap 'rm -rf -- "$probe"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for spec in 'dsh @deepseek-ai/dsh-agent-instructions@0.4.0-rc.1' \
   'mcode-old @minimax-webui/minimax-code@0.1.12' \
   'mcode-new @minimax-webui/minimax-code@0.2.0'; do
@@ -136,7 +139,7 @@ env -i PATH="$PATH" HOME="$probe" USERPROFILE="$probe" node \
   "$probe/dsh/node_modules/@deepseek-ai/dsh-agent-instructions/lib/index.js" \
   "$probe/mcode-old/node_modules/@minimax-webui/minimax-code/server/runtime.js" \
   "$probe/mcode-new/node_modules/@minimax-webui/minimax-code/server/runtime.js"
-# 核对 probe 是本次 mktemp 创建的目录；结束后按项目临时产物清理纪律回收。
+# EXIT trap 只回收本次 mktemp 创建的目录，安装失败或已处理的中断也会清理。
 ```
 
 ## 6. 开发与验收闸门
@@ -147,3 +150,10 @@ env -i PATH="$PATH" HOME="$probe" USERPROFILE="$probe" node \
 4. **P3：ACP 条件接入**：基于真实官方 `agy acp` handshake 验证能力、请求 `append`、会话恢复、清空和错误状态；在未支持/未验证时不给已生效标记。保持官方登录、工作区和权限流程不变；不为支持一个第三方内核改变其他用户程序的配置。
 
 验收关键判据：中央一次保存后，**每个选中且确认离线再启动的原生内核**使用最新投影并且局部规则、账号、历史、项目文件字节不变；没有重复注入；运行中的旧会话以待应用状态明确提示；缺能力/损坏/超限不能呈现成功；无中央配置的老用户使用体验不变化。实现 PR 中需从真实启动入口与设置 UI 验证上述结果，设计探针不能替代整机验收。
+
+## 7. 实现说明与本轮边界
+
+- 设置卡片保存单一权威文件；DeepSeek 与 MiniMax 启动链在拉起新进程前投影。已运行工作台不强制退出。Release/Dev 中央写锁互斥，保存与冲突决定均依据版本摘要。
+- 冲突处理只记录经用户确认的决定，下次安全启动核对中央和目标摘要后备份、应用并回读。遇无法解释的文件冲突，本轮暂停该实例启动，处理后重试；暂不开放使用旧规则绕过的入口。回执记录三个摘要，不存规则正文。清空只去除受管理区块。
+- ACP 仅在握手声明 `systemPrompt` 能力后向会话建立请求追加共同文本；没有能力时不传字段，也不修改外部配置。已恢复会话仍可能保留历史提示。本轮尚未连接真实 Antigravity，不能宣称其实际支持。
+- 云端验证：16 项设计探针、原生投影模块 4 项 Rust 测试（隔离测试真实源模块，涵盖跨内核更新、原生编辑冲突、过期决定、备份、写锁、清空与字节保留）、设置卡片 5 项测试、前端构建与预算检查。Linux 环境缺少桌面 GTK/WebKit 开发库，Chromium 可执行文件也缺失；完整 Tauri 构建、原生工作台启停与 UI 实机仍待 Windows/macOS 验收。

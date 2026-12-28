@@ -1486,6 +1486,16 @@ pub fn start(
             } else {
                 None
             };
+            crate::shell::global_agents::apply_before_start(
+                instance::KERNEL_FAMILY_MCODE,
+                &config.instance_id,
+            )
+            .map_err(|e| {
+                (
+                    format!("全局规则未应用：{e}。请在设置 → 全局规则中处理后重试"),
+                    false,
+                )
+            })?;
             let process = adapter
                 .spawn_prepared(&prepared, &log_path)
                 .map_err(|error| (error.to_string(), false))?;

@@ -26,6 +26,7 @@ import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon, Sparkles as S
 import { store, saveSettings, currentUpdateChannel, setUpdateChannel } from '../store.js';
 import { setStarReminderEnabled, starReminderOn } from './starReminder.js';
 import EnvironmentDiagnosticsCard from './EnvironmentDiagnosticsCard.vue';
+import GlobalAgentsCard from './GlobalAgentsCard.vue';
 import {
   notificationStore,
   refreshNotificationStatus,
@@ -578,6 +579,8 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
         </p>
       </div>
     </div>
+
+      <GlobalAgentsCard />
 
       <!-- 非 Windows：左栏补位（见上方布局注释）。 -->
       <EnvironmentDiagnosticsCard v-if="!isWindowsPlatform" />
