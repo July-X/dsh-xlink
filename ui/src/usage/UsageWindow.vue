@@ -59,13 +59,13 @@ const WORKBENCH_TIP =
 const EXTERNAL_TIP =
   '按启动入口统计，每条会话只计一次，各来源独立展示、互不相加。' +
   'ChatGPT 排除 Orca 启动的 Codex 会话；Orca 合并 OpenCode 与自启 Codex；' +
-  'MiniMax 统计桌面端与 mcode CLI 共用的本机运行时（含 Orca 启动的 mcode，不含本壳独立工作台实例）。' +
+  'MiniMax 统计桌面端与命令行工具共用的本机运行时（含 Orca 启动的 MiniMax，不含本应用独立工作台）。' +
   `按所选范围统计，最多保留最近 ${RETENTION_DAYS} 天。`;
 
 // 三个来源都没装时的整块空态。页签本身被整组隐藏，这里必须说清支持范围与
 // 下一步（刷新会重新探测本机目录）。
 const NO_EXTERNAL_SOURCES_TIP =
-  'dsh-xlink 当前只支持 ChatGPT / MiniMax / Orca 三个工具；安装后点刷新即可。';
+  'Dsh-Xlink 当前只支持 ChatGPT / MiniMax / Orca 三个工具；安装后点刷新即可。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。内嵌在「用量分析」
 // 面板里时脉冲由主壳的 App.vue 统一接线，这里不再重复 toggle body 类——

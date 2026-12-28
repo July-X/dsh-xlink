@@ -367,7 +367,7 @@ test('三个来源都未安装：不渲染页签与统计面板，显示支持�
   assert.doesNotMatch(html, /usage-overview-stats/, '没有可用来源时不渲染统计卡');
   assert.match(
     html,
-    /dsh-xlink 当前只支持 ChatGPT \/ MiniMax \/ Orca 三个工具；安装后点刷新即可。/,
+    /Dsh-Xlink 当前只支持 ChatGPT \/ MiniMax \/ Orca 三个工具；安装后点刷新即可。/,
     '整块空态必须说明支持范围与下一步'
   );
   const head = headerOf(html);
@@ -475,7 +475,7 @@ test('来源覆盖 popover 只列有数据的来源并保留精确合计说明�
 
   // 只展示状态为「精确」或「仅额度」的四个有数据来源。
   assert.match(html, /ChatGPT[\s\S]*?精确[\s\S]*?（计入合计）/);
-  assert.match(html, /MiniMax[\s\S]*?精确[\s\S]*?（桌面端与 mcode CLI）/);
+  assert.match(html, /MiniMax[\s\S]*?精确[\s\S]*?（桌面端与命令行工具）/);
   assert.match(html, /Orca[\s\S]*?精确[\s\S]*?（Orca 内各 agent 用量）/);
   assert.match(html, /Gemini[\s\S]*?仅额度[\s\S]*?（只有套餐额度，没有逐会话用量）/);
 

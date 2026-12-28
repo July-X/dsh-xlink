@@ -82,7 +82,7 @@ test('Defender 没在跑时两颗按钮都禁用：不弹无意义的授权，�
   // 只会弹一次 UAC 再得到 `MpPreference … 0x800106ba`，用户读不懂。
   const actions = /<div class="btn-row av-trust-actions">[\s\S]*?<\/div>/.exec(tpl);
   assert.ok(actions, '找不到 Defender 卡的动作排');
-  const disabled = [...actions[0].matchAll(/:disabled="([^"]+)"/g)].map((m) => m[1]);
+  const disabled = [...actions[0].matchAll(/<el-button\b[\s\S]*?:disabled="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(disabled, ['avAddDisabled', 'avRemoveDisabled'], '两颗按钮按各自状态禁用');
   // 前置守卫（平台 / Defender 在不在 / 实时防护 / 全局忙碌）集中在 avCanAct，
   // 两颗按钮共用一份，不再各抄一遍。

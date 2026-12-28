@@ -386,7 +386,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
                     · 多一个适配技能 pstack-dsh：映射 Cursor 的工具名和包内路径<br />
                     · 启用是整包总开关，不逐条开关<br />
                     · MiniMax 侧默认关，要用面板的 MiniMax 总开关整包打开<br />
-                    · 59 条技能不进模型目录，从 / 菜单手动打<br />
+                    · 包内 {{ row.skills.length }} 条技能不进模型目录，从 / 菜单手动打<br />
                     <br />
                     怎么用<br />
                     · 新会话先打 /pstack-dsh，再打 /poteto-mode<br />
@@ -547,7 +547,7 @@ const PAGE_DESC = '管理已安装的技能包与包内技能，并从社区资�
           <span class="card-title-icon" aria-hidden="true"><el-icon><Link /></el-icon></span>
           社区资源
         </h2>
-        <span class="card-caption">GitHub dsh-skill topic</span>
+        <span class="card-caption">GitHub 社区技能合集</span>
       </div>
       <!-- 一句「社区在哪、这里没有什么」+ 一个打开 topic 的按钮。面板里**没有**
            技能目录查询 / 筛选 / 排序列表——那是设计说明里的「候选计划」，把这条

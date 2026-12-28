@@ -40,7 +40,7 @@ async function decide(item, accept) {
       <button type="button" class="memory-row__main pool-review-main" @click="detailKey = reviewKey(item)">
         <span class="memory-row__title"><span class="origin-chip origin-chip-kernel">{{ item.origin_label }}</span><strong class="memory-row__name">{{ value(item).title || '（无标题）' }}</strong></span>
         <span class="memory-row__body memory-row__body--clamp">{{ value(item).body || value(item).goal }}</span>
-        <span class="memory-row__meta">{{ kindText(item) }} · {{ scopeText(item) }} · {{ item.record ? '升级前未审核' : '待审核' }}</span>
+        <span class="memory-row__meta">{{ kindText(item) }} · {{ scopeText(item) }} · {{ item.record ? '历史待审核' : '待审核' }}</span>
       </button>
       <div class="memory-actions memory-row__actions">
         <el-button class="memory-badge" :loading="poolReview.changing === reviewKey(item)" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(item)" @click="decide(item, true)">审核通过</el-button>

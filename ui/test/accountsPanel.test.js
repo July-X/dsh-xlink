@@ -739,7 +739,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /用量达到阈值，已提前切换/);
   assert.match(html, /mmcn-1 → mmcn-2/);
   assert.match(html, /14:32:38/);
-  assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力/);
+  assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode \/ MiniMax 暂不支持自动同步/);
   assert.match(html, /a\*\*\*@example\.com/);
   assert.match(html, /冷却中/);
   assert.match(html, /解除冷却/);
@@ -922,7 +922,7 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   await Vue.nextTick();
   assert.match(textOf(root), /MiniMax（国内站）/);
   assert.match(textOf(root), /国内主号/);
-  assert.match(textOf(root), /检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key/);
+  assert.match(textOf(root), /检测到工作台正在使用未导入的 MiniMax（国内站）Key/);
   assert.match(textOf(root), /凭据冲突已暂停自动切换：国内站冲突/);
 
   // 独立用量保护开关与阈值按 minimax_cn 保存
@@ -983,7 +983,7 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   await Vue.nextTick();
   const addDialog = walk(root).find((node) => node.tag === 'el-dialog');
   assert.equal(addDialog?.props.title, '添加 MiniMax（国内站）API Key');
-  assert.match(textOf(root), /使用 MINIMAX_CN_API_KEY 对应的国内站 Token Plan/);
+  assert.match(textOf(root), /支持 MiniMax 国内站套餐（5h \/ 周限额）或按量 API Key/);
   const addInputs = walk(root).filter((node) => node.tag === 'el-input');
   addInputs[0].props['onUpdate:modelValue']('国内新号');
   addInputs[1].props['onUpdate:modelValue']('sk-mm-new-7777');

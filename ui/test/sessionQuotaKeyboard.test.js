@@ -126,7 +126,7 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   emit('session-quota-popover-hover', { inside: false });
   await wait(220);
   assert.ok(latest, '键盘操作不依赖鼠标位置');
-  for (const text of ['解冷', '切换']) {
+  for (const text of ['解除冷却', '切换']) {
     const button = controls.find(el => el.text === text);
     button.focus();
     keyboardClick(button);

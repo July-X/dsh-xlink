@@ -198,7 +198,7 @@ onBeforeUnmount(() => {
             <div class="quota-pop__tier-top">
               <span class="quota-pop__tier-name">{{ tier.fullName }}</span>
               <span v-if="tier.missing" class="quota-pop__muted" :title="tier.tip">暂无数据</span>
-              <span v-else-if="tier.unlimited" class="quota-pop__tier-val">♾️ 无限额度</span>
+              <span v-else-if="tier.unlimited" class="quota-pop__tier-val">无限额度</span>
               <span v-else class="quota-pop__tier-val" :title="tier.tip">
                 剩余 {{ tier.percent }}% <span class="quota-pop__used">（已用 {{ tier.usedPercent }}%）</span>
               </span>
@@ -272,9 +272,9 @@ onBeforeUnmount(() => {
                   <span v-if="acct.reauthRequired" class="quota-pop__tag is-danger">需重登</span>
                   <template v-else-if="acct.coolingDown">
                     <span class="quota-pop__tag is-warning">{{ acct.cooldownText }}</span>
-                    <button type="button" class="quota-pop__mini-btn" :aria-label="`解除 ${acct.label} 的冷却`" :disabled="busy" @click="emitAction('clear-cooldown', { accountId: acct.id })">解冷</button>
+                    <button type="button" class="quota-pop__mini-btn" :aria-label="`解除 ${acct.label} 的冷却`" :disabled="busy" @click="emitAction('clear-cooldown', { accountId: acct.id })">解除冷却</button>
                   </template>
-                  <span v-else-if="acct.active" class="quota-pop__tag is-ok">使用中</span>
+                  <span v-else-if="acct.active" class="quota-pop__tag is-ok">当前生效</span>
                   <span v-else-if="acct.paused" class="quota-pop__tag">已暂停</span>
                   <button v-if="!acct.active && !acct.reauthRequired" type="button" class="quota-pop__mini-btn" :aria-label="`切换到 ${acct.label}`" :disabled="busy" @click="emitAction('switch-account', { accountId: acct.id })">切换</button>
                 </span>
@@ -286,7 +286,7 @@ onBeforeUnmount(() => {
                     <div class="quota-pop__tier-top">
                       <span class="quota-pop__tier-name">{{ tier.fullName }}</span>
                       <span v-if="tier.missing" class="quota-pop__muted" :title="tier.tip">暂无数据</span>
-                      <span v-else-if="tier.unlimited" class="quota-pop__tier-val">♾️ 无限额度</span>
+                      <span v-else-if="tier.unlimited" class="quota-pop__tier-val">无限额度</span>
                       <span v-else class="quota-pop__tier-val" :title="tier.tip">
                         剩余 {{ tier.percent }}% <span class="quota-pop__used">（已用 {{ tier.usedPercent }}%）</span>
                       </span>

@@ -566,7 +566,7 @@ test('P1 四块卡的字段与口径文案都接上了：原因分解 / L2 对�
   assert.match(tpl, /@click="openSessionTimeline\(row\.session\)"/, '最近事件行要能打开下钻');
 
   // 提取质量：五个读数 + 提取器版本表 + 空态。
-  for (const text of ['提取来源记忆', '已停用', '窗口内从未曝光', '窗口内被读取', '引用（弱代理）', '提取器版本']) {
+  for (const text of ['提取来源记忆', '已停用', '窗口内从未曝光', '窗口内被读取', '被提及（估算）', '提取器版本']) {
     assert.ok(src.includes(text), '提取质量卡缺：' + text);
   }
   assert.ok(src.includes('窗口内没有提取来源的记忆'), '提取质量要有自己的空态');
@@ -587,7 +587,7 @@ test('P1 四块卡的字段与口径文案都接上了：原因分解 / L2 对�
   // 榜单的「被提及」列（弱代理，tooltip 写清是启发式）。
   assert.ok(tpl.includes('<span>回复提及</span>'), '榜单要有回复提及列');
   assert.match(tpl, /\{\{ row\.mentions \}\}/);
-  assert.ok(src.includes('弱代理'), '引用列必须标注是弱代理');
+  assert.ok(src.includes('被提及'), '引用列必须标注为估算');
 });
 
 test('数据健康按扫描覆盖率判可信度；记忆库存与空库历史注入在页面上可见', () => {
@@ -786,7 +786,7 @@ test('对照实验（L3）卡：默认关闭说明 + 二次确认 + 进行中停
   assert.match(tpl, /v-if="experimentActive"/, '停止按钮只在进行中出现');
   assert.match(tpl, /@click="stopExperimentFlow"/, '停止按钮要接线');
   assert.ok(src.includes('对照组比例') && src.includes('开始 / 结束') && src.includes('对照 / 实验对话'));
-  assert.ok(src.includes('停止后，对照组对话最迟从下一步起恢复注入记忆'), '停止语义要写清');
+  assert.ok(src.includes('停止后，对照组对话最迟从下一步起恢复带入记忆'), '停止语义要写清');
 
   // metrics：表头两组均值 / 差值 / CI / 两组 n；CI 跨 0 标「未见差异」，不给显著性结论。
   for (const text of ['对照组', '实验组', '95% 置信区间', '对话数', '未见差异']) {

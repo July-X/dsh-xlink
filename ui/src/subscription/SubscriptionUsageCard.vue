@@ -51,7 +51,7 @@ const instanceLabel = computed(() => {
 const cardInfoTip = computed(() => {
   const base =
     '展示已配置服务商的套餐额度与账户余额，复用工作台模型密钥并缓存 5 分钟。' +
-    'OpenAI / Codex 额度需先启用 OpenAI-OAuth-Plugin。';
+    'OpenAI / Codex 额度需先启用 OpenAI 登录插件（内置）。';
   return instanceLabel.value ? `${base}当前查询环境：${instanceLabel.value}。` : base;
 });
 // Codex 额度入口（开关 + 它的整宽说明句）是 OpenAI 插件的功能面，与 Rust 侧
@@ -357,7 +357,7 @@ watch(
                     <div v-if="!tier.unlimited && !tier.missing" class="plan-bar" role="img" :aria-label="tier.tip" :title="tier.tip">
                       <i :class="'plan-bar-fill level-' + tier.level" :style="{ width: tier.percent + '%' }"></i>
                     </div>
-                    <span v-else-if="tier.unlimited" class="plan-tier-unlimited">♾️ 无限周额度</span>
+                    <span v-else-if="tier.unlimited" class="plan-tier-unlimited">无限周额度</span>
                     <span v-if="tier.missing" class="muted plan-tier-value" :title="tier.tip">-</span>
                     <span v-else-if="!tier.unlimited" class="plan-tier-value" :title="tier.tip">剩余 {{ tier.percent }}%</span>
                   </div>
@@ -399,7 +399,7 @@ watch(
                 >
                   <i :class="'plan-bar-fill level-' + tier.level" :style="{ width: tier.percent + '%' }"></i>
                 </div>
-                <span v-else-if="tier.unlimited" class="plan-tier-unlimited">♾️ 无限周额度</span>
+                <span v-else-if="tier.unlimited" class="plan-tier-unlimited">无限周额度</span>
                 <span v-if="tier.missing" class="muted plan-tier-value" :title="tier.tip">-</span>
                 <span v-else-if="!tier.unlimited" class="plan-tier-value" :title="tier.tip">剩余 {{ tier.percent }}%</span>
               </div>

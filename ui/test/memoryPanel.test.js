@@ -251,7 +251,7 @@ test('批准候选时能当场选范围（§6.1：由用户明确选择通用范
 
 test('「清空」按钮接在确认框与那条命令上，确认文案说清清不掉的东西', async () => {
   const tpl = templateOf(read('../src/memory/MemoryPanel.vue'));
-  assert.match(tpl, />\s*清空 DSH\s*<\/el-button>/, '卡片头上要有清空入口');
+  assert.match(tpl, />\s*清空 DeepSeek\s*<\/el-button>/, '卡片头上要有清空入口');
   assert.match(tpl, /@click="clearMemory"/, '按钮要真的调那个动作');
 
   const src = read('../src/memory/memory.js');
@@ -268,7 +268,7 @@ test('面板真的画了「最近注入」并读后端那条命令', () => {
   // 标题里自 2026-10-16 起还挂着那枚 ⓘ（常驻说明收进 tooltip），所以只钉**标题文字**
   // 而不钉 `<h2>最近注入</h2>` 这个字面形状——判据该钉「这张卡片在不在」，
   // 钉死标签形状会让每次往标题加东西都变成一次假红。
-  assert.match(tpl, /最近引用\s*<span[^>]*>DSH<\/span>\s*<el-tooltip/, '卡片标题');
+  assert.match(tpl, /最近引用\s*<span[^>]*>DeepSeek<\/span>\s*<el-tooltip/, '卡片标题');
   assert.match(tpl, /injectionText\(note\)/, '每行要说清注入了什么');
   // 2026-10-16 用户要求这一屏不出现纵向滚动条：项目名只留最后一段（实测 5 条 × 18px
   // = 90px，多过整页溢出量），完整路径进 `title`——截的是显示，不是这条信息。
@@ -363,7 +363,7 @@ test('提取任务卡片：阶段与失败类别是两个独立字段（旧记�
 test('提取任务卡片真的接在模板上（helper 有测试、接线没有是本仓反复栽的形状）', () => {
   const template = templateOf(read('../src/memory/MemoryPanel.vue'));
   // 同上：标题文字 + 紧跟的那枚 ⓘ，不钉 `<h2>提取任务</h2>` 的字面形状。
-  assert.match(template, /提取任务\s*<span[^>]*>DSH<\/span>\s*<el-tooltip/, '卡片要在面板上');
+  assert.match(template, /提取任务\s*<span[^>]*>DeepSeek<\/span>\s*<el-tooltip/, '卡片要在面板上');
   assert.match(template, /jobsSummaryText|jobsText/, '摘要那句要接上');
   assert.match(template, /jobLine\(job\)/, '每条任务那行要接上');
   // 「一条都没提取出来时先看这里」——这句提示是这张卡片存在的理由，钉住它。
@@ -1246,7 +1246,7 @@ test('清单筛选自成一行，不再挤在卡头那一排里', () => {
   assert.ok(!head.includes('el-radio-group'), '筛选又回到卡头里了');
   const actions = elementBlock(head, 'div', 'memory-head__actions');
   assert.equal((actions.match(/<el-button\b/g) || []).length, 3, '卡头动作排不是三枚按钮了');
-  for (const label of ['导出 DSH', '清空 DSH', '刷新']) {
+  for (const label of ['导出 DeepSeek', '清空 DeepSeek', '刷新']) {
     assert.equal(
       actions.split(label).length - 1,
       1,
@@ -1273,7 +1273,7 @@ test('清单筛选自成一行，不再挤在卡头那一排里', () => {
   assert.doesNotMatch(group, /value="candidates"/);
   assert.match(tpl, /@click="selectTab\('candidates'\)"/);
   assert.match(head, /全部来源/);
-  assert.match(head, /DSH 来源/);
+  assert.match(head, /DeepSeek 来源/);
   assert.match(head, /MiniMax<\/span> 来源/);
   // 空态那三句各挂在 `v-if` / `v-else-if` / `v-else` 上，与筛选互不干扰。
   // `memory-list` 加在同一格上：`page-list` 给的是栅格与行列缝，内部滚动那半只有
@@ -1859,5 +1859,5 @@ test('所有会话提取先审核，界面不再声称自动接受', () => {
   assert.match(panel, /对话结束后，系统会自动提炼值得记住的内容并放入「待审核」/);
   assert.doesNotMatch(panel, /直接存成记忆|直接存成项目记忆|只有与既有记忆冲突/);
   assert.match(panel, /一条记忆都没提取出来时先看这里/);
-  assert.match(panel, /memory-jobs/);
+  assert.match(panel, /应用日志中的记忆提取记录/);
 });

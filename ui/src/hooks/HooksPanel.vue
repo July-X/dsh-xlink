@@ -56,7 +56,7 @@ const remaining = computed(() => {
 const endpointCount = computed(() => status.value?.endpoint_count ?? endpoints.value.length);
 
 // 页头说明收进 ⓘ（Kami §3.1）：已入箱只表示内容完整入库，不代表已审核或安全。
-const PAGE_DESC = '接收局域网内工具推送的事件与附件。「已接收」仅表示文件已完整保存，不代表内容已审核或安全；接收端不会自动执行或脱敏内容。正文、参数与附件共用 5 GiB 空间，最多保留 10,000 条记录，超出上限时自动清理早期记录。';
+const PAGE_DESC = '接收局域网内工具推送的事件与附件。「已接收」仅表示保存完整，不代表内容已审核或安全，应用不会自动执行内容。正文与附件共用 5 GiB（最多 10,000 条），超限时自动清理最早记录。';
 
 function selectTab(tab) {
   if (!TAB_ORDER.includes(tab)) return;

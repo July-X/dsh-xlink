@@ -10,13 +10,12 @@ import { isLoading } from '../shell/loading.js';
 
 const DISABLED_NOTE = '开启后，Gemini 才会出现在工作台模型菜单。';
 const ENABLED_NOTE = 'Gemini 已启用；保存的配置会在兼容的工作台启动时应用。';
-const WORKBENCH_HINT = '角色跟随 DSH 当前预设；跟随状态与工具在工作台「设置 → 模型」里查看。';
+const WORKBENCH_HINT = '角色跟随 DeepSeek 当前预设；跟随状态与工具在工作台「设置 → 模型」里查看。';
 const DISABLE_TITLE = '关闭 Gemini · Antigravity？';
 const DISABLE_DETAIL = [
   '模型菜单里的 Gemini 项会消失。',
   '正在使用 Gemini 的工作台窗口需要重启工作台后才回到默认模型。',
-  '已保存的工具配置会保留，重新开启即恢复；角色继续跟随 DSH 当前预设。',
-  '未保存的改动会丢弃。',
+  '已保存的工具配置会保留，重新开启即恢复；角色继续跟随 DeepSeek 当前预设。',
 ].join('\n');
 
 const busy = computed(() => isLoading('geminiPreset'));
@@ -56,7 +55,7 @@ onMounted(loadPreset);
       </div>
       <p v-if="acpStore.preset.warning" class="gemini-preset__status" role="status">{{ acpStore.preset.warning }}</p>
       <div v-if="acpStore.preset.recoverable" class="gemini-preset__actions">
-        <el-button size="small" :loading="busy" @click="recoverPreset">保留损坏原件并保存</el-button>
+        <el-button size="small" :loading="busy" @click="recoverPreset">备份损坏配置并重置</el-button>
       </div>
       <template v-if="enabled">
         <GeminiDiagnostics />

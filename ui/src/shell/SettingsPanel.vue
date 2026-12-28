@@ -541,7 +541,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
           </p>
         </div>
         <div class="btn-row av-trust-actions">
-          <el-tooltip placement="bottom-start" :show-after="80" :disabled="!avAddDisabled || !avAddHint" :content="avAddHint || ''">
+          <el-tooltip placement="bottom-start" :show-after="80" :disabled="!avAddDisabled || !avAddHint" :content="avAddHint">
             <span :tabindex="avAddDisabled && avAddHint ? 0 : undefined">
               <el-button
                 size="small"
@@ -553,7 +553,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               </el-button>
             </span>
           </el-tooltip>
-          <el-tooltip placement="bottom-start" :show-after="80" :disabled="!avRemoveDisabled || !avRemoveHint" :content="avRemoveHint || ''">
+          <el-tooltip placement="bottom-start" :show-after="80" :disabled="!avRemoveDisabled || !avRemoveHint" :content="avRemoveHint">
             <span :tabindex="avRemoveDisabled && avRemoveHint ? 0 : undefined">
               <el-button
                 size="small"
@@ -610,7 +610,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
       <div v-if="isWindowsPlatform" class="windows-rendering-option">
         <div>
           <div>{{ GRAYSCALE_AA_LABEL }}</div>
-          <p>影响 dsh-xlink 进程内所有 WebView 的文字（含工作台与官网网页版）：更中性、可能更软，OLED / 高 DPI 可试。{{ GRAYSCALE_AA_RESTART_HINT }}</p>
+          <p>影响 Dsh-Xlink 应用内全部页面的文字（含工作台与官网网页版）：更中性、可能更软，OLED / 高 DPI 可试。{{ GRAYSCALE_AA_RESTART_HINT }}</p>
         </div>
         <el-switch
           :model-value="grayscaleAntialiasing"
@@ -766,7 +766,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
       </div>
       <div class="settings-pref-row">
         <div class="settings-pref-text">
-          <div class="settings-pref-name">Star 提醒</div>
+          <div class="settings-pref-name">支持 / 点赞提醒（GitHub Star）</div>
           <p>启动或回到窗口前台时提醒，每天最多一次；有内嵌会话时，等切离或弹出会话后再提醒。</p>
         </div>
         <el-switch

@@ -34,7 +34,7 @@ import PartitionErrorTip from './PartitionErrorTip.vue';
 
 const CAPABILITY_TIP =
   '展示已配置服务商的套餐剩余额度或账户余额（仅支持提供查询接口的服务商）。' +
-  '数据约 5 分钟缓存一次，点击「刷新」可立即更新；OpenAI / Codex 额度需先启用 OpenAI-OAuth-Plugin 才会显示。';
+  '数据约 5 分钟缓存一次，点击「刷新」可立即更新；OpenAI / Codex 额度需先启用 OpenAI 登录插件（内置）才会显示。';
 
 // 与管理壳一致：本窗口内 IO 进行中点亮标题栏鲸眼脉冲。
 watchEffect(() => {

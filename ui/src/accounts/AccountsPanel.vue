@@ -33,8 +33,7 @@ import {
 const MAX_ACCOUNTS_PER_PROVIDER = 2;
 
 const POLICY_TIP =
-  '每个厂商最多配置 2 个账号。默认只在真实模型请求返回 QUOTA 错误时切换；开启“按用量提前切换”后，OpenCode 与 MiniMax 国内站的 5h/7d（周）任一窗口达到阈值也会在下一次请求前切换。不跨服务商、不自动改模型。' +
-  '若工作台将 llm-retry 设为 always 模式且已无可用候选账号，内核仍会在原账号上退避重试。';
+  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站达到 5h / 7d（周）阈值也会提前切换。不跨厂商、不自动改模型。';
 
 const REASON_LABELS = {
   'quota-switched': '额度用尽，已自动切换',
@@ -67,10 +66,10 @@ const KEY_SECTIONS = [
     guardScope: '仅 OpenCode · 需开启上方自动切换',
     guardAriaLabel: '按用量提前切换 OpenCode 账号',
     guardHint:
-      '默认 80%。只读已用百分比，不做 1mo 阈值；查询失败或数据不可用时保留原账号，仍由 QUOTA 兜底。',
+      '默认 80%。仅按 5h / 7d 已用比例触发；查询失败时保留原账号，仍由额度用尽自动切换兜底。',
     thresholdLabels: ['5h ≥', '7d ≥'],
     emptyText: '尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
-    unmanagedText: '检测到工作台当前正在使用未纳管的 OpenCode Key',
+    unmanagedText: '检测到工作台正在使用未导入的 OpenCode Key',
     readErrorPrefix: 'OpenCode 凭据库读取失败，请刷新重试。',
     conflictPrefix: '凭据冲突已暂停自动切换',
     removeTitle: '移除 OpenCode Key',
@@ -84,22 +83,22 @@ const KEY_SECTIONS = [
     provider: 'minimax_cn',
     subscriptionId: 'minimax_cn',
     title: 'MiniMax（国内站）',
-    hint: 'minimax-cn',
+    hint: '',
     addLabel: '添加 Key',
     guardStoreKey: 'minimaxCnUsageGuard',
     guardScope: '仅 MiniMax 国内站 · 需开启上方自动切换',
     guardAriaLabel: '按用量提前切换 MiniMax（国内站）账号',
-    guardHint: 'MiniMax Token Plan 5h / 周限额，按量 Key 自动跳过。默认 80%；查询失败静默降级，仍由 QUOTA 兜底。',
+    guardHint: '适用于 MiniMax 套餐（5h / 周限额），按量 Key 自动跳过。默认 80%；查询失败时保留原账号，仍由额度用尽自动切换兜底。',
     thresholdLabels: ['5h ≥', '周 ≥'],
     emptyText:
       '尚未添加 MiniMax（国内站）API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
-    unmanagedText: '检测到工作台当前正在使用未纳管的 MiniMax（国内站）Key',
+    unmanagedText: '检测到工作台正在使用未导入的 MiniMax（国内站）Key',
     readErrorPrefix: 'MiniMax（国内站）凭据库读取失败，请刷新重试。',
     conflictPrefix: '凭据冲突已暂停自动切换',
     removeTitle: '移除 MiniMax（国内站）Key',
     dialogTitle: '添加 MiniMax（国内站）API Key',
     dialogDescription:
-      '使用 MINIMAX_CN_API_KEY 对应的国内站 Token Plan（5h / 周限额）或按量 Key；按量 Key 查询失败时静默降级，不影响正常请求。',
+      '支持 MiniMax 国内站套餐（5h / 周限额）或按量 API Key；按量 Key 无法查询额度时不会影响正常对话。',
     labelPlaceholder: '例如：国内主号 / 备用号',
     keyPlaceholder: '输入后加密保存，不会回显明文',
   },
@@ -335,7 +334,7 @@ async function onSubmitAdd({ label, apiKey }) {
           <h2>
             <span class="card-title-icon" aria-hidden="true"><el-icon><User /></el-icon></span>
             自动切换账号
-            <el-tag size="small" type="info" effect="plain">Beta</el-tag>
+            <el-tag size="small" type="info" effect="plain">实验</el-tag>
             <el-tooltip placement="bottom-start" :show-after="80" :content="POLICY_TIP">
               <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="POLICY_TIP"><InfoFilled /></el-icon>
             </el-tooltip>
@@ -351,7 +350,7 @@ async function onSubmitAdd({ label, apiKey }) {
               :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
             >
               {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
-                : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode 缺少同步能力' }}
+                : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode / MiniMax 暂不支持自动同步' }}
             </span>
           </div>
         </div>
@@ -556,7 +555,7 @@ async function onSubmitAdd({ label, apiKey }) {
           </span>
           {{ section.title }}
           <span v-if="!accountsStore[section.key].readError" class="accounts-count">{{ accountsStore[section.key].accounts.length }}/{{ MAX_ACCOUNTS_PER_PROVIDER }} 个账号</span>
-          <span class="accounts-hint">{{ section.hint }}</span>
+          <span v-if="section.hint" class="accounts-hint">{{ section.hint }}</span>
         </h2>
         <div class="accounts-head-actions">
           <el-tooltip

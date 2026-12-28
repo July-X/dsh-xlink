@@ -420,8 +420,8 @@ function withUnit(text, unit) {
 const costRows = computed(() => {
   const data = cost.value || {};
   const rows = [
-    { key: 'bytes', label: '注入字节', value: formatBytes(pick(data, 'injected_bytes')), note: '事实' },
-    { key: 'tokens', label: '注入 token', value: formatTokens(pick(data, 'injected_tokens_est')), note: '估算' },
+    { key: 'bytes', label: '带入字节', value: formatBytes(pick(data, 'injected_bytes')), note: '事实' },
+    { key: 'tokens', label: '带入 token', value: formatTokens(pick(data, 'injected_tokens_est')), note: '估算' },
     { key: 'done', label: '提取任务完成', value: withUnit(formatCount(pick(data, 'extraction_jobs_done')), ' 次'), note: '' },
     { key: 'failed', label: '提取任务失败', value: withUnit(formatCount(pick(data, 'extraction_jobs_failed')), ' 次'), note: '' },
     { key: 'upper', label: '提取 token 上界', value: formatTokens(pick(data, 'extraction_tokens_upper_est')), note: '估算上限' },
@@ -579,7 +579,7 @@ const comparisonCounts = computed(() => {
     exposed: formatCount(pick(data, 'exposed_requests')),
     unexposed: formatCount(pick(data, 'unexposed_requests')),
     required: finiteNumber(pick(data, 'required_sessions')) === null
-      ? '10（合同下限）'
+      ? '10（最少样本数）'
       : formatCount(pick(data, 'required_sessions')),
     caveat: pick(data, 'caveat') || '同一对话内带记忆 vs 不带记忆请求的配对差：只能说明同时发生，不是因果。',
     // method 目前固定 same_session_pair；认不出的值原样显示（后端换算法时先看得见）。
@@ -764,7 +764,7 @@ const extractionRows = computed(() => {
     { key: 'disabled', label: '已停用', value: withUnit(formatCount(pick(data, 'disabled')), ' 条') },
     { key: 'never', label: '窗口内从未曝光', value: withUnit(formatCount(pick(data, 'never_exposed')), ' 条') },
     { key: 'read', label: '窗口内被读取', value: withUnit(formatCount(pick(data, 'read')), ' 条') },
-    { key: 'mentions', label: '引用（弱代理）', value: withUnit(formatCount(pick(data, 'mentions')), ' 次') },
+    { key: 'mentions', label: '被提及（估算）', value: withUnit(formatCount(pick(data, 'mentions')), ' 次') },
   ];
 });
 
@@ -925,7 +925,7 @@ function refresh() {
 
         <p v-if="storeEmptyWithHistory" class="effect-note effect-store-empty">
           当前记忆库存为空：「记忆被带进对话 / 带记忆的请求比例 / 榜单」是窗口内的历史记录（已删除的记忆只保留计数），
-          新的回合不会再注入记忆。
+          新的回合不会再带入记忆。
         </p>
 
         <p class="effect-note">{{ sampleText }}</p>
@@ -1171,7 +1171,7 @@ function refresh() {
 
             <div v-if="experimentActive" class="effect-experiment__actions">
               <el-button :loading="experimentLoading" @click="stopExperimentFlow">停止实验</el-button>
-              <span class="effect-note">停止后，对照组对话最迟从下一步起恢复注入记忆；已记录的数据保留。</span>
+              <span class="effect-note">停止后，对照组对话最迟从下一步起恢复带入记忆；已记录的数据保留。</span>
             </div>
             <!-- 停止 / 到期后后端允许再开一次（会换新的分组种子）：UI 不能把入口锁死。 -->
             <div v-else class="effect-experiment__actions">
@@ -1235,7 +1235,7 @@ function refresh() {
                         记录对话中跳过带入记忆的原因（如开关关闭、未匹配到、同回合已查过、达到上限、插件连接失败等）。每种原因同一对话只记一次，跳过占比 = 跳过 /（带入 + 跳过）。
                       </div>
                     </template>
-                    <el-icon class="card-info-icon" tabindex="0" aria-label="未注入原因的口径">
+                    <el-icon class="card-info-icon" tabindex="0" aria-label="未带入原因的口径">
                       <InfoFilled />
                     </el-icon>
                   </el-tooltip>
@@ -1326,7 +1326,7 @@ function refresh() {
                   <el-tooltip placement="bottom-start" :show-after="80">
                     <template #content>
                       <div class="card-info-tooltip">
-                        注入字节是事实；token 由字节标定估算，只看量级。提取任务计数来自提取任务表（jobs.json），
+                        带入字节是事实；token 由字节标定估算，只看量级。提取任务计数来自提取任务记录，
                         「提取 token 上界」是估算上限，不是精确账单。
                       </div>
                     </template>
@@ -1394,8 +1394,8 @@ function refresh() {
                 <el-tooltip placement="bottom-start" :show-after="80">
                   <template #content>
                     <div class="card-info-tooltip">
-                      注入账本由内置记忆插件逐次上报（按 UTC 月份分文件，保留 90 天）。关联率 = 账本注入事件能按
-                      session + turn 对上扫描到的注入快照的比例；对不上不拉低别的读数，只在这里说明扫描与账本的口径差。
+                      带入记录由内置记忆插件逐次上报（按 UTC 月份分文件，保留 90 天）。关联率 = 记录事件能按
+                      会话与轮次对上扫描到的带入快照的比例；对不上不拉低别的读数，只在这里说明扫描与记录的口径差。
                       版本表说明这段时间里是哪套插件 / 内核在写账本。点最近事件可下钻（只读、无正文）。
                     </div>
                   </template>
@@ -1472,8 +1472,8 @@ function refresh() {
                 <el-tooltip placement="bottom-start" :show-after="80">
                   <template #content>
                     <div class="card-info-tooltip">
-                      只看来源含自动提取的记忆：窗口内创建的条数、其中已停用、窗口内从未曝光 / 被读取，以及「引用」弱代理。
-                      按提取器版本分组的任务 / 失败来自提取任务表（jobs.json），失败多说明提取链路有问题，
+                      只看来源含自动提取的记忆：窗口内创建的条数、其中已停用、窗口内从未曝光 / 被读取，以及「被提及」估算。
+                      按提取器版本分组的任务 / 失败来自提取任务记录，失败多说明提取链路有问题，
                       而不是记忆没用。窗口内没有提取来源的记忆时仍显示失败分布与队列健康，不补 0。
                     </div>
                   </template>

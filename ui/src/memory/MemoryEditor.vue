@@ -119,7 +119,7 @@ onUnmounted(() => { if (memoryStore.editorVisible) closeMemoryEditor(); });
           <span class="memory-project__path">{{ item.path }}</span>
         </el-option>
       </el-select>
-      <el-input v-model="draft.title" maxlength="80" placeholder="一句话标题，例如「提交前先跑 npm run check」" />
+      <el-input v-model="draft.title" maxlength="80" placeholder="一句话标题，例如「回答一律使用简体中文」" />
       <!--
         正文**不设 maxlength**：它数的是 UTF-16 码元，而后端闸的是 8192 **字节**——
         中文 4000 字约 12000 字节，用户按面板允许的长度写完会拿到「超过单条上限」，

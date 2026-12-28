@@ -277,7 +277,7 @@ const installActionsTip =
               :disabled="globalBusy || !pluginStore.spec.trim()"
               @click="installFromSpec"
             >
-              {{ precheckOn ? '检查后安装' : '安装' }}
+              {{ precheckOn ? '安装前检查并安装' : '安装' }}
             </el-button>
           </div>
         </section>
@@ -289,7 +289,7 @@ const installActionsTip =
             :loading="precheckBusy"
             :disabled="globalBusy"
             inline-prompt
-            active-text="预检"
+            active-text="安装前检查"
             inactive-text="直装"
             @update:model-value="togglePrecheck"
           />
@@ -471,7 +471,7 @@ const installActionsTip =
                 :title="'从 npm 安装 ' + plugin.name + ' 的最新版'"
                 :aria-label="'安装 ' + plugin.name + '（npm 最新版）'"
                 @click="installRecommended(plugin)"
-              >{{ precheckOn ? '检查后安装' : '安装' }}</el-button>
+              >{{ precheckOn ? '安装前检查并安装' : '安装' }}</el-button>
             </div>
           </div>
 

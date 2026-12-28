@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { ref, watch, effectScope, nextTick, reactive } from 'vue';
+import { computed, ref, watch, effectScope, nextTick, reactive } from 'vue';
 import { withLoading } from '../src/shell/loading.js';
 import { adoptDraft } from '../src/shell/portDrafts.js';
 
@@ -88,10 +88,10 @@ function form(t) {
       .replace(/(\w+Dirty) =/g, '$1.value =');
     return `${field}: (value) => { ${field}.value = value; ${handler}; }`;
   }).join(',');
-  const api = scope.run(() => new Function('ref', 'watch', 'adoptDraft', 'withLoading',
+  const api = scope.run(() => new Function('ref', 'watch', 'computed', 'adoptDraft', 'withLoading',
     'store', 'mcode', 'mcodeExperience', 'saveSettings', 'saveMcodePorts',
     script + `; return { port, portDirty, mcodePort, mcodePortDirty, mcodeMiniappPort, mcodeMiniappDirty, onSavePorts, edit: {${edits}} };`)(
-    ref, watch, adoptDraft, withLoading, state, mcode, ref(true),
+    ref, watch, computed, adoptDraft, withLoading, state, mcode, ref(true),
     (...args) => { calls.push(['dsh', ...args]); return responses.dsh.promise; },
     (...args) => { calls.push(['mini', ...args]); return responses.mini.promise; },
   ));

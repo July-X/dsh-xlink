@@ -556,8 +556,8 @@ test('MiniMax 的未覆盖范围收进三方工具 ⓘ 说明，旧的「暂未�
   );
   assert.match(
     script,
-    /MiniMax 统计桌面端与 mcode CLI 共用的本机运行时（含 Orca 启动的 mcode，不含本壳独立工作台实例）/,
-    'EXTERNAL_TIP 要写清覆盖桌面端 / mcode CLI（含 Orca 启动的 mcode），但不含本壳自己的 MiniMax 工作台实例'
+    /MiniMax 统计桌面端与命令行工具共用的本机运行时（含 Orca 启动的 MiniMax，不含本应用独立工作台）/,
+    'EXTERNAL_TIP 要写清覆盖桌面端 / 命令行工具（含 Orca 启动的 MiniMax），但不含本应用自己的 MiniMax 工作台'
   );
 });
 
@@ -621,7 +621,7 @@ test('来源覆盖：页面公共 chip + popover 只列有数据的来源，摘�
     rows.map((row) => row.detail),
     [
       '计入合计',
-      '桌面端与 mcode CLI',
+      '桌面端与命令行工具',
       'Orca 内各 agent 用量',
       '只有套餐额度，没有逐会话用量',
     ],

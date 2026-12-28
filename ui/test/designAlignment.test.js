@@ -2000,7 +2000,7 @@ test('插件页统一列表：内置在前、自装在后同一张表，安装�
   assert.match(pluginsTpl, /v-model="pluginStore\.spec"/);
   assert.match(pluginsTpl, /@keyup\.enter="installFromSpec"/);
   assert.match(pluginsTpl, /@click="installFromSpec"/);
-  assert.match(pluginsTpl, /检查后安装/);
+  assert.match(pluginsTpl, /安装前检查并安装/);
   // 双目标安装勾选与远端目录都不存在（合同 §7.4）。
   assert.doesNotMatch(pluginsTpl, /安装目标|installTargets|target-checkbox/);
   // 记忆入口是「操作」列里的按钮，不再挂在目标列里。

@@ -18,9 +18,9 @@ const report = computed(() => store.precheckReport || {});
 // 三态 → 展示元数据。`type` 交给 el-tag 的 type，语义与 el-tag 的
 // success / danger / warning 一一对应。
 const VERDICTS = {
-  pass: { label: '兼容性检查通过', type: 'success' },
-  fail: { label: '兼容性检查未通过', type: 'danger' },
-  inconclusive: { label: '兼容性检查未能完成', type: 'warning' },
+  pass: { label: '安装前检查通过', type: 'success' },
+  fail: { label: '安装前检查未通过', type: 'danger' },
+  inconclusive: { label: '安装前检查未能完成', type: 'warning' },
 };
 
 // 分阶段结果：passed / failed / not_run / skipped。UI 只照实展示，不给「整体
@@ -53,7 +53,7 @@ function openFullDiagnosis() {
 // 这件事藏起来，而这恰恰是最值得用户停一下看一眼的情况。
 const title = computed(() =>
   report.value.verdict === 'pass' && (report.value.warnings || []).length
-    ? '兼容性检查通过，但有告警'
+    ? '安装前检查通过，但有告警'
     : verdict.value.label
 );
 
@@ -79,12 +79,12 @@ const canApply = computed(
 const applyDisabledReason = computed(() => {
   if (report.value.installed) return '该插件已安装，无需重复操作。';
   if (report.value.verdict === 'fail')
-    return '兼容性检查未通过，继续安装可能导致工作台无法启动。如需强制安装，请先在插件页顶部将「预检」切换为「直装」后重试。';
+    return '安装前检查未通过，继续安装可能导致工作台无法启动。如需强制安装，请先在插件页顶部关闭「安装前检查」后重试。';
   if (report.value.verdict === 'inconclusive')
-    return '兼容性检查未能完成，无法确认插件是否可用。如需跳过检查直接安装，请先在插件页顶部将「预检」切换为「直装」后重试。';
+    return '安装前检查未能完成，无法确认插件是否可用。如需跳过检查直接安装，请先在插件页顶部关闭「安装前检查」后重试。';
   if (report.value.verdict === 'pass' && !(report.value.plan && report.value.plan.planId))
     return '未生成可用的安装记录，请重新检查后再安装。';
-  return '请先执行兼容性检查。';
+  return '请先执行安装前检查。';
 });
 
 function apply() {

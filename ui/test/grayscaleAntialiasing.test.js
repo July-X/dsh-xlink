@@ -54,7 +54,7 @@ test('设置页只在 Windows 显示灰度抗锯齿开关，并明确提示重�
   assert.match(block, /:model-value="grayscaleAntialiasing"/);
   assert.match(block, /@change="onToggleGrayscaleAntialiasing"/);
   assert.match(block, /:loading="isLoading\('grayscaleAntialiasing'\)"/);
-  assert.match(block, /影响 dsh-xlink 进程内所有 WebView 的文字/);
+  assert.match(block, /影响 Dsh-Xlink 应用内全部页面的文字/);
   assert.match(block, /含工作台与官网网页版/, '作用范围要写全：工作台与官网网页版也在同一进程');
   assert.match(block, /OLED \/ 高 DPI 可试/);
   assert.match(block, /\{\{\s*GRAYSCALE_AA_RESTART_HINT\s*\}\}/);

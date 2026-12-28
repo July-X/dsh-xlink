@@ -156,8 +156,8 @@ test('多账号：逐账号额度、冷却、查询失败与动作失败提示�
   assert.match(html, /quota-pop__acct-name[^>]*>\s*m2\s*</);
   assert.match(html, /quota-pop__acct-name[^>]*>\s*m3\s*</);
   assert.match(html, /quota-pop__tag is-warning[^>]*>\s*30m\s*</);
-  assert.match(html, /解冷/);
-  assert.match(html, /quota-pop__tag is-ok[^>]*>\s*使用中\s*</);
+  assert.match(html, /解除冷却/);
+  assert.match(html, /quota-pop__tag is-ok[^>]*>\s*当前生效\s*</);
   assert.match(html, /切换/);
   assert.match(html, /剩余 80%/);
   assert.match(html, /（已用 20%）/);

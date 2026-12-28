@@ -77,10 +77,10 @@ test('开关始终可见，warning 与 recoverable 恢复入口在开启态之�
   const warnings = findAll(ast, (node) => node.tag === 'p' && expOf(node, 'if') === 'acpStore.preset.warning');
   assert.equal(warnings.length, 1, '通用 warning 只有一处');
   assert.ok(!warnings[0].ancestors.includes(enabledBranch), '通用 warning 必须在 enabled 之外，关闭态也能看到');
-  const recover = findAll(ast, (node) => node.tag === 'el-button' && textOf(node).includes('保留损坏原件并保存'));
-  assert.equal(recover.length, 1, 'recoverable 时必须有保留损坏原件的入口');
+  const recover = findAll(ast, (node) => node.tag === 'el-button' && textOf(node).includes('备份损坏配置并重置'));
+  assert.equal(recover.length, 1, 'recoverable 时必须有备份损坏配置并重置的入口');
   assert.ok(!recover[0].ancestors.includes(enabledBranch), '禁用态没有工作台卡片时仍要能恢复');
-  assert.match(script, /角色跟随 DSH 当前预设；跟随状态与工具在工作台「设置 → 模型」里查看/);
+  assert.match(script, /角色跟随 DeepSeek 当前预设；跟随状态与工具在工作台「设置 → 模型」里查看/);
   const hints = findAll(ast, (node) => (node.props || []).some((prop) => prop.name === 'class'
     && prop.value?.content === 'gemini-preset__hint'));
   assert.equal(hints.length, 1, '工作台入口提示只有一句');
@@ -95,12 +95,11 @@ test('开启态把 CLI / 内核 / 登录 / 授权检查交给 GeminiDiagnostics'
   assert.match(script, /onMounted\(loadPreset\)/, '进入设置页仍要读取预设启用位与 warning');
 });
 
-test('关闭先确认，正文包含四条后果；取消不调用保存命令', () => {
+test('关闭先确认，正文包含三条后果；取消不调用保存命令', () => {
   for (const consequence of [
     '模型菜单里的 Gemini 项会消失。',
     '正在使用 Gemini 的工作台窗口需要重启工作台后才回到默认模型。',
-    '已保存的工具配置会保留，重新开启即恢复；角色继续跟随 DSH 当前预设。',
-    '未保存的改动会丢弃。',
+    '已保存的工具配置会保留，重新开启即恢复；角色继续跟随 DeepSeek 当前预设。',
   ]) {
     assert.ok(script.includes(consequence), `关闭确认缺少后果：${consequence}`);
   }

@@ -810,8 +810,8 @@ test('P1-03 只有预检通过且未安装时能应用，其余情况给出理�
   assert.match(dialog, /report\.value\.plan && report\.value\.plan\.planId/, '应用必须消费预检计划');
   // 禁用必须带理由：一个不说理由的灰按钮会让人以为界面坏了。
   assert.match(dialog, /applyDisabledReason/);
-  assert.match(dialog, /兼容性检查未通过/);
-  assert.match(dialog, /兼容性检查未能完成/);
+  assert.match(dialog, /安装前检查未通过/);
+  assert.match(dialog, /安装前检查未能完成/);
   // 「没有改动当前实例」要单独占一行大字，不能只藏在 summary 里。
   assert.match(dialog, /class="precheck-notinstalled"/);
   assert.match(dialog, /不会改动<\/b>当前环境|这次预检<b>没有改动<\/b>/);

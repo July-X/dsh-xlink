@@ -52,7 +52,7 @@ const EXTERNAL_COVERAGE_DESCRIPTIONS = {
     exact: '计入合计',
   },
   minimax: {
-    exact: '桌面端与 mcode CLI',
+    exact: '桌面端与命令行工具',
   },
   orca: {
     exact: 'Orca 内各 agent 用量',

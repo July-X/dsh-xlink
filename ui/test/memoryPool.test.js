@@ -74,7 +74,7 @@ test('新 UI 只有目标开关，审核和已生效池分开，候选保留来�
   const panel = read('MemoryPanel.vue');
   assert.match(panel, /记忆库/); assert.match(panel, /<PoolReviewList/); assert.match(panel, /verification === 'verified'/);
   assert.doesNotMatch(panel, /@share=|:share-available=/);
-  const review = read('PoolReviewList.vue'); assert.match(review, /item.origin_label/); assert.match(review, /升级前未审核/); assert.match(review, /审核通过/);
+  const review = read('PoolReviewList.vue'); assert.match(review, /item.origin_label/); assert.match(review, /历史待审核/); assert.match(review, /审核通过/);
 });
 
 test('一个 DSH 开关先完成插件接入再保存池，关闭不删除插件', async () => {

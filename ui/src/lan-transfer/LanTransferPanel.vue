@@ -257,7 +257,7 @@ onBeforeUnmount(() => {
                 <el-button :icon="Copy" @click="copyDirectAddress">复制地址</el-button>
               </template>
             </el-input>
-            <p class="lan-hint">通过可信渠道把这整行地址发给对方；地址包含用于校验本机身份的公钥指纹。</p>
+            <p class="lan-hint">通过可信渠道把这整行地址发给对方；地址包含用于校验本机身份的校验码。</p>
           </template>
           <p v-else class="lan-hint">要分享本机地址，请先在上方开启接收。</p>
           <label for="lan-peer-address">对端直连地址</label>

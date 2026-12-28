@@ -255,7 +255,7 @@ function usageColor(group) {
 // 那句没提到它时补一行——「内核版本」这种 detail 为空的分类不会多出一行废话。
 function groupTip(group) {
   const found = USAGE_TYPES[group && group.id];
-  const base = found ? found.tip : 'dsh-xlink 占用的一部分。';
+  const base = found ? found.tip : '本应用占用的一部分。';
   const extra = group && group.detail && !base.includes(group.detail) ? group.detail : '';
   return extra ? base + '（' + extra + '）' : base;
 }

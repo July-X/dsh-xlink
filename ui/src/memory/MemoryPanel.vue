@@ -376,7 +376,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                       : `记忆（${totalMemories}）`
                     : `记忆（${list.length + mcodeList.length} / 共 ${totalMemories}）`
               }}
-              <span v-if="artifactKind" class="origin-chip origin-chip-kernel">DSH</span>
+              <span v-if="artifactKind" class="origin-chip origin-chip-kernel">DeepSeek</span>
               <!--
                 候选那一档的常驻说明收进 ⓘ：它只在切到「待审核」时需要，常驻四行会把
                 卡头撑成两行。判据要的那句「先确认正文里没有路径、客户名」仍在这里，
@@ -408,7 +408,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item command="all">全部来源</el-dropdown-item>
-                  <el-dropdown-item command="dsh">DSH 来源</el-dropdown-item>
+                  <el-dropdown-item command="dsh">DeepSeek 来源</el-dropdown-item>
                   <el-dropdown-item command="mcode"><span class="minimax-wordmark">MiniMax</span> 来源</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -422,7 +422,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                 :disabled="globalBusy || (!allRecords.length && !candidates.length)"
                 @click="exportMemory"
               >
-                导出 DSH
+                导出 DeepSeek
               </el-button>
               <el-button
                 text
@@ -431,7 +431,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                 :disabled="globalBusy || (!allRecords.length && !candidates.length)"
                 @click="clearMemory"
               >
-                清空 DSH
+                清空 DeepSeek
               </el-button>
               <el-button
                 text
@@ -489,7 +489,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           -->
           <PoolReviewList v-if="memoryStore.listScope === 'candidates'" :source="sourceFilter" :records="memoryModule.records" @changed="refreshMemoryPage" />
           <p v-else-if="artifactKind && !memoryStore.view" class="memory-hint">
-            {{ isLoading('memoryList') ? `正在读取 DSH ${artifactName}…` : `DSH ${artifactName}暂时无法读取，请刷新重试。` }}
+            {{ isLoading('memoryList') ? `正在读取 DeepSeek ${artifactName}…` : `DeepSeek ${artifactName}暂时无法读取，请刷新重试。` }}
           </p>
           <p v-else-if="artifactKind && !list.length" class="memory-hint">还没有{{ artifactName }}。点右上角「新建{{ artifactName }}」即可添加{{ artifactKind === 'experience' ? '，也可由对话自动提炼后在「待审核」中通过' : '' }}。</p>
           <p v-else-if="!artifactKind && !totalMemories && (isLoading('memoryList') || mcodeMemory.loading)" class="memory-hint">正在读取记忆…</p>
@@ -554,7 +554,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           <div class="card-head">
             <h2>
               <span class="card-title-icon" aria-hidden="true"><el-icon><Promotion /></el-icon></span>
-              最近引用 <span class="origin-chip origin-chip-kernel">DSH</span>
+              最近引用 <span class="origin-chip origin-chip-kernel">DeepSeek</span>
               <!-- 常驻说明收进标题旁的 ⓘ（2026-10-16 用户要求「提示文字能做 tooltip 的都用
                    tooltip 收纳起来」「尽量不出现纵向滚动条」）：它每屏都读、读完不改变操作，
                    却常年占四行；触发图标 `tabindex="0"` + `aria-label`，键盘也够得到。 -->
@@ -595,7 +595,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
           <div class="card-head">
             <h2>
               <span class="card-title-icon" aria-hidden="true"><el-icon><MagicStick /></el-icon></span>
-              提取任务 <span class="origin-chip origin-chip-kernel">DSH</span>
+              提取任务 <span class="origin-chip origin-chip-kernel">DeepSeek</span>
               <!-- 常驻说明收进 ⓘ，同「最近注入」。判据要的那句「一条记忆都没提取出来时
                    先看这里」在 tooltip 里，且**不折行**（判据是 assert.match）。 -->
               <el-tooltip placement="bottom-start" :show-after="80">
@@ -604,7 +604,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                   <div class="card-info-tooltip">
                     对话结束后，系统会自动提炼值得记住的内容并放入「待审核」。<br />
                     <strong>一条记忆都没提取出来时先看这里</strong>——失败项会标明原因（读取会话 / 切分片段 / 模型调用 / 解析输出 / 提交候选 / 已取消）。<br />
-                    详细记录可在日志的 memory-jobs 查看。
+                    详细记录可在应用日志中的记忆提取记录查看。
                   </div>
                 </template>
                 <el-icon class="card-info-icon" tabindex="0" aria-label="提取任务是什么">
