@@ -295,17 +295,18 @@ jobs:
     # macos-15-intel 排队更久，同一份壳的 release 编译实测 9–20 分钟（arm64 约 5 分钟）。
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         include:
           - name: macos-intel
             platform: macos-15
             target: x86_64-apple-darwin
             macos: true
-          - name: macos-arm64
-            platform: macos-15
-            target: aarch64-apple-darwin
-            macos: true
+          # Apple Silicon 构建暂时关闭，避免占用紧缺的 macos-15 runner；恢复时取消以下注释并同步资产数量与清单脚本。
+          # - name: macos-arm64
+          #   platform: macos-15
+          #   target: aarch64-apple-darwin
+          #   macos: true
           - name: windows-x86_64
             platform: windows-latest
             target: x86_64-pc-windows-msvc
@@ -626,8 +627,8 @@ jobs:
             -name '*-setup.exe.sig' \
           \) -print)
           assets+=(latest.json)
-          if [[ "${#assets[@]}" -ne 9 ]]; then
-            echo "expected eight platform assets plus latest.json, found ${#assets[@]}" >&2
+          if [[ "${#assets[@]}" -ne 6 ]]; then
+            echo "expected five platform assets plus latest.json, found ${#assets[@]}" >&2
             exit 1
           fi
           for path in "${assets[@]}"; do
@@ -663,7 +664,7 @@ jobs:
           # 资产，一旦后续任何一步失败，就已经对外可见的 Release 被就地改动，
           # 而且重跑会被"already published"与版本单调性门拦住——只能人工上
           # Release 页面收拾。草稿态下同样的操作是安全且可重入的。
-          # 1) 正式 Release 的资产必须恰好 9 个。上传前只按**文件名**删同名资产、
+          # 1) 正式 Release 的资产必须恰好 6 个（当前仅 Intel macOS 与 Windows；arm64 构建暂时关闭）。上传前只按**文件名**删同名资产、
           #    从没读回过 Release 的实际列表；复用人工建过的 draft 时可能留下命名
           #    不同的旧资产，而资产计数只数本地目录，发现不了。
           #
@@ -734,11 +735,11 @@ jobs:
           done < <(gh api \
             "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets" \
             --paginate --jq '.[].name')
-          if [[ "${#names[@]}" -ne 9 ]]; then
+          if [[ "${#names[@]}" -ne 6 ]]; then
             # `${names[*]:-}` 而不是 `${names[*]}`：macOS runner 的 bash 3.2 在
             # `set -u` 下展开空数组会直接报 unbound variable，把"资产少了"的
             # 诊断变成一句与实情无关的 shell 错误。
-            echo "published release has ${#names[@]} assets, expected exactly 9: ${names[*]:-}" >&2
+            echo "published release has ${#names[@]} assets, expected exactly 6: ${names[*]:-}" >&2
             exit 1
           fi
           # 删掉计划外资产之后，集合还必须与本次产出**逐个吻合**：数量对得上
@@ -780,7 +781,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # 资产集合的整理（删计划外资产 + 恰好 9 个 + 逐名比对）已经在
+          # 资产集合的整理（删计划外资产 + 恰好 6 个 + 逐名比对）已经在
           # 「Normalize draft assets before publishing」里、转正之前完成（P2-13）。
           # 这里只做转正之后才成立的检查：更新端点指向刚发布的版本，且每个平台
           # 资产真的可下载。

@@ -111,7 +111,7 @@ test('CI and release keep parallel quality gates, change-aware CI and trusted ca
   assert.match(workflows[1].get('publish'), /needs:.*quality/);
 });
 
-test('macOS release cache warmup covers both signed targets on arm64 and matches the signed build cache', () => {
+test('macOS release cache warmup covers the signed Intel target on arm64 and matches the signed build cache', () => {
   const readWorkflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
   const warmup = readWorkflow('desktop-release-cache.yml');
   const warmBuild = jobs(warmup).get('warm-macos');
@@ -126,7 +126,6 @@ test('macOS release cache warmup covers both signed targets on arm64 and matches
   }));
   assert.deepEqual(signedTargets, [
     { runner: 'macos-15', target: 'x86_64-apple-darwin' },
-    { runner: 'macos-15', target: 'aarch64-apple-darwin' },
   ]);
   const warmTargets = [...warmBuild.matchAll(/- name: [^\n]+\n +platform: (\S+)\n +target: (\S+)/g)].map((match) => ({
     runner: match[1],

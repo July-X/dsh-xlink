@@ -13,10 +13,9 @@ export function releaseNotes(version) {
 
 支持平台：
 - Intel macOS（.dmg）
-- Apple Silicon macOS（.dmg；尚未在 M 系列实机验收，欢迎社区验证）
 - Windows x86_64（NSIS 安装包 .exe）
 
-Apple Silicon 包由 GitHub Actions 的 macOS arm64 runner 构建并沿用 updater 签名，但还没有 M 系列实机安装 / 启动验收；遇到问题请附系统版本到 GitHub Issues 反馈。
+Apple Silicon（arm64）构建暂时关闭，当前版本不提供该平台安装包与更新。
 
 使用方式：安装后在「内核版本」页安装并切换 DeepSeek Harness 内核版本即可使用。`;
 }
@@ -54,13 +53,17 @@ export function collectReleaseAssets(artifactsDir, version) {
 }
 
 const MAC_ARCHES = [
-  { token: 'x64', label: 'x86_64' },
-  { token: 'aarch64', label: 'aarch64' },
+  { token: 'x64', label: 'x86_64', required: true },
+  { token: 'aarch64', label: 'aarch64', required: false },
 ];
 
 export function selectReleaseAssets(files, version) {
   const darwin = {};
-  for (const { token, label } of MAC_ARCHES) {
+  for (const { token, label, required } of MAC_ARCHES) {
+    const present = files.some((path) =>
+      new RegExp(`_${token}\\.(?:dmg|app\\.tar\\.gz(?:\\.sig)?)$`).test(basename(path)),
+    );
+    if (!required && !present) continue;
     darwin[token] = {
       dmg: exactlyOne(files, (name) => name.endsWith(`_${token}.dmg`), `macOS ${label} DMG`),
       updater: exactlyOne(
@@ -140,7 +143,7 @@ export function buildReleaseMetadata({
     };
   };
   const darwinX64 = darwinFor('x64');
-  const darwinArm64 = darwinFor('aarch64');
+  const darwinArm64 = assets.darwin.aarch64 ? darwinFor('aarch64') : null;
   const windows = {
     signature: signature(assets.windowsSignature),
     url: downloadUrl(repository, tag, assets.windowsInstaller),
@@ -154,8 +157,9 @@ export function buildReleaseMetadata({
       // key. Keep both aliases so updater clients can match the same artifact.
       'darwin-x86_64': darwinX64,
       'darwin-x86_64-app': darwinX64,
-      'darwin-aarch64': darwinArm64,
-      'darwin-aarch64-app': darwinArm64,
+      ...(darwinArm64
+        ? { 'darwin-aarch64': darwinArm64, 'darwin-aarch64-app': darwinArm64 }
+        : {}),
       'windows-x86_64': windows,
       'windows-x86_64-nsis': windows,
     },

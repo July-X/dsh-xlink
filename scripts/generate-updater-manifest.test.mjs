@@ -13,7 +13,7 @@ import {
   walkFiles,
 } from './generate-updater-manifest.mjs';
 
-function withArtifacts(callback) {
+function withArtifacts(callback, { includeArm64 = true } = {}) {
   const root = mkdtempSync(join(process.cwd(), '.release-manifest-test-'));
   try {
     const mac = join(root, 'macos');
@@ -23,9 +23,11 @@ function withArtifacts(callback) {
     writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_x64.dmg'), 'dmg');
     writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_x64.app.tar.gz'), 'tar');
     writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_x64.app.tar.gz.sig'), 'mac-signature\n');
-    writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.dmg'), 'dmg');
-    writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz'), 'tar');
-    writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz.sig'), 'mac-arm-signature\n');
+    if (includeArm64) {
+      writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.dmg'), 'dmg');
+      writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz'), 'tar');
+      writeFileSync(join(mac, 'dsh-xlink_0.1.2-rc.5_aarch64.app.tar.gz.sig'), 'mac-arm-signature\n');
+    }
     writeFileSync(join(windows, 'dsh-xlink_0.1.2-rc.5_x64-setup.exe.sig'), 'win-signature\n');
     // 清单只需要安装包文件名；测试无需落盘一个内容无效的可执行文件。
     const installer = join(windows, 'dsh-xlink_0.1.2-rc.5_x64-setup.exe');
@@ -35,12 +37,36 @@ function withArtifacts(callback) {
   }
 }
 
-test('release notes cover platforms and the Apple Silicon boundary, without legacy upgrade warnings', () => {
+test('release notes cover supported platforms and the Apple Silicon pause, without legacy upgrade warnings', () => {
   const notes = releaseNotes('0.7.1');
   assert.match(notes, /^## dsh-xlink v0\.7\.1$/m);
-  assert.match(notes, /Apple Silicon macOS/);
-  assert.match(notes, /尚未在 M 系列实机验收/);
+  assert.match(notes, /Intel macOS/);
+  assert.match(notes, /Windows x86_64/);
+  assert.match(notes, /Apple Silicon（arm64）构建暂时关闭/);
   assert.doesNotMatch(notes, /从旧版本升级|共享存储|≤0\.1\.2|端口被占用/);
+});
+
+test('omits Apple Silicon assets and platform keys when arm64 builds are disabled', () => {
+  withArtifacts(
+    (_root, files) => {
+      const assets = selectReleaseAssets(files, '0.1.2-rc.5');
+      const metadata = buildReleaseMetadata({
+        version: '0.1.2-rc.5',
+        tag: 'desktop-v0.1.2-rc.5',
+        repository: 'July-X/dsh-xlink',
+        assets,
+        pubDate: '2026-08-30T00:00:00.000Z',
+      });
+      assert.deepEqual(Object.keys(metadata.platforms), [
+        'darwin-x86_64',
+        'darwin-x86_64-app',
+        'windows-x86_64',
+        'windows-x86_64-nsis',
+      ]);
+      assert.match(metadata.notes, /Apple Silicon（arm64）构建暂时关闭/);
+    },
+    { includeArm64: false },
+  );
 });
 
 test('selects updater assets by name and emits the expected platform keys', () => {

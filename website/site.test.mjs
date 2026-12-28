@@ -193,8 +193,8 @@ test('download entries follow the latest stable release', () => {
   }
   assert.match(home, /releases[/]latest/);
   assert.ok(home.includes('v' + SITE_VERSION), '首页没有写当前稳定版版本号');
-  assert.ok(home.includes('Apple Silicon 原生构建从下一版起提供'), '下载区没写 Apple Silicon 构建进度');
-  assert.ok(home.includes('尚未在 M 系列实机验收'), '下载区没写 Apple Silicon 实机验收边界');
+  assert.ok(home.includes('Apple Silicon 原生构建暂时关闭'), '下载区没写 Apple Silicon 构建状态');
+  assert.ok(!home.includes('Apple Silicon 原生构建从下一版起提供'), '下载区仍写着 Apple Silicon 从下一版提供');
 });
 
 test('首页首屏写出定位与三个差异点', () => {
