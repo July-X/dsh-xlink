@@ -2145,7 +2145,9 @@ const directive = (node, name) => (node.props || []).find((prop) => prop.type ==
 
 function assertSettingsLayout(source) {
   const [left, right] = settingsAstColumns(source);
-  assert.deepEqual(left.map((node) => node.tag), ['div', 'div', 'div', 'EnvironmentDiagnosticsCard']);
+  assert.deepEqual(left.map((node) => node.tag), ['div', 'div', 'div', 'GlobalAgentsCard', 'EnvironmentDiagnosticsCard']);
+  assert.equal(directive(left[3], 'if'), undefined, '全局规则卡必须所有内核共用，不能整卡 v-if');
+  assert.equal(directive(left[3], 'show'), undefined, '全局规则卡必须所有内核共用，不能整卡 v-show');
   assert.deepEqual(right.map((node) => node.tag), ['div', 'div', 'div', 'EnvironmentDiagnosticsCard']);
   assert.ok([...left.slice(0, 3), ...right.slice(0, 3)].every((node) => astHasClass(node, 'card')),
     '各栏内联项必须是卡片');
@@ -2172,7 +2174,7 @@ function assertSettingsLayout(source) {
     // 等待语义、提醒频率都要在选择前读到）。
     { title: '更新与提醒', col: 'right' },
   ], '设置卡标题和栏位必须保留默认布局；工作台是共用卡');
-  assert.equal(directive(left[3], 'if')?.exp?.content, '!isWindowsPlatform',
+  assert.equal(directive(left[4], 'if')?.exp?.content, '!isWindowsPlatform',
     '非 Windows 时诊断卡补到左栏末尾');
   assert.equal(directive(right[3], 'if')?.exp?.content, 'isWindowsPlatform',
     'Windows 时诊断卡留在右栏末尾');
@@ -2188,6 +2190,11 @@ test('设置页判据拒绝把工作台卡整卡分叉或破坏默认诊断布�
       '<div class="card">\n      <h2 class="card-title-with-tip">',
       '<div v-if="isMcode" class="card">\n      <h2 class="card-title-with-tip">',
       /工作台卡必须两个内核共用/,
+    ],
+    [
+      '<GlobalAgentsCard />',
+      '<GlobalAgentsCard v-if="isMcode" />',
+      /全局规则卡必须所有内核共用/,
     ],
     [
       '<EnvironmentDiagnosticsCard v-if="isWindowsPlatform" />',
