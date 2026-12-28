@@ -110,7 +110,8 @@ async function remove() {
 <template>
   <el-dialog
     :model-value="modelValue"
-    width="720px"
+    width="min(720px, 92vw)"
+    append-to-body
     class="hook-detail-dialog"
     @update:model-value="onModelValue"
   >
@@ -228,19 +229,20 @@ async function remove() {
 
     <template #footer>
       <div class="dialog-actions">
-        <el-button @click="close">关闭</el-button>
         <el-button
-          v-if="analysisCount > 0"
-          plain
-          @click="openAnalysis('records')"
-        >查看分析（{{ analysisCount }}）</el-button>
-        <el-button
+          class="hook-detail-delete"
           type="danger"
           plain
           :disabled="!event"
           :loading="isLoading('hooksDeleteEvent')"
           @click="remove"
         >永久删除</el-button>
+        <el-button @click="close">关闭</el-button>
+        <el-button
+          v-if="analysisCount > 0"
+          plain
+          @click="openAnalysis('records')"
+        >查看分析（{{ analysisCount }}）</el-button>
         <el-tooltip
           placement="bottom-start"
           :show-after="80"
@@ -306,6 +308,9 @@ async function remove() {
   font-size: var(--fs-subtitle);
   color: var(--text);
 }
+.hook-detail-delete {
+  margin-right: auto;
+}
 .hook-text,
 .hook-log {
   margin: 0;
@@ -313,7 +318,7 @@ async function remove() {
   overflow: auto;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--surface-sunken);
   color: var(--text);
   font-family: var(--font-mono);
@@ -357,7 +362,7 @@ async function remove() {
   max-width: 100%;
   max-height: 360px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   object-fit: contain;
 }
 .hook-pager {

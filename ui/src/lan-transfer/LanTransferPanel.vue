@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue';
 import {
   Check, Copy, FolderOpen, FolderPlus, History, Link, Monitor, Network, Power, RotateCcw, X,
 } from '@lucide/vue';
+import { InfoFilled } from '@element-plus/icons-vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { ipcCall } from '../shell/ipc-contract.js';
 import { formatBytes } from '../shell/labels.js';
@@ -26,6 +27,7 @@ const loadError = shallowRef('');
 const actionError = shallowRef('');
 const activeDialog = shallowRef('');
 const dialogTitles = { network: '本机与网络', direct: '局域网直连', folder: '默认保存位置', history: '本机传输历史' };
+const PAGE_DESC = '附近开启接收的设备会自动出现。把文件拖到设备上，对方接受后开始传输。';
 const peerAddress = shallowRef('');
 const peerSearch = shallowRef('');
 const terminalNotice = shallowRef('');
@@ -132,12 +134,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="lan-transfer">
-    <header class="page-head lan-header">
-      <h1 class="page-head__text lan-intro">
+  <section class="panel lan-transfer">
+    <header class="page-head">
+      <div class="page-head__text">
         <PageHeadIcon page="lanTransfer" aria-hidden="true" />
-        <span>附近开启接收的设备会自动出现。把文件拖到设备上，对方接受后开始传输。</span>
-      </h1>
+        <div class="page-title-row">
+          <h1 class="page-title">局域网传输</h1>
+          <el-tooltip placement="bottom-start" :show-after="80" :content="PAGE_DESC">
+            <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="PAGE_DESC"><InfoFilled /></el-icon>
+          </el-tooltip>
+        </div>
+      </div>
       <div v-if="snapshot?.supported" class="lan-toolbar">
         <el-button :icon="Link" aria-haspopup="dialog" @click="openDirect">直连设备</el-button>
         <el-button :icon="History" aria-haspopup="dialog" @click="activeDialog = 'history'">历史记录</el-button>
@@ -279,20 +286,19 @@ onBeforeUnmount(() => {
         <p v-if="visibleError" class="lan-alert" role="alert">{{ visibleError }}</p>
       </el-dialog>
     </template>
-  </div>
+  </section>
 </template>
 
 <style scoped>
 .lan-transfer { display: grid; gap: 16px; min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }
-.lan-header { align-items: center; border-bottom: 0; padding-bottom: 0; }
-.lan-intro { font: inherit; }
-.lan-intro, .lan-warning, .lan-invitation p { margin: 0; color: var(--text-secondary); }
+.lan-warning, .lan-invitation p { margin: 0; color: var(--text-secondary); }
 .lan-toolbar, .lan-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .lan-toolbar .el-button + .el-button, .lan-controls .el-button + .el-button { margin-inline-start: 0; }
 .lan-network {
   display: grid; gap: 3px; text-align: start; padding: 6px 10px; max-width: 100%;
-  border: 1px solid var(--control-border); border-radius: 10px; background: var(--surface);
-  color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--surface);
+  color: var(--text-secondary); font: inherit; font-size: var(--fs-3); cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 .lan-network.connected { border-color: var(--success); background: var(--success-fill); }
 .lan-network strong { color: var(--accent); }
@@ -302,10 +308,10 @@ onBeforeUnmount(() => {
 .lan-network:hover, .lan-network:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .lan-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
 .lan-side { display: grid; gap: 12px; }
-.lan-invitation { padding: 16px; display: grid; gap: 9px; border: 1px solid var(--accent-line); border-radius: 13px; background: var(--surface); }
-.lan-invitation h2 { font-size: 16px; margin: 0; }
+.lan-invitation { padding: 16px; display: grid; gap: 9px; border: 1px solid var(--accent-line); border-radius: var(--radius-card); background: var(--surface); }
+.lan-invitation h2 { font-size: var(--fs-6); margin: 0; }
 .lan-files { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 11rem; overflow: auto; }
-.lan-files li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--surface-sunken); }
+.lan-files li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: var(--radius-control); background: var(--surface-sunken); }
 .lan-files small { flex: none; color: var(--text-secondary); }
 .lan-settings { display: grid; justify-items: start; gap: 10px; overflow-wrap: anywhere; }
 .lan-settings p { margin: 0; }
@@ -317,9 +323,9 @@ onBeforeUnmount(() => {
   white-space: normal; overflow-wrap: anywhere;
 }
 :global(.lan-interface-options .el-select-dropdown__item) { height: auto; padding-block: 8px; line-height: 1.5; }
-.lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: 8px; }
-.lan-alert, .lan-warning { padding: 8px 12px; border-radius: 8px; }
-.lan-hint { color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+.lan-path { width: 100%; background: var(--surface-sunken); padding: 10px 12px; border-radius: var(--radius-control); }
+.lan-alert, .lan-warning { padding: 8px 12px; border-radius: var(--radius-control); }
+.lan-hint { color: var(--text-muted); font-size: var(--fs-3); line-height: 1.5; }
 .lan-transfer > .lan-alert { position: sticky; top: 0; z-index: 1; margin: 0; }
 .lan-alert { color: var(--danger-strong); background: var(--surface-raised); border: 1px solid var(--danger-line); }
 .lan-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--warning); background: var(--warning-fill); }

@@ -32,7 +32,7 @@ export function mountPanel(Panel) {
   });
   const root = create('root');
   const app = renderer.createApp(Panel);
-  for (const tag of ['el-icon', 'el-button', 'el-input', 'el-select', 'el-option', 'el-switch']) {
+  for (const tag of ['el-icon', 'el-button', 'el-input', 'el-select', 'el-option', 'el-switch', 'el-tooltip']) {
     const control = (attrs, { slots }) => h(tag, attrs, slots.default?.());
     control.inheritAttrs = false;
     app.component(tag, control);

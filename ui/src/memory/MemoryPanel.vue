@@ -13,8 +13,10 @@ import { loadAllMemoryShares, memoryShares, refreshMemoryShares, resetMemoryShar
 import { confirmDialog } from '../shell/notify.js';
 import {
   ArrowDown,
+  Clock,
   Collection,
   Download,
+  Guide,
   InfoFilled,
   MagicStick,
   Plus,
@@ -275,7 +277,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
         <div class="page-title-row">
           <h1 class="page-title">记忆</h1>
           <el-tooltip placement="bottom-start" :show-after="80" :content="pageIntro">
-            <el-icon class="head-tip-icon" tabindex="0" :aria-label="pageIntro"><InfoFilled /></el-icon>
+            <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="pageIntro"><InfoFilled /></el-icon>
           </el-tooltip>
         </div>
       </div>
@@ -297,7 +299,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
     <el-alert v-if="mcodeMemory.error || mcodeMemory.status?.warning || mcode.view?.memory_error || memoryShares.error"
       type="error" :closable="false" :title="mcodeMemory.error || mcodeMemory.status?.warning || mcode.view?.memory_error || memoryShares.error" />
 
-    <div class="memory-tabs" role="tablist" aria-label="记忆页签" @keydown="onTabKeydown($event)">
+    <div class="page-tabs" role="tablist" aria-label="记忆页签" @keydown="onTabKeydown($event)">
       <button
         type="button"
         class="plugin-tab"
@@ -411,7 +413,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
-            <el-button v-if="artifactKind" type="primary" :icon="Plus" :disabled="globalBusy" @click="openMemoryEditor(null, artifactKind)">新建{{ artifactName }}</el-button>
+            <el-button v-if="artifactKind" :icon="Plus" :disabled="globalBusy" @click="openMemoryEditor(null, artifactKind)">新建{{ artifactName }}</el-button>
             <div class="memory-head__actions">
               <el-button
                 text
@@ -524,17 +526,28 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
 
       <div class="page-layout__col">
         <div class="card">
-          <div class="card-head"><h2>使用流程</h2></div>
+          <div class="card-head">
+            <h2>
+              <span class="card-title-icon" aria-hidden="true"><el-icon><Guide /></el-icon></span>
+              使用流程
+            </h2>
+          </div>
           <p class="memory-note">对话提炼 → 审核通过 → 加入记忆库 → 对话时自动引用。</p>
           <p class="memory-note">通用偏好跨项目使用，项目记忆仅在对应项目生效。</p>
           <el-button text :disabled="globalBusy" @click="openShareManagement">旧版授权记录</el-button>
           <div v-if="mcodeExperience" class="memory-summary-row">
             <span><span class="minimax-wordmark">MiniMax</span> 工作台</span><span>{{ mcodeRuntimeShort }}</span>
-            <el-tooltip :content="mcodeMemoryRuntime" placement="bottom-start"><el-icon class="card-info-icon" tabindex="0" :aria-label="mcodeMemoryRuntime"><InfoFilled /></el-icon></el-tooltip>
+            <el-tooltip :content="mcodeMemoryRuntime" placement="bottom-start" :show-after="80"><el-icon class="card-info-icon" tabindex="0" role="note" :aria-label="mcodeMemoryRuntime"><InfoFilled /></el-icon></el-tooltip>
           </div>
         </div>
         <div v-if="activeTab === 'library'" class="card">
-          <div class="card-head"><h2>待审核</h2><el-button text @click="selectTab('candidates')">查看</el-button></div>
+          <div class="card-head">
+            <h2>
+              <span class="card-title-icon" aria-hidden="true"><el-icon><Clock /></el-icon></span>
+              待审核
+            </h2>
+            <el-button text @click="selectTab('candidates')">查看</el-button>
+          </div>
           <p class="memory-hint">{{ poolReview.loaded ? `共 ${candidates.length} 条待审核` : '正在读取待审核…' }}</p>
         </div>
         <div class="card">
@@ -801,12 +814,6 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
   }
 }
 
-/* 页签行的缝由容器给。 */
-.memory-tabs {
-  display: flex;
-  gap: 4px;
-}
-
 /* 页顶「允许使用记忆」：标签 + 两个目标并排。它与页头分属两块，所以不塞进
    `.page-head`（那里只有「标题块 + 开关块」两个直接子级）。状态词常驻、解释在 ⓘ。 */
 /* 目标开关并排一行，落在通用记忆模块卡里（不再单独一条带边框的横带）。 */
@@ -889,7 +896,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
   overflow: auto;
   padding: 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--surface-subtle);
   color: var(--text-secondary);
   font-size: var(--fs-5);

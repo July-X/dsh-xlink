@@ -129,12 +129,12 @@ onBeforeUnmount(() => {
 .lan-peer-toolbar .el-input { width: min(100%, 290px); }
 .lan-board {
   display: grid; align-items: center; min-width: 0; min-height: 360px;
-  border: 1px solid var(--border); border-radius: 15px;
+  border: 1px solid var(--border); border-radius: var(--radius-card);
   background: radial-gradient(circle, color-mix(in srgb, var(--accent) 30%, var(--surface)) 1px, transparent 1px) 0 0 / 24px 24px, var(--surface);
 }
 .lan-empty { display: grid; justify-items: center; gap: 8px; padding: 20px; text-align: center; color: var(--text-secondary); }
 .lan-empty svg { color: var(--accent); }
-.lan-empty strong { color: var(--text); font-size: 16px; }
+.lan-empty strong { color: var(--text); font-size: var(--fs-6); }
 .lan-peer-grid {
   list-style: none; margin: 0; padding: 26px 12px;
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
@@ -153,15 +153,23 @@ onBeforeUnmount(() => {
   border-radius: 50%; clip-path: circle(50%); background: linear-gradient(var(--device-tint, var(--accent-fill)), var(--device-tint, var(--accent-fill))), var(--surface);
   color: var(--device-ink, var(--accent-strong));
   font: inherit; line-height: 1.2; cursor: pointer;
+  transition: transform 180ms cubic-bezier(.2, .8, .2, 1), box-shadow 180ms ease;
 }
 .lan-device > * { max-width: 100%; }
-.lan-device strong { font-size: 13px; }
-.lan-device span { font-size: 11px; }
+.lan-device strong, .lan-device span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lan-device strong { font-size: var(--fs-3); }
+.lan-device span { font-size: var(--fs-2); }
 .lan-send { display: flex; align-items: center; gap: 3px; min-height: 14px; }
 .lan-device:is(:hover:not(:disabled), :focus-visible, .target) { outline: none; box-shadow: inset 0 0 0 3px var(--accent); }
+.lan-device:is(:hover:not(:disabled), .target) { transform: translateY(-2px) scale(1.03); }
+.lan-device:active:not(:disabled) { transform: scale(0.98); }
 .lan-device:disabled { cursor: default; }
 .lan-device.offline { --device-tint: var(--overlay-soft); color: var(--text-muted); }
 .lan-device.offline .lan-send { visibility: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  .lan-device { transition: none; }
+  .lan-device:is(:hover:not(:disabled), .target, :active:not(:disabled)) { transform: none; }
+}
 .lan-drop-error { margin: 0; color: var(--danger-strong); }
 @container (min-width: 480px) {
   .lan-board { min-height: 440px; }

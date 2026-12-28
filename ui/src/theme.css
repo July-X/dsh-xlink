@@ -1652,6 +1652,11 @@ html:not(.dark) .home-whale {
   padding: 10px 12px;
   font-size: var(--fs-5);
   border-radius: var(--radius-control);
+  transition: background-color 140ms ease;
+}
+
+.page-row:hover {
+  background: var(--overlay-faint);
 }
 
 .page-row + .page-row {
@@ -1806,12 +1811,13 @@ html:not(.dark) .home-whale {
   padding: 0 12px;
   border: 0;
   border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
   font-size: var(--fs-5);
   cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease, border-color 180ms cubic-bezier(.2, .8, .2, 1);
 }
 
 .plugin-tab.is-active {
@@ -1874,7 +1880,7 @@ html:not(.dark) .home-whale {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar, .home-whale, .nav-item,
+  .sidebar, .home-whale, .nav-item, .plugin-tab, .page-row,
   .panel-enter-active, .panel-leave-active,
   .subrow-enter-active, .subrow-leave-active {
     transition: none;
@@ -2431,6 +2437,13 @@ html:not(.dark) .home-whale {
 
 .head-tip-icon:hover {
   color: var(--accent);
+}
+
+.head-tip-icon:focus-visible,
+.card-info-icon:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 50%;
 }
 
 /* 警告级触发点（插件页标题旁的第三方来源免责提示，2026-10-07）。它与上面那个
@@ -3715,11 +3728,29 @@ body.pane-dragging .log-tabs {
    下被本仓覆写成 `0 12px 32px rgba(0,0,0,.5)`——一层糊在深色底上的柔光，读起来
    是「一团发光的雾」而不是「一块板」。改指 `--shadow`（近段环 + 两段落影）之后，
    暗色弹窗的近段是浅色环，那才是边缘真正被看见的地方。 */
+.el-overlay {
+  backdrop-filter: blur(2px);
+}
+
 .el-overlay-dialog .el-dialog {
   --el-dialog-bg-color: var(--surface-raised);
   --el-dialog-box-shadow: var(--shadow);
   border-radius: var(--radius-card);
   border: 1px solid var(--border);
+}
+
+@keyframes dialog-pop-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.985); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .el-overlay-dialog .el-dialog {
+    animation: dialog-pop-in 170ms cubic-bezier(.2, .8, .2, 1);
+  }
+  .el-button:not(.is-disabled):not(.is-text):not(.is-link):active,
+  .btn:not(:disabled):active {
+    transform: scale(0.985);
+  }
 }
 
 /* 内嵌加载遮罩单列一份底色。EP 在 `.el-loading-mask` 上写的是

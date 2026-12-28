@@ -79,8 +79,8 @@ async function decide(item, accept) {
     </template>
     <template #footer>
       <el-button @click="detailKey = ''">关闭</el-button>
-      <el-button v-if="detail" type="primary" :loading="poolReview.changing === reviewKey(detail)" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(detail)" @click="decide(detail, true)">审核通过</el-button>
       <el-button v-if="detail" type="danger" plain :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(detail)" @click="decide(detail, false)">{{ detail.record ? '停用' : '忽略' }}</el-button>
+      <el-button v-if="detail" type="primary" :loading="poolReview.changing === reviewKey(detail)" :disabled="globalBusy || poolReview.loading || !!poolReview.changing || readonly(detail)" @click="decide(detail, true)">审核通过</el-button>
     </template>
   </el-dialog>
 </template>

@@ -525,7 +525,7 @@ const installActionsTip =
             <div class="plugin-target-cell">
               <el-tooltip placement="top" effect="dark" content="已安装到 DeepSeek；暂不支持单独停用，移除请用本行右侧的卸载按钮并确认。">
                 <span class="target-control" tabindex="0" aria-label="已安装到 DeepSeek；移除需确认">
-                  <el-checkbox size="small" :model-value="true" disabled aria-label="DeepSeek 已安装"><span class="deepseek-wordmark">DeepSeek</span></el-checkbox>
+                  <el-tag size="small" type="info" effect="plain" aria-label="DeepSeek 已安装"><span class="deepseek-wordmark">DeepSeek</span></el-tag>
                   <span class="target-state" title="已安装到 DeepSeek">已安装</span>
                 </span>
               </el-tooltip>

@@ -405,7 +405,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
           </template>
 
           <!-- 三个来源都没安装：整组页签与统计面板都不渲染，只说明支持范围。 -->
-          <el-empty v-else :description="NO_EXTERNAL_SOURCES_TIP">
+          <el-empty v-else :image-size="56" :description="NO_EXTERNAL_SOURCES_TIP">
             <el-button size="small" :icon="Refresh" :loading="refreshBusy" @click="onRefresh">重新检测</el-button>
           </el-empty>
         </section>
@@ -465,7 +465,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   padding: 2px;
   background: var(--el-fill-color-light);
   border: 1px solid var(--el-border-color-extra-light);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
 }
 .usage-range-btn {
   border: none;
@@ -474,8 +474,9 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   font-size: var(--fs-5);
   line-height: 1;
   padding: 5px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
 .usage-range-btn:hover {
   color: var(--text);
@@ -484,6 +485,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   background: var(--primary-bg);
   color: var(--primary-text);
   font-weight: 600;
+  box-shadow: 0 1px 2px var(--overlay-soft);
 }
 .usagewin-main {
   flex: 1;
@@ -542,7 +544,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   padding: 2px;
   background: var(--el-fill-color-light);
   border: 1px solid var(--el-border-color-extra-light);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
 }
 .usage-source-tab {
   /* 三个来源各自的品牌文字色；Orca 直接复用侧栏品牌字标红。 */
@@ -553,8 +555,9 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   font-size: var(--fs-5);
   line-height: 1;
   padding: 5px 11px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
 }
 .usage-source-tab--codex {
   --source-brand: var(--brand-openai-text);
@@ -576,6 +579,7 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
   border-color: color-mix(in srgb, var(--source-brand, var(--text-secondary)) 55%, transparent);
   color: var(--source-brand, var(--text-secondary));
   font-weight: 600;
+  box-shadow: 0 1px 2px var(--overlay-soft);
 }
 .usage-source-tab:disabled {
   cursor: default;
@@ -584,5 +588,11 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
 .usage-source-tab:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-range-btn,
+  .usage-source-tab {
+    transition: none;
+  }
 }
 </style>

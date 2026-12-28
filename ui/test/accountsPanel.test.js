@@ -607,12 +607,12 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   const { code } = compile(descriptor.template.content, {
     mode: 'function',
     prefixIdentifiers: true,
-    isCustomElement: () => true,
+    isCustomElement: (tag) => tag !== 'el-dialog',
   });
   const render = new Function('Vue', code)(Vue);
 
-  const renderPanel = (sections = {}) => renderToString(
-    Vue.createSSRApp({
+  const renderPanel = (sections = {}) => {
+    const app = Vue.createSSRApp({
       render,
       data: () => ({
         POLICY_TIP: 'tip',
@@ -722,8 +722,10 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         providerLogo: (id) => (id ? `/${id}.svg` : null),
         accountQuotaText: (_id, item) => (item.active ? '5h 已用 33%' : ''),
       }),
-    })
-  );
+    });
+    app.component('el-dialog', (attrs, { slots }) => Vue.h('el-dialog', attrs, [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])]));
+    return renderToString(app);
+  };
   const html = await renderPanel();
   assert.match(html, /自动切换账号/);
   assert.doesNotMatch(html, /accounts-banner__desc/, '顶部策略栏不应再重复常驻说明段落');

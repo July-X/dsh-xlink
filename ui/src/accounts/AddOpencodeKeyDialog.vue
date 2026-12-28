@@ -47,19 +47,15 @@ function onSubmit() {
   <el-dialog
     :model-value="modelValue"
     :title="title"
-    width="420px"
+    width="min(420px, 92vw)"
+    append-to-body
     :close-on-click-modal="false"
     :close-on-press-escape="!busy"
     :show-close="!busy"
     @close="onClose"
   >
     <div class="accounts-dialog-body">
-      <p
-        v-if="description"
-        style="margin: 0; color: var(--text-secondary); font-size: var(--fs-4); line-height: 1.5"
-      >
-        {{ description }}
-      </p>
+      <p v-if="description" class="accounts-dialog-desc">{{ description }}</p>
       <label class="accounts-field">
         <span>{{ nameFieldLabel }}</span>
         <el-input v-model="label" :placeholder="labelPlaceholder" maxlength="40" />

@@ -1156,6 +1156,8 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   margin-left: 0;
   color: var(--text);

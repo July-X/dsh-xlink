@@ -465,7 +465,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 .usage-summary-card {
   background: var(--el-fill-color-light);
   border: 1px solid var(--el-border-color-extra-light);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   /* 紧凑：4/8（之前 6/10），总高比单行 4 卡还省；
      长标签交给 ellipsis + title。 */
   padding: 4px 9px;
@@ -620,7 +620,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   min-width: 172px;
   background: var(--surface-raised);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   box-shadow: var(--el-box-shadow-light);
   padding: 8px 10px;
   pointer-events: none;
@@ -732,7 +732,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   overflow-y: auto;
   background: var(--surface-raised);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius-card);
   box-shadow: var(--el-box-shadow-light);
   padding: 8px 10px;
   pointer-events: none;

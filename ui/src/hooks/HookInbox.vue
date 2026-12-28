@@ -158,7 +158,7 @@ onUnmounted(() => {
     <el-alert v-if="hookStore.statusError" type="warning" :closable="false" :title="hookStore.statusError" />
 
     <div v-loading="inbox.loading" class="hook-list">
-      <el-empty v-if="!inbox.loading && !inbox.items.length" :description="emptyText" />
+      <el-empty v-if="!inbox.loading && !inbox.items.length" :image-size="56" :description="emptyText" />
       <div
         v-for="row in inbox.items"
         :key="row.id"

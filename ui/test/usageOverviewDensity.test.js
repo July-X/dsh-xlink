@@ -77,7 +77,7 @@ test('概览两栏与瓦片的间距收紧，但列数与跨列不变', () => {
 
 test('瓦片本身：内边距、圆角、标签行高、数值字号', () => {
   assert.equal(eff(['usage-summary-card'], 'padding'), '4px 9px', '瓦片内边距回到 6/10');
-  assert.equal(eff(['usage-summary-card'], 'border-radius'), '8px', '瓦片圆角回到 10px');
+  assert.equal(eff(['usage-summary-card'], 'border-radius'), 'var(--radius-card)', '瓦片圆角应走 --radius-card');
   // 全局行高 1.5 让标签这行占 18px（实测），一行标签白占 3px。
   assert.equal(eff(['usage-summary-label'], 'line-height'), '1.35', '标签行高回到 1.5，白占 3px');
   assert.equal(eff(['usage-summary-value'], 'font-size'), 'var(--fs-8)', '数值字号回到 18px');

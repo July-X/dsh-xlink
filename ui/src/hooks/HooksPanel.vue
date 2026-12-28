@@ -4,7 +4,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import PageHeadIcon from '../shell/PageHeadIcon.vue';
 import { InfoFilled, Plus, Refresh } from '@element-plus/icons-vue';
-import { Inbox as InboxIcon, Plug as PlugIcon, Settings as SettingsIcon } from '@lucide/vue';
+import { HardDrive, Inbox as InboxIcon, Plug as PlugIcon, Settings as SettingsIcon } from '@lucide/vue';
 import { isLoading } from '../shell/loading.js';
 import { confirmDialog, toast } from '../shell/notify.js';
 import { formatBytes } from '../shell/labels.js';
@@ -372,7 +372,10 @@ onUnmounted(() => {
     <div v-else-if="activeTab === 'endpoints'" class="hook-pane">
       <div class="card">
         <div class="card-head">
-          <h2>接入点</h2>
+          <h2>
+            <span class="card-title-icon" aria-hidden="true"><el-icon><PlugIcon :size="14" /></el-icon></span>
+            接入点
+          </h2>
           <span class="head-meta">
             <el-button text :icon="Refresh" :loading="isLoading('hooksEndpointsRefresh')" @click="loadEndpoints">刷新</el-button>
             <el-button type="primary" :icon="Plus" @click="openCreate">新建接入点</el-button>
@@ -380,7 +383,7 @@ onUnmounted(() => {
         </div>
         <el-alert v-if="hookStore.endpointsError" type="error" :closable="false" :title="hookStore.endpointsError" />
         <el-alert v-if="status?.last_error" type="warning" :closable="false" :title="status.last_error" />
-        <el-empty v-if="!endpoints.length" description="暂无接入点。新建一个并将密钥配置给发送方，即可开始接收事件。" />
+        <el-empty v-if="!endpoints.length" :image-size="56" description="暂无接入点。新建一个并将密钥配置给发送方，即可开始接收事件。" />
         <div v-else class="page-list">
           <div v-for="row in endpoints" :key="row.id" class="page-row hook-endpoint">
             <div class="page-row__main">
@@ -442,7 +445,10 @@ onUnmounted(() => {
     <div v-else class="hook-pane">
       <div class="card">
         <div class="card-head">
-          <h2>接收服务</h2>
+          <h2>
+            <span class="card-title-icon" aria-hidden="true"><el-icon><SettingsIcon :size="14" /></el-icon></span>
+            接收服务
+          </h2>
           <el-tag size="small" :type="status?.running ? 'success' : 'info'">{{ serviceLabel }}</el-tag>
         </div>
         <div class="hook-setting-row">
@@ -487,7 +493,10 @@ onUnmounted(() => {
 
       <div class="card">
         <div class="card-head">
-          <h2>容量与清理</h2>
+          <h2>
+            <span class="card-title-icon" aria-hidden="true"><el-icon><HardDrive :size="14" /></el-icon></span>
+            容量与清理
+          </h2>
         </div>
         <dl class="hook-stats">
           <div><dt>已用</dt><dd>{{ formatBytes(status?.storage_bytes) }}</dd></div>
@@ -504,7 +513,7 @@ onUnmounted(() => {
     </div>
 
     <!-- 新建接入点：不展示地址与令牌，创建成功后再一次性显示。 -->
-    <el-dialog v-model="createVisible" title="新建接入点" width="440px">
+    <el-dialog v-model="createVisible" title="新建接入点" width="min(440px, 92vw)" append-to-body>
       <el-form label-width="84px" @submit.prevent="submitCreate">
         <el-form-item label="名称">
           <el-input v-model="draftName" maxlength="64" placeholder="例如：Jenkins 构建" @keyup.enter="submitCreate" />
@@ -529,8 +538,9 @@ onUnmounted(() => {
     <el-dialog
       :model-value="!!created"
       :title="createdForJenkins ? 'Jenkins 接入与凭据' : '接入点凭据'"
-      :width="createdForJenkins ? '680px' : '520px'"
+      :width="createdForJenkins ? 'min(680px, 92vw)' : 'min(520px, 92vw)'"
       top="6vh"
+      append-to-body
       class="hook-credentials-dialog"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
@@ -566,7 +576,7 @@ onUnmounted(() => {
       </template>
     </el-dialog>
 
-    <el-dialog :model-value="!!guideEndpoint" title="Jenkins Groovy 接入指南" width="680px" top="6vh" class="hook-jenkins-dialog" @update:model-value="value => { if (!value) closeJenkinsGuide(); }">
+    <el-dialog :model-value="!!guideEndpoint" title="Jenkins Groovy 接入指南" width="min(680px, 92vw)" top="6vh" append-to-body class="hook-jenkins-dialog" @update:model-value="value => { if (!value) closeJenkinsGuide(); }">
       <div v-if="guideEndpoint" class="hook-guide-scroll"><JenkinsHookGuide :key="guideEndpoint.id" :address="guideAddress" /></div>
       <template #footer><el-button @click="closeJenkinsGuide">关闭</el-button></template>
     </el-dialog>
@@ -575,7 +585,8 @@ onUnmounted(() => {
     <el-dialog
       :model-value="!!notification"
       title="旧版 Notification 兼容凭据"
-      width="560px"
+      width="min(560px, 92vw)"
+      append-to-body
       class="hook-notification-dialog"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
@@ -694,7 +705,7 @@ button.hook-flow__action:hover {
 
 .hook-new-message {
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--accent-fill);
   color: var(--accent-strong);
   font-size: var(--fs-2);
@@ -791,7 +802,7 @@ button.hook-flow__action:hover {
   margin: 10px 0 4px;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--surface-sunken);
 }
 .hook-token code {

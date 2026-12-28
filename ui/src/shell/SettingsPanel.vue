@@ -19,7 +19,7 @@ import GeminiPresetSettings from '../acp/GeminiPresetSettings.vue';
 import { invoke } from './bridge.js';
 import { confirmDialog, toastError, toastSuccess } from './notify.js';
 import { computed, onMounted, ref, watch } from 'vue';
-import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor, QuestionFilled } from '@element-plus/icons-vue';
+import { Bell, Brush, Check, Clock, Headset, InfoFilled, Lock, Monitor } from '@element-plus/icons-vue';
 import { theme, themeOptions, setTheme } from './theme.js';
 import { setWindowsTextRendering, windowsTextRendering } from './windowsTextRendering.js';
 import { Sun as SunIcon, Moon as MoonIcon, Monitor as MonitorIcon, Sparkles as SparklesIcon } from '@lucide/vue';
@@ -314,7 +314,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
     <div class="page-head">
       <div class="page-head__text"><PageHeadIcon :page="'settings'" />
         <h1 class="page-title">设置</h1>
-        <el-tooltip placement="bottom-start" effect="dark" :content="PAGE_DESC">
+        <el-tooltip placement="bottom-start" :show-after="80" effect="dark" :content="PAGE_DESC">
           <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="PAGE_DESC"><InfoFilled /></el-icon>
         </el-tooltip>
       </div>
@@ -349,7 +349,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
                 : '修改端口后，需重启工作台生效。Node.js 环境可在「概览」页查看。' }}
             </div>
           </template>
-          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="工作台端口说明"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="工作台端口说明"><InfoFilled /></el-icon>
         </el-tooltip>
       </h2>
       <el-form
@@ -366,7 +366,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               <template #content>
                 <div class="card-info-tooltip">{{ EXPERIENCE_NOTE }}</div>
               </template>
-              <el-icon class="card-info-icon" tabindex="0" :aria-label="EXPERIENCE_NOTE"><QuestionFilled /></el-icon>
+              <el-icon class="card-info-icon" tabindex="0" :aria-label="EXPERIENCE_NOTE"><InfoFilled /></el-icon>
             </el-tooltip>
           </span>
           <span class="settings-experience__action">
@@ -387,7 +387,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               <template #content>
                 <div class="card-info-tooltip">{{ ACP_NOTE }}</div>
               </template>
-              <el-icon class="card-info-icon" tabindex="0" :aria-label="ACP_NOTE"><QuestionFilled /></el-icon>
+              <el-icon class="card-info-icon" tabindex="0" :aria-label="ACP_NOTE"><InfoFilled /></el-icon>
             </el-tooltip>
           </legend>
           <GeminiPresetSettings />
@@ -474,7 +474,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               「开机自启动」仅在后台静默启动应用；同时开启「开机启动工作台」才会在开机时自动启动工作台。
             </div>
           </template>
-          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="后台常驻说明"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="后台常驻说明"><InfoFilled /></el-icon>
         </el-tooltip>
       </h2>
       <el-form class="notify-form" label-width="152px" label-position="left">
@@ -525,7 +525,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               将数据目录加入 Microsoft Defender 排除项，可明显加快工作台启动速度；添加时会请求管理员权限。
             </div>
           </template>
-          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="Defender 排除项说明"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="Defender 排除项说明"><InfoFilled /></el-icon>
         </el-tooltip>
       </h2>
       <div class="av-trust-body">
@@ -630,7 +630,7 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
               DeepSeek 与 MiniMax 工作台任务完成时都会通知，下方列表会标出来源。
             </div>
           </template>
-          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="任务通知说明"><QuestionFilled /></el-icon>
+          <el-icon class="card-info-icon" tabindex="0" role="note" aria-label="任务通知说明"><InfoFilled /></el-icon>
         </el-tooltip>
       </h2>
       <el-form class="notify-form" label-width="152px" label-position="left">

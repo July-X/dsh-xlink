@@ -593,7 +593,7 @@ async function onSubmitAdd({ label, apiKey }) {
             />
             <span class="accounts-guard__title">按用量提前切换</span>
             <el-tooltip placement="bottom-start" :show-after="80" :content="section.guardHint">
-              <el-icon class="accounts-guard__tip" tabindex="0" role="note" :aria-label="section.guardHint"><InfoFilled /></el-icon>
+              <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="section.guardHint"><InfoFilled /></el-icon>
             </el-tooltip>
             <div class="accounts-guard__thresholds" :class="{ 'is-disabled': !accountsStore[section.guardStoreKey].enabled }">
               <label>
@@ -780,7 +780,8 @@ async function onSubmitAdd({ label, apiKey }) {
     <el-dialog
       v-model="renameOpen"
       :title="renameTarget?.title || '修改别名'"
-      width="420px"
+      width="min(420px, 92vw)"
+      append-to-body
       :close-on-click-modal="false"
       :close-on-press-escape="!accountsStore.busy"
       :show-close="!accountsStore.busy"
@@ -797,11 +798,11 @@ async function onSubmitAdd({ label, apiKey }) {
             @keydown.enter="onRenameEnter"
           />
         </label>
-        <div class="accounts-dialog-actions">
-          <el-button :disabled="accountsStore.busy" @click="renameOpen = false">取消</el-button>
-          <el-button type="primary" :loading="accountsStore.busy" :disabled="accountsStore.busy" @click="submitRename">保存</el-button>
-        </div>
       </div>
+      <template #footer>
+        <el-button :disabled="accountsStore.busy" @click="renameOpen = false">取消</el-button>
+        <el-button type="primary" :loading="accountsStore.busy" :disabled="accountsStore.busy" @click="submitRename">保存</el-button>
+      </template>
     </el-dialog>
   </div>
 </template>
@@ -988,7 +989,23 @@ async function onSubmitAdd({ label, apiKey }) {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: var(--overlay-soft);
+  background: rgba(var(--logo-rgb, 46, 118, 246), 0.12);
+}
+
+html.dark .accounts-provider-logo {
+  background: rgba(var(--logo-rgb, 74, 145, 255), 0.22);
+}
+
+.accounts-provider-logo--openai_codex {
+  --logo-rgb: 16, 163, 127;
+}
+
+.accounts-provider-logo--minimax_cn {
+  --logo-rgb: 226, 22, 126;
+}
+
+.accounts-provider-logo--opencode_go {
+  --logo-rgb: 113, 113, 122;
 }
 
 .accounts-provider-mark {
@@ -1033,12 +1050,6 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   font-size: var(--fs-4);
   font-weight: 500;
   white-space: nowrap;
-}
-
-.accounts-guard__tip {
-  color: var(--text-muted);
-  cursor: help;
-  font-size: var(--fs-4);
 }
 
 .accounts-guard__scope {
@@ -1100,7 +1111,7 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   flex-wrap: wrap;
   gap: 10px;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   font-size: var(--fs-5);
   border: 1px solid var(--border);
   overflow-wrap: anywhere;
@@ -1354,11 +1365,11 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   color: var(--text-secondary);
 }
 
-.accounts-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
+:global(.accounts-dialog-desc) {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
+  line-height: 1.5;
 }
 
 .accounts-row__actions {

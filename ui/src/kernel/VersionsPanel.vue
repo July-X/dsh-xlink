@@ -366,7 +366,7 @@ const PAGE_DESC = '管理内核版本的安装与切换，查看本应用占用�
             </div>
           </div>
           <div v-else class="installed-list">
-            <el-empty v-if="!kernel || kernel.installed.length === 0" description="尚未安装任何内核。" :image-size="64" />
+            <el-empty v-if="!kernel || kernel.installed.length === 0" description="尚未安装任何内核。" :image-size="56" />
             <div v-for="v in kernel ? kernel.installed : []" :key="v.version" class="installed-row">
               <span class="release-ver">{{ v.version }}</span>
               <span class="release-actions">
