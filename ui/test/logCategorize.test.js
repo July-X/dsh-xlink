@@ -236,3 +236,27 @@ for (const viewer of ['LogModal.vue', 'LogViewerWindow.vue']) {
     }
   });
 }
+
+test('formatLogEntry extracts readable title, meta date, and source badge', async () => {
+  const { formatLogEntry } = await import('../src/logs/logs.js');
+  assert.deepEqual(
+    formatLogEntry('dev-dsh-default-dev-kernel-2026-12-26.log'),
+    { title: '2026-12-26', meta: '', badge: 'DeepSeek', source: 'dsh' },
+  );
+  assert.deepEqual(
+    formatLogEntry('dev-mcode-mcode-mB1kxQLZhiS776s3XEpckQ-kernel-2026-12-26.1.log'),
+    { title: '2026-12-26 #1', meta: '', badge: 'MiniMax', source: 'mcode' },
+  );
+  assert.deepEqual(
+    formatLogEntry('dev-dsh--install-0.4.0-rc.1-2026-12-26.log'),
+    { title: '0.4.0-rc.1', meta: '12-26', badge: 'DeepSeek', source: 'dsh' },
+  );
+  assert.deepEqual(
+    formatLogEntry('release-plugin-mcp-browser-2026-09-24.log'),
+    { title: 'mcp-browser', meta: '09-24', badge: '公共', source: 'shared' },
+  );
+  assert.deepEqual(
+    formatLogEntry('weird-file.log'),
+    { title: 'weird-file.log', meta: '', badge: '', source: 'unknown' },
+  );
+});

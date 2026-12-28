@@ -3166,7 +3166,48 @@ body.pulse-active > [data-titlebar-pulse='2'] {
 /* --- 日志面板（顶部贴合的弹层） --- */
 
 .log-dialog .el-dialog__body {
-  padding-top: 8px;
+  padding-top: 6px;
+}
+
+.log-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.log-dialog-title {
+  flex: none;
+  font-weight: 700;
+  font-size: var(--fs-6);
+  color: var(--text);
+}
+
+.log-dialog-file {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 8px;
+  border-radius: var(--radius-control);
+  background: var(--overlay-faint);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-3);
+}
+
+.log-dialog-actions,
+.logwin-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.log-dialog-actions .is-active,
+.logwin-actions .is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .log-main {
@@ -3176,10 +3217,14 @@ body.pulse-active > [data-titlebar-pulse='2'] {
   gap: 0;
   height: calc(100vh - 190px);
   min-height: 320px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--canvas);
 }
 
 /* 独立日志阅读窗口（index.html?log=<name>，LogViewerWindow.vue）：
-   可缩放 OS 窗口，页头 = 文件名 + 刷新，正文贴满剩余空间。 */
+   可缩放 OS 窗口，页头 = 文件名 + 工具栏，正文贴满剩余空间。 */
 .logwin {
   height: 100%;
   display: flex;
@@ -3191,16 +3236,16 @@ body.pulse-active > [data-titlebar-pulse='2'] {
   display: flex;
   align-items: center;
   gap: 8px;
-  /* 8/12 紧凑：让出纵向空间给正文阅读；缩窗后留更多余地给按钮 / 标题。 */
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-subtle);
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-raised);
 }
 
 .logwin-title {
-  font-weight: 700;
-  font-size: var(--fs-subtitle);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+  font-size: var(--fs-4);
+  font-family: var(--font-mono);
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3211,14 +3256,7 @@ body.pulse-active > [data-titlebar-pulse='2'] {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  /* 占满显示区域：去掉外边距 / 边框 / 圆角，仅靠更暗的背景与侧栏区分；
-     内部 padding 3px：四周只留极窄衬边（按反馈从 8/14 收紧）。
-     滚动条样式在 .log-content 里。 */
   margin: 0;
-  border: none;
-  border-radius: 0;
-  background: var(--surface-sunken);
-  padding: 3px;
 }
 
 /* 独立日志窗口：分类侧栏 + 正文横排（与 LogModal 复用同一套侧栏样式）。 */
@@ -3299,13 +3337,16 @@ body.pane-dragging .log-tabs {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  padding: 10px 12px 12px 6px;
+  background: var(--canvas);
 }
 
 .logwin-category {
-  font-size: var(--fs-5);
+  font-size: var(--fs-3);
   color: var(--text-secondary);
-  padding: 2px 8px;
-  border: 1px solid var(--border);
+  padding: 1px 8px;
+  border: 1px solid var(--border-soft);
+  background: var(--overlay-faint);
   border-radius: 999px;
   white-space: nowrap;
   flex-shrink: 0;
@@ -3324,8 +3365,9 @@ body.pane-dragging .log-tabs {
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 4px 0 8px;
+  gap: 6px;
+  padding: 8px 8px 10px;
+  background: var(--chrome);
   /* 拖拽分隔条改变宽度时不要把日志正文闪一下：宽度过渡只针对折叠态切换 */
   transition: width 0.2s ease;
 }
@@ -3370,15 +3412,12 @@ body.pane-dragging .log-tabs {
 }
 
 .log-tabs.collapsed {
-  /* 折叠后只放 toggle 按钮：宽 40px 容纳 8px 左缘 + 28px 按钮 + 4px 右缘，
-     之前 34px 会被按钮顶出 2px（按钮被裁掉，右边面板因此显得侵入）。 */
+  /* 折叠后只放 toggle 按钮：宽 40px 容纳按钮与两侧留白。 */
   width: 40px;
   align-items: center;
   overflow: hidden;
-  padding: 4px 0;
-  /* 与正文之间一根细分隔线：折叠态不再有 PaneSplitter 视觉锚点，靠这条
-     border 把侧栏「收起的细轨」明确成一栏，而非让正文暗背景延伸到侧栏位。 */
-  border-right: 1px solid var(--border);
+  padding: 8px 0;
+  border-right: 1px solid var(--border-soft);
 }
 
 /* 分类侧栏：每个 .log-group = 一类 */
@@ -3386,7 +3425,7 @@ body.pane-dragging .log-tabs {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding-top: 8px;
+  padding-top: 6px;
 }
 
 .log-group:first-child {
@@ -3395,27 +3434,24 @@ body.pane-dragging .log-tabs {
 
 /* 分组之间用虚线分隔（首组不加），比单纯 padding 更能让用户感受到「换了一类」 */
 .log-group + .log-group {
-  margin-top: 6px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--overlay-soft);
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-soft);
 }
 
 /* 分组标题是一个真正的按钮（点一下收起 / 展开这一组，见 LogSidebar.vue）：
    裸 `<button>` 带着 UA 的灰底、居中与另一套字体，不逐条重置，10px 的 muted
    小标题会变成一块灰底黑字。 */
 .log-group-title {
-  font-size: var(--fs-4);
+  font-size: var(--fs-3);
   font-weight: 700;
-  /* 分组标题是侧栏里最弱的一层：比未激活的文件签（`--text-secondary`）
-     再暗一档。原先写死 `rgba(154,164,191,.95)`——那组值是按深色底调的，
-     浅色主题下既不够暗也没有对比度可言；这里就是它当年该用的 token。 */
   color: var(--text-muted);
-  letter-spacing: 0.14em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  padding: 0 12px 6px;
+  padding: 2px 6px 6px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   background: transparent;
   border: 0;
   font-family: inherit;
@@ -3502,24 +3538,27 @@ body.pane-dragging .log-tabs {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
-  width: 100%;
-  /* 文件名等宽字体 —— 路径感更强，也与正文日志字体一致 */
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: var(--fs-5);
+  min-width: 0;
+  flex: 1;
+  font-family: var(--font-ui);
+  font-size: var(--fs-4);
+  font-weight: 500;
+}
+
+.log-tab[aria-selected='true'] .log-tab-name {
+  font-weight: 600;
 }
 
 .rail-toggle {
   display: grid;
   place-items: center;
-  /* 与容器左缘空出 8px：侧栏里只有它没有内边距，贴边时会顶到窗口边框 */
-  margin-left: 8px;
-  width: 28px;
-  height: 28px;
+  margin-left: 0;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
   color: var(--text-secondary);
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
@@ -3542,11 +3581,15 @@ body.pane-dragging .log-tabs {
   gap: 6px;
 }
 
+.log-dialog .log-body {
+  padding: 8px 10px 10px 4px;
+}
+
 /* 侧栏收缩时正文上方标注当前日志文件名。 */
 .log-active-name {
   margin: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: var(--fs-5);
+  font-size: var(--fs-3);
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -3557,44 +3600,41 @@ body.pane-dragging .log-tabs {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
-  padding: 7px 10px;
+  gap: 3px;
+  padding: 6px 9px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   background: transparent;
-  /* 默认偏亮，让文件签明显区别于分组标题（标题是 `--muted` 灰、
-   * uppercase、10px） */
   color: var(--text);
   font-family: inherit;
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
   text-align: left;
   cursor: pointer;
-  word-break: break-all;
+  word-break: normal;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
-/* 未激活态：暗一档，hover / 选中才亮 —— 避免几十个文件名挤在一起太刺眼。
-   仍比分组标题（`--text-muted`）亮一档，那条「明显区别于分组标题」的意图靠的
-   就是这一档差。原先写死 `rgba(232,236,247,.72)`（近白）——纯深色主题的值，
-   浅色主题下是一排看不见的字。 */
 .log-tab:not([aria-selected='true']):not(:hover) {
   color: var(--text-secondary);
 }
 
 .log-tab:hover {
-  background: var(--overlay-soft);
+  background: var(--overlay-faint);
   color: var(--text);
 }
 
 .log-tab[aria-selected='true'] {
-  background: var(--accent-fill);
+  background: var(--accent-soft);
   border-color: var(--accent-line);
+  box-shadow: inset 3px 0 0 var(--accent);
   color: var(--text);
 }
 
 .log-tab-size {
-  font-size: var(--fs-4);
-  opacity: 0.65;
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  opacity: 1;
   font-family: inherit;
 }
 
@@ -3602,15 +3642,26 @@ body.pane-dragging .log-tabs {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--surface-sunken);
-  /* 8/14：与独立窗口的 .logwin-content 保持同一节奏；之前 12/14 给小日志
-     文件留太多呼吸感，缩窗后空隙更显眼。 */
-  padding: 8px 14px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-raised);
+  padding: 12px 16px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-4);
+  line-height: 1.62;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
   /* 滚动期间才显滚动条（`.is-scrolling` 由滚动事件加上，800ms 后移除） */
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
+}
+
+.log-content--nowrap {
+  white-space: pre;
+  overflow-x: auto;
+  overflow-wrap: normal;
 }
 
 .log-content::-webkit-scrollbar {
