@@ -494,25 +494,26 @@ test('控制塔作用域判据拒绝回退到按内核整卡分叉', () => {
   assert.throws(() => assertTowerScope(activityBack), /不许按内核分叉/);
 });
 
-test('「当前内核」的主操作与标题同一行，卡头只剩标题 + 动作两栏', () => {
-  // 切片起点要带 `<div `：只切到 `class="card-head"` 会把开标签本身切掉，
-  // 后面那句「紧跟 `<h2`」的断言就永远匹配不上（第一版就是这么写的，红的是
-  // 判据不是代码）。
+test('「当前内核」的常规启停已并入内核胶囊，卡头只保留异常恢复与安装入口', () => {
   // 扫模板不扫全文：卡片头里的注释也写着「官网网页版」（解释它为什么搬走），
   // 按整份源码扫就会把维护者写的说明当成真实按钮。
   const tpl = templateOf(overview);
+  const actionsAt = tpl.indexOf('<div class="overview-actions"');
+  const gridAt = tpl.indexOf('<div class="overview-grid"');
+  const actionsBlock = tpl.slice(actionsAt, gridAt);
+  assert.match(actionsBlock, /:actions="familyActions"/, '内核切换器必须接入按内核的启停动作');
+  assert.match(actionsBlock, /class="kernel-single-control"/, '体验关时仍须渲染 DeepSeek 单内核启停胶囊');
   const headStart = tpl.indexOf('<div class="card-head">');
   assert.ok(headStart > 0, '概览页第一张卡应是「当前内核」');
   const head = tpl.slice(headStart);
   const headBlock = head.slice(0, head.indexOf('<div class="kernel-summary">'));
-  // 两个按钮都在 `.kernel-header-actions` 里，而它必须与 `<h2 class="kernel-title">`
-  // 同属一个 `.card-head`——原先它们窝在 `.card-head-left` 里，落在标题下面
-  // 那一行的左侧，视线要往下再折一次才找得到。
   assert.match(headBlock, /<div class="card-head">\s*<h2 class="kernel-title">/);
   assert.match(headBlock, /<div class="kernel-header-actions">/);
   assert.doesNotMatch(headBlock, /card-head-left/, '卡头不该再有「标题 + 按钮」那个左栏包裹层');
-  // 卡头只剩会启停当前内核的主操作；官网网页版是壳级动作，已提到页头。
-  assert.match(headBlock, /工作台/);
+  assert.doesNotMatch(headBlock, />\s*工作台\s*<\/el-button>/, '常规启停已并入内核胶囊，卡头不再重复放「工作台」按钮');
+  assert.match(headBlock, /@click="discardMcodeRunRecord"/, '异常态清理残留记录仍留在卡头');
+  assert.match(headBlock, /@click="stopMcode"/, '异常态重试停止仍留在卡头');
+  assert.match(headBlock, /@click="goVersions"/, '未安装态安装内核仍留在卡头');
   assert.doesNotMatch(headBlock, /官网网页版/, '官网网页版已提到页头，不再属于内核卡');
 });
 
@@ -1150,7 +1151,7 @@ test('概览卡头的主操作放大到 30px / 13.5px，图标槽跟着抬', () 
   // `.btn-action` 角色类（清理旧记录 / 重试停止 / 工作台·启停 = 2 个状态分支 /
   // 安装内核），3 → 8。
   const expected = {
-    'shell/OverviewPanel.vue': 8, // DSH 1 + MiniMax 5（旧记录清理已合并；主按钮改回启停、停止服务并入）+ 更新并重启 1 + 页头官网网页版 1
+    'shell/OverviewPanel.vue': 5, // 官网网页版 1 + MiniMax 异常恢复/安装 3（常规启停已并入内核胶囊）+ 更新并重启 1
     'subscription/SubscriptionUsageCard.vue': 1, // 刷新
     'skills/SkillsPanel.vue': 2, // 浏览 topic / 安装
     'plugins/PluginsPanel.vue': 1, // 手动安装
