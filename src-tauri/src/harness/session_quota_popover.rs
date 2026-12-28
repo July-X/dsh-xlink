@@ -149,6 +149,22 @@ fn keyboard_id() -> Option<String> {
         .map(str::to_owned)
 }
 
+fn open_seq() -> Option<u64> {
+    crate::lock(&LATEST_STATE)
+        .as_ref()?
+        .get("openSeq")?
+        .as_u64()
+}
+
+fn should_apply_resize(
+    wanted: bool,
+    gen_matches: bool,
+    requested_provider: Option<&str>,
+    current_provider: Option<&str>,
+) -> bool {
+    wanted && gen_matches && requested_provider.map_or(true, |id| current_provider == Some(id))
+}
+
 fn state_provider_id(state: &serde_json::Value) -> Option<String> {
     state.get("item")?.get("id")?.as_str().map(str::to_owned)
 }
@@ -447,7 +463,7 @@ fn ensure_cursor_watchdog(app: AppHandle) {
                 break;
             }
 
-            if keyboard_focus_grace_active() {
+            if keyboard_id().is_some() {
                 outside_ticks = 0;
                 continue;
             }
@@ -568,6 +584,7 @@ fn hide_popover(app: &AppHandle, restore_focus: bool) {
     KEYBOARD_FOCUSED.store(false, Ordering::SeqCst);
     KEYBOARD_FOCUS_PENDING_SINCE.store(0, Ordering::SeqCst);
     let id = keyboard_id();
+    let seq = open_seq();
     *crate::lock(&LATEST_STATE) = None;
     if let Some(pop) = app.get_webview_window(LABEL) {
         hide_native(&pop);
@@ -584,7 +601,7 @@ fn hide_popover(app: &AppHandle, restore_focus: bool) {
         let _ = app.emit_to(
             EventTarget::webview("main"),
             HIDDEN_EVENT,
-            serde_json::json!({ "keyboardId": id, "restoreFocus": restore_focus }),
+            serde_json::json!({ "keyboardId": id, "openSeq": seq, "restoreFocus": restore_focus }),
         );
     }
 }
@@ -721,24 +738,33 @@ pub async fn hide_session_quota_popover(
 }
 
 #[tauri::command]
-pub async fn resize_session_quota_popover(app: AppHandle, height: f64) -> Result<(), String> {
+pub async fn resize_session_quota_popover(
+    app: AppHandle,
+    height: f64,
+    provider_id: Option<String>,
+) -> Result<(), String> {
     let gen = POPOVER_GEN.load(Ordering::SeqCst);
     POPOVER_READY.store(true, Ordering::SeqCst);
     if !POPOVER_WANTED.load(Ordering::SeqCst) || POPOVER_GEN.load(Ordering::SeqCst) != gen {
         return Ok(());
     }
     let clamped = clamp_height(height);
-    let anchor = *crate::lock(&LAST_ANCHOR);
-    let width = *crate::lock(&LAST_WIDTH);
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         session_surface::on_ui(&app, move || {
-            if !POPOVER_WANTED.load(Ordering::SeqCst) || POPOVER_GEN.load(Ordering::SeqCst) != gen {
+            let current_provider = crate::lock(&LAST_PROVIDER_ID).clone();
+            if !should_apply_resize(
+                POPOVER_WANTED.load(Ordering::SeqCst),
+                POPOVER_GEN.load(Ordering::SeqCst) == gen,
+                provider_id.as_deref(),
+                current_provider.as_deref(),
+            ) {
                 return Ok(());
             }
-            let provider_id = crate::lock(&LAST_PROVIDER_ID).clone();
+            let anchor = *crate::lock(&LAST_ANCHOR);
+            let width = *crate::lock(&LAST_WIDTH);
             *crate::lock(&LAST_HEIGHT) = clamped;
-            remember_provider_height(provider_id.as_deref(), clamped);
+            remember_provider_height(current_provider.as_deref(), clamped);
             let Some(pop) = handle.get_webview_window(LABEL) else {
                 return Ok(());
             };
@@ -771,6 +797,15 @@ mod tests {
             right: 1280.0,
             bottom: 720.0,
         }
+    }
+
+    #[test]
+    fn stale_resize_for_previous_provider_is_rejected() {
+        assert!(!should_apply_resize(true, true, Some("a"), Some("b")));
+        assert!(!should_apply_resize(false, true, Some("a"), Some("a")));
+        assert!(!should_apply_resize(true, false, Some("a"), Some("a")));
+        assert!(should_apply_resize(true, true, Some("a"), Some("a")));
+        assert!(should_apply_resize(true, true, None, Some("a")));
     }
 
     #[test]

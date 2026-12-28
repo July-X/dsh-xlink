@@ -6,6 +6,7 @@
 //! 明文 API Key 绝不进入缓存、日志或序列化视图。
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -55,6 +56,7 @@ fn prune_prefix(doc: &mut SubscriptionCacheDoc, prefix: &str, keep: &HashSet<Str
 /// 解析多账号池中每个账号的额度（`>= 2` 个账号才返回列表；否则清理旧缓存并返回空）。
 pub(super) fn resolve_pool_quotas(
     provider_id: &str,
+    dsh_home: &Path,
     doc: &mut SubscriptionCacheDoc,
     primary_entry: Option<&ProviderCacheEntry>,
     force: bool,
@@ -68,6 +70,7 @@ pub(super) fn resolve_pool_quotas(
     resolve_pool_quotas_with(
         provider_id,
         switch_provider,
+        dsh_home,
         doc,
         primary_entry,
         force,
@@ -86,9 +89,11 @@ pub(super) fn resolve_pool_quotas(
 
 /// `load` 可注入，便于离线测试。读账号库失败（钥匙串锁着 / 拒绝授权）≠ 没有账号：
 /// 保留逐账号缓存，不写盘。
+#[allow(clippy::too_many_arguments)]
 fn resolve_pool_quotas_with(
     provider_id: &str,
     switch_provider: Provider,
+    dsh_home: &Path,
     doc: &mut SubscriptionCacheDoc,
     primary_entry: Option<&ProviderCacheEntry>,
     force: bool,
@@ -128,7 +133,6 @@ fn resolve_pool_quotas_with(
         .filter_map(|id| accounts.entries.get(&id).cloned())
         .collect();
     let active_id = st.active_for(switch_provider).map(str::to_string);
-    let dsh_home = super::subscription::InstanceScope::resolve_dsh_home();
 
     Ok(refresh_pool_quotas_with(
         provider_id,
@@ -138,7 +142,7 @@ fn resolve_pool_quotas_with(
         primary_entry,
         force,
         now_ms,
-        |id, key| subscription::fetch_provider_for_pool(id, key, &dsh_home),
+        |id, key| subscription::fetch_provider(id, key, dsh_home, None),
     ))
 }
 
@@ -495,6 +499,7 @@ mod tests {
         let (views, _) = resolve_pool_quotas_with(
             PROVIDER_OPENCODE,
             Provider::Opencode,
+            Path::new(""),
             &mut doc,
             None,
             false,
@@ -542,6 +547,7 @@ mod tests {
             resolve_pool_quotas_with(
                 PROVIDER_MINIMAX_CN,
                 Provider::MinimaxCn,
+                Path::new(""),
                 doc,
                 None,
                 false,
@@ -578,6 +584,7 @@ mod tests {
         let (views, _) = resolve_pool_quotas_with(
             PROVIDER_MINIMAX_CN,
             Provider::MinimaxCn,
+            Path::new(""),
             &mut doc,
             None,
             false,
@@ -598,6 +605,7 @@ mod tests {
         let (error, detail) = resolve_pool_quotas_with(
             PROVIDER_MINIMAX_CN,
             Provider::MinimaxCn,
+            Path::new(""),
             &mut doc,
             None,
             false,

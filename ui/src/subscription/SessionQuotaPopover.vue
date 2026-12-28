@@ -60,15 +60,14 @@ function emitAction(type, extra = {}) {
     poolProvider: accountContext.value?.poolProvider ?? null,
     ...extra,
   });
-  if (type === 'open-accounts' || type === 'open-usage') {
-    invoke('hide_session_quota_popover').catch(() => {});
-  }
 }
 
 function sendHeight() {
   if (!rootEl.value || !item.value) return;
   const height = Math.ceil(rootEl.value.getBoundingClientRect().height) + 2;
-  if (height > 2) invoke('resize_session_quota_popover', { height }).catch(() => {});
+  if (height > 2) {
+    invoke('resize_session_quota_popover', { height, providerId: item.value.id }).catch(() => {});
+  }
 }
 
 function scheduleHeight() {

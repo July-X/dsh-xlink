@@ -17,12 +17,18 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   globalThis.document = Object.assign(new EventTarget(), { activeElement: null, hidden: false });
   let latest;
   let rejectNextShow = null;
+  const hideCalls = [];
+  const resizeCalls = [];
   const emit = (name, payload) => listeners.get(name)?.({ payload });
   globalThis.quotaTest = {
     actions, emit,
     listen(name, cb) { listeners.set(name, cb); return () => listeners.delete(name); },
     async invoke(cmd, args) {
       if (cmd === 'get_session_quota_popover_state') return latest;
+      if (cmd === 'resize_session_quota_popover') {
+        resizeCalls.push(args);
+        return;
+      }
       if (cmd === 'show_session_quota_popover') {
         if (rejectNextShow) {
           const promise = rejectNextShow;
@@ -33,9 +39,11 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
         await emit('session-quota-popover-update', latest);
       }
       if (cmd === 'hide_session_quota_popover') {
+        hideCalls.push(args ?? {});
         const keyboardId = latest?.keyboardId;
+        const openSeq = latest?.openSeq ?? null;
         latest = null;
-        emit('session-quota-popover-hidden', { keyboardId, restoreFocus: args?.restoreFocus });
+        emit('session-quota-popover-hidden', { keyboardId, openSeq, restoreFocus: args?.restoreFocus });
       }
     },
   };
@@ -154,4 +162,36 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   rejectHover(new Error('模拟旧悬停请求失败'));
   await wait(20);
   assert.ok(latest?.keyboardId, '旧悬停请求失败不得关闭后打开的键盘浮窗');
+
+  // 1) 缩放请求携带 providerId
+  assert.ok(
+    resizeCalls.some((call) => call?.providerId === 'minimax_cn'),
+    'resize_session_quota_popover 必须携带 providerId'
+  );
+
+  // 2) 悬停模式下迟到的旧 openSeq hidden 事件不得清空新打开的浮窗状态
+  press('Escape');
+  await nextTick();
+  chip.props.onPointerenter({ currentTarget: chip });
+  await wait(140);
+  assert.ok(latest && !latest.keyboardId);
+  const currentSeq = latest.openSeq;
+  emit('session-quota-popover-hidden', { keyboardId: null, openSeq: currentSeq - 1, restoreFocus: false });
+  await nextTick();
+  assert.ok(latest && !latest.keyboardId, '旧 openSeq 的 hidden 事件不得清空当前悬停浮窗');
+  chip.props.onPointerleave();
+  await wait(220);
+  assert.equal(latest, null, '正常移出后仍可关闭悬停浮窗');
+
+  // 3) 键盘打开后点击「管理账号」只发送一次 hide 且带 restoreFocus: true，不聚焦已离开页面的按钮
+  hideCalls.length = 0;
+  keyboardClick(chip);
+  await nextTick();
+  const buttonText = (el) => el.text ?? el.children.map((c) => c.text ?? '').join('');
+  const openAccountsBtn = buttons(pop).find((el) => buttonText(el).includes('管理账号'));
+  assert.ok(openAccountsBtn, '浮窗应存在「管理账号」按钮');
+  keyboardClick(openAccountsBtn);
+  await nextTick();
+  assert.equal(hideCalls.length, 1, '跳转动作只应发送一次 hide_session_quota_popover');
+  assert.equal(hideCalls[0]?.restoreFocus, true, '键盘打开跳转时应归还主窗焦点');
 });

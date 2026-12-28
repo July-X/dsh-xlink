@@ -85,6 +85,7 @@ function clearTimers() {
 function popoverPayload(target) {
   return {
     item: target,
+    openSeq: pushSeq,
     keyboardId: keyboardTrigger?.id ?? null,
     refreshing: isProviderRefreshing(target.id) || subscription.loading,
     busy: accountsStore.busy,
@@ -124,7 +125,7 @@ function pushPopover(target, anchor, updateOnly = false) {
   });
 }
 
-function hidePopoverNow(force = false) {
+function hidePopoverNow(force = false, restoreFocus = false) {
   clearTimers();
   ++pushSeq;
   keyboardTrigger = null;
@@ -132,7 +133,7 @@ function hidePopoverNow(force = false) {
   popoverInside.value = false;
   if (!popoverOpen.value && !force) return;
   popoverOpen.value = false;
-  invoke('hide_session_quota_popover').catch(() => {});
+  invoke('hide_session_quota_popover', restoreFocus ? { restoreFocus: true } : undefined).catch(() => {});
 }
 
 function scheduleHide() {
@@ -222,12 +223,12 @@ async function onPopoverAction(event) {
     return;
   }
   if (payload.type === 'open-accounts') {
-    hidePopoverNow(true);
+    hidePopoverNow(true, Boolean(keyboardTrigger));
     openAccountsTab(store);
     return;
   }
   if (payload.type === 'open-usage') {
-    hidePopoverNow(true);
+    hidePopoverNow(true, Boolean(keyboardTrigger));
     pendingUsageTab.value = 'subscription';
     store.activePanel = 'usage';
   }
@@ -236,7 +237,7 @@ async function onPopoverAction(event) {
 watch(
   () => store.activePanel,
   (panel) => {
-    if (panel !== 'sessions') hidePopoverNow(true);
+    if (panel !== 'sessions') hidePopoverNow();
   },
 );
 
@@ -287,6 +288,8 @@ onMounted(() => {
     }
   });
   registerListener('session-quota-popover-hidden', (event) => {
+    const seq = event?.payload?.openSeq;
+    if (seq != null && seq !== pushSeq) return;
     if ((event?.payload?.keyboardId ?? null) !== (keyboardTrigger?.id ?? null)) return;
     const trigger = keyboardTrigger;
     keyboardTrigger = null;
@@ -294,7 +297,9 @@ onMounted(() => {
     popoverOpen.value = false;
     popoverInside.value = false;
     hoveredProviderId.value = null;
-    if (event?.payload?.restoreFocus) trigger?.button.focus({ preventScroll: true });
+    if (event?.payload?.restoreFocus && store.activePanel === 'sessions') {
+      trigger?.button.focus({ preventScroll: true });
+    }
   });
   registerListener('session-quota-popover-action', onPopoverAction);
   pollTimer = setInterval(() => {

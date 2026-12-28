@@ -202,10 +202,6 @@ impl InstanceScope {
         paths::instance_dsh_home(&self.family, &self.id)
     }
 
-    pub(super) fn resolve_dsh_home() -> PathBuf {
-        Self::resolve().dsh_home()
-    }
-
     fn cache_path(&self) -> PathBuf {
         paths::instance_subscription_cache_file(&self.family, &self.id)
     }
@@ -470,6 +466,7 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
         let primary_snapshot = doc.providers.get(id).cloned();
         match super::subscription_accounts::resolve_pool_quotas(
             id,
+            &dsh_home,
             &mut doc,
             primary_snapshot.as_ref(),
             force,
@@ -719,15 +716,7 @@ fn entry_from_data(id: &str, data: ProviderData) -> ProviderCacheEntry {
     entry
 }
 
-pub(super) fn fetch_provider_for_pool(
-    id: &str,
-    key: &str,
-    dsh_home: &std::path::Path,
-) -> FetchOutcome {
-    fetch_provider(id, key, dsh_home, None)
-}
-
-fn fetch_provider(
+pub(super) fn fetch_provider(
     id: &str,
     key: &str,
     dsh_home: &std::path::Path,
