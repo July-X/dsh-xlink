@@ -2531,7 +2531,7 @@ test('列表行 hover 底板左右留白：文字不贴着底色边缘', () => {
 // 内置行统一绿色「内置」印，自装行统一橙色「三方」印，内置推荐行统一蓝色「推荐」印。
 // 修饰类挂在各自的 v-for 行上，不按插件 id 写死。判据钉住：圆润不规则的蜡边、厚凸起外缘、
 // 凹下的内盘、旋转文字，以及两档内盘/字色的 4.5:1 对比度。
-test('来源火漆印：绿色内置、橙色三方、蓝色推荐，圆润蜡边、凹内盘与旋转凸字', () => {
+test('来源火漆印：绿色内置、橙色三方、蓝色推荐，圆润蜡边、双层凹内盘与正楷阴刻文字', () => {
   const src = readFileSync('ui/src/plugins/PluginsPanel.vue', 'utf8');
   const tpl = templateOf(src);
   assert.equal(
@@ -2544,40 +2544,45 @@ test('来源火漆印：绿色内置、橙色三方、蓝色推荐，圆润蜡�
   const css = stripComments(scopedStyle(src));
   const seal = css.match(/\n\.plugin-seal\s*\{([^}]*)\}/)?.[1];
   assert.ok(seal, '必须能找到 .plugin-seal 的独立规则（不能只命中 .plugin-name-cell > .plugin-seal）');
-  assert.match(seal, /width:\s*36px/);
-  assert.match(seal, /height:\s*34px/);
+  assert.match(seal, /isolation:\s*isolate/, '必须建独立层叠上下文，避免 ::before 凹盘被盖在背景之下');
+  assert.match(seal, /width:\s*40px/);
+  assert.match(seal, /height:\s*38px/);
   assert.match(seal, /border-radius:\s*44% 56% 48% 52% \/ 53% 45% 55% 47%/, '不规则的蜡滴轮廓');
-  assert.match(seal, /clip-path:\s*path\('M18 1\.3 C[^']+Z'\)/, '圆润有机的蜡边，不是多边形锯齿');
+  assert.match(seal, /clip-path:\s*path\('M20 1\.2 C[^']+Z'\)/, '圆润有机的蜡边，不是多边形锯齿');
   assert.match(seal, /filter:\s*drop-shadow\(/, '裁边后的外投影');
   assert.match(seal, /radial-gradient\(/, '蜡边左上高光与右下反光');
   assert.match(seal, /linear-gradient\(/, '蜡面主渐变');
   assert.match(seal, /box-shadow:/, '厚边的外凸内影');
+  assert.match(seal, /font-family:\s*'Kaiti SC'[^;]*'KaiTi'[^;]*'楷体'/, '正楷字体栈');
   assert.match(seal, /transform:\s*rotate\(-5deg\)/, '印章轻微旋转');
   assert.match(seal, /color:\s*var\(--seal-ink(?:,[^)]+)?\)/);
   assert.match(seal, /text-shadow:\s*var\(--seal-text-shadow\b/);
   assert.doesNotMatch(seal, /var\(--builtin\)/, '新火漆印不再沿用旧的紫色内置色');
   const core = ruleText(css, '.plugin-seal::before');
   assert.match(core, /inset:\s*5px/, '厚蜡边留出 5px 宽度');
-  assert.match(core, /z-index:\s*-1/, '内盘在文字与蜡面之下');
+  assert.match(core, /z-index:\s*-1/, '内盘在文字之下、外缘渐变之上');
   assert.match(core, /border-radius:\s*50%/, '内盘是圆形凹面');
-  assert.match(core, /background:\s*linear-gradient\(146deg, var\(--seal-center-hi\b/, '内盘用较暗的底色');
-  assert.match(core, /inset 1\.5px 2px 3px rgb\(0 0 0 \/ 0\.32\)/, '内盘上缘内阴影');
+  assert.match(core, /background:\s*linear-gradient\(146deg, var\(--seal-center-hi\b/, '内盘用立体凹面渐变');
+  assert.match(core, /inset 2px 2\.5px 3\.5px rgb\(0 0 0 \/ 0\.46\)/, '内盘上缘深内阴影');
+  const ring = ruleText(css, '.plugin-seal::after');
+  assert.match(ring, /inset:\s*7\.5px/, '内盘阴刻细环');
+  assert.match(ring, /border-radius:\s*50%/);
 
   const builtin = ruleText(css, '.plugin-seal--builtin');
-  assert.match(builtin, /--seal-mid:\s*#2c875c/, '内置印外缘为翠绿');
-  assert.match(builtin, /--seal-center-hi:\s*#247353/, '内置印内盘为更深的绿');
-  assert.match(builtin, /--seal-center-lo:\s*#1a5a40/);
-  assert.match(builtin, /--seal-ink:\s*#fff6dd/, '内置印用奶油色凸字');
+  assert.match(builtin, /--seal-mid:\s*#3f9c6d/, '内置印外缘为翠绿');
+  assert.match(builtin, /--seal-center-hi:\s*#66be8e/, '内置印内盘为柔和绿面');
+  assert.match(builtin, /--seal-center-lo:\s*#4ca375/);
+  assert.match(builtin, /--seal-ink:\s*#072617/, '内置印用深墨绿阴刻字');
   const third = ruleText(css, '.plugin-seal--third');
-  assert.match(third, /--seal-mid:\s*#ee8c36/, '三方印外缘为亮橙');
-  assert.match(third, /--seal-center-hi:\s*#e37f2c/, '三方印内盘为较深的橙');
-  assert.match(third, /--seal-center-lo:\s*#d36b1e/);
-  assert.match(third, /--seal-ink:\s*#351403/, '三方印用深棕压印字');
+  assert.match(third, /--seal-mid:\s*#e6862e/, '三方印外缘为琥珀橘');
+  assert.match(third, /--seal-center-hi:\s*#f2a452/, '三方印内盘为柔和橘面');
+  assert.match(third, /--seal-center-lo:\s*#d98332/);
+  assert.match(third, /--seal-ink:\s*#2b0f02/, '三方印用深棕阴刻字');
   const recommended = ruleText(css, '.plugin-seal--recommended');
-  assert.match(recommended, /--seal-mid:\s*#3a7bb8/, '推荐印外缘为蓝色');
-  assert.match(recommended, /--seal-center-hi:\s*#2f6ca6/, '推荐印内盘为较深的蓝');
-  assert.match(recommended, /--seal-center-lo:\s*#21517f/);
-  assert.match(recommended, /--seal-ink:\s*#f3f9ff/, '推荐印用冷白凸字');
+  assert.match(recommended, /--seal-mid:\s*#4a89c7/, '推荐印外缘为霁蓝');
+  assert.match(recommended, /--seal-center-hi:\s*#79b2e6/, '推荐印内盘为柔和蓝面');
+  assert.match(recommended, /--seal-center-lo:\s*#5b96cf/);
+  assert.match(recommended, /--seal-ink:\s*#081c36/, '推荐印用深靛蓝阴刻字');
   for (const [label, body] of [['内置', builtin], ['三方', third], ['推荐', recommended]]) {
     assert.match(body, /--seal-hi:\s*#[0-9a-f]{6}/i, `${label}印缺亮面`);
     assert.match(body, /--seal-lo:\s*#[0-9a-f]{6}/i, `${label}印缺暗面`);

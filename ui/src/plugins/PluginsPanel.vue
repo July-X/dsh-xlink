@@ -792,28 +792,30 @@ const installActionsTip =
    在较暗的内盘上（内置奶油白 / 三方深棕，对比度均 ≥4.5:1）。 */
 .plugin-seal {
   position: relative;
+  isolation: isolate;
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 36px;
-  height: 34px;
+  width: 40px;
+  height: 38px;
   border-radius: 44% 56% 48% 52% / 53% 45% 55% 47%;
-  clip-path: path('M18 1.3 C20.4 1.3 23.2 2.2 25.1 3.4 C27.1 4.6 28.2 6.7 29.7 8.4 C31.3 10.1 33.5 11.5 34.4 13.6 C35.3 15.6 35.8 18.5 35.2 20.6 C34.6 22.8 32.6 24.8 30.9 26.4 C29.2 28.1 27.1 29.6 25 30.4 C22.9 31.2 20.3 31.1 18 31.1 C15.7 31.1 13.4 31 11 30.3 C8.7 29.7 5.5 29 4 27.3 C2.5 25.6 2.1 22.6 1.9 20.4 C1.7 18.1 2.2 15.9 2.8 13.8 C3.3 11.7 3.8 9.3 5.1 7.5 C6.5 5.8 8.8 4.5 10.9 3.4 C13.1 2.4 15.6 1.4 18 1.3 Z');
-  filter: drop-shadow(0 2px 2px rgb(45 26 10 / 0.34));
+  clip-path: path('M20 1.2 C22.7 1.2 25.8 2.3 27.9 3.7 C30.1 5.0 31.3 7.4 33.0 9.3 C34.8 11.2 37.2 12.8 38.2 15.1 C39.2 17.4 39.8 20.6 39.1 23.0 C38.4 25.4 36.2 27.7 34.3 29.5 C32.4 31.4 30.1 33.1 27.8 34.0 C25.4 34.9 22.6 34.8 20.0 34.8 C17.4 34.8 14.9 34.6 12.2 33.8 C9.7 33.1 6.1 32.3 4.4 30.5 C2.8 28.6 2.3 25.2 2.1 22.8 C1.9 20.2 2.4 17.7 3.1 15.4 C3.7 13.0 4.2 10.4 5.7 8.4 C7.2 6.5 9.8 5.0 12.1 3.7 C14.6 2.5 17.3 1.3 20 1.2 Z');
+  filter: drop-shadow(0 2.5px 3px rgb(35 20 8 / 0.42));
   background:
-    radial-gradient(ellipse 38% 28% at 29% 18%, rgb(255 255 245 / 0.58) 0, rgb(255 255 245 / 0) 100%),
-    radial-gradient(ellipse 25% 17% at 72% 81%, rgb(255 248 225 / 0.24) 0, rgb(255 248 225 / 0) 100%),
-    linear-gradient(146deg, var(--seal-hi, #7dcea3) 0%, var(--seal-mid, #2c875c) 42%, var(--seal-mid, #2c875c) 58%, var(--seal-lo, #124a32) 100%);
+    radial-gradient(ellipse 40% 30% at 28% 17%, rgb(255 255 245 / 0.65) 0, rgb(255 255 245 / 0) 100%),
+    radial-gradient(ellipse 26% 18% at 73% 82%, rgb(255 248 225 / 0.30) 0, rgb(255 248 225 / 0) 100%),
+    linear-gradient(146deg, var(--seal-hi, #8fdab1) 0%, var(--seal-mid, #3f9c6d) 44%, var(--seal-mid, #3f9c6d) 58%, var(--seal-lo, #164f35) 100%);
   box-shadow:
-    inset 0 1px 1px rgb(255 255 240 / 0.48),
-    inset 0 -2px 4px rgb(35 14 0 / 0.44),
-    inset 2px 2px 3px rgb(255 255 240 / 0.16);
-  color: var(--seal-ink, #fff6dd);
-  font-family: var(--font-ui);
-  font-size: 10px;
-  font-weight: 800;
+    inset 0 1.5px 1.5px rgb(255 255 240 / 0.54),
+    inset 0 -2.5px 4.5px rgb(28 10 0 / 0.50),
+    inset 2px 2px 3px rgb(255 255 240 / 0.22);
+  color: var(--seal-ink, #072617);
+  font-family: 'Kaiti SC', 'STKaiti', 'KaiTi', '楷体', 'BiauKai', 'DFKai-SB', serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
   line-height: 1;
-  text-shadow: var(--seal-text-shadow, 0 1px 0 rgb(35 17 4 / 0.5));
+  text-shadow: var(--seal-text-shadow, 0 1px 0 rgb(210 255 230 / 0.46), 0 -0.6px 0.6px rgb(4 22 12 / 0.45));
   transform: rotate(-5deg);
   transition: transform 180ms cubic-bezier(.2, .8, .2, 1);
   user-select: none;
@@ -825,43 +827,55 @@ const installActionsTip =
   inset: 5px;
   z-index: -1;
   border-radius: 50%;
-  background: linear-gradient(146deg, var(--seal-center-hi, #247353) 0%, var(--seal-center-lo, #1a5a40) 100%);
+  background: linear-gradient(146deg, var(--seal-center-hi, #66be8e) 0%, var(--seal-center-lo, #4ca375) 100%);
   box-shadow:
-    inset 1.5px 2px 3px rgb(0 0 0 / 0.32),
-    inset -1px -1.5px 2px rgb(255 255 255 / 0.22),
-    0 1px 1px rgb(255 255 255 / 0.26);
+    inset 2px 2.5px 3.5px rgb(0 0 0 / 0.46),
+    inset -1.5px -1.5px 2px rgb(255 255 255 / 0.42),
+    0 0 0 1px rgb(0 0 0 / 0.22),
+    0 1px 1.5px rgb(255 255 255 / 0.36);
+  pointer-events: none;
+}
+
+.plugin-seal::after {
+  content: '';
+  position: absolute;
+  inset: 7.5px;
+  z-index: -1;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 0.16);
+  box-shadow: 0 0.8px 0 rgb(255 255 255 / 0.34);
   pointer-events: none;
 }
 
 .plugin-seal--builtin {
-  --seal-hi: #7dcea3;
-  --seal-mid: #2c875c;
-  --seal-lo: #124a32;
-  --seal-center-hi: #247353;
-  --seal-center-lo: #1a5a40;
-  --seal-ink: #fff6dd;
-  --seal-text-shadow: 0 1px 0 rgb(35 17 4 / 0.5), 0 -1px 0 rgb(255 255 255 / 0.18);
+  --seal-hi: #8fdab1;
+  --seal-mid: #3f9c6d;
+  --seal-lo: #164f35;
+  --seal-center-hi: #66be8e;
+  --seal-center-lo: #4ca375;
+  --seal-ink: #072617;
+  --seal-text-shadow: 0 1px 0 rgb(210 255 230 / 0.46), 0 -0.6px 0.6px rgb(4 22 12 / 0.45);
 }
 
 .plugin-seal--third {
-  --seal-hi: #ffd07f;
-  --seal-mid: #ee8c36;
-  --seal-lo: #b64b0f;
-  --seal-center-hi: #e37f2c;
-  --seal-center-lo: #d36b1e;
-  --seal-ink: #351403;
-  --seal-text-shadow: 0 1px 0 rgb(255 245 214 / 0.42), 0 -1px 0 rgb(72 26 3 / 0.38);
+  --seal-hi: #ffd88a;
+  --seal-mid: #e6862e;
+  --seal-lo: #9c3f09;
+  --seal-center-hi: #f2a452;
+  --seal-center-lo: #d98332;
+  --seal-ink: #2b0f02;
+  --seal-text-shadow: 0 1px 0 rgb(255 236 196 / 0.52), 0 -0.6px 0.6px rgb(43 15 2 / 0.42);
 }
 
 /* 内置推荐：蓝色火漆，与随包交付的绿色「内置」和自装的橙色「三方」区分。 */
 .plugin-seal--recommended {
-  --seal-hi: #9dc9f2;
-  --seal-mid: #3a7bb8;
-  --seal-lo: #173d66;
-  --seal-center-hi: #2f6ca6;
-  --seal-center-lo: #21517f;
-  --seal-ink: #f3f9ff;
-  --seal-text-shadow: 0 1px 0 rgb(10 32 58 / 0.55), 0 -1px 0 rgb(255 255 255 / 0.22);
+  --seal-hi: #b5d8f8;
+  --seal-mid: #4a89c7;
+  --seal-lo: #173d68;
+  --seal-center-hi: #79b2e6;
+  --seal-center-lo: #5b96cf;
+  --seal-ink: #081c36;
+  --seal-text-shadow: 0 1px 0 rgb(220 240 255 / 0.50), 0 -0.6px 0.6px rgb(6 20 40 / 0.45);
 }
 
 .plugin-target-cell {
