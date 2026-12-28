@@ -73,6 +73,14 @@ function openStartupRun() {
 .diagnostics-list > :deep(.page-list-row) {
   position: relative;
   border-bottom: 0;
+  border-radius: var(--radius-control);
+  transition: background-color 140ms ease;
+}
+.diagnostics-list > :deep(.page-list-row:hover) {
+  background: var(--overlay-faint);
+}
+@media (prefers-reduced-motion: reduce) {
+  .diagnostics-list > :deep(.page-list-row) { transition: none; }
 }
 .diagnostics-list > :deep(.page-list-row:not(:last-child))::after {
   content: '';

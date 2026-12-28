@@ -94,7 +94,10 @@ const JS_BUDGET = 1_544_000;
 // LanTransferPanel / LanPeers / LanTransferActivity / LanTransferHistory 四个组件重构
 // （状态舱、同心雷达舞台、声呐扫描动画、设备卡、自定义进度条与历史表），无新增前端依赖，
 // 本轮实测 CSS 333,824 bytes（index.css gzip 37.35 kB），留 ~6 KB 余量。
-const CSS_BUDGET = 340_000;
+// 340000 → 352000（2026-12-28，内核版本/插件/技能/概览/记忆/Hook/设置全站视觉收官升级）：
+// 完成剩余全部主面板的现代 Kami 纸墨质感与微交互升级，无新增前端依赖；实测 CSS
+// 344,717 bytes（index.css gzip 38.52 kB），留 ~7 KB 余量。
+const CSS_BUDGET = 352_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

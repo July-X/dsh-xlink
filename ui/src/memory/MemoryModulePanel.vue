@@ -22,6 +22,12 @@ function targetText(key) {
   if (poolTarget(key).pool_enabled) return '已启用';
   return poolTarget(key).effective ? '沿用旧设置' : '未启用';
 }
+function targetStateClass(key) {
+  const t = targetText(key);
+  if (t === '已启用') return 'is-on';
+  if (t === '待连接插件' || t === '需重启生效' || t === '状态未知') return 'is-warn';
+  return '';
+}
 function unavailable(key) {
   return globalBusy.value || memoryPool.busy || !!memoryPool.changing || !!memoryPool.error || !poolTarget(key)
     || (!memoryPool.status?.pair_key && !poolTarget(key)?.effective)
@@ -37,7 +43,7 @@ onUnmounted(resetMemoryPool);
       <span class="memory-module__label">启用记忆</span>
       <span v-for="target in targets" :key="target.key" class="memory-target">
         <span :class="['memory-target__name', target.brand]">{{ target.label }}</span>
-        <span class="memory-target__state">{{ targetText(target.key) }}</span>
+        <span class="memory-target__state" :class="targetStateClass(target.key)">{{ targetText(target.key) }}</span>
         <el-switch :model-value="!!poolTarget(target.key)?.effective" size="small"
           :loading="memoryPool.changing === target.key" :disabled="unavailable(target.key)"
           :aria-label="`为 ${target.label} 启用记忆`" @change="enabled => requestPoolTarget(target.key, enabled)" />
@@ -65,8 +71,30 @@ onUnmounted(resetMemoryPool);
 
 <style scoped>
 .memory-module { flex: none; }
-.memory-module__usage, .memory-target { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.memory-module__usage { gap: 16px; }
+.memory-module__usage {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.memory-target {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+}
 .memory-module__label, .memory-target__state { color: var(--text-secondary); font-size: var(--fs-4); }
-.memory-target__name { font-size: var(--fs-5); }
+.memory-module__label { font-weight: 500; }
+.memory-target__state.is-on { color: var(--success-strong); font-weight: 500; }
+.memory-target__state.is-warn { color: var(--warning); }
+.memory-target__name { font-size: var(--fs-5); font-weight: 500; }
 </style>

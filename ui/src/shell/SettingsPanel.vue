@@ -793,13 +793,28 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
   align-items: start;
   gap: 12px;
   margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
 }
+.windows-rendering-option > div > div:first-child { font-weight: 500; }
 .windows-rendering-option p { margin: 4px 0 0; color: var(--text-secondary); font-size: var(--fs-4); }
-/* 账页语言（2026-11-02 两套主题统一）：方角、透明底；选中态用 accent 下划线
-   而不是填色块。 */
-.appearance-options button { flex: 1; display: grid; justify-items: center; gap: 8px; min-height: 76px; padding: 14px 0; border: 1px solid var(--border); border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
-.appearance-options button[aria-pressed='true'] { border-color: var(--accent); color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.appearance-options button {
+  flex: 1; display: grid; justify-items: center; gap: 8px; min-height: 76px; padding: 14px 0;
+  border: 1px solid var(--border); border-radius: var(--radius-control); background: transparent;
+  color: var(--text); cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, color 150ms ease;
+}
+.appearance-options button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent), var(--shadow-card);
+}
 .appearance-options button:hover { background: var(--overlay-faint); }
+@media (prefers-reduced-motion: reduce) {
+  .appearance-options button { transition: none; }
+}
 
 /* 更新通道 / Star 提醒：左侧名称与说明，右侧控件。说明常驻可见——
    切换通道的等待语义和提醒频率都是用户做选择前要先读到的事。 */
@@ -809,8 +824,8 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
   justify-content: space-between;
   gap: 16px;
 }
-.settings-pref-row + .settings-pref-row { margin-top: 14px; }
-.settings-pref-name { font-size: var(--fs-5); }
+.settings-pref-row + .settings-pref-row { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-soft); }
+.settings-pref-name { font-size: var(--fs-5); font-weight: 500; }
 .settings-pref-text p {
   margin: 4px 0 0;
   color: var(--text-secondary);
@@ -827,7 +842,16 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
 
 /* 体验开关：名称 / 实验 chip / ⓘ 在左，状态词与开关在右。与端口分组共用
    表单的 12px 行距，不另起一张卡。 */
-.settings-experience { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-experience {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-soft);
+}
 .settings-experience__name { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-5); }
 .settings-experience__action { display: inline-flex; align-items: center; gap: 8px; }
 /* Gemini 分组与端口分组同款边框，颜色用 Gemini 品牌蓝，不沿用实验粉。 */
@@ -851,7 +875,8 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
   margin: 0;
   padding: 10px 12px 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-card);
+  background: var(--surface-sunken);
 }
 .settings-port-group legend {
   padding: 0 6px;
@@ -882,7 +907,15 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
    字号自己写：`.muted` 只管颜色（全仓 23 处在用），往里加字号会连带改掉六个面板。 */
 .av-trust-body { display: flex; flex-direction: column; gap: 8px; }
 .av-trust-state { margin: 0; color: var(--text-secondary); font-size: var(--fs-5); line-height: 1.5; }
-.av-trust-paths { display: flex; flex-direction: column; gap: 4px; }
+.av-trust-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-soft);
+}
 .av-trust-path {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr) auto;
@@ -892,8 +925,15 @@ const PAGE_DESC = '调整外观、服务端口、开机自启、更新与提醒�
   line-height: 1.5;
 }
 .av-trust-path__label { color: var(--text-muted); }
-.av-trust-path__value { color: var(--text-secondary); overflow-wrap: anywhere; }
-.av-trust-path__state { color: var(--text-muted); white-space: nowrap; }
+.av-trust-path__value { color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--fs-3); overflow-wrap: anywhere; }
+.av-trust-path__state {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: var(--fs-2);
+  white-space: nowrap;
+}
 .av-trust-empty { margin: 0; font-size: var(--fs-5); }
 .av-trust-actions { margin-top: 2px; }
 .av-trust-notes { display: flex; flex-direction: column; gap: 4px; }

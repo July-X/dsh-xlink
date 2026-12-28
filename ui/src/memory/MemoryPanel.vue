@@ -532,7 +532,7 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
               使用流程
             </h2>
           </div>
-          <p class="memory-note">对话提炼 → 审核通过 → 加入记忆库 → 对话时自动引用。</p>
+          <div class="memory-steps"><span>对话提炼</span><i>→</i><span>审核通过</span><i>→</i><span>加入记忆库</span><i>→</i><span>对话时自动引用</span></div>
           <p class="memory-note">通用偏好跨项目使用，项目记忆仅在对应项目生效。</p>
           <el-button text :disabled="globalBusy" @click="openShareManagement">旧版授权记录</el-button>
           <div v-if="mcodeExperience" class="memory-summary-row">
@@ -852,7 +852,34 @@ onUnmounted(() => { resetMcodeMemory(); resetMemoryShares(); resetPoolReview(); 
   align-items: center;
   gap: 8px;
 }
-.memory-legacy-setting { margin-top: 12px; }
+.memory-summary-row {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.memory-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-2);
+  color: var(--text-secondary);
+}
+.memory-steps span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-soft);
+}
+.memory-steps i {
+  font-style: normal;
+  color: var(--text-muted);
+}
+.memory-tidy-hint {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+}
 .memory-legacy-setting > span:first-child, .memory-summary-row > span:first-child { flex: 1; min-width: 0; }
 .memory-review-item {
   display: block;

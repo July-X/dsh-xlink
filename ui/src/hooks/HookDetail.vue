@@ -297,6 +297,10 @@ async function remove() {
 /* 栅格与 dt/dd 样式在 theme.css 共享；本组件只留自己的底距。 */
 .hook-meta {
   margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
 }
 .hook-section {
   border-top: 1px solid var(--border);
@@ -334,8 +338,13 @@ async function remove() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px 0;
+  padding: 7px 8px;
+  border-radius: var(--radius-control);
   border-bottom: 1px solid var(--border-soft);
+  transition: background-color 140ms ease;
+}
+.hook-attachment:hover {
+  background: var(--overlay-faint);
 }
 .hook-attachment:last-child {
   border-bottom: 0;
@@ -374,9 +383,14 @@ async function remove() {
 }
 .hook-tech {
   margin-top: 12px;
-  border-top: 1px solid var(--border);
-  padding-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
   font-size: var(--fs-3);
+}
+@media (prefers-reduced-motion: reduce) {
+  .hook-attachment { transition: none; }
 }
 .hook-tech summary {
   cursor: pointer;

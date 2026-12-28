@@ -53,6 +53,12 @@ const remaining = computed(() => {
   if (!view) return 0;
   return Math.max(0, (view.storage_budget_bytes || 0) - (view.storage_bytes || 0));
 });
+const storagePercent = computed(() => {
+  const view = status.value;
+  const budget = view?.storage_budget_bytes || 0;
+  if (budget <= 0) return 0;
+  return Math.min(100, Math.round(((view.storage_bytes || 0) / budget) * 100));
+});
 const endpointCount = computed(() => status.value?.endpoint_count ?? endpoints.value.length);
 
 // 页头说明收进 ⓘ（Kami §3.1）：已入箱只表示内容完整入库，不代表已审核或安全。
@@ -364,7 +370,7 @@ onUnmounted(() => {
           </span>
         </li>
       </ol>
-      <span class="hook-flow__service">{{ serviceLabel }}{{ status?.lan_ip ? ' · ' + status.lan_ip : '' }}</span>
+      <span class="hook-flow__service" :class="{ 'is-running': !!status?.running }">{{ serviceLabel }}{{ status?.lan_ip ? ' · ' + status.lan_ip : '' }}</span>
     </nav>
 
     <HookInbox v-if="activeTab === 'inbox'" @open-settings="selectTab('settings')" />
@@ -497,6 +503,13 @@ onUnmounted(() => {
             <span class="card-title-icon" aria-hidden="true"><el-icon><HardDrive :size="14" /></el-icon></span>
             容量与清理
           </h2>
+        </div>
+        <div class="hook-storage-bar" role="progressbar" :aria-valuenow="storagePercent" aria-valuemin="0" aria-valuemax="100" aria-label="存储容量占用比例">
+          <span
+            class="hook-storage-bar__fill"
+            :class="{ 'is-warn': storagePercent >= 80 && storagePercent < 95, 'is-danger': storagePercent >= 95 }"
+            :style="{ width: `${storagePercent}%` }"
+          />
         </div>
         <dl class="hook-stats">
           <div><dt>已用</dt><dd>{{ formatBytes(status?.storage_bytes) }}</dd></div>
@@ -635,6 +648,11 @@ onUnmounted(() => {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
+  padding: 9px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
   font-size: var(--fs-3);
 }
 .hook-flow__steps {
@@ -696,9 +714,37 @@ button.hook-flow__action:hover {
 }
 .hook-flow__service {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
   color: var(--text-secondary);
+  font-size: var(--fs-2);
 }
-.hook-advanced { margin-top: 12px; }
+.hook-flow__service::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.hook-flow__service.is-running {
+  background: var(--success-fill);
+  color: var(--success-strong);
+  font-weight: 500;
+}
+.hook-flow__service.is-running::before {
+  background: var(--success);
+}
+.hook-advanced {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+}
 .hook-setting-draft { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--fs-3); }
 .hook-advanced summary, .hook-more summary { cursor: pointer; color: var(--text-secondary); font-size: var(--fs-3); }
 .hook-setting-row .el-select { flex: 1; min-width: 0; }
@@ -749,7 +795,11 @@ button.hook-flow__action:hover {
   margin-top: 2px;
 }
 .hook-endpoint__address .hook-mono {
-  color: var(--text-muted);
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
   font-size: var(--fs-2);
   overflow-wrap: anywhere;
 }
@@ -773,20 +823,46 @@ button.hook-flow__action:hover {
   color: var(--text-secondary);
   font-size: var(--fs-4);
 }
+.hook-storage-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.hook-storage-bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 260ms cubic-bezier(.2, .8, .2, 1), background-color 200ms ease;
+}
+.hook-storage-bar__fill.is-warn { background: var(--warning); }
+.hook-storage-bar__fill.is-danger { background: var(--danger); }
 .hook-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
-  gap: 10px 16px;
-  margin: 4px 0 0;
+  gap: 8px;
+  margin: 0;
+}
+.hook-stats > div {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-soft);
+  background: var(--surface-sunken);
 }
 .hook-stats dt {
   color: var(--text-muted);
   font-size: var(--fs-2);
 }
 .hook-stats dd {
-  margin: 0;
+  margin: 2px 0 0;
   font-size: var(--fs-5);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hook-storage-bar__fill { transition: none; }
 }
 .hook-note {
   margin: 8px 0 0;

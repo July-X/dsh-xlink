@@ -204,23 +204,48 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 16px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
+  gap: 6px 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--surface);
   font-size: var(--fs-3);
   color: var(--text-secondary);
 }
 .hook-service {
-  color: var(--success);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--success-fill);
+  color: var(--success-strong);
+  font-size: var(--fs-2);
+  font-weight: 500;
+}
+.hook-service::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
 }
 .hook-service.is-off {
+  background: var(--warning-fill);
   color: var(--warning);
+}
+.hook-service.is-off::before {
+  background: var(--warning);
 }
 .hook-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-soft);
 }
 .hook-select {
   width: 144px;
@@ -235,13 +260,18 @@ onUnmounted(() => {
 .hook-row {
   cursor: pointer;
 }
+.hook-row:hover .hook-row__title {
+  color: var(--accent-strong);
+}
 .hook-row:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .hook-row__title {
   font-size: var(--fs-4);
+  font-weight: 500;
   overflow-wrap: anywhere;
+  transition: color 140ms ease;
 }
 .hook-row__side {
   display: flex;
@@ -255,7 +285,11 @@ onUnmounted(() => {
   justify-content: center;
   gap: 12px;
   padding-top: 8px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-soft);
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: reduce) {
+  .hook-row__title { transition: none; }
 }
 .hook-mono {
   font-family: var(--font-mono);

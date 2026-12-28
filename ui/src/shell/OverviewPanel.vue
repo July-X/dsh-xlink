@@ -1055,6 +1055,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   font-size: var(--fs-9);
   font-weight: 700;
   letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
 }
 .usage-today-requests {
   color: var(--text-muted);
@@ -1070,17 +1071,33 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
 }
 .usage-top-row {
   display: grid;
-  grid-template-columns: 16px minmax(0, 240px) minmax(0, 1fr) 64px 48px;
+  grid-template-columns: 18px minmax(0, 240px) minmax(0, 1fr) 64px 48px;
   align-items: center;
   gap: 8px;
-  min-height: 18px;
+  min-height: 22px;
+  padding: 2px 6px;
+  border-radius: var(--radius-control);
   font-size: var(--fs-5);
+  transition: background-color 140ms ease;
+}
+.usage-top-row:hover {
+  background: var(--overlay-faint);
 }
 .usage-rank {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--surface-sunken);
   color: var(--text-muted);
-  font-size: var(--fs-5);
+  font-size: var(--fs-2);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  text-align: center;
+}
+.usage-top-row:first-child .usage-rank {
+  background: var(--accent-fill);
+  color: var(--accent-strong);
 }
 .usage-model-name {
   overflow: hidden;
@@ -1093,13 +1110,17 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
 .usage-model-bar {
   overflow: hidden;
   height: 6px;
-  border-radius: 3px;
-  background: var(--overlay-soft);
+  border-radius: 999px;
+  background: var(--surface-sunken);
 }
 .usage-model-bar-fill {
   display: block;
   height: 100%;
-  border-radius: 3px;
+  border-radius: 999px;
+  transition: width 280ms cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-top-row, .usage-model-bar-fill { transition: none; }
 }
 .usage-model-tokens {
   color: var(--text);

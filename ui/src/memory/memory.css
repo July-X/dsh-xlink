@@ -60,21 +60,21 @@
  * 块，不写就只占第 1 列，被挤成左边一条、右边空着。三种关系块（冲突 / 取代 / 可能已
  * 过期）的模板根都正好是 `.memory-flag`，所以一条声明就够。
  */
-.memory-flag { grid-column: 1 / -1; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--el-color-warning-light-5, #fde2b8); border-radius: 6px; background: var(--el-color-warning-lighter, #fdf6ec); }
-.memory-flag__lead { margin: 0 0 6px; font-size: var(--fs-5); color: var(--el-text-color-regular, #606266); }
-.memory-flag__pair { border-top: 1px solid var(--el-border-color-lighter, #ebeef5); padding-top: 6px; margin-top: 6px; }
+.memory-flag { grid-column: 1 / -1; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--warning-line); border-radius: var(--radius-control); background: var(--warning-fill); }
+.memory-flag__lead { margin: 0 0 6px; font-size: var(--fs-5); color: var(--text-secondary); }
+.memory-flag__pair { border-top: 1px solid var(--border-soft); padding-top: 6px; margin-top: 6px; }
 .memory-flag__body { margin: 0; font-size: var(--fs-5); }
-.memory-flag__meta { margin: 2px 0 0; font-size: var(--fs-5); color: var(--el-text-color-secondary, #909399); overflow-wrap: anywhere; }
+.memory-flag__meta { margin: 2px 0 0; font-size: var(--fs-5); color: var(--text-muted); overflow-wrap: anywhere; }
 .memory-flag__actions { margin-top: 4px; }
 
 /* 离线整理弹窗（`MemoryTidyDialog.vue`）：跨组件共用，所以放这里而不是组件 scoped。
  * 每一条是一个带 radio 的卡片；正文只留两行，比较靠标题与元信息，改保留项后再看全文。 */
 .memory-tidy__lead { margin: 0 0 12px; font-size: var(--fs-5); color: var(--text-secondary); }
-.memory-tidy__group { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 8px; }
+.memory-tidy__group { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: var(--radius-card); background: var(--surface-sunken); }
 .memory-tidy__head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .memory-tidy__hint { font-size: var(--fs-4); color: var(--text-muted); }
 .memory-tidy__choices { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.memory-tidy__item.el-radio { align-items: flex-start; height: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter, #ebeef5); border-radius: 6px; white-space: normal; }
+.memory-tidy__item.el-radio { align-items: flex-start; height: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--border-soft); border-radius: var(--radius-control); background: var(--surface); white-space: normal; }
 .memory-tidy__item .el-radio__label { display: flex; flex-direction: column; gap: 2px; min-width: 0; white-space: normal; }
 .memory-tidy__title { font-size: var(--fs-6); font-weight: 600; }
 .memory-tidy__badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-4); color: var(--text-muted); }
@@ -132,7 +132,7 @@
  * 读起来像「这行已选中」；`--overlay-soft` 明暗各一份（浅色叠黑 / 暗色叠白），与控制塔
  * 列表行的 hover 同一个 token。不写圆角：命中区就是这一行的盒子，行与行之间靠
  * `.page-row + .page-row` 那条 `border-top` 分界。 */
-.memory-row--clickable { cursor: pointer; }
+.memory-row--clickable { cursor: pointer; transition: background-color 140ms ease; }
 .memory-row--clickable:hover { background: var(--overlay-soft); }
 
 /* `:focus-visible` 而不是 `:focus`：指针点一下也会让行 `:focus`，凭空多一圈描边是噪音。
@@ -166,7 +166,10 @@
  * ② `height: auto` —— EP 基础规则给 32px（small 档也是 24px），比徽章自己的行盒高一倍，
  * 会撑成一个空胶囊；③ 选择器带容器与 `.el-button` 两级 (0,3,0)，稳过 EP 的 `.el-button`
  * (0,1,0) 与 `.el-button + .el-button` (0,2,0)，不靠样式表先后决胜。 */
-.memory-actions .el-button.memory-badge { flex: none; margin-left: 0; height: auto; padding: 2px 10px; border: 1px solid var(--accent-line); border-radius: 999px; background: var(--accent-fill); color: var(--accent); font-size: var(--fs-5); font-weight: 600; line-height: 1.6; white-space: nowrap; }
+.memory-actions .el-button.memory-badge { flex: none; margin-left: 0; height: auto; padding: 2px 10px; border: 1px solid var(--accent-line); border-radius: 999px; background: var(--accent-fill); color: var(--accent); font-size: var(--fs-5); font-weight: 600; line-height: 1.6; white-space: nowrap; transition: border-color 140ms ease, background-color 140ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  .memory-row--clickable, .memory-actions .el-button.memory-badge { transition: none; }
+}
 
 /* hover 加深自身色，不换成强调蓝：accent 蓝在这套语言里表示「主操作」，一排三个都变蓝就
  * 没有主次了（控制塔那排徽章同一条理由）。`:not(.is-disabled)` 不能省，禁用态跟着加深会
