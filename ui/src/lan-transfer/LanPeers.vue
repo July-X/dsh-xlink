@@ -147,7 +147,6 @@ onBeforeUnmount(() => {
   display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 390px; overflow: hidden;
   border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-card);
   background:
-    radial-gradient(circle at 50% 56%, transparent 90px, color-mix(in srgb, var(--accent) 10%, transparent) 91px, transparent 92px, transparent 168px, color-mix(in srgb, var(--accent) 8%, transparent) 169px, transparent 170px, transparent 248px, color-mix(in srgb, var(--accent) 5%, transparent) 249px, transparent 250px),
     radial-gradient(circle, color-mix(in srgb, var(--accent) 22%, transparent) 1px, transparent 1px) 0 0 / 24px 24px,
     var(--surface);
   transition: border-color 160ms ease, background-color 160ms ease;
@@ -162,19 +161,33 @@ onBeforeUnmount(() => {
 .lan-stage-dot.is-ready { background: var(--success); }
 .lan-stage-dot.is-drag { background: var(--accent); }
 .lan-stage-head .el-input { width: min(100%, 240px); }
-.lan-empty { display: grid; place-content: center; justify-items: center; gap: 8px; padding: 32px 20px; text-align: center; color: var(--text-secondary); font-size: var(--fs-3); }
+.lan-empty {
+  position: relative; overflow: hidden;
+  display: grid; place-content: center; justify-items: center; gap: 8px; padding: 32px 20px; text-align: center; color: var(--text-secondary); font-size: var(--fs-3);
+}
+.lan-empty > strong, .lan-empty > span, .lan-empty > .el-button { position: relative; z-index: 1; }
 .lan-empty strong { color: var(--text); font-size: var(--fs-6); }
 .lan-sonar {
-  position: relative; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%;
-  background: var(--accent-fill); color: var(--accent); margin-bottom: 4px;
+  position: relative; z-index: 0; display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%;
+  background: var(--accent-fill); border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent); margin-bottom: 8px;
+}
+.lan-sonar::before {
+  content: ''; position: absolute; inset: -180px; pointer-events: none; z-index: -1;
+  background: radial-gradient(circle at 50% 50%,
+    transparent 61px, color-mix(in srgb, var(--accent) 13%, transparent) 62px, transparent 63px,
+    transparent 117px, color-mix(in srgb, var(--accent) 8.5%, transparent) 118px, transparent 119px,
+    transparent 173px, color-mix(in srgb, var(--accent) 4.5%, transparent) 174px, transparent 175px);
 }
 .lan-sonar.is-scanning::after {
-  content: ''; position: absolute; inset: 0; border-radius: 50%;
-  border: 1.5px solid var(--accent); animation: lan-sonar 2.4s ease-out infinite;
+  content: ''; position: absolute; inset: -16px; border-radius: 50%; pointer-events: none; z-index: -1;
+  border: 1px solid var(--accent);
+  background: radial-gradient(circle, transparent 62%, color-mix(in srgb, var(--accent) 12%, transparent) 100%);
+  animation: lan-sonar 2.4s ease-out infinite;
 }
 @keyframes lan-sonar {
-  from { transform: scale(1); opacity: 0.55; }
-  to { transform: scale(2); opacity: 0; }
+  from { transform: scale(0.67); opacity: 0.6; }
+  to { transform: scale(2.46); opacity: 0; }
 }
 .lan-peer-grid {
   list-style: none; margin: 0; padding: 18px;
