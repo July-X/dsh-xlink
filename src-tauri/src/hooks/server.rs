@@ -3604,7 +3604,9 @@ mod tests {
             client
                 .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ntest")
                 .unwrap();
-            client.shutdown(Shutdown::Write).unwrap();
+            // 服务端可能已读完并回 503 后关闭连接；macOS 对已断开的套接字
+            // shutdown(Write) 会返回 ENOTCONN，测试不以半关闭成功为前提。
+            let _ = client.shutdown(Shutdown::Write);
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
             assert!(response.starts_with("HTTP/1.1 503"));
