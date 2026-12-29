@@ -198,6 +198,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 - 全局（host-owned）开关：**自动切换账号（Beta）**，默认关闭；旁边显示各运行中实例的握手能力状态（自动切换可用 / 当前内核不支持）。下面按 ChatGPT / OpenCode / MiniMax（国内站）分组。
 - OpenCode 与 MiniMax（国内站）账号卡由数据驱动的 `KEY_SECTIONS` 复用同一套卡片 / 告警条 / 列表 / 操作栏模板；每张卡片内各有独立的「按用量提前切换」开关与 5h / 周已用阈值（默认 80%），互不干扰。MiniMax 卡提示「MiniMax Token Plan 5h / 周限额，按量 Key 自动跳过」；任一窗口达到该 provider 自己的阈值就在下一次对应请求前换号。
 - 每个账号行：脱敏身份/标签、全局 active 标记、暂停自动切换开关、状态（可用 / 冷却至… / 需要重新登录 / 凭据冲突）、手动「切换」、移除；拖拽调整顺序。
+- 全局开关关闭时行内「自动」开关显示为关且禁用，悬停提示「需先开启上方自动切换」；开启后恢复各账号自己的暂停状态。
 - ChatGPT 与各 API Key 池每行都可编辑别名（最多 40 字，留空恢复默认显示）；ChatGPT 有别名时仍显示脱敏邮箱作为副标题。
 - 管理操作：ChatGPT 复用现有 `openai_authorize_start` 登录流程增加账号；OpenCode / MiniMax 提供动态标题、说明与占位符的同一只写输入弹窗添加 Key，不展示明文；首次接管提示见 §7。后端提供通用 `key_account_{add,switch,remove,import_current}`（按 `provider` 参数区分 `opencode` / `minimax_cn`）并保留旧 `opencode_account_*` 薄委托兼容；`account_switch_set_usage_guard` 与 `account_switch_clear_conflict` 增加可选 `provider` 参数（缺省 `opencode`）。单库读取异常只在对应分区显示，不影响其他分区。
 - 文案提示：在 `llm-retry` 的 `always` 模式下，若已无可用候选账号，内核仍会在原账号上退避重试。

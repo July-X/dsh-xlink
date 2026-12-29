@@ -522,12 +522,12 @@ async function onSubmitAdd({ label, apiKey }) {
             >
               切换
             </el-button>
-            <label class="accounts-row__auto" title="参与自动切换；关闭后仅支持手动切换">
+            <label class="accounts-row__auto" :title="accountsStore.enabled ? '参与自动切换；关闭后仅支持手动切换' : '需先开启上方自动切换'">
               <span class="accounts-row__auto-label">自动</span>
               <el-switch
-                :model-value="!item.paused"
+                :model-value="accountsStore.enabled && !item.paused"
                 size="small"
-                :disabled="accountsStore.busy"
+                :disabled="accountsStore.busy || !accountsStore.enabled"
                 :aria-label="`允许 ${chatLabel(item)} 参与自动切换`"
                 @change="(val) => setAccountPaused('chatgpt', item.id, !val)"
               />
@@ -721,12 +721,12 @@ async function onSubmitAdd({ label, apiKey }) {
             >
               切换
             </el-button>
-            <label class="accounts-row__auto" title="参与自动切换；关闭后仅支持手动切换">
+            <label class="accounts-row__auto" :title="accountsStore.enabled ? '参与自动切换；关闭后仅支持手动切换' : '需先开启上方自动切换'">
               <span class="accounts-row__auto-label">自动</span>
               <el-switch
-                :model-value="!item.paused"
+                :model-value="accountsStore.enabled && !item.paused"
                 size="small"
-                :disabled="accountsStore.busy"
+                :disabled="accountsStore.busy || !accountsStore.enabled"
                 :aria-label="`允许 ${item.label} 参与自动切换`"
                 @change="(val) => setAccountPaused(section.provider, item.id, !val)"
               />

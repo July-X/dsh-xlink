@@ -771,6 +771,16 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   const emptyHistoryHtml = await renderPanel({ history: [], lastResult: null, readError: '', error: '', lastError: '' });
   assert.match(emptyHistoryHtml, /accounts-banner is-compact/, '无结果与告警时策略栏应进入紧凑单行模式');
   assert.match(emptyHistoryHtml, /暂无切换记录/, '无切换记录时右栏应显示空态提示');
+  const rowSwitch = (source, label) =>
+    source.match(new RegExp(`<el-switch(?=[^>]*aria-label="允许 ${label} 参与自动切换")[^>]*>`))?.[0] ?? '';
+  assert.match(rowSwitch(html, '国内主号'), /model-value="true"/, '全局自动切换开启时行内开关显示为开启');
+  const globalOffHtml = await renderPanel({ enabled: false });
+  for (const label of ['备用号', '主号', '国内主号']) {
+    const off = rowSwitch(globalOffHtml, label);
+    assert.match(off, /model-value="false"/, `全局自动切换关闭时 ${label} 的行内开关不应显示为开启`);
+    assert.match(off, /\sdisabled/, `全局自动切换关闭时 ${label} 的行内开关应禁用`);
+  }
+  assert.match(globalOffHtml, /title="需先开启上方自动切换"/, '全局自动切换关闭时行内开关应说明原因');
   assert.match(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'),
     /return `已用 \$\{raw\.replaceAll\(' 已用 ', ' '\)\}`/,
     '行内额度文本应精简重复的「已用」');
