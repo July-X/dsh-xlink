@@ -983,7 +983,10 @@ mod tests {
         fs::write(outside.join(FILE_NAME), "outside").unwrap();
         let home = paths::instance_dsh_home(instance::KERNEL_FAMILY_DSH, "test-e");
         fs::create_dir_all(home.parent().unwrap()).unwrap();
+        #[cfg(windows)]
         crate::shell::link::make_junction(&outside, &home).unwrap();
+        #[cfg(not(windows))]
+        crate::shell::link::make_dir_link(&outside, &home).unwrap();
         assert!(write_text(&root, &home.join(FILE_NAME), "changed").is_err());
         assert_eq!(
             fs::read_to_string(outside.join(FILE_NAME)).unwrap(),
