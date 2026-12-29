@@ -74,7 +74,9 @@ async function copyToDraft() {
       <span class="muted global-agents-count" :class="{ 'global-agents-over': bytes > limit }">{{ bytes.toLocaleString() }} / {{ limit.toLocaleString() }} B</span>
     </div>
     <p v-if="view" class="muted global-agents-path">{{ view.path }}</p>
+    <p v-if="view?.problem" class="global-agents-over" role="alert">中央文件有问题：{{ view.problem }}。在下方修改后保存即可修复。</p>
     <el-input v-model="draft" type="textarea" :rows="6" :disabled="busy || !view" resize="vertical" aria-label="全局 AGENTS.md" placeholder="# 所有支持内核共用的开发规则" />
+    <p v-if="bytes > limit" class="global-agents-over" role="status">已超出 {{ limit.toLocaleString() }} 字节上限，保存前请精简</p>
     <div class="global-agents-actions">
       <el-button plain :disabled="busy" @click="openDir">打开文件夹</el-button>
       <el-button plain :disabled="busy" @click="load(true)">重新读取</el-button>

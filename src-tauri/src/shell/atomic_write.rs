@@ -466,7 +466,12 @@ fn create_temp_with_dacl(path: &Path, descriptor: &[usize]) -> io::Result<fs::Fi
 #[cfg(windows)]
 fn wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
+    // 绝对路径走 verbatim 形式：超过 MAX_PATH 时 ReplaceFileW / GetFileSecurityW 会报 ERROR_PATH_NOT_FOUND。
+    windows_fs_path(path)
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect()
 }
 
 fn replace_file(temporary: &Path, destination: &Path) -> io::Result<()> {
@@ -834,5 +839,26 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preserving_entry_replaces_a_file_past_windows_max_path() {
+        let dir = scratch("preserving-long-path");
+        let mut deep = dir.clone();
+        while deep.as_os_str().len() < 252 {
+            deep.push("segment-0123456789");
+        }
+        fs::create_dir_all(windows_fs_path(&deep)).expect("create long directory");
+        let path = deep.join("AGENTS.md");
+        assert!(
+            path.as_os_str().len() > 260,
+            "fixture path must exceed MAX_PATH, got {}",
+            path.as_os_str().len()
+        );
+        fs::write(windows_fs_path(&path), b"old").unwrap();
+        atomic_write_preserving_permissions(&path, b"new").unwrap();
+        assert_eq!(fs::read(windows_fs_path(&path)).unwrap(), b"new");
+        let _ = fs::remove_dir_all(windows_fs_path(&dir));
     }
 }

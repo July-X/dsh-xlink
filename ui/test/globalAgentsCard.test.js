@@ -68,4 +68,5 @@ test('设置页挂载一张全局规则卡，运行中状态没有强制停止�
   assert.equal((panel.match(/<GlobalAgentsCard\s*\/>/g)||[]).length, 1);
   assert.doesNotMatch(setup, /invoke\(['"](?:stop_|restart_)/);
   assert.match(component, /已同步文件/); assert.match(component, /旧会话可能仍使用旧规则/);
+  assert.match(component, /view\?\.problem/); assert.match(component, /已超出/);
 });

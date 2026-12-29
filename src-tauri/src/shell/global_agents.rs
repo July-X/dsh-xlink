@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{atomic_write, digest, instance, paths};
+use super::{atomic_write, digest, instance, link::retry_transient_io, paths};
 
 const GLOBAL_MAX: usize = 16 * 1024;
 const EFFECTIVE_MAX: usize = 32 * 1024;
+/// 读取中央文件算摘要的上限；超过它就不再尝试应用内修复。
+const CENTRAL_READ_MAX: usize = 1024 * 1024;
 const BEGIN: &str = "<!-- dsh-xlink:global-agents:v1 sha256=";
 const END: &str = "<!-- dsh-xlink:global-agents:end -->\n";
 const RESERVED: &str = "<!-- dsh-xlink:global-agents:";
@@ -29,8 +31,8 @@ fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::fs::MetadataExt;
-        // Junctions and other reparse points must not redirect writes.
-        meta.file_attributes() & 0x400 != 0
+        // Junctions must not redirect writes; cloud placeholders stay ordinary files.
+        meta.is_dir() && meta.file_attributes() & 0x400 != 0
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -82,7 +84,8 @@ fn read_text(root: &Path, path: &Path, max: usize) -> Result<Option<String>, Str
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("无法检查规则文件：{e}")),
     }
-    let file = File::open(path).map_err(|e| format!("无法读取规则文件：{e}"))?;
+    let file = retry_transient_io(&mut || File::open(path))
+        .map_err(|e| format!("无法读取规则文件：{e}"))?;
     let mut bytes = Vec::new();
     file.take((max + 1) as u64)
         .read_to_end(&mut bytes)
@@ -99,11 +102,17 @@ fn write_text(root: &Path, path: &Path, text: &str) -> Result<(), String> {
     safe_dir(root, path.parent().ok_or("规则路径缺少父目录")?, true)?;
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() && !is_link(&meta) => {
-            atomic_write::atomic_write_preserving_permissions(path, text.as_bytes())
+            if meta.permissions().readonly() {
+                return Err("规则文件为只读，已保留原数据".into());
+            }
+            // shortcut: macOS 上替换只保留 rwx 位，ACL/xattr 会丢；出现多用户共享规则文件时再补。
+            retry_transient_io(&mut || {
+                atomic_write::atomic_write_preserving_permissions(path, text.as_bytes())
+            })
         }
         Ok(_) => return Err("规则文件不是普通文件，已保留原数据".into()),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            atomic_write::atomic_write_private(path, text.as_bytes())
+            retry_transient_io(&mut || atomic_write::atomic_write_private(path, text.as_bytes()))
         }
         Err(e) => return Err(format!("无法检查规则文件：{e}")),
     }
@@ -129,9 +138,16 @@ fn lock_authority(root: &Path) -> Result<File, String> {
         .write(true)
         .open(path)
         .map_err(|e| format!("无法打开规则写锁：{e}"))?;
-    lock.try_lock()
-        .map_err(|_| "另一个窗口正在保存或同步全局规则，请稍后重试".to_string())?;
-    Ok(lock)
+    // 持锁方只做几毫秒的文件读写：短暂重试，避免一次撞锁就中止内核启动。
+    for attempt in 0..3 {
+        if lock.try_lock().is_ok() {
+            return Ok(lock);
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    Err("另一个窗口正在保存或同步全局规则，请稍后重试".to_string())
 }
 
 fn validate_global(text: &str) -> Result<(), String> {
@@ -144,6 +160,62 @@ fn validate_global(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 中央文件的三种状态：缺失、可读（内容可能不合规）、不可读。
+enum Central {
+    Missing,
+    Text {
+        text: String,
+        revision: String,
+        problem: Option<String>,
+    },
+    Unreadable(String),
+}
+
+/// 与 [`read_text`] 同一套安全检查，但把「内容不合规」降级成 `problem`，
+/// 让设置页仍能加载、用户改好再存；只有读不出来才拒绝。
+fn read_central(root: &Path) -> Result<Central, String> {
+    let path = authority_path(root);
+    if !safe_dir(root, path.parent().ok_or("规则路径缺少父目录")?, false)? {
+        return Ok(Central::Missing);
+    }
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !is_link(&meta) => {}
+        Ok(_) => {
+            return Ok(Central::Unreadable(
+                "全局规则文件不是普通文件，已保留原数据".into(),
+            ))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Central::Missing),
+        Err(e) => return Err(format!("无法检查规则文件：{e}")),
+    }
+    let file = retry_transient_io(&mut || File::open(&path))
+        .map_err(|e| format!("无法读取规则文件：{e}"))?;
+    let mut bytes = Vec::new();
+    file.take((CENTRAL_READ_MAX + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("无法读取规则文件：{e}"))?;
+    if bytes.len() > CENTRAL_READ_MAX {
+        return Ok(Central::Unreadable(format!(
+            "全局规则文件超过 {} MiB，请手动删除或清空后重新保存",
+            CENTRAL_READ_MAX / 1024 / 1024
+        )));
+    }
+    let revision = digest::hex(&Sha256::digest(&bytes)[..]);
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(Central::Text {
+            text: String::new(),
+            revision,
+            problem: Some("全局规则文件不是有效 UTF-8，已保留原数据".into()),
+        });
+    };
+    let problem = validate_global(&text).err();
+    Ok(Central::Text {
+        text,
+        revision,
+        problem,
+    })
+}
+
 /// Parse the leading block. `check_hash=false` is allowed only after explicit conflict resolution.
 fn split_block(current: &str, check_hash: bool) -> Result<(&str, &str, Option<String>), String> {
     let (bom, mut local) = if let Some(local) = current.strip_prefix('\u{feff}') {
@@ -154,6 +226,8 @@ fn split_block(current: &str, check_hash: bool) -> Result<(&str, &str, Option<St
     let mut applied = None;
     if local.starts_with(BEGIN) {
         let (header, rest) = local.split_once('\n').ok_or("全局规则区块标记不完整")?;
+        // 编辑器整份存成 CRLF 后头行与结束标记都带 \r，解析必须容忍。
+        let header = header.strip_suffix('\r').unwrap_or(header);
         let value = header
             .strip_prefix(BEGIN)
             .and_then(|s| s.strip_suffix(" -->"))
@@ -165,7 +239,13 @@ fn split_block(current: &str, check_hash: bool) -> Result<(&str, &str, Option<St
         {
             return Err("全局规则区块摘要无效".into());
         }
-        let (body, tail) = rest.split_once(END).ok_or("全局规则区块结束标记缺失")?;
+        let (body, tail) = rest
+            .split_once(END.trim_end_matches('\n'))
+            .ok_or("全局规则区块结束标记缺失")?;
+        let tail = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix('\n'))
+            .unwrap_or(tail);
         if body.contains(RESERVED) || (check_hash && hash(body) != value) {
             return Err("全局规则区块被修改，需确认后重新应用".into());
         }
@@ -229,7 +309,6 @@ fn project(
 struct Receipt {
     global_revision: String,
     managed: Option<String>,
-    file_digest: String,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -290,14 +369,23 @@ pub(crate) fn apply_before_start(family: &str, id: &str) -> Result<(), String> {
         }
         return Ok(());
     }
-    let _guard = lock_authority(&root)?;
-    let global =
-        read_text(&root, &authority_path(&root), GLOBAL_MAX)?.ok_or("全局规则文件已缺失")?;
-    let current = read_text(&root, &target.file, EFFECTIVE_MAX)?.unwrap_or_default();
-    let receipt = read_json::<Receipt>(&root, &target.receipt)?;
+    project_before_start(&root, &target).map_err(|problem| {
+        format!(
+            "{problem}（{}）；可在设置 → 全局规则查看详情，无法自动处理时请手动修复该文件",
+            target.file.display()
+        )
+    })
+}
+
+/// 投影、备份、回读校验与回执；错误信息由调用方补上目标文件路径。
+fn project_before_start(root: &Path, target: &NativePaths) -> Result<(), String> {
+    let _guard = lock_authority(root)?;
+    let global = read_text(root, &authority_path(root), GLOBAL_MAX)?.ok_or("全局规则文件已缺失")?;
+    let current = read_text(root, &target.file, EFFECTIVE_MAX)?.unwrap_or_default();
+    let receipt = read_json::<Receipt>(root, &target.receipt)?;
     let revision = hash(&global);
     let file_digest = hash(&current);
-    let pending = read_json::<Resolution>(&root, &target.resolution)?;
+    let pending = read_json::<Resolution>(root, &target.resolution)?;
     // Intent is compare-and-apply, not standing permission to discard later edits.
     let mode = pending
         .as_ref()
@@ -313,36 +401,38 @@ pub(crate) fn apply_before_start(family: &str, id: &str) -> Result<(), String> {
         let backup = target
             .receipt
             .with_file_name(format!("global-agents-backup-{file_digest}.md"));
-        match read_text(&root, &backup, EFFECTIVE_MAX)? {
+        match read_text(root, &backup, EFFECTIVE_MAX)? {
             Some(existing) if existing != current => {
                 return Err("规则备份内容不一致，已取消应用".into())
             }
             Some(_) => {}
-            None => write_text(&root, &backup, &current)?,
+            None => write_text(root, &backup, &current)?,
         }
     }
     if next.content != current {
-        write_text(&root, &target.file, &next.content)?;
+        write_text(root, &target.file, &next.content)?;
     }
-    let actual = read_text(&root, &target.file, EFFECTIVE_MAX)?.unwrap_or_default();
+    let actual = read_text(root, &target.file, EFFECTIVE_MAX)?.unwrap_or_default();
     if actual != next.content {
         return Err("全局规则写入后复查不一致，请重试".into());
     }
     let confirmed = Receipt {
         global_revision: revision,
         managed: next.managed,
-        file_digest: hash(&actual),
     };
     if receipt.as_ref().is_none_or(|old| {
-        old.global_revision != confirmed.global_revision
-            || old.managed != confirmed.managed
-            || old.file_digest != confirmed.file_digest
+        old.global_revision != confirmed.global_revision || old.managed != confirmed.managed
     }) {
-        put_json(&root, &target.receipt, &confirmed)?;
+        put_json(root, &target.receipt, &confirmed)?;
     }
-    // Stale intent is harmless (digest-gated); remove it only after confirmed success.
+    // Stale intent is harmless (digest-gated); a failed removal must not undo a confirmed projection.
     if pending.is_some() {
-        fs::remove_file(&target.resolution).map_err(|e| format!("清理规则确认记录失败：{e}"))?;
+        if let Err(error) = retry_transient_io(&mut || fs::remove_file(&target.resolution)) {
+            crate::shell::shell_events::record(
+                "global-agents",
+                &format!("规则确认记录未能清理：{error}"),
+            );
+        }
     }
     Ok(())
 }
@@ -365,6 +455,7 @@ pub(crate) struct GlobalView {
     max_bytes: usize,
     instances: Vec<InstanceView>,
     instances_error: Option<String>,
+    problem: Option<String>,
 }
 #[derive(Serialize)]
 pub(crate) struct Preview {
@@ -400,11 +491,15 @@ fn registered(family: &str, id: &str) -> Result<NativePaths, String> {
 pub(crate) fn get() -> Result<GlobalView, String> {
     let root = paths::xlink_home();
     let path = authority_path(&root);
-    let global = read_text(&root, &path, GLOBAL_MAX)?;
-    if let Some(text) = &global {
-        validate_global(text)?;
-    }
-    let revision = global.as_deref().map(hash);
+    let (global, revision, problem, exists) = match read_central(&root)? {
+        Central::Missing => (None, None, None, false),
+        Central::Unreadable(problem) => (None, None, Some(problem), true),
+        Central::Text {
+            text,
+            revision,
+            problem,
+        } => (Some(text), Some(revision), problem, true),
+    };
     let mut instances = Vec::new();
     let (registered, instances_error) = match records() {
         Ok(r) => (r, None),
@@ -417,7 +512,7 @@ pub(crate) fn get() -> Result<GlobalView, String> {
             let applied = receipt.as_ref().map(|r| r.global_revision.clone());
             let Some(global) = &global else {
                 return if receipt.is_some() {
-                    Err("中央文件缺失；未删除原生规则".into())
+                    Err("中央规则文件缺失或不可用；未删除原生规则".into())
                 } else {
                     Ok(("unconfigured", "尚未启用全局规则".into(), None))
                 };
@@ -462,13 +557,14 @@ pub(crate) fn get() -> Result<GlobalView, String> {
         });
     }
     Ok(GlobalView {
-        exists: global.is_some(),
+        exists,
         text: global.unwrap_or_default(),
         revision,
         path: path.to_string_lossy().into_owned(),
         max_bytes: GLOBAL_MAX,
         instances,
         instances_error,
+        problem,
     })
 }
 
@@ -478,11 +574,21 @@ pub(crate) fn save(text: String, expected_revision: Option<String>) -> Result<Gl
     {
         let _guard = lock_authority(&root)?;
         let path = authority_path(&root);
-        let previous = read_text(&root, &path, GLOBAL_MAX)?;
-        if previous.as_deref().map(hash) != expected_revision {
+        let (current, unchanged) = match read_central(&root)? {
+            Central::Missing => (None, false),
+            Central::Text {
+                text: old,
+                revision,
+                ..
+            } => (Some(revision), old == text),
+            Central::Unreadable(problem) => {
+                return Err(format!("{problem}；请手动删除或修复该文件后重试"))
+            }
+        };
+        if current.as_deref() != expected_revision.as_deref() {
             return Err("全局规则已被其他窗口或本地编辑修改，请重新读取后比较".into());
         }
-        if previous.as_deref() != Some(text.as_str()) {
+        if !unchanged {
             write_text(&root, &path, &text)?;
         }
     }
@@ -548,8 +654,9 @@ pub(crate) fn resolve_conflict(
     let root = paths::xlink_home();
     {
         let _guard = lock_authority(&root)?;
-        let target = registered(family, id)?;
         let current = preview(family, id)?;
+        // preview 已校验实例已注册；这里只需要它的解析路径。
+        let target = native_paths(family, id)?;
         if current.revision.as_deref() != Some(&expected_revision)
             || current.file_digest != expected_file_digest
             || !current.choices.contains(&mode)
@@ -570,7 +677,7 @@ pub(crate) fn resolve_conflict(
 }
 
 /// ACP consumes only the explicitly saved common text, never an instance-local or project file.
-pub(crate) fn acp_snapshot() -> Result<Option<(String, String)>, String> {
+pub(crate) fn acp_snapshot() -> Result<Option<String>, String> {
     let root = paths::xlink_home();
     let Some(text) = read_text(&root, &authority_path(&root), GLOBAL_MAX)? else {
         return Ok(None);
@@ -579,8 +686,7 @@ pub(crate) fn acp_snapshot() -> Result<Option<(String, String)>, String> {
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let revision = hash(&text);
-    Ok(Some((text, revision)))
+    Ok(Some(text))
 }
 
 pub(crate) fn open_dir() -> Result<PathBuf, String> {
@@ -651,24 +757,30 @@ mod tests {
         assert!(project(&"x".repeat(EFFECTIVE_MAX), "A", false, None).is_err());
         assert!(project("", RESERVED, false, None).is_err());
     }
+    struct TempGuard(PathBuf);
+    impl Drop for TempGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    /// 隔离的 XLink 根目录；`EnvGuard` 同时持住按 `paths::*` 解析路径的测试锁。
+    fn scratch(label: &str) -> (crate::tests::EnvGuard, TempGuard) {
+        let dir = TempGuard(std::env::temp_dir().join(format!(
+            "xlink-global-agents-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )));
+        fs::create_dir(&dir.0).unwrap();
+        let env = crate::tests::scoped_xlink_home(&dir.0);
+        (env, dir)
+    }
+
     #[test]
     fn isolated_file_roundtrip_rejects_stale_revision_and_cross_instance_conflict() {
-        struct TempGuard(PathBuf);
-        impl Drop for TempGuard {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = TempGuard(std::env::temp_dir().join(format!(
-                "xlink-global-agents-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            )));
-        fs::create_dir(&dir.0).unwrap();
-        let _guard = crate::tests::scoped_xlink_home(&dir.0);
+        let (_env, _dir) = scratch("roundtrip");
         let root = paths::xlink_home();
         let a = native_paths(instance::KERNEL_FAMILY_DSH, "test-a").unwrap();
         let b = native_paths(instance::KERNEL_FAMILY_MCODE, "test-b").unwrap();
@@ -752,5 +864,147 @@ mod tests {
             read_text(&root, &b.file, EFFECTIVE_MAX).unwrap().unwrap(),
             "Mini-local"
         );
+    }
+
+    #[test]
+    fn crlf_saved_block_still_parses_and_can_be_restored() {
+        let current = project("local", "A", false, None).unwrap().content;
+        let crlf = current.replace('\n', "\r\n");
+        // 整份存成 CRLF 后区块正文变了，摘要不再匹配，但标记本身必须能解析。
+        assert!(project(&crlf, "B", true, None).is_err());
+        let restored = project(&crlf, "B", true, Some(ResolutionMode::ReplaceBlock)).unwrap();
+        assert!(restored.content.contains("B\n"));
+        assert!(restored.content.ends_with("local"));
+        // 只有头行与结束标记变成 CRLF、正文未变时不该判冲突。
+        let mixed = current.replace(" -->\n", " -->\r\n");
+        assert_eq!(
+            project(&mixed, "B", true, None).unwrap().content,
+            restored.content
+        );
+    }
+
+    #[test]
+    fn conflict_resolution_requires_matching_digests_and_a_listed_choice() {
+        let (_env, _dir) = scratch("resolve");
+        let root = paths::xlink_home();
+        let mut registry = instance::InstanceRegistry::default();
+        registry.instances.push(instance::InstanceRecord::new(
+            "test-c",
+            instance::KERNEL_FAMILY_DSH,
+            4321,
+            0,
+        ));
+        instance::save_registry(&registry).unwrap();
+        let target = native_paths(instance::KERNEL_FAMILY_DSH, "test-c").unwrap();
+        write_text(&root, &target.file, "local").unwrap();
+        save("A".into(), None).unwrap();
+        apply_before_start(instance::KERNEL_FAMILY_DSH, "test-c").unwrap();
+        let projected = read_text(&root, &target.file, EFFECTIVE_MAX)
+            .unwrap()
+            .unwrap();
+        write_text(&root, &target.file, &projected.replace("A\n", "edit\n")).unwrap();
+        assert!(apply_before_start(instance::KERNEL_FAMILY_DSH, "test-c").is_err());
+        let view = preview(instance::KERNEL_FAMILY_DSH, "test-c").unwrap();
+        assert_eq!(view.choices, vec![ResolutionMode::ReplaceBlock]);
+        let revision = view.revision.clone().unwrap();
+        // 过期摘要与未列出的模式都必须被拒，且不留下决定文件。
+        assert!(resolve_conflict(
+            instance::KERNEL_FAMILY_DSH,
+            "test-c",
+            ResolutionMode::ReplaceBlock,
+            revision.clone(),
+            "0".repeat(64),
+        )
+        .is_err());
+        assert!(resolve_conflict(
+            instance::KERNEL_FAMILY_DSH,
+            "test-c",
+            ResolutionMode::PromoteIdentical,
+            revision.clone(),
+            view.file_digest.clone(),
+        )
+        .is_err());
+        assert!(!target.resolution.exists());
+        resolve_conflict(
+            instance::KERNEL_FAMILY_DSH,
+            "test-c",
+            ResolutionMode::ReplaceBlock,
+            revision,
+            view.file_digest.clone(),
+        )
+        .unwrap();
+        assert!(target.resolution.exists());
+        apply_before_start(instance::KERNEL_FAMILY_DSH, "test-c").unwrap();
+        assert!(!target.resolution.exists());
+        let restored = read_text(&root, &target.file, EFFECTIVE_MAX)
+            .unwrap()
+            .unwrap();
+        assert!(restored.contains("A\n") && restored.ends_with("local"));
+    }
+
+    #[test]
+    fn refuses_non_utf8_readonly_and_linked_targets() {
+        let (_env, _dir) = scratch("refusals");
+        let root = paths::xlink_home();
+        let target = native_paths(instance::KERNEL_FAMILY_DSH, "test-d").unwrap();
+        fs::create_dir_all(target.file.parent().unwrap()).unwrap();
+        // 非 UTF-8：报错且原字节保留。
+        fs::write(&target.file, [0xff, 0xfe, b'x']).unwrap();
+        assert!(read_text(&root, &target.file, EFFECTIVE_MAX).is_err());
+        assert_eq!(fs::read(&target.file).unwrap(), [0xff, 0xfe, b'x']);
+        // 只读：拒绝写入且内容不变。
+        write_text(&root, &target.file, "local").unwrap();
+        let mut permissions = fs::metadata(&target.file).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&target.file, permissions).unwrap();
+        assert!(write_text(&root, &target.file, "changed").is_err());
+        assert_eq!(fs::read_to_string(&target.file).unwrap(), "local");
+        let mut permissions = fs::metadata(&target.file).unwrap().permissions();
+        permissions.set_readonly(false);
+        fs::set_permissions(&target.file, permissions).unwrap();
+        // 目录链接指向外部：拒绝写入，外部文件不变。
+        let outside = std::env::temp_dir().join(format!(
+            "xlink-global-agents-outside-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join(FILE_NAME), "outside").unwrap();
+        let home = paths::instance_dsh_home(instance::KERNEL_FAMILY_DSH, "test-e");
+        fs::create_dir_all(home.parent().unwrap()).unwrap();
+        crate::shell::link::make_junction(&outside, &home).unwrap();
+        assert!(write_text(&root, &home.join(FILE_NAME), "changed").is_err());
+        assert_eq!(
+            fs::read_to_string(outside.join(FILE_NAME)).unwrap(),
+            "outside"
+        );
+        crate::shell::link::remove_dir_link(&home).unwrap();
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_broken_central_file_still_loads_and_can_be_repaired() {
+        let (_env, _dir) = scratch("repair");
+        let root = paths::xlink_home();
+        let path = authority_path(&root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // 记事本 / Windows PowerShell 5.1 写出的非 UTF-8 中央文件。
+        fs::write(&path, [0xff, 0xfe, b'x']).unwrap();
+        assert!(apply_before_start(instance::KERNEL_FAMILY_DSH, "test-f").is_err());
+        let view = get().unwrap();
+        assert!(view.text.is_empty() && view.revision.is_some() && view.problem.is_some());
+        assert!(save("fixed".into(), Some("0".repeat(64))).is_err());
+        let fixed = save("fixed".into(), view.revision.clone()).unwrap();
+        assert_eq!(fixed.text, "fixed");
+        assert!(fixed.problem.is_none());
+        // 超过 16 KiB 的 UTF-8 中央文件照样能加载并改好。
+        let big = "中".repeat(6000);
+        write_text(&root, &path, &big).unwrap();
+        let view = get().unwrap();
+        assert!(view.problem.is_some() && view.text.len() == big.len());
+        assert!(save("trimmed".into(), view.revision.clone())
+            .unwrap()
+            .problem
+            .is_none());
+        apply_before_start(instance::KERNEL_FAMILY_DSH, "test-f").unwrap();
     }
 }
