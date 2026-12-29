@@ -942,6 +942,8 @@ mod tests {
         assert!(restored.contains("A\n") && restored.ends_with("local"));
     }
 
+    // Windows 只能通过 set_readonly(false) 清除只读属性；Unix 分支已改用 PermissionsExt。
+    #[allow(clippy::permissions_set_readonly_false)]
     #[test]
     fn refuses_non_utf8_readonly_and_linked_targets() {
         let (_env, _dir) = scratch("refusals");
@@ -959,9 +961,19 @@ mod tests {
         fs::set_permissions(&target.file, permissions).unwrap();
         assert!(write_text(&root, &target.file, "changed").is_err());
         assert_eq!(fs::read_to_string(&target.file).unwrap(), "local");
-        let mut permissions = fs::metadata(&target.file).unwrap().permissions();
-        permissions.set_readonly(false);
-        fs::set_permissions(&target.file, permissions).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&target.file).unwrap().permissions();
+            permissions.set_mode(permissions.mode() | 0o200);
+            fs::set_permissions(&target.file, permissions).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut permissions = fs::metadata(&target.file).unwrap().permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(&target.file, permissions).unwrap();
+        }
         // 目录链接指向外部：拒绝写入，外部文件不变。
         let outside = std::env::temp_dir().join(format!(
             "xlink-global-agents-outside-{}",
