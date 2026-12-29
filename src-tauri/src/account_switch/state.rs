@@ -101,6 +101,12 @@ pub(crate) struct SwitchState {
     /// MiniMax 国内站独立的用量阈值配置，与 OpenCode 互不干扰。
     #[serde(default)]
     pub(crate) minimax_cn_usage_guard: UsageGuard,
+    /// OpenCode 用量阈值换号后「用到用完再换」的账号 ID；MiniMax-CN 使用独立字段。
+    #[serde(default)]
+    pub(crate) opencode_usage_guard_hold: Option<String>,
+    /// MiniMax 国内站「用到用完再换」的账号 ID。
+    #[serde(default)]
+    pub(crate) minimax_cn_usage_guard_hold: Option<String>,
     /// ChatGPT 账号自定义别名（sub -> 别名）；空别名不写入，恢复默认。
     #[serde(default)]
     pub(crate) chatgpt_aliases: HashMap<String, String>,
@@ -293,6 +299,23 @@ impl SwitchState {
         match provider {
             Provider::Chatgpt | Provider::Opencode => &mut self.usage_guard,
             Provider::MinimaxCn => &mut self.minimax_cn_usage_guard,
+        }
+    }
+
+    /// 用量阈值换号换过去的账号：一直用到额度用尽，不再按阈值提前换。
+    pub(crate) fn usage_guard_hold_for(&self, provider: Provider) -> Option<&str> {
+        match provider {
+            Provider::Chatgpt => None,
+            Provider::Opencode => self.opencode_usage_guard_hold.as_deref(),
+            Provider::MinimaxCn => self.minimax_cn_usage_guard_hold.as_deref(),
+        }
+    }
+
+    pub(crate) fn set_usage_guard_hold_for(&mut self, provider: Provider, value: Option<String>) {
+        match provider {
+            Provider::Chatgpt => {}
+            Provider::Opencode => self.opencode_usage_guard_hold = value,
+            Provider::MinimaxCn => self.minimax_cn_usage_guard_hold = value,
         }
     }
 }

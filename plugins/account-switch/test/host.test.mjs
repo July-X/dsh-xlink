@@ -272,6 +272,7 @@ test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透
   };
 
   await finish({ config: { provider: 'xlink-openai-chatgpt' }, reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } } }, next);
+  await finish({ config: { provider: 'xlink-openai-chatgpt' }, reason: { kind: 'error', failure: { code: 'SERVER' } } }, next);
   await finish({ config: { provider: 'xlink-openai-chatgpt' }, reason: { kind: 'aborted', failure: { code: 'QUOTA' } } }, next);
   await finish({ config: { provider: 'other-provider' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } }, next);
   assert.equal(nextCalls, 3);
@@ -299,6 +300,32 @@ test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透
     next,
   );
   assert.deepEqual(capped, { kind: 'next' });
+});
+
+test('RATE_LIMIT 也上报 quotaHit 并标记 rateLimited，由 broker 决定是否换号', async () => {
+  const quotaBodies = [];
+  const { listeners } = makeHarness({
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/quotaHit')) {
+        quotaBodies.push(body);
+        return { retry: false, reason: 'rate-limit-not-exhausted' };
+      }
+      return { ok: true };
+    },
+  });
+  const result = await listeners.get('agent/request-finish')({
+    agent: { id: 'a1' }, turn: 1, step: 1, attemptId: 's:1', startTime: 100,
+    config: { provider: 'xlink-openai-chatgpt' },
+    reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } },
+  }, () => 'pass');
+  assert.equal(result, 'pass');
+  assert.deepEqual(quotaBodies, [{
+    provider: 'xlink-openai-chatgpt',
+    instance: 'dsh/default',
+    attemptId: 's:1',
+    startTime: 100,
+    rateLimited: true,
+  }]);
 });
 
 test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key 指纹', async () => {
@@ -886,6 +913,7 @@ test('MiniMax-CN QUOTA 切换重试并在 beforeResend 强制同步新 Key', asy
     instance: 'dsh/default',
     attemptId: 'mm:1',
     startTime: 100,
+    rateLimited: false,
   }]);
   assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
 
@@ -905,8 +933,9 @@ test('MiniMax-CN QUOTA 切换重试并在 beforeResend 强制同步新 Key', asy
     config: { provider: 'minimax-cn' },
     reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } },
   }, () => 'pass');
-  assert.equal(rateLimit, 'pass');
-  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
+  assert.equal(rateLimit.kind, 'retry');
+  assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 2);
+  assert.equal(quotaBodies[1].rateLimited, true, '限流上报必须带 rateLimited 标记');
 });
 
 test('MiniMax-CN 握手 minimaxCn 未就绪时保留原错误', async () => {

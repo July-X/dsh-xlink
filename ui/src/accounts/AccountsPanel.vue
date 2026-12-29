@@ -33,7 +33,7 @@ import {
 const MAX_ACCOUNTS_PER_PROVIDER = 2;
 
 const POLICY_TIP =
-  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站达到 5h / 7d（周）阈值也会提前切换。不跨厂商、不自动改模型。';
+  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站的当前号达到 5h / 7d（周）阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个。不跨厂商、不自动改模型。';
 
 const REASON_LABELS = {
   'quota-switched': '额度用尽，已自动切换',
@@ -66,7 +66,7 @@ const KEY_SECTIONS = [
     guardScope: '仅 OpenCode · 需开启上方自动切换',
     guardAriaLabel: '按用量提前切换 OpenCode 账号',
     guardHint:
-      '默认 80%。仅按 5h / 7d 已用比例触发；查询失败时保留原账号，仍由额度用尽自动切换兜底。',
+      '默认 80%。当前号达到阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个；查询失败时保留原账号。',
     thresholdLabels: ['5h ≥', '7d ≥'],
     emptyText: '尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
     unmanagedText: '检测到工作台正在使用未导入的 OpenCode Key',
@@ -88,7 +88,7 @@ const KEY_SECTIONS = [
     guardStoreKey: 'minimaxCnUsageGuard',
     guardScope: '仅 MiniMax 国内站 · 需开启上方自动切换',
     guardAriaLabel: '按用量提前切换 MiniMax（国内站）账号',
-    guardHint: '适用于 MiniMax 套餐（5h / 周限额），按量 Key 自动跳过。默认 80%；查询失败时保留原账号，仍由额度用尽自动切换兜底。',
+    guardHint: '适用于 MiniMax 套餐（5h / 周限额），按量 Key 自动跳过。默认 80%；当前号达到阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个；查询失败时保留原账号。',
     thresholdLabels: ['5h ≥', '周 ≥'],
     emptyText:
       '尚未添加 MiniMax（国内站）API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',

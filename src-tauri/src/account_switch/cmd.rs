@@ -360,6 +360,8 @@ pub async fn account_switch_set_enabled(
             &[Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn],
             |st| {
                 st.enabled = enabled;
+                st.set_usage_guard_hold_for(Provider::Opencode, None);
+                st.set_usage_guard_hold_for(Provider::MinimaxCn, None);
                 if !enabled {
                     let now = now_ms();
                     st.set_floor_for(Provider::Chatgpt, Some(now));
@@ -439,11 +441,15 @@ pub async fn account_switch_set_usage_guard(
     let p = key_pool_provider(provider.as_deref().unwrap_or("opencode"))?;
     crate::commands::blocking(move || {
         mutate_state(&app, &[p], |st| {
+            let was_enabled = st.usage_guard_for(p).enabled;
             *st.usage_guard_for_mut(p) = UsageGuard {
                 enabled,
                 five_hour_percent,
                 seven_day_percent,
             };
+            if was_enabled != enabled {
+                st.set_usage_guard_hold_for(p, None);
+            }
         })
     })
     .await
@@ -589,6 +595,7 @@ fn switch_key_account_inner(
         let now = now_ms();
         let prev = st.active_for(p).map(str::to_string);
         st.set_active_for(p, Some(id.to_string()));
+        st.set_usage_guard_hold_for(p, None);
         st.set_floor_for(p, Some(now));
         st.set_active_changed_at_for(p, Some(now));
         st.revision = st.revision.wrapping_add(1);

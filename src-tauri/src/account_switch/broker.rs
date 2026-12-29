@@ -753,6 +753,9 @@ struct QuotaHitRequest {
     start_time: u64,
     #[serde(default)]
     reset_at_ms: Option<u64>,
+    /// `RATE_LIMIT`（429）上报：多数是临时限流，先用用量读数确认额度用尽才换号。
+    #[serde(default)]
+    rate_limited: bool,
 }
 
 fn mark_handled(rt: &mut RuntimeState, key: (String, u64, String)) {
@@ -814,6 +817,30 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     };
     if req.instance != scope {
         return serde_json::json!({ "retry": false, "reason": "instance-mismatch" });
+    }
+    let mut req = req;
+    if req.rate_limited {
+        let mode = crate::shell::settings::current_mode().as_str().to_string();
+        let xlink_home = crate::shell::paths::xlink_home();
+        match rate_limit_exhausted_reset_at(
+            provider,
+            &state::state_file(),
+            &|| {
+                let kind = provider.vault_kind().expect("API Key 池必须有 vault");
+                opencode_vault::load_accounts_with_kind(
+                    kind,
+                    &opencode_vault::vault_file_for(kind),
+                    &mode,
+                    &xlink_home,
+                    crate::openai::vault::keyring_get,
+                )
+            },
+            &|key| fetch_key_usage(provider, key),
+            &now_ms,
+        ) {
+            Ok(until) => req.reset_at_ms = Some(until),
+            Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
+        }
     }
     let attempt = {
         let rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
@@ -994,6 +1021,7 @@ fn commit_quota_hit(
                 QuotaPool::Chatgpt(None) => true,
                 QuotaPool::KeyPool(key_provider, _) => {
                     st.set_active_for(*key_provider, Some(target_id.clone()));
+                    st.set_usage_guard_hold_for(*key_provider, Some(target_id.clone()));
                     st.revision = st.revision.wrapping_add(1);
                     false
                 }
@@ -1306,6 +1334,62 @@ fn load_usage_reading(
     Some(reading)
 }
 
+fn fetch_key_usage(provider: Provider, key: &str) -> FetchOutcome {
+    match provider {
+        Provider::Opencode => crate::usage::subscription_opencode::fetch(key),
+        Provider::MinimaxCn => crate::usage::subscription::fetch_minimax(
+            crate::usage::subscription::PROVIDER_MINIMAX_CN,
+            key,
+        ),
+        Provider::Chatgpt => unreachable!("ChatGPT 不使用 API Key 用量"),
+    }
+}
+
+/// 限流（429）按额度用尽处理的门槛：任一窗口已用 ≥98%（剩余 ≤2%，界面四舍五入后显示 1% 或 0%）。
+const USAGE_EXHAUSTED_PERCENT: u8 = 98;
+
+/// 限流是否其实是额度用尽：读当前号用量，命中门槛才放行换号，并返回应冷却到的重置时刻。
+/// 不满足时返回原因，调用方直接透传原错误，避免临时限流误冷却账号。
+fn rate_limit_exhausted_reset_at(
+    provider: Provider,
+    state_path: &Path,
+    load_vault: &dyn Fn() -> Result<opencode_vault::OpencodeAccounts, String>,
+    fetch: &dyn Fn(&str) -> FetchOutcome,
+    now: &dyn Fn() -> u64,
+) -> Result<u64, &'static str> {
+    if !provider.is_key_pool() {
+        return Err("rate-limit-unverified");
+    }
+    let (api_key, fingerprint) = {
+        let _state = state::state_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let st = state::load_state(state_path).map_err(|_| "state-unavailable")?;
+        if !st.enabled {
+            return Err("disabled");
+        }
+        let active_id = st.active_for(provider).ok_or("not-signed-in")?;
+        let accounts = load_vault().map_err(|_| "vault-unavailable")?;
+        let api_key = accounts
+            .entries
+            .get(active_id)
+            .ok_or("active-key-unavailable")?
+            .api_key
+            .trim()
+            .to_string();
+        let fingerprint = state::key_fingerprint(&api_key).ok_or("active-key-unavailable")?;
+        (api_key, fingerprint)
+    };
+    let reading =
+        load_usage_reading(&fingerprint, &api_key, now, fetch).ok_or("usage-unavailable")?;
+    let exhausted = UsageGuard {
+        enabled: true,
+        five_hour_percent: USAGE_EXHAUSTED_PERCENT,
+        seven_day_percent: USAGE_EXHAUSTED_PERCENT,
+    };
+    usage_guard_reset_at(&reading, &exhausted, now()).ok_or("rate-limit-not-exhausted")
+}
+
 #[derive(Clone)]
 struct UsageGuardSnapshot {
     active_id: String,
@@ -1313,6 +1397,40 @@ struct UsageGuardSnapshot {
     fingerprint: String,
     revision: u64,
     guard: UsageGuard,
+    /// 未暂停、未冷却且有指纹的候选账号（ID, Key），供命中阈值后比较剩余额度。
+    candidates: Vec<(String, String)>,
+}
+
+/// 阈值换号的候选：按保存顺序列出未暂停、未冷却且有指纹的账号（不含 active）。
+fn usage_guard_candidates(
+    state: &SwitchState,
+    provider: Provider,
+    active: &str,
+    accounts: &opencode_vault::OpencodeAccounts,
+    now: u64,
+) -> Vec<(String, String)> {
+    let ids: Vec<String> = accounts.entries.keys().cloned().collect();
+    let paused = state.paused_for(provider);
+    let cooldowns = state.cooldowns_for(provider);
+    effective_order(state.order_for(provider), &ids)
+        .into_iter()
+        .filter(|id| id != active)
+        .filter(|id| !paused.iter().any(|p| p == id))
+        .filter(|id| !cooldowns.get(id).is_some_and(|until| *until > now))
+        .filter_map(|id| {
+            let key = accounts.entries.get(&id)?.api_key.trim().to_string();
+            state::key_fingerprint(&key).map(|_| (id, key))
+        })
+        .collect()
+}
+
+/// 最紧窗口的剩余百分比；没有可靠读数时没有值。
+fn bottleneck_remaining(reading: &UsageReading) -> Option<f64> {
+    [reading.five_hour.as_ref(), reading.seven_day.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|window| 100.0 - window.used_percent)
+        .reduce(f64::min)
 }
 
 fn usage_guard_snapshot(
@@ -1339,13 +1457,20 @@ fn usage_guard_snapshot(
     let Some(fingerprint) = state::key_fingerprint(&entry.api_key) else {
         return Err("active-key-unavailable");
     };
-    next_switch_candidate(st, provider, &active_id, &vault_candidates(accounts), now)?;
+    if st.usage_guard_hold_for(provider) == Some(active_id.as_str()) {
+        return Err("held");
+    }
+    let candidates = usage_guard_candidates(st, provider, &active_id, accounts, now);
+    if candidates.is_empty() {
+        return Err("no-other-account");
+    }
     Ok(UsageGuardSnapshot {
         active_id,
         api_key: entry.api_key.trim().to_string(),
         fingerprint,
         revision: st.revision,
         guard: st.usage_guard_for(provider).clone(),
+        candidates,
     })
 }
 
@@ -1400,6 +1525,26 @@ fn handle_usage_guard_for(
     let Some(until) = usage_guard_reset_at(&reading, &snapshot.guard, now()) else {
         return usage_guard_reply(false, "below-threshold");
     };
+    // 按量选号：只换到剩余额度比当前号多的候选里剩余最多的那个，没有就保持当前号。
+    let current_left = bottleneck_remaining(&reading).unwrap_or(0.0);
+    let mut best: Option<(f64, String)> = None;
+    for (id, key) in &snapshot.candidates {
+        let Some(fingerprint) = state::key_fingerprint(key) else {
+            continue;
+        };
+        let Some(left) = load_usage_reading(&fingerprint, key, now, fetch)
+            .as_ref()
+            .and_then(bottleneck_remaining)
+        else {
+            continue;
+        };
+        if left > current_left && best.as_ref().is_none_or(|(top, _)| left > *top) {
+            best = Some((left, id.clone()));
+        }
+    }
+    let Some((_, best_id)) = best else {
+        return usage_guard_reply(false, "no-better-account");
+    };
 
     let _serial = provider_lock(provider)
         .lock()
@@ -1434,7 +1579,11 @@ fn handle_usage_guard_for(
         &st,
         provider,
         Some(&snapshot.active_id),
-        &vault_candidates(&accounts),
+        &[CandidateInfo {
+            id: best_id,
+            available: true,
+            reauth_required: false,
+        }],
         false,
         now,
         Some(until),
@@ -1454,6 +1603,7 @@ fn handle_usage_guard_for(
     st.set_active_for(provider, Some(next_active.clone()));
     st.revision = st.revision.wrapping_add(1);
     st.set_active_changed_at_for(provider, Some(now));
+    st.set_usage_guard_hold_for(provider, Some(next_active.clone()));
     st.cooldowns_for_mut(provider)
         .insert(snapshot.active_id.clone(), until);
     st.record_result(SwitchResult {
@@ -1539,14 +1689,7 @@ pub(crate) fn handle_usage_guard(scope: &str, body: &[u8]) -> serde_json::Value 
                 crate::openai::vault::keyring_get,
             )
         },
-        &|key| match provider {
-            Provider::Opencode => crate::usage::subscription_opencode::fetch(key),
-            Provider::MinimaxCn => crate::usage::subscription::fetch_minimax(
-                crate::usage::subscription::PROVIDER_MINIMAX_CN,
-                key,
-            ),
-            Provider::Chatgpt => unreachable!("ChatGPT 不使用 API Key 用量阈值"),
-        },
+        &|key| fetch_key_usage(provider, key),
         &|| now_ms(),
         &|path, st| state::save_state(path, st),
         &|| emit_changed(Some(provider)),
@@ -1682,6 +1825,7 @@ mod tests {
                     attempt_id: id.into(),
                     start_time: 1,
                     reset_at_ms: None,
+                    rate_limited: false,
                 };
                 let pool = if provider.is_key_pool() {
                     QuotaPool::KeyPool(provider, oc_pool(&[("a", "key-a"), ("b", "key-b")]))
@@ -1915,6 +2059,7 @@ mod tests {
                 attempt_id: "turn".into(),
                 start_time: 0,
                 reset_at_ms: None,
+                rate_limited: false,
             };
             let mut changed = false;
             let result = commit_quota_hit(
@@ -2778,16 +2923,20 @@ mod tests {
         let fetched = std::cell::Cell::new(0usize);
         let fetch = |key: &str| {
             fetched.set(fetched.get() + 1);
-            assert_eq!(key, key_a.trim());
-            plan_outcome(vec![
-                usage_tier("5h", 20.0, Some(now + 7_000)),
-                usage_tier("7d", 20.0, Some(now + 70_000)),
-            ])
+            if key == key_a.trim() {
+                plan_outcome(vec![
+                    usage_tier("5h", 20.0, Some(now + 7_000)),
+                    usage_tier("7d", 20.0, Some(now + 70_000)),
+                ])
+            } else {
+                assert_eq!(key, key_b.trim());
+                plan_outcome(vec![usage_tier("5h", 90.0, Some(now + 9_000))])
+            }
         };
         let state_path = usage_test_state_path("success");
         let (response, saved, emitted) =
             run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
-        assert_eq!(fetched.get(), 1);
+        assert_eq!(fetched.get(), 2);
         assert_eq!(response["switched"], true);
         assert_eq!(response["activeAccountId"], "oc-d");
         assert_eq!(response["revision"], 4);
@@ -2796,6 +2945,7 @@ mod tests {
         assert_eq!(saved.active_changed_at.opencode, Some(now));
         assert_eq!(saved.cooldowns.opencode.get("oc-a"), Some(&(now + 70_000)));
         assert!(!saved.cooldowns.opencode.contains_key("oc-d"));
+        assert_eq!(saved.opencode_usage_guard_hold.as_deref(), Some("oc-d"));
         let result = saved.last_result.expect("last result");
         assert_eq!(result.at, now);
         assert_eq!(result.provider, "opencode");
@@ -2804,6 +2954,195 @@ mod tests {
         assert_eq!(result.to.as_deref(), Some("oc-d"));
         assert_eq!(result.reason, "usage-threshold-switched");
         assert_eq!(emitted, 1);
+    }
+
+    #[test]
+    fn rate_limit_switches_only_when_usage_confirms_exhaustion() {
+        let now = 130_000u64;
+        let key_a = unique_usage_key("rate-limit");
+        let accounts = oc_pool(&[("oc-a", key_a.as_str()), ("oc-b", "sk-rl-other")]);
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.opencode_active = Some("oc-a".into());
+        let state_path = usage_test_state_path("rate-limit");
+        state::save_state(&state_path, &st).unwrap();
+        let load = || Ok(accounts.clone());
+        let weekly = |remaining: f64| {
+            move |_: &str| plan_outcome(vec![usage_tier("7d", remaining, Some(now + 90_000))])
+        };
+        // 剩余 2%（界面四舍五入显示 1%）即视为用尽，冷却到该窗口重置。
+        let until = rate_limit_exhausted_reset_at(
+            Provider::Opencode,
+            &state_path,
+            &load,
+            &weekly(2.0),
+            &|| now,
+        )
+        .unwrap();
+        assert_eq!(until, now + 90_000);
+        // 同一读数下 2.1% 剩余不算用尽；ChatGPT 没有用量读数，无法核实。
+        assert_eq!(
+            rate_limit_exhausted_reset_at(
+                Provider::Opencode,
+                &state_path,
+                &load,
+                &weekly(2.1),
+                &|| now + USAGE_GUARD_CACHE_TTL_MS,
+            )
+            .unwrap_err(),
+            "rate-limit-not-exhausted"
+        );
+        assert_eq!(
+            rate_limit_exhausted_reset_at(
+                Provider::Chatgpt,
+                &state_path,
+                &load,
+                &weekly(0.0),
+                &|| now
+            )
+            .unwrap_err(),
+            "rate-limit-unverified"
+        );
+        let mut off = st.clone();
+        off.enabled = false;
+        state::save_state(&state_path, &off).unwrap();
+        let never = |_: &str| -> FetchOutcome { panic!("全局关闭时不应查用量") };
+        assert_eq!(
+            rate_limit_exhausted_reset_at(Provider::Opencode, &state_path, &load, &never, &|| now)
+                .unwrap_err(),
+            "disabled"
+        );
+        let _ = std::fs::remove_dir_all(state_path.parent().unwrap());
+    }
+
+    #[test]
+    fn usage_guard_picks_candidate_with_most_remaining() {
+        let now = 55_000u64;
+        let key_a = unique_usage_key("most-a");
+        let key_b = unique_usage_key("most-b");
+        let key_c = unique_usage_key("most-c");
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b", "oc-c"]);
+        st.revision = 1;
+        let accounts = oc_pool(&[
+            ("oc-a", key_a.as_str()),
+            ("oc-b", key_b.as_str()),
+            ("oc-c", key_c.as_str()),
+        ]);
+        let fetch = |key: &str| {
+            let tiers = if key == key_a.as_str() {
+                vec![
+                    usage_tier("5h", 15.0, Some(now + 5_000)),
+                    usage_tier("7d", 15.0, Some(now + 50_000)),
+                ]
+            } else if key == key_b.as_str() {
+                // 顺序上的下一个、5h 最宽裕，但最紧窗口（周 25%）不如 oc-c。
+                vec![
+                    usage_tier("5h", 90.0, Some(now + 5_000)),
+                    usage_tier("7d", 25.0, Some(now + 50_000)),
+                ]
+            } else {
+                vec![
+                    usage_tier("5h", 50.0, Some(now + 5_000)),
+                    usage_tier("7d", 40.0, Some(now + 50_000)),
+                ]
+            };
+            plan_outcome(tiers)
+        };
+        let state_path = usage_test_state_path("most");
+        let (response, saved, _) = run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
+        assert_eq!(response["switched"], true);
+        assert_eq!(
+            response["activeAccountId"], "oc-c",
+            "应换到最紧窗口剩余最多的号，而不是顺序上的下一个"
+        );
+        assert_eq!(saved.opencode_usage_guard_hold.as_deref(), Some("oc-c"));
+        assert_eq!(saved.cooldowns.opencode.get("oc-a"), Some(&(now + 50_000)));
+    }
+
+    #[test]
+    fn usage_guard_keeps_current_when_no_candidate_has_more_remaining() {
+        let now = 56_000u64;
+        let key_a = unique_usage_key("worse-a");
+        let key_b = unique_usage_key("worse-b");
+        let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
+        st.revision = 2;
+        let accounts = oc_pool(&[("oc-a", key_a.as_str()), ("oc-b", key_b.as_str())]);
+        let fetched = std::cell::Cell::new(0usize);
+        let fetch = |key: &str| {
+            fetched.set(fetched.get() + 1);
+            let remaining = if key == key_a.as_str() { 20.0 } else { 5.0 };
+            plan_outcome(vec![usage_tier("5h", remaining, Some(now + 5_000))])
+        };
+        let state_path = usage_test_state_path("worse");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
+        assert_eq!(fetched.get(), 2);
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["reason"], "no-better-account");
+        assert_eq!(saved, st);
+        assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn usage_guard_never_switches_away_from_held_account() {
+        let now = 57_000u64;
+        let key_a = unique_usage_key("held-a");
+        let key_b = unique_usage_key("held-b");
+        let mut st = usage_guard_state("oc-b", &["oc-a", "oc-b"]);
+        st.revision = 2;
+        st.opencode_usage_guard_hold = Some("oc-b".into());
+        let accounts = oc_pool(&[("oc-a", key_a.as_str()), ("oc-b", key_b.as_str())]);
+        let fetch = |_: &str| -> FetchOutcome { panic!("持有账号不应再查用量") };
+        let state_path = usage_test_state_path("held");
+        let (response, saved, emitted) =
+            run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
+        assert_eq!(response["switched"], false);
+        assert_eq!(response["reason"], "held");
+        assert_eq!(saved, st);
+        assert_eq!(emitted, 0);
+    }
+
+    #[test]
+    fn quota_switch_marks_target_as_usage_guard_hold() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("quota-hold");
+        let state_path = dir.to_path_buf().join("state.json");
+        let mut initial = SwitchState {
+            enabled: true,
+            revision: 1,
+            ..Default::default()
+        };
+        initial.set_active_for(Provider::Opencode, Some("a".into()));
+        initial.usage_guard.enabled = true;
+        state::save_state(&state_path, &initial).unwrap();
+        let scope = "dsh:hold";
+        let rt = Mutex::new(ready_runtime(scope));
+        let attempt =
+            QuotaAttempt::begin(&rt.lock().unwrap(), scope, "first", Provider::Opencode).unwrap();
+        let mut changed = false;
+        let result = commit_quota_hit(
+            &rt,
+            &state_path,
+            attempt,
+            QuotaHitRequest {
+                provider: "opencode".into(),
+                instance: scope.into(),
+                attempt_id: "first".into(),
+                start_time: 1,
+                reset_at_ms: None,
+                rate_limited: false,
+            },
+            QuotaPool::KeyPool(
+                Provider::Opencode,
+                oc_pool(&[("a", "key-a"), ("b", "key-b")]),
+            ),
+            &mut changed,
+            state::save_state,
+        );
+        assert_eq!(result["reason"], "switched");
+        let saved = state::load_state(&state_path).unwrap();
+        assert_eq!(saved.opencode_active.as_deref(), Some("b"));
+        assert_eq!(saved.opencode_usage_guard_hold.as_deref(), Some("b"));
+        assert!(saved.minimax_cn_usage_guard_hold.is_none());
     }
 
     #[test]
@@ -2959,7 +3298,10 @@ mod tests {
         let accounts = oc_pool(&[("oc-a", key.as_str()), ("oc-b", "sk-other-save-fail")]);
         let mut st = usage_guard_state("oc-a", &["oc-a", "oc-b"]);
         st.revision = 7;
-        let fetch = |_: &str| plan_outcome(vec![usage_tier("5h", 0.0, Some(now + 5_000))]);
+        let fetch = |api_key: &str| {
+            let remaining = if api_key == key.as_str() { 0.0 } else { 60.0 };
+            plan_outcome(vec![usage_tier("5h", remaining, Some(now + 5_000))])
+        };
         let state_path = usage_test_state_path("save-fail");
         let (response, saved, emitted) =
             run_usage_guard(&state_path, &st, &accounts, &fetch, now, true);
@@ -2981,9 +3323,15 @@ mod tests {
         changed.revision = 3;
         let state_path = usage_test_state_path("state-change");
         let changed_path = state_path.clone();
-        let fetch = move |_: &str| {
+        let fetch_key = key.clone();
+        let fetch = move |api_key: &str| {
             state::save_state(&changed_path, &changed).unwrap();
-            plan_outcome(vec![usage_tier("5h", 0.0, Some(now + 5_000))])
+            let remaining = if api_key == fetch_key.as_str() {
+                0.0
+            } else {
+                60.0
+            };
+            plan_outcome(vec![usage_tier("5h", remaining, Some(now + 5_000))])
         };
         let (response, saved, emitted) =
             run_usage_guard(&state_path, &st, &accounts, &fetch, now, false);
@@ -3113,8 +3461,8 @@ mod tests {
         let scope = "dsh:usage-test";
         let body = serde_json::json!({ "provider": "minimax-cn", "instance": scope }).to_string();
         let fetch = |key: &str| {
-            assert_eq!(key, key_a.trim());
-            plan_outcome(vec![usage_tier("5h", 10.0, Some(now + 1_000))])
+            let remaining = if key == key_a.trim() { 10.0 } else { 70.0 };
+            plan_outcome(vec![usage_tier("5h", remaining, Some(now + 1_000))])
         };
         let emitted = std::cell::Cell::new(0usize);
         let response = handle_usage_guard_for(
@@ -3152,6 +3500,8 @@ mod tests {
         );
         assert!(!saved.usage_guard.enabled);
         assert!(saved.minimax_cn_usage_guard.enabled);
+        assert_eq!(saved.minimax_cn_usage_guard_hold.as_deref(), Some("mmcn-b"));
+        assert!(saved.opencode_usage_guard_hold.is_none());
 
         let mut opencode_only = SwitchState::default();
         opencode_only.enabled = true;

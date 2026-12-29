@@ -458,7 +458,9 @@ export function createAccountSwitchPlugin(deps = {}) {
       const pass = () => (typeof next === 'function' ? next() : undefined);
       const reason = payload?.reason;
       const provider = payload?.config?.provider;
-      if (reason?.kind !== 'error' || reason?.failure?.code !== 'QUOTA' || !isManaged(provider)) {
+      // RATE_LIMIT（429）也上报：MiniMax 等把套餐额度用尽报成限流，broker 读用量确认后才换号。
+      const code = reason?.failure?.code;
+      if (reason?.kind !== 'error' || (code !== 'QUOTA' && code !== 'RATE_LIMIT') || !isManaged(provider)) {
         return pass();
       }
       const pool = POOL_BY_ROUTE.get(provider);
@@ -491,6 +493,7 @@ export function createAccountSwitchPlugin(deps = {}) {
           instance: bridge.instance,
           attemptId: payload?.attemptId ?? '',
           startTime: payload?.startTime ?? 0,
+          rateLimited: code === 'RATE_LIMIT',
         });
       } catch {
         return pass();
