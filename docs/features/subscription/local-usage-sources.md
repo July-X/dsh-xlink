@@ -78,7 +78,7 @@ Codex 会话收集同时支持 `.jsonl` 和 `.jsonl.zst`；同一逻辑会话两
 
 ## 新鲜度与增量
 
-开窗先用缓存，用户显式刷新或切换页签才强制扫描。前端 `refreshUsage(external, externalForce)` 的第二个参数与 Rust `external_force` 对应。
+开窗与切换来源页签先用缓存，只有用户显式刷新才强制扫描。前端 `refreshUsage(external, externalForce, force)` 的后两个参数分别对应 Rust 的 `external_force` 与 `force`；切页签两者都传 `false`，命中新鲜度窗口直接复用缓存，缓存缺失或过期时后端自动扫描该来源，不连累内核账目重扫。
 
 概览只读内核用量，并与用量详情分开缓存。概览刷新不会改写详情结果或加载状态。
 

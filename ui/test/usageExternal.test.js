@@ -103,6 +103,7 @@ const coverageScript = coverageSource.slice(
 function reset() {
   calls.length = 0;
   nextData = null;
+  usage.externalCache = {};
 }
 
 test('概览卡片不扫外部来源；窗口首读按后端保存的页签扫', async () => {
@@ -380,7 +381,7 @@ test('页签状态的真值在 Rust 侧：前端那份只是镜像', async () =>
   );
 });
 
-test('切页签后先持久化再重扫，且只选中一个来源', async () => {
+test('切页签后先持久化再刷新数据，且只选中一个来源', async () => {
   reset();
   nextData = usageView({ external_sources: { codex: false, minimax: true, orca: false }, external: [] });
   await setExternalSources({ codex: false, minimax: true, orca: false });
@@ -399,6 +400,30 @@ test('切页签后先持久化再重扫，且只选中一个来源', async () =>
   );
 });
 
+test('切页签保留各来源最近视图，缓存未命中时显示读取态而非空白', async () => {
+  reset();
+  const codexItem = { source: 'codex', days: [], note: null };
+  const minimaxItem = { source: 'minimax', days: [], note: null };
+  nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [codexItem] });
+  await refreshUsage();
+  assert.equal(usage.externalCache.codex?.source, 'codex', '每个来源的最近视图要按 source 留一份');
+  calls.length = 0;
+  nextData = usageView({ external_sources: { codex: false, minimax: true, orca: false }, external: [minimaxItem] });
+  await setExternalSources({ codex: false, minimax: true, orca: false });
+  assert.equal(usage.externalCache.codex?.source, 'codex', '换到别的来源后旧视图仍保留，切回可立即展示');
+  assert.equal(usage.externalCache.minimax?.source, 'minimax');
+  const script = windowSource.slice(
+    windowSource.indexOf('<script setup>'),
+    windowSource.indexOf('</script>')
+  );
+  assert.match(
+    script,
+    /usage\.externalCache\[effectiveSource\.value\]/,
+    '当前来源的展示视图要回退到前端缓存，切页签不出现空白'
+  );
+  assert.match(template, /!activeExternal && externalBusy/, '首次读取或缓存过期重扫时要有明确的读取态');
+});
+
 test('全 false 的旧值迁移成 ChatGPT，不落成「哪个来源都不选」', async () => {
   reset();
   nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
@@ -408,14 +433,14 @@ test('全 false 的旧值迁移成 ChatGPT，不落成「哪个来源都不选�
   assert.deepEqual(calls[1].args.external, { codex: true, minimax: false, orca: false });
 });
 
-// ④（2026-10-25 新增）**外部来源有自己的新鲜度窗口**，与内核那份账的
-// `force` 分开：后端给外部来源单开了 90s 的窗口（连着开两次窗不必扫两次——
-// MiniMax 那张表全量扫要 1s 上下），但用户点了「刷新」或刚切了页签时，
-// 那一侧必须**真的重扫**，否则看到的还是旧账 / 一张空卡。
+// ④ **外部来源有自己的新鲜度窗口**，与内核那份账的 `force` 分开：后端给
+// 外部来源单开了 90s 的窗口（连着开两次窗不必扫两次——MiniMax 那张表全量扫
+// 要 1s 上下），命中时直接用缓存建视图；缓存缺失/过期时后端自己会扫描，所以
+// 切页签不必带 externalForce，否则每次切换都会绕开缓存重复全扫。
 //
-// 这条在前端侧钉住三件事：开窗不吃 `externalForce` 的优待、刷新按钮与切页签
-// 必须带上它、概览卡片压根不扫外部（既有判据）。
-test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切页签必须真重扫', async () => {
+// 这条在前端侧钉住三件事：开窗吃缓存、显式刷新强制重扫、切页签吃缓存
+// （同时不连累内核账目强制重扫）。
+test('外部来源的新鲜度窗口：开窗与切页签吃缓存，显式刷新才强制重扫', async () => {
   reset();
   nextData = usageView({ external_sources: { codex: true, minimax: false, orca: false }, external: [] });
 
@@ -438,7 +463,7 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切页�
     '「刷新」必须要求外部来源真的重扫，否则用户看到的还是旧账'
   );
 
-  // ③ 切页签：必须强制——刚选中的来源在缓存里可能还没有账。
+  // ③ 切页签：不强制——命中 90s 缓存秒回；未缓存/过期时后端 scan 会自动扫描。
   reset();
   nextData = usageView({ external_sources: { codex: false, minimax: true, orca: false }, external: [] });
   await setExternalSources({ codex: false, minimax: true, orca: false });
@@ -446,9 +471,10 @@ test('外部来源的新鲜度窗口：开窗吃缓存，显式刷新与切页�
   assert.equal(last.cmd, 'get_model_usage');
   assert.equal(
     last.args.externalForce,
-    true,
-    '刚选中的来源在缓存里可能没有账，吃缓存的话界面上会是一张空卡'
+    false,
+    '切页签不该强制外部重扫，否则每次切换都绕开 90s 缓存重复全扫'
   );
+  assert.equal(last.args.force, false, '切页签只换外部来源，不连累内核账目强制重扫');
 });
 
 test('「刷新」按钮与窗口打开的 externalForce 取值不能反', () => {

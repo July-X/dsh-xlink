@@ -136,7 +136,10 @@ const activeTab = computed(
 // 其余来源即使出现在旧响应里也不叠加。
 const externalList = computed(() => (usage.data && usage.data.external) || []);
 const activeExternal = computed(
-  () => externalList.value.find((src) => src.source === effectiveSource.value) || null
+  () =>
+    externalList.value.find((src) => src.source === effectiveSource.value) ||
+    usage.externalCache[effectiveSource.value] ||
+    null
 );
 // 独立窗口（!inline）下在页头刷新按钮旁展示同一份本机来源覆盖；
 // 内嵌到「用量分析」页时改由页面公共页头统一承载，正文不再渲染覆盖块。
@@ -151,7 +154,7 @@ const externalChipTitle = computed(
 
 async function onTabSelect(source) {
   try {
-    // 先落盘再重扫；`externalForce = true` 保证刚选中的来源不吃旧缓存。
+    // 先落盘再刷新；命中后端缓存时秒切，未缓存/过期由后端自动扫描。
     await withLoading('usageExternal', () => externalTabs.selectSource(source));
   } catch (e) {
     toastActionError(
@@ -384,6 +387,9 @@ const refreshBusy = computed(() => usage.loading || isLoading('usageRefresh'));
               role="tabpanel"
               :aria-labelledby="`usage-external-tab-${effectiveSource}`"
             >
+              <p v-if="!activeExternal && externalBusy" class="muted" role="status">
+                正在读取 {{ activeTab.label }} 用量…
+              </p>
               <UsageSourceStats
                 v-if="activeExternal"
                 :key="activeExternal.source"

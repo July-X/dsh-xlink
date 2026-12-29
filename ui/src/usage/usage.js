@@ -18,6 +18,9 @@ export const usage = reactive({
   loading: false,
   // get_model_usage 的返回；null = 尚未拉到过。
   data: null,
+  // 各外部来源的最近一次视图：切页签时先用它顶住，不让整块面板空白；
+  // 后端缓存命中时响应很快，未命中/过期仍由后端扫描更新。
+  externalCache: {},
   // 用户选中的**外部来源**（ChatGPT / MiniMax / Orca 三个页签）。
   //
   // 页签单选：选中的那一个来源才会被扫描，其余一个字节都不读。持久化的真值
@@ -272,8 +275,9 @@ export function useExternalSourceTabs() {
     const previous = activeSource.value;
     activeSource.value = next;
     try {
-      // 先落盘再重扫；失败时后端偏好与前端镜像由 setExternalSources 回滚，
-      // 这里只把展示中的活动页签退回原值。
+      // 先落盘再刷新；后端命中 90s 新鲜缓存时秒回，未缓存/过期才扫描。
+      // 失败时后端偏好与前端镜像由 setExternalSources 回滚，这里只把展示中的
+      // 活动页签退回原值。
       await setExternalSources(externalSourceSelection(next));
     } catch (error) {
       activeSource.value = previous;
@@ -574,22 +578,21 @@ export const loadUsageSummary = singleFlight(async () => {
   return usageSummary.data;
 });
 
-// 独立窗口内拉取：打开与「刷新」都强制重扫（force 越过 90s 新鲜度窗口
-// 与 300s 落盘去抖），保证看到的是刚扫完的账。
+// 窗口内拉取。`force` 默认 true（打开窗口/用户刷新走它），越过内核账目
+// 的 90s 新鲜度窗口与 300s 落盘去抖，保证打开与刷新看到的是刚扫完的账。
 //
 // `external` 省略 = 用后端**已保存的**页签（窗口首次打开走这条：一次
-// 调用既拿到选中来源又拿到数据）；显式给出 = 只扫给定的那些来源。
+// 调用既拿到选中来源又拿到数据）；显式给出 = 只取给定的那些来源。
 //
 // `externalForce` 是**外部来源专属的**「无视新鲜度窗口」开关，与 `force` 分开：
-// 后端给外部来源单开了一个 90s 新鲜度窗口（连着开两次窗不必扫两次——
-// MiniMax 那张表全量扫要 1s 上下），但用户点了「刷新」或刚切了页签时，
-// 那一侧必须真的重扫，否则看到的还是旧账。
-export async function refreshUsage(external, externalForce = false) {
+// 只有用户点「刷新」才传 true。切页签走 false——后端在 90s 窗口内直接复用
+// 该来源的缓存；缓存缺失或过期时照样自动扫描，不会把空账当成结果。
+export async function refreshUsage(external, externalForce = false, force = true) {
   const seq = ++usageSeq;
   usage.loading = true;
   try {
     const data = await ipcCall('get_model_usage', {
-      force: true,
+      force,
       external: external || null,
       // 线上名是 camelCase（Tauri command 参数默认改名），不是 Rust 的
       // `external_force`——发错名字时后端拿到 None，强制刷新静默退化成吃缓存。
@@ -599,6 +602,11 @@ export async function refreshUsage(external, externalForce = false) {
     // 页签状态回填成旧的（界面上表现为「切了又弹回去」）。
     if (seq !== usageSeq) return;
     usage.data = data;
+    const cached = { ...usage.externalCache };
+    for (const entry of Array.isArray(data?.external) ? data.external : []) {
+      if (entry && entry.source) cached[entry.source] = entry;
+    }
+    usage.externalCache = cached;
     syncExternalSources(usage.data);
   } catch (e) {
     // 旧请求的失败不再单独 toast：它的结果本来就不该被采纳。
@@ -615,20 +623,21 @@ export async function refreshUsage(external, externalForce = false) {
   }
 }
 
-// 切换外部来源页签：先持久化（Rust 侧按壳模式存），再重扫。
+// 切换外部来源页签：先持久化（Rust 侧按壳模式存），再刷新数据。
 //
-// **先存后扫**：存完再扫，扫出来的那份数据与已保存的页签一定对得上；反过来
-// 会出现「界面上切了、盘上没存」的窗口期，关掉窗口就丢。
+// **先存后取**：存完再取，拿到的数据与已保存的页签一定对得上；反过来会出现
+// 「界面上切了、盘上没存」的窗口期，关掉窗口就丢。
 //
-// **必须真重扫**（`externalForce = true`）：刚选中的来源在缓存里可能还没有账，
-// 吃缓存的话界面上会是一张空卡。
+// 切页签不再强制重扫：内核账走缓存（切页签不改变工作台数据），外部来源由
+// 后端按 90s 新鲜度窗口复用缓存；缓存里没有或已过期时后端会自动扫描该来源。
+// 每次切页签都 force 会让来回切换反复全量扫描（MiniMax 1s、Codex 更久）。
 export async function setExternalSources(sources) {
   const next = externalSourceSelection(selectedExternalSource(sources));
   const previous = { ...usage.externalSources };
   usage.externalSources = next;
   try {
     await invoke('set_usage_external_sources', { sources: next });
-    await refreshUsage(next, true);
+    await refreshUsage(next, false, false);
   } catch (error) {
     // 落盘失败时前端镜像跟着退回：否则界面显示已切走，盘上仍是旧页签。
     usage.externalSources = previous;
