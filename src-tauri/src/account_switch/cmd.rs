@@ -345,8 +345,12 @@ fn truncated_alias(alias: &str) -> String {
 }
 
 #[tauri::command]
-pub async fn account_switch_state_get() -> Result<AccountSwitchDashboard, String> {
-    crate::commands::blocking(build_dashboard).await
+pub async fn account_switch_state_get(app: AppHandle) -> Result<AccountSwitchDashboard, String> {
+    crate::commands::blocking(move || {
+        ensure_current_keys_adopted(&app);
+        build_dashboard()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -668,12 +672,8 @@ fn remove_key_account_inner(
     build_dashboard()
 }
 
-fn import_key_account_inner(
-    app: &AppHandle,
-    provider: &str,
-) -> Result<AccountSwitchDashboard, String> {
-    let p = key_pool_provider(provider)?;
-    let _guards = lock_providers(&[p]);
+/// 导入当前工作台 Key 到指定 key 池（调用方必须已持有该 provider 锁）。
+fn import_key_account_locked(app: &AppHandle, p: Provider) -> Result<(), String> {
     let mode = settings::current_mode().as_str().to_string();
     let xlink_home = crate::shell::paths::xlink_home();
     let kind = p.vault_kind().expect("API Key 池必须有 vault");
@@ -757,8 +757,82 @@ fn import_key_account_inner(
         };
         return Err(message);
     }
+    Ok(())
+}
+
+fn import_key_account_inner(
+    app: &AppHandle,
+    provider: &str,
+) -> Result<AccountSwitchDashboard, String> {
+    let p = key_pool_provider(provider)?;
+    let _guards = lock_providers(&[p]);
+    import_key_account_locked(app, p)?;
     drop(_guards);
     build_dashboard()
+}
+
+/// 账号池为空且当前工作台 Key 从未被用户移除时，才允许自动纳管。
+fn should_auto_adopt_current_keys(
+    accounts: &opencode_vault::OpencodeAccounts,
+    sources: &[(String, String)],
+    owned_hashes: &[String],
+) -> bool {
+    if !accounts.entries.is_empty() || sources.is_empty() {
+        return false;
+    }
+    let mut has_key = false;
+    for (_, key) in sources {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(hash) = state::key_fingerprint(trimmed) else {
+            continue;
+        };
+        // 只要任一当前 Key 曾被用户主动移除，就不自动恢复；仍由面板提示手动导入。
+        if owned_hashes.contains(&hash) {
+            return false;
+        }
+        has_key = true;
+    }
+    has_key
+}
+
+/// 自动把当前工作台已有 Key 纳管进空账号池，避免升级后再次要求用户手动导入。
+fn ensure_current_keys_adopted(app: &AppHandle) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for p in [Provider::Opencode, Provider::MinimaxCn] {
+            let guards = lock_providers(&[p]);
+            let mode = settings::current_mode().as_str().to_string();
+            let xlink_home = crate::shell::paths::xlink_home();
+            let kind = p.vault_kind().expect("API Key 池必须有 vault");
+            let vault_path = opencode_vault::vault_file_for(kind);
+            let Ok(accounts) = opencode_vault::load_accounts_with_kind(
+                kind,
+                &vault_path,
+                &mode,
+                &xlink_home,
+                vault::keyring_get,
+            ) else {
+                continue;
+            };
+            let Ok(st) = state::load_state(&state::state_file()) else {
+                continue;
+            };
+            let sources = key_sources_for(p);
+            if !should_auto_adopt_current_keys(&accounts, &sources, st.owned_key_hashes_for(p)) {
+                continue;
+            }
+            if let Err(error) = import_key_account_locked(app, p) {
+                eprintln!(
+                    "dsh-xlink: 自动纳管 {} 工作台 Key 未完成（{error}）",
+                    p.label()
+                );
+            }
+            drop(guards);
+        }
+    });
 }
 
 #[tauri::command]
@@ -954,6 +1028,50 @@ mod dashboard_tests {
         assert_eq!(json["minimaxCnUsageGuard"]["sevenDayPercent"], 75);
         assert_eq!(json["usageGuard"]["enabled"], false);
         assert!(json["opencode"]["accounts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_pool_auto_adopts_only_current_keys_never_removed_by_user() {
+        let empty = opencode_vault::OpencodeAccounts::default();
+        let sources = vec![
+            ("default".to_string(), "oc_s-current-key".to_string()),
+            ("other".to_string(), "  ".to_string()),
+        ];
+        assert!(
+            should_auto_adopt_current_keys(&empty, &sources, &[]),
+            "空池且当前工作台 Key 从未被移除时应自动纳管"
+        );
+
+        let mut accounts = opencode_vault::OpencodeAccounts::default();
+        let entry = opencode_vault::OpencodeAccount {
+            id: "oc-existing".into(),
+            label: "旧账号".into(),
+            api_key: "oc_s-old-key".into(),
+            added_at: 1,
+        };
+        accounts.entries.insert(entry.id.clone(), entry);
+        assert!(
+            !should_auto_adopt_current_keys(&accounts, &sources, &[]),
+            "账号池已有账号时保持手动导入提示，不静默追加"
+        );
+
+        let owned = vec![state::key_fingerprint("oc_s-current-key").unwrap()];
+        assert!(
+            !should_auto_adopt_current_keys(&empty, &sources, &owned),
+            "用户主动移除过的 Key 不能被自动恢复"
+        );
+        assert!(
+            !should_auto_adopt_current_keys(&empty, &[], &[]),
+            "没有当前工作台 Key 时无事可做"
+        );
+        assert!(
+            !should_auto_adopt_current_keys(
+                &empty,
+                &[("default".to_string(), "   ".to_string())],
+                &[]
+            ),
+            "空白 Key 不是可纳管凭据"
+        );
     }
 
     #[test]

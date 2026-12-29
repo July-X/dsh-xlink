@@ -164,7 +164,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 ### OpenCode
 
 - 账号 = workspace API Key，存壳侧加密 vault（统一 UI、跨实例共享账号池）。每次同步都从当前实例的 DSH 模型配置读取 `opencode` / `opencode-go` 实际声明的 `apiKeyEnv`；不写死的默认引用，自定义引用同样支持。
-- **首次接管**：开启自动切换时，若当前模式任一注册实例的 DSH 当前凭据值不在 vault 中，UI 提示导入，不静默覆盖用户原有 Key；“导入当前 Key”会导入所有尚未纳管的实例 Key。添加首个账号时若已有不同的未纳管 Key，不自动设为 active。
+- **首次接管**：升级后首次读取账号状态时，若某个 Key 池的加密 vault 为空，且当前模式任一注册实例的 DSH 当前凭据存在、指纹不在用户已移除记录（`ownedKeyHashes`）中，壳会自动把当前工作台 Key 纳管为首个账号（不覆盖工作台原有凭据），无需再次手动导入。若 vault 已有账号但当前凭据不在池中，或该 Key 曾被用户主动移除，UI 仍提示手动导入，不静默覆盖用户原有 Key；“导入当前 Key”会导入所有尚未纳管的实例 Key。添加首个账号时若已有不同的未纳管 Key，不自动设为 active。
 - 只处理 `opencode` / `opencode-go` 两个已知路由（不按名字前缀猜自定义 route）。两个引用当前指纹不一致时上报 `credential-conflict`，不覆盖任何一边。
 - 用 `ctx.credentials.describe(ref)` 判断 `source` 与 `writable`：已配置但来源不是 `file`（含环境变量与 `.env`）或不可写时上报 `credential-conflict` 并暂停该 provider 的自动切号。
 - 写入前把当前值的 SHA-256 发给壳；只有空值、池内已有 Key、或历史已管理的 Key 才允许覆盖。写入后用 `resolve(ref)` 校验生效；若写入被覆盖、或当前值已变，报 `credential-conflict`，绝不静默改回去。移除最后一个账号时，壳只对仍匹配历史管理指纹的引用返回 `clears`，插件用 `unset` 清理，不碰未纳管 Key。
