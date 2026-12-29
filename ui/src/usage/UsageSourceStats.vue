@@ -111,6 +111,10 @@ const trend = computed(() => stackTrend(rangeDaysView.value, rangeModels.value))
 const trendRows = computed(() => trend.value.rows);
 const trendMax = computed(() => trend.value.max);
 const yTicks = computed(() => [0.25, 0.5, 0.75, 1].map((p) => ({ p, label: formatTokens(trendMax.value * p) })));
+// 纵轴按最长刻度留宽，避免大数字（或跨 K/M/B 边界）越过轴线贴到卡片边框。
+const yAxisSizer = computed(() =>
+  yTicks.value.reduce((longest, tick) => (tick.label.length > longest.length ? tick.label : longest), '')
+);
 // 刻度日期：从柱槽中心取最多 6 个，M/D 短格式。
 const xTicks = computed(() => {
   const rows = trendRows.value;
@@ -127,7 +131,7 @@ const xTicks = computed(() => {
     return {
       index,
       label: `${Number(parts[1])}/${Number(parts[2])}`,
-      position: Math.min(96, Math.max(4, position)),
+      position,
     };
   });
 });
@@ -311,6 +315,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
         </div>
         <div class="usage-trend">
           <div class="usage-trend-y">
+            <span class="usage-trend-y-sizer" aria-hidden="true">{{ yAxisSizer }}</span>
             <span v-for="t in yTicks" :key="t.p" class="usage-trend-y-label" :style="{ bottom: t.p * 100 + '%' }">
               {{ t.label }}
             </span>
@@ -364,7 +369,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
                 v-for="t in xTicks"
                 :key="t.index"
                 class="usage-trend-x-label"
-                :style="{ left: t.position + '%' }"
+                :style="{ left: `clamp(24px, ${t.position}%, calc(100% - 24px))` }"
               >
                 {{ t.label }}
               </span>
@@ -677,13 +682,26 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   font-weight: 600;
 }
 .usage-trend {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: start;
+  /* 顶部给最高刻度、右侧给旋转日期留白；底部由横轴带与卡片内边距兜住。 */
+  padding: 6px 6px 0 2px;
 }
 .usage-trend-y {
   position: relative;
-  width: 44px;
+  min-width: 34px;
   height: 124px;
+}
+.usage-trend-y-sizer {
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-size: var(--fs-5);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .usage-trend-y-label {
   position: absolute;
@@ -691,16 +709,18 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   transform: translateY(50%);
   color: var(--text-secondary);
   font-size: var(--fs-5);
-  line-height: 0;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .usage-trend-plot {
   position: relative;
-  flex: 1;
-  height: 144px;
+  min-width: 0;
+  height: 164px;
 }
 .usage-trend-grids {
   position: absolute;
-  inset: 0 0 20px 0;
+  inset: 0 0 40px 0;
   pointer-events: none;
 }
 .usage-trend-grid {
@@ -711,7 +731,7 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 }
 .usage-trend-bars {
   position: absolute;
-  inset: 0 0 20px 0;
+  inset: 0 0 40px 0;
   display: flex;
   align-items: flex-end;
   gap: 2px;
@@ -742,15 +762,16 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
   left: 0;
   right: 0;
   bottom: 0;
-  height: 30px;
+  height: 40px;
 }
 .usage-trend-x-label {
   position: absolute;
-  bottom: 2px;
+  bottom: 14px;
   transform: translateX(-50%) rotate(-45deg);
   transform-origin: 50% 100%;
   color: var(--text-secondary);
   font-size: var(--fs-5);
+  line-height: 1.2;
   white-space: nowrap;
 }
 /* 趋势图 hover 明细浮层：跟随光标，pointer-events 不挡柱子；

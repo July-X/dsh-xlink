@@ -1099,6 +1099,38 @@ test('外部页签沿用工作台的指标卡、活跃热力图与按天趋势',
   assert.match(statsTemplate, /class="usage-tip"/, '趋势 hover 浮层仍在');
 });
 
+test('按天趋势为纵轴大数字与旋转日期留出余量', () => {
+  const statsScript = statsSource.slice(
+    statsSource.indexOf('<script setup>'),
+    statsSource.indexOf('</script>')
+  );
+  assert.match(statsTemplate, /class="usage-trend-y-sizer"[^>]*>\{\{ yAxisSizer \}\}/, '纵轴要有与刻度同字体的占位，宽度按最长刻度自适应');
+  assert.match(statsScript, /const yAxisSizer = computed/, '纵轴占位取全部刻度里的最长文案');
+  assert.match(
+    statsTemplate,
+    /clamp\(24px, \$\{t\.position\}%, calc\(100% - 24px\)\)/,
+    '旋转日期要用 24px 安全边距钳制在绘图区内，避免窄卡片贴边/裁字'
+  );
+  const rules = allRulesIncludingVue();
+  assert.equal(
+    effectiveDeclaration(['usage-trend'], rules, 'grid-template-columns'),
+    'max-content minmax(0, 1fr)',
+    '纵轴列必须按数字宽度自适应，不再固定 44px 把大数字挤到卡片边'
+  );
+  assert.equal(
+    effectiveDeclaration(['usage-trend-y'], rules, 'width'),
+    null,
+    '纵轴不能再写死宽度'
+  );
+  assert.equal(effectiveDeclaration(['usage-trend-x'], rules, 'height'), '40px', '底部日期带要留够高度');
+  assert.equal(
+    effectiveDeclaration(['usage-trend-x-label'], rules, 'bottom'),
+    '14px',
+    '旋转日期离卡片底边要留出安全余量'
+  );
+  assert.equal(effectiveDeclaration(['usage-trend-plot'], rules, 'height'), '164px', '绘图区为上下轴标签留出空间');
+});
+
 test('独立窗口的外部来源标题行有独立的立即刷新入口（页面页签由外层页头刷新）', () => {
   const externalPart = template.slice(template.search(/<section[^>]*class="usage-external-section"/));
   assert.match(externalPart, /class="usage-external-refresh"/, '独立窗口的刷新按钮要落在外部来源标题行');
