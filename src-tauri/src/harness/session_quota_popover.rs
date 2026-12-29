@@ -207,6 +207,19 @@ fn cursor_in_hover_zone(
     in_strip || in_pop
 }
 
+/// 点击额度条本身让主窗接管焦点时，由条的点击逻辑处理固定/切换/关闭；
+/// 失焦自动隐藏不能抢在 click 之前把面板藏掉，否则会和悬停状态打架。
+fn should_hide_on_popover_blur(
+    keyboard_active: bool,
+    main_focused: bool,
+    cursor_over_strip: bool,
+) -> bool {
+    if main_focused && cursor_over_strip {
+        return false;
+    }
+    keyboard_active || !main_focused
+}
+
 /// Computes the popover top-left corner and size in physical screen pixels so
 /// mixed-DPI secondary monitors stay pixel-accurate.
 fn compute_popover_position_physical(
@@ -284,6 +297,51 @@ fn main_origin_and_work_area(app: &AppHandle) -> Option<((f64, f64), f64, WorkAr
             bottom: f64::from(area.position.y) + f64::from(area.size.height),
         },
     ))
+}
+
+#[cfg(target_os = "windows")]
+fn cursor_over_strip(app: &AppHandle) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let Some(((ox, oy), scale, _)) = main_origin_and_work_area(app) else {
+        return false;
+    };
+    let Some(rect) = (*crate::lock(&LAST_STRIP_RECT)).or(*crate::lock(&LAST_ANCHOR)) else {
+        return false;
+    };
+    let mut pt = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut pt) } == 0 {
+        return false;
+    }
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let strip = WorkAreaRect {
+        left: ox + rect.x * s,
+        top: oy + rect.y * s,
+        right: ox + (rect.x + rect.width) * s,
+        bottom: oy + (rect.y + rect.height) * s,
+    };
+    rect_contains_padded(
+        strip,
+        f64::from(pt.x),
+        f64::from(pt.y),
+        6.0 * s,
+        6.0 * s,
+        6.0 * s,
+        6.0 * s,
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cursor_over_strip(app: &AppHandle) -> bool {
+    // 非 Windows 无全局光标坐标：主窗接管焦点时交给页面 pointerdown 关闭。
+    app.get_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false)
 }
 
 fn apply_position(app: &AppHandle, pop: &WebviewWindow, anchor: PopoverAnchor, w: f64, h: f64) {
@@ -484,11 +542,23 @@ fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         }
         WindowEvent::Focused(false) => {
             KEYBOARD_FOCUSED.store(false, Ordering::SeqCst);
+            // 新一轮展示已重新聚焦时，迟到的失焦事件不能关掉它。
+            if handle
+                .get_webview_window(LABEL)
+                .and_then(|w| w.is_focused().ok())
+                .unwrap_or(false)
+            {
+                return;
+            }
             let main_focused = handle
                 .get_window("main")
                 .and_then(|w| w.is_focused().ok())
                 .unwrap_or(false);
-            if keyboard_id().is_some() || !main_focused {
+            if should_hide_on_popover_blur(
+                keyboard_id().is_some(),
+                main_focused,
+                cursor_over_strip(&handle),
+            ) {
                 hide_if_open(&handle);
             }
         }
@@ -864,6 +934,20 @@ mod tests {
             POPOVER_BACKDROP_TRANSPARENT,
             tauri::webview::Color(0, 0, 0, 0)
         );
+    }
+
+    #[test]
+    fn popover_blur_ignores_clicks_on_the_strip_only() {
+        // 点击额度条：主窗接管焦点、光标仍在条上，交给条的点击逻辑切换。
+        assert!(!should_hide_on_popover_blur(true, true, true));
+        assert!(!should_hide_on_popover_blur(false, true, true));
+        // 点击主窗别处：失焦即隐藏（键盘打开或点击打开都一样）。
+        assert!(should_hide_on_popover_blur(true, true, false));
+        // 悬停模式失焦到主窗别处交给页面 pointerdown 收起，这里不抢着关。
+        assert!(!should_hide_on_popover_blur(false, true, false));
+        // 切到别的应用：主窗未聚焦，必须关闭。
+        assert!(should_hide_on_popover_blur(true, false, false));
+        assert!(should_hide_on_popover_blur(false, false, true));
     }
 
     #[test]

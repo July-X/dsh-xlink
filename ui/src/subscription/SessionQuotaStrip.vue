@@ -237,6 +237,13 @@ function onChipLeave() {
   scheduleHide();
 }
 
+// 主窗内的点击落在芯片外就收起；芯片自身的点击由 onChipEnter 处理固定/切换。
+function onDocumentPointerDown(event) {
+  if (!popoverOpen.value) return;
+  if (event.target?.closest?.('.session-quota-chip')) return;
+  hidePopoverNow();
+}
+
 function onRefreshAll() {
   refreshSubscription();
 }
@@ -373,6 +380,7 @@ onMounted(() => {
     }
   });
   registerListener('session-quota-popover-action', onPopoverAction);
+  document.addEventListener('pointerdown', onDocumentPointerDown, true);
   pollTimer = setInterval(() => {
     if (!document.hidden) loadSubscriptionSummary();
   }, POLL_INTERVAL_MS);
@@ -399,6 +407,7 @@ onBeforeUnmount(() => {
     }
   }
   document.removeEventListener('visibilitychange', onVisibilityChange);
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
   hidePopoverNow(true);
 });
 </script>

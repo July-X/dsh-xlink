@@ -204,6 +204,19 @@ test('额度条键盘打开、解冷、切换、Esc 归焦与鼠标悬停互不�
   emit('session-quota-popover-hover', { inside: false });
   await wait(220);
   assert.ok(latest?.keyboardId, '鼠标点击固定后离开不应自动关闭');
+  const pointerDown = async (target) => {
+    const event = new Event('pointerdown');
+    Object.defineProperty(event, 'target', { value: target });
+    document.dispatchEvent(event);
+    await nextTick();
+  };
+  await pointerDown({ closest: (sel) => (sel === '.session-quota-chip' ? chip : null) });
+  assert.ok(latest?.keyboardId, '点击芯片本身不应被外部点击逻辑关闭');
+  await pointerDown({ closest: () => null });
+  assert.equal(latest, null, '点击芯片以外应关闭已固定浮窗');
+  chip.props.onClick({ type: 'click', currentTarget: chip, detail: 1 });
+  await nextTick();
+  assert.ok(latest?.keyboardId, '关闭后再次点击应重新固定浮窗');
   chip.props.onClick({ type: 'click', currentTarget: chip, detail: 1 });
   await nextTick();
   assert.equal(latest, null, '再次点击同一芯片应关闭已固定的浮窗');
