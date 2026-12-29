@@ -60,7 +60,7 @@ jobs:
       # 版本由 package.json 的 `packageManager` 单点决定；两处同时写会让
       # action 报 `Multiple versions of pnpm specified` 并让整个 job 失败
       # （2026-10-12 的 v0.4.7 发布就是这样三个 job 全挂在这一步）。
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           dest: ${{ runner.temp }}/setup-pnpm
 
@@ -71,7 +71,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri/protocol-fixture -> ../target
           shared-key: protocol-fixture-${{ runner.os }}-${{ runner.arch }}
@@ -108,7 +108,7 @@ jobs:
 
       - name: Cache Rust dependencies
         if: needs.scope.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           # Unsigned CI and release quality checks share trusted main caches.
@@ -130,7 +130,7 @@ jobs:
 
       # Native Node bindings (e.g. Rolldown) need a real platform build when
       # dependencies/build config change, without starting a second platform job.
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: needs.scope.outputs.native_ui == 'true'
         with:
           dest: ${{ runner.temp }}/setup-pnpm
@@ -197,7 +197,7 @@ jobs:
 
       - name: Cache Rust dependencies
         if: needs.scope.outputs.windows == 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           shared-key: ci-windows-x86_64
@@ -216,7 +216,7 @@ jobs:
 
       # Native Node bindings (e.g. Rolldown) need a real platform build when
       # dependencies/build config change, without starting a second platform job.
-      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: needs.scope.outputs.native_ui == 'true'
         with:
           dest: ${{ runner.temp }}/setup-pnpm
