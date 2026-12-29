@@ -23,14 +23,14 @@ jobs:
   warm-macos:
     name: Warm ${{ matrix.name }} Rust release dependencies
     if: github.ref == 'refs/heads/main'
-    # Intel target 在 macos-15（Apple Silicon）上交叉编译预热，与签名构建使用同一套缓存键；
+    # Intel target 在 macos-15-intel 上原生预热，与签名构建使用同一套缓存键；
     # Apple Silicon target 暂时注释关闭，与发布构建保持一致。
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: Intel macOS
-            platform: macos-15
+            platform: macos-15-intel
             target: x86_64-apple-darwin
           # - name: Apple Silicon macOS
           #   platform: macos-15

@@ -140,7 +140,7 @@ test('CI dispatches before runner allocation; release keeps full native quality 
   assert.match(releaseRust, /run: npm run check:rust:fmt/);
   assert.match(releaseRust, /run: npm run check:rust:tests/);
   assert.ok(releaseRust.indexOf('run: npm run check:rust:fmt') < releaseRust.indexOf('uses: Swatinem/rust-cache@'));
-  assert.match(releaseRust, /^    runs-on: macos-15$/m);
+  assert.match(releaseRust, /^    runs-on: macos-15-intel$/m);
   assert.match(release.get('preflight'), /runs-on: ubuntu-latest/);
   const releaseBuild = release.get('build');
   assert.match(releaseBuild, /shared-key: release-\$\{\{ runner.os \}\}-\$\{\{ matrix.target \}\}/);
@@ -150,7 +150,7 @@ test('CI dispatches before runner allocation; release keeps full native quality 
   assert.match(release.get('publish'), /needs.preflight.result == 'success' && needs.quality.result == 'success' && needs.build.result == 'success'/);
 });
 
-test('macOS release cache warmup covers the signed Intel target on arm64 and matches the signed build cache', () => {
+test('macOS release cache warmup covers the signed Intel target and matches the signed build cache', () => {
   const readWorkflow = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8');
   const warmup = readWorkflow('desktop-release-cache.yml');
   const warmBuild = jobs(warmup).get('warm-macos');
@@ -165,7 +165,7 @@ test('macOS release cache warmup covers the signed Intel target on arm64 and mat
     target: match[3],
   }));
   assert.deepEqual(signedTargets, [
-    { runner: 'macos-15', target: 'x86_64-apple-darwin' },
+    { runner: 'macos-15-intel', target: 'x86_64-apple-darwin' },
   ]);
   const warmTargets = [...warmBuild.matchAll(/- name: [^\n]+\n +platform: (\S+)\n +target: (\S+)/g)].map((match) => ({
     runner: match[1],
