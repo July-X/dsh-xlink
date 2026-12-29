@@ -51,11 +51,13 @@ import {
   View,
   Tickets,
   TrendCharts,
+  Trophy,
 } from '@element-plus/icons-vue';
 // 版本号这里原本还挂着一枚 Lucide Tag 图标（EP 的 PriceTag 在 11px 下糊成一团
 // 黑点，认不出是「标签」）。2026-10-08 起概览这一处改为纯文字：设计稿的
 // `.kernel-version` 没有前置图形，图形段加左右内边距还会把首字推离左缘。
-// 本文件已不再引 Lucide，图标全部来自 `@element-plus/icons-vue`。
+// 本文件图标来自 `@element-plus/icons-vue`；今日模型用量 Top 3 的奖杯图标
+// 也复用 EP 的 Trophy，以金 / 银 / 铜三档区分名次。
 import {
   store,
   showIncident,
@@ -130,6 +132,11 @@ const todayRows = computed(() => {
     };
   });
 });
+const TOP_RANKS = [
+  { label: '冠军', color: 'var(--medal-gold)' },
+  { label: '亚军', color: 'var(--medal-silver)' },
+  { label: '季军', color: 'var(--medal-bronze)' },
+];
 const usageDayText = computed(() => (usage.data ? formatTokens(today.value.tokens) + ' tokens' : '—'));
 // 数据是异步到达的：tooltip 也要跟着摘要走。这张卡两个内核共用——读的是壳自己
 // 记的模型用量账，MiniMax 工作台自身的用量还没接入，那句说明只在体验开启时挂到
@@ -906,7 +913,14 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
         </div>
         <ol v-if="todayRows.length" class="usage-top-list">
           <li v-for="(model, index) in todayRows" :key="model.key" class="usage-top-row">
-            <span class="usage-rank" aria-hidden="true">{{ index + 1 }}</span>
+            <span
+              class="usage-rank"
+              role="img"
+              :aria-label="TOP_RANKS[index].label"
+              :style="{ color: TOP_RANKS[index].color }"
+            >
+              <el-icon :size="14" aria-hidden="true"><Trophy /></el-icon>
+            </span>
             <span class="usage-model-name" :title="model.key">{{ model.model }}</span>
             <span class="usage-model-bar" aria-hidden="true">
               <span
@@ -1279,20 +1293,11 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   background: var(--overlay-faint);
 }
 .usage-rank {
-  display: inline-grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 18px;
   height: 18px;
-  border-radius: 50%;
-  background: var(--surface-sunken);
-  color: var(--text-muted);
-  font-size: var(--fs-2);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.usage-top-row:first-child .usage-rank {
-  background: var(--accent-fill);
-  color: var(--accent-strong);
 }
 .usage-model-name {
   overflow: hidden;

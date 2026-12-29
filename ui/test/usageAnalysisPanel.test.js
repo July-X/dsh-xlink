@@ -365,6 +365,42 @@ test('概览页不再有套餐用量卡与「模型用量」入口，今日用�
   }
 });
 
+test('今日模型用量 Top 3 用金 / 银 / 铜奖杯图标表示名次，不再渲染序号徽标', () => {
+  const overview = read('shell/OverviewPanel.vue');
+  const tpl = templateOf(overview);
+  const cardAt = tpl.indexOf('class="card usage-today-card"');
+  assert.ok(cardAt > 0, '概览模板里应有「今日模型用量」卡');
+  const card = tpl.slice(cardAt, tpl.indexOf('</div>\n\n      <!-- 2026-10-07', cardAt));
+  const rankAt = card.indexOf('class="usage-rank"');
+  assert.ok(rankAt >= 0, 'Top 3 每行应有名次图标槽');
+  const rankEnd = card.indexOf('>', rankAt);
+  const rankTag = card.slice(rankAt, rankEnd + 1);
+  // 名次仍由读屏标签说清楚（冠军 / 亚军 / 季军），图形本身对读屏隐藏。
+  assert.match(rankTag, /role="img"/);
+  assert.match(rankTag, /:aria-label="TOP_RANKS\[index\]\.label"/);
+  assert.match(rankTag, /:style="\{ color: TOP_RANKS\[index\]\.color \}"/);
+  assert.match(card, /<el-icon :size="14" aria-hidden="true"><Trophy \/><\/el-icon>/);
+  assert.doesNotMatch(card, /\{\{\s*index\s*\+\s*1\s*\}\}/, '前三名不能再渲染数字徽标');
+  // 行样式里旧的圆形底 / 字体徽标已删干净，新图标不会再次被套圆底。
+  const style = commentless(overview.slice(overview.indexOf('<style scoped>')));
+  assert.doesNotMatch(style, /usage-top-row:first-child \.usage-rank/);
+  const rules = allRulesIncludingVue();
+  assert.equal(effectiveDeclaration(['usage-rank'], rules, 'display'), 'inline-flex');
+  assert.equal(effectiveDeclaration(['usage-rank'], rules, 'background'), null);
+  assert.equal(effectiveDeclaration(['usage-rank'], rules, 'border-radius'), null);
+  // 三档颜色必须走语义 token，且两套主题各有定义。
+  const script = commentless(overview.slice(0, overview.indexOf('<template>')));
+  const theme = read('theme.css');
+  const root = theme.match(/:root\s*\{([\s\S]*?)\n\}/m);
+  const dark = theme.match(/html\.dark\s*\{([\s\S]*?)\n\}/m);
+  assert.ok(root && dark, 'theme.css 应有 :root 与 html.dark 两套 token');
+  for (const token of ['--medal-gold', '--medal-silver', '--medal-bronze']) {
+    assert.ok(script.includes(`color: 'var(${token})'`), `脚本应引用语义 token ${token}`);
+    assert.ok(root[1].includes(`${token}: #`), `:root 缺 ${token}`);
+    assert.ok(dark[1].includes(`${token}: #`), `html.dark 缺 ${token}`);
+  }
+});
+
 test('套餐卡整体迁入 SubscriptionUsageCard.vue：「查看详情」已删，刷新与凭据入口保留', () => {
   const card = read('subscription/SubscriptionUsageCard.vue');
   const code = commentless(card);

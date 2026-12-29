@@ -127,6 +127,10 @@
   /* 实验内核标记：粉色描边与文字在两套主题分别保持可读。 */
   --experimental: #ad3b73;
   --experimental-fill: rgba(173, 59, 115, 0.08);
+  /* 今日模型用量 Top 3 奖杯：金 / 银 / 铜各一档，仅用于名次图标。 */
+  --medal-gold: #9a6714;
+  --medal-silver: #6d7682;
+  --medal-bronze: #9b5b2e;
   /* 三方工具来源页签的品牌文字色：OpenAI 官方绿在暖纸底上偏浅，取深绿；
      MiniMax 的实验粉直接当小字偏亮，取同色相更深一档；暗色各有一份浅色档。
      Orca 页签直接复用 --brand-wordmark。 */
@@ -448,6 +452,9 @@ html.dark {
   --danger-line: rgba(241, 166, 159, 0.45);
   --experimental: #d4b6bd;
   --experimental-fill: rgba(212, 182, 189, 0.12);
+  --medal-gold: #e6c16f;
+  --medal-silver: #c4ccd6;
+  --medal-bronze: #db9d73;
   /* 三方工具来源页签的品牌文字色：暗色取浅绿 / 浅粉，小字对蓝墨底可读。 */
   --brand-openai-text: #9ad9b8;
   --brand-minimax-text: #d4b6bd;
