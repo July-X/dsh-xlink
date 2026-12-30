@@ -95,6 +95,9 @@ pub(crate) const MAX_SWITCH_HISTORY: usize = 20;
 pub(crate) struct SwitchState {
     #[serde(default)]
     pub(crate) enabled: bool,
+    /// 当前壳是否手动切换过全局自动开关；旧状态缺省为 false，仅用于跨壳一次性迁移偏好。
+    #[serde(default)]
+    pub(crate) auto_switch_explicit: bool,
     /// OpenCode 专用用量阈值配置；MiniMax-CN 使用独立的 `minimax_cn_usage_guard`。
     #[serde(default)]
     pub(crate) usage_guard: UsageGuard,
@@ -364,6 +367,58 @@ pub(crate) fn save_state(path: &Path, state: &SwitchState) -> Result<(), String>
         .map_err(|error| format!("写入账号切换状态失败（{}）：{error}", path.display()))
 }
 
+/// 旧版把全局自动开关存在 `shell/<mode>/account-switch/state.json`；dev / release 独立。
+/// 当前壳从未手动切换过（旧状态无标记且没有「全局关闭」写出的统一 floor）时，
+/// 一次性继承另一壳已开启的偏好，避免切换版本后又要手动重开。
+pub(crate) fn migrate_legacy_auto_switch_enabled(
+    current_path: &Path,
+    other_path: &Path,
+) -> Result<bool, String> {
+    if !current_path.is_file() {
+        return Ok(false);
+    }
+    let mut current = load_state(current_path)?;
+    if current.auto_switch_explicit || current.enabled {
+        return Ok(false);
+    }
+    // set_enabled(false) 会把三个 provider 的 floor 写成同一毫秒；尊重用户明确关闭。
+    let globally_disabled = matches!(
+        (
+            current.floors.chatgpt,
+            current.floors.opencode,
+            current.floors.minimax_cn
+        ),
+        (Some(a), Some(b), Some(c)) if a == b && b == c
+    );
+    if globally_disabled || !other_path.is_file() {
+        return Ok(false);
+    }
+    let other = load_state(other_path)?;
+    if !other.enabled {
+        return Ok(false);
+    }
+    current.enabled = true;
+    current.auto_switch_explicit = true;
+    save_state(current_path, &current)?;
+    Ok(true)
+}
+
+pub(crate) fn migrate_legacy_auto_switch_enabled_from_other_mode() -> Result<bool, String> {
+    use crate::shell::paths::ShellMode;
+    let mode = crate::shell::settings::current_mode();
+    let other = match mode {
+        ShellMode::Release => ShellMode::Dev,
+        ShellMode::Dev => ShellMode::Release,
+    };
+    let current_path = crate::shell::paths::shell_dir(mode)
+        .join("account-switch")
+        .join("state.json");
+    let other_path = crate::shell::paths::shell_dir(other)
+        .join("account-switch")
+        .join("state.json");
+    migrate_legacy_auto_switch_enabled(&current_path, &other_path)
+}
+
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -443,6 +498,47 @@ mod tests {
 
         std::fs::write(&path, "{broken json").unwrap();
         assert!(load_state(&path).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migrates_enabled_from_other_shell_mode_once_without_overriding_explicit_off() {
+        let dir = std::env::temp_dir().join(format!("xlink-acct-migrate-{}", now_ms()));
+        let current = dir.join("release-state.json");
+        let other = dir.join("dev-state.json");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut other_state = SwitchState::default();
+        other_state.enabled = true;
+        save_state(&other, &other_state).unwrap();
+
+        assert!(
+            !migrate_legacy_auto_switch_enabled(&current, &other).unwrap(),
+            "当前壳还没有 state.json 时不能仅凭另一壳开启就创建"
+        );
+
+        let mut current_state = SwitchState::default();
+        current_state.floors.minimax_cn = Some(100);
+        save_state(&current, &current_state).unwrap();
+        assert!(migrate_legacy_auto_switch_enabled(&current, &other).unwrap());
+        let migrated = load_state(&current).unwrap();
+        assert!(migrated.enabled && migrated.auto_switch_explicit);
+        assert!(
+            !migrate_legacy_auto_switch_enabled(&current, &other).unwrap(),
+            "迁移一次后标记为已明确设置，不重复迁移"
+        );
+
+        let mut off_state = SwitchState::default();
+        off_state.floors.chatgpt = Some(42);
+        off_state.floors.opencode = Some(42);
+        off_state.floors.minimax_cn = Some(42);
+        save_state(&current, &off_state).unwrap();
+        assert!(
+            !migrate_legacy_auto_switch_enabled(&current, &other).unwrap(),
+            "旧版全局关闭写出的统一 floor 必须保持关闭"
+        );
+        assert!(!load_state(&current).unwrap().enabled);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -100,6 +100,7 @@ DSH 内置插件 xlink-account-switch（目录 plugins/account-switch/，host）
 ```text
 SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带 serde(default) 做零迁移兼容） = {
   enabled: boolean,
+  autoSwitchExplicit: boolean, // 本壳是否手动切换过全局开关；旧状态缺省 false，仅用于一次性跨壳迁移
   order: { chatgpt: accountId[], opencode: accountId[], minimaxCn: accountId[] },
   paused: { chatgpt: accountId[], opencode: accountId[], minimaxCn: accountId[] },
   cooldowns: { chatgpt: { accountId: untilMs }, opencode: { accountId: untilMs }, minimaxCn: { accountId: untilMs } },
@@ -121,7 +122,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 }
 ```
 
-- 状态文件：`shell/<mode>/account-switch/state.json`，原子写、容错读。只存非敏感元数据，不放 token/Key。
+- 状态文件：`shell/<mode>/account-switch/state.json`，原子写、容错读。只存非敏感元数据，不放 token/Key。dev / release 状态独立；当前壳从未手动切换过全局开关（旧状态无 `autoSwitchExplicit` 且没有全局关闭写出的统一 floor）时，首次读取状态会一次性继承另一壳 `enabled: true` 的偏好并标记 `autoSwitchExplicit`，避免切版本后要重新开启。
 - **OpenCode 与 MiniMax 国内站的配置完全独立**：各自有 `order / paused / cooldowns / floors / activeChangedAt / active / ownedKeyHashes / conflict` 与 `usageGuard / minimaxCnUsageGuard`；一方的阈值、开关、冲突、冷却或 vault 读取失败不影响另一方。旧 `state.json` 缺少 `minimaxCn*` 字段时按默认值加载。
 - 配额切换写状态失败时，该次请求不重试，重复事件仍去重。若回读确认替换已完成，按磁盘上的账号和版本通知界面。否则密钥池维持旧账号，ChatGPT 在原锁内恢复凭据库中的旧账号，不发布切换事件或冷却。恢复也失败时另报 `rollbackError`，回读实际账号（不可读则另报 `readError`），通知界面刷新，并在进程内保留变更时间，避免在途请求误冷却新账号。
 - **ChatGPT active 以 vault 的 `Accounts.active` 为唯一真相**，所有修改在 `refresh_lock()` 内完成，`state` 只持久化 API Key 池（OpenCode / MiniMax-CN）的 active。`activeChangedAt.chatgpt` 在每次切号（手动或自动）后更新。

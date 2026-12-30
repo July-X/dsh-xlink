@@ -347,6 +347,9 @@ fn truncated_alias(alias: &str) -> String {
 #[tauri::command]
 pub async fn account_switch_state_get(app: AppHandle) -> Result<AccountSwitchDashboard, String> {
     crate::commands::blocking(move || {
+        if let Err(error) = state::migrate_legacy_auto_switch_enabled_from_other_mode() {
+            eprintln!("dsh-xlink: 迁移全局自动切换开关偏好失败（{error}）");
+        }
         ensure_current_keys_adopted(&app);
         build_dashboard()
     })
@@ -364,6 +367,7 @@ pub async fn account_switch_set_enabled(
             &[Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn],
             |st| {
                 st.enabled = enabled;
+                st.auto_switch_explicit = true;
                 st.set_usage_guard_hold_for(Provider::Opencode, None);
                 st.set_usage_guard_hold_for(Provider::MinimaxCn, None);
                 if !enabled {
