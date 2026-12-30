@@ -921,31 +921,66 @@ pub fn run() {
             // 端口还被谁占着」「下次启动认不认得这个孤儿」那类问题。
             //
             if let Some(state) = handle.try_state::<AppState>() {
+                let (family, instance_id) = shell::instance::resolve_default();
+                let data_dir = state.data_dir.clone();
+                let current = shell::settings::load_for_shell(shell::settings::current_mode());
+                let tracked_port =
+                    kernel::lifecycle::recorded_kernel_port(&data_dir).or(Some(current.port));
                 {
                     let mut guard = lock(&state.running);
                     if let Some(mut child) = guard.take() {
+                        // 应用退出是预期 teardown：只在进程确实仍是本实例内核时标记，
+                        // 已经崩溃的内核不能被退出路径改写成「预期退出」。
+                        if kernel::lifecycle::dsh_kernel_liveness(
+                            child.id(),
+                            tracked_port.unwrap_or(current.port),
+                        ) != kernel::lifecycle_state::Liveness::Gone
+                        {
+                            let _ = kernel::lifecycle_state::mark_expected_exit(
+                                family,
+                                instance_id,
+                                Some(child.id()),
+                                kernel::lifecycle_state::ExpectedExitReason::AppExit,
+                            );
+                        }
                         let _ = kernel::lifecycle::stop(&mut child);
                     }
                 }
-                let data_dir = state.data_dir.clone();
-                let current = shell::settings::load_for_shell(shell::settings::current_mode());
                 // 判据同样不看配置端口：内核可能绑在用户改端口之前的那个
                 // 端口上，用当前配置端口探测会漏掉它，让它继续占着端口活到
                 // 下一次启动。
                 if let Some(pid) = kernel::lifecycle::workbench_pid(&data_dir, &current) {
                     // 同 stop_kernel：带上记录里的启动端口（P2-1）。
-                    kernel::lifecycle::kill_pid(
+                    let port = kernel::lifecycle::recorded_kernel_port(&data_dir);
+                    let _ = kernel::lifecycle::mark_expected_exit_if_kernel(
+                        family,
+                        instance_id,
                         pid,
-                        kernel::lifecycle::recorded_kernel_port(&data_dir),
+                        port,
+                        kernel::lifecycle_state::ExpectedExitReason::AppExit,
                     );
+                    kernel::lifecycle::kill_pid(pid, port);
                 }
                 kernel::lifecycle::clear_pid(&data_dir);
                 // 闸门内只认 `state.running` 与 `kernel.pid`，而这两份都要等
                 // 内核就绪后才写。刚派生、还没监听的内核只写在实例 pid 文件
                 // 里（`start_instance` 当场写），按它兜底回收：否则退出清理
                 // 之后它就成了占端口的孤儿（Windows 没有 `reap_orphans`）。
-                let (family, instance_id) = shell::instance::resolve_default();
                 if let Some(record) = shell::instance::read_pid(family, instance_id) {
+                    // 启动中断 / 尚未就绪的内核同样按预期退出口径标记；只在它仍活着
+                    // 时标记，已崩溃的内核保持可归因的意外退出状态。
+                    if kernel::lifecycle::dsh_kernel_liveness(
+                        record.pid,
+                        record.port.unwrap_or(current.port),
+                    ) == kernel::lifecycle_state::Liveness::Alive
+                    {
+                        let _ = kernel::lifecycle_state::mark_expected_exit(
+                            family,
+                            instance_id,
+                            Some(record.pid),
+                            kernel::lifecycle_state::ExpectedExitReason::AppExit,
+                        );
+                    }
                     kernel::lifecycle::kill_pid(record.pid, record.port);
                 }
             }

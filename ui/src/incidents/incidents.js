@@ -8,7 +8,7 @@
 // guard 侧 P2-3/P2-4 的文案修复。口径收在这里，新增 cause 只需要改一处。
 
 /// 已知归因。未知值按证据回退，最后落到 `unknown`。
-const KNOWN_CAUSES = ['plugin', 'kernel', 'kernel-boot', 'frontend', 'env', 'unknown'];
+const KNOWN_CAUSES = ['plugin', 'kernel', 'kernel-boot', 'frontend', 'env', 'crash', 'unknown'];
 
 const TITLES = {
   plugin: '工作台异常：疑似插件冲突',
@@ -16,6 +16,7 @@ const TITLES = {
   'kernel-boot': '工作台异常：组件初始化顺序异常',
   frontend: '工作台异常：工作台前端资源异常',
   env: '工作台异常：本地运行环境异常',
+  crash: '工作台内核意外退出',
   unknown: '工作台异常：暂未定位到具体原因',
 };
 
@@ -25,6 +26,7 @@ const CAUSE_LABELS = {
   'kernel-boot': '原因判断：组件初始化尚未就绪（非插件问题）',
   frontend: '原因判断：前端页面资源加载异常（暂未定位到具体插件）',
   env: '原因判断：本地运行环境问题（未修改插件配置）',
+  crash: '原因判断：内核进程在运行中意外退出',
   unknown: '原因判断：暂未定位到具体原因',
 };
 
@@ -71,7 +73,18 @@ export function incidentBannerTitle(value) {
   if ((value && value.health && value.health.kind) === 'slot-assembly') return '页面检查：界面模块正在重新加载（已自动恢复）';
   if (cause === 'frontend') return '页面检查：界面出现异常（页面可正常使用）';
   if (cause === 'env') return '工作台启动失败：本地运行环境异常';
+  if (cause === 'crash') return '工作台内核意外退出';
   return '安全恢复已生效';
+}
+
+/// 启动失败的结构化定位信息（稳定原因代码 + 阶段）。旧事故没有这两个字段时返回空串。
+export function incidentFailureDetail(value) {
+  const parts = [];
+  const stage = value && typeof value.failure_stage === 'string' ? value.failure_stage.trim() : '';
+  const code = value && typeof value.reason_code === 'string' ? value.reason_code.trim() : '';
+  if (stage) parts.push(`阶段：${stage}`);
+  if (code) parts.push(`原因代码：${code}`);
+  return parts.join(' · ');
 }
 
 /// 事故的「下一步」该去哪个面板：插件问题（或确有被隔离的插件）→ 插件页；

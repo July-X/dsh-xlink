@@ -119,6 +119,8 @@ pub enum WatchPhase {
     AlreadyServing,
     /// 进程已派生，等端口就绪。
     WaitingReady,
+    /// 超过初始等待窗口但仍有进度（日志增长等），继续保留慢启动的内核。
+    SlowStart,
     /// 端口已应答。
     PortReady,
     /// 派生失败。

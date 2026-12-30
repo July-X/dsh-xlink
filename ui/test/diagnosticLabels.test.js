@@ -46,6 +46,7 @@ test('未知 stage / status / cause 显式透出，不被吞掉', () => {
   // 空 cause 单独处理：它表示后端没给归因，不是「归因未知」。
   assert.equal(labels.causeLabel(''), '');
   assert.equal(labels.causeLabel('environment'), '环境问题');
+  assert.equal(labels.causeLabel('crash'), '内核意外退出');
   assert.equal(labels.causeLabel('brand-new'), '未知原因（brand-new）');
 });
 
@@ -192,6 +193,7 @@ test('耗时格式化：毫秒与秒分档', () => {
 test('下一步按归因生成，不是一句通用「重装试试」', () => {
   assert.match(labels.nextStepFor({ status: 'failure', cause: 'plugin' }), /插件/);
   assert.match(labels.nextStepFor({ status: 'failure', cause: 'environment' }), /端口/);
+  assert.match(labels.nextStepFor({ status: 'failure', cause: 'crash' }), /重新启动工作台/);
   assert.match(labels.nextStepFor({ status: 'inconclusive' }), /信息不足/);
   assert.match(labels.nextStepFor({ status: 'failure', cause: 'brand-new' }), /完整日志/);
   assert.equal(labels.nextStepFor({ status: 'success' }), '');

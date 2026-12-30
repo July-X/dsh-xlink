@@ -174,6 +174,8 @@ pub(crate) fn after_started(
     // `start_watcher` 幂等，重复调用不会叠加线程；反过来，"内核在跑却没
     // 有人订阅"就等于任务完成通知静默失效。
     if crate::kernel_running(app) {
+        let (family, instance_id) = crate::shell::instance::resolve_default();
+        crate::commands::spawn_kernel_exit_watcher(app, data_dir, family, instance_id);
         crate::notify::task::start_watcher(app);
     }
 }
@@ -369,6 +371,15 @@ pub(crate) fn resolve_node(
         info = crate::commands::cached_node(state, settings);
     }
     if !info.ok {
+        let (family, instance_id) = crate::shell::instance::resolve_default();
+        let code = crate::kernel::start_failure::classify_detail(&info.reason);
+        crate::kernel::start_failure::StartFailure::new(
+            crate::kernel::start_failure::StartStage::DetectNode,
+            code,
+            info.reason.clone(),
+        )
+        .with_context(family, instance_id, None)
+        .record();
         fail_environment(recorder, run::stage::DETECT_NODE, &info.reason);
         return Err(info.reason.clone());
     }
@@ -412,6 +423,11 @@ const fn watch_text(phase: WatchPhase) -> WatchText {
             stage: run::stage::WAIT_READY,
             status: run::status::RUNNING,
             message: "等待内核端口就绪（冷启动可能需要较长时间）",
+        },
+        WatchPhase::SlowStart => WatchText {
+            stage: run::stage::WAIT_READY,
+            status: run::status::RUNNING,
+            message: "内核仍在启动（持续有进度），继续等待",
         },
         WatchPhase::PortReady => WatchText {
             stage: run::stage::WAIT_READY,

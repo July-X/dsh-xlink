@@ -16,6 +16,8 @@
 //! 作台。
 use crate::kernel;
 use crate::kernel::kernel_evidence::is_ambiguous_combo_line;
+use crate::kernel::lifecycle_state::{self, ExpectedExitReason, LaunchRecord};
+use crate::kernel::start_failure::{self, StartFailure, StartFailureCode, StartStage};
 use crate::plugins;
 use crate::plugins::quarantine::QuarantineItem;
 use crate::shell::process::read_tail;
@@ -103,6 +105,13 @@ pub struct Incident {
         skip_serializing_if = "Option::is_none"
     )]
     pub run_id: Option<String>,
+    /// 稳定原因代码（`kernel/start_failure.rs` 的 `StartFailureCode`）。旧的
+    /// `last-incident.json` 没有这两个字段，读入按 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
+    /// 失败发生阶段（`StartStage` 的稳定字符串）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_stage: Option<String>,
 }
 /// 由注入的 Shell 探针发送的前端健康信号。命令层会在该结构被写入故
 /// 障文件前对每一段字符串做校验并加上长度上限，避免坏页面无限增长故
@@ -204,6 +213,7 @@ fn kernel_log_path(deps: &GuardDeps<'_>) -> PathBuf {
     kernel::lifecycle::current_kernel_log_path(deps.data_dir, deps.family, deps.instance_id)
 }
 // --- 看门狗 ---------------------------------------------------------------
+#[derive(Debug)]
 enum WatchVerdict {
     Ready,
     Exited(std::process::ExitStatus),
@@ -215,22 +225,57 @@ enum WatchVerdict {
 /// 被判为挂起或取消的子进程会在此处被终止（整体进程组，与「关闭工作台」
 /// 拆解内核时的方式一致），这样半启动的实例不会残留并稍后冒充一个正在
 /// 运行的工作台。
-fn watch_child(child: &mut Child, port: u16, cancelled: &dyn Fn() -> bool) -> WatchVerdict {
-    watch_child_for(
+fn watch_child(
+    child: &mut Child,
+    port: u16,
+    log_path: &Path,
+    cancelled: &dyn Fn() -> bool,
+    on_extended: &mut dyn FnMut(Duration),
+) -> WatchVerdict {
+    watch_child_with_activity(
         child,
         port,
         Duration::from_secs(READY_TIMEOUT_SECS),
         cancelled,
+        &|| kernel_log_activity(log_path),
+        on_extended,
     )
 }
 
+#[cfg(test)]
 fn watch_child_for(
     child: &mut Child,
     port: u16,
     timeout: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> WatchVerdict {
-    let deadline = Instant::now() + timeout;
+    watch_child_with_activity(child, port, timeout, cancelled, &|| None, &mut |_| {})
+}
+
+/// 内核日志文件的当前长度；读不到（尚未创建）返回 None。长度变化视为
+/// 「内核仍在产出进度」——慢启动的插件加载 / 编译阶段往往持续写日志。
+fn kernel_log_activity(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|metadata| metadata.len())
+}
+
+/// 等待内核就绪的核心循环。
+///
+/// 初始静默窗口仍是 `timeout`，但**只有连续静默满这个窗口才会判挂死并终止**：
+/// 日志持续增长（或端口已监听——循环开头直接 Ready）时窗口随每次进度顺延，
+/// 不因总耗时超过固定时长就杀掉仍在工作的内核。没有任何进度时行为与以前一致。
+fn watch_child_with_activity(
+    child: &mut Child,
+    port: u16,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+    activity: &dyn Fn() -> Option<u64>,
+    on_extended: &mut dyn FnMut(Duration),
+) -> WatchVerdict {
+    let started = Instant::now();
+    let timeout_ms = timeout.as_millis() as u64;
+    let mut wait = lifecycle_state::ActivityWait::new(timeout, 0);
+    let mut last_activity = activity();
+    let mut extended = false;
     loop {
         if cancelled() {
             let _ = kernel::lifecycle::stop(child);
@@ -244,22 +289,47 @@ fn watch_child_for(
         }
         // OS 级 wait 出错（`Err` 分支）意味着无法获知子进程状态；继续轮询
         // 端口，以便健康的启动仍然能在竞速中胜出。
-        if Instant::now() >= deadline {
+        let elapsed = started.elapsed();
+        let now_ms = elapsed.as_millis() as u64;
+        let current = activity();
+        let progressed = match (last_activity, current) {
+            (Some(previous), Some(current)) => current != previous,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if progressed {
+            last_activity = current;
+        }
+        wait.observe(now_ms, progressed);
+        if wait.stalled(now_ms) {
             let _ = kernel::lifecycle::stop(child);
             return WatchVerdict::Hung;
+        }
+        if !extended && now_ms >= timeout_ms {
+            extended = true;
+            on_extended(elapsed);
         }
         std::thread::sleep(Duration::from_millis(WATCH_POLL_MILLIS));
     }
 }
+
 enum BootVerdict {
     Ready,
     /// 进程被拉起来了，但没能在就绪前提供服务（崩溃 / 端口竞态 / 挂起）——
     /// 这时内核日志里可能有归因证据。
-    Failed(String),
+    Failed {
+        detail: String,
+        code: StartFailureCode,
+        stage: StartStage,
+    },
     /// 内核**根本没有被派生出来**：端口被无关进程占用、激活版本未安装、
     /// 日志目录不可写……这类失败与第三方插件无关，日志里也不会有任何插件
     /// 证据，因此绝不能用来触发"停用插件"。
-    SpawnFailed(String),
+    SpawnFailed {
+        detail: String,
+        code: StartFailureCode,
+        stage: StartStage,
+    },
     Hung,
     /// 壳开始退出，本次启动已取消。不得再重试、隔离插件或写事故。
     Aborted,
@@ -268,10 +338,20 @@ impl BootVerdict {
     fn reason(&self) -> String {
         match self {
             BootVerdict::Ready => String::from("启动成功"),
-            BootVerdict::Failed(detail) => detail.clone(),
-            BootVerdict::SpawnFailed(detail) => detail.clone(),
-            BootVerdict::Hung => format!("等待内核就绪超时（{READY_TIMEOUT_SECS} 秒）"),
+            BootVerdict::Failed { detail, .. } => detail.clone(),
+            BootVerdict::SpawnFailed { detail, .. } => detail.clone(),
+            BootVerdict::Hung => format!("等待内核就绪超时（{READY_TIMEOUT_SECS} 秒内没有进度）"),
             BootVerdict::Aborted => String::from(ABORTED_WARNING),
+        }
+    }
+
+    fn failure_fields(&self) -> Option<(StartFailureCode, StartStage)> {
+        match self {
+            BootVerdict::Failed { code, stage, .. }
+            | BootVerdict::SpawnFailed { code, stage, .. } => Some((*code, *stage)),
+            BootVerdict::Hung => Some((StartFailureCode::ReadyTimeout, StartStage::WaitReady)),
+            BootVerdict::Aborted => Some((StartFailureCode::StartupAborted, StartStage::WaitReady)),
+            BootVerdict::Ready => None,
         }
     }
 }
@@ -308,7 +388,7 @@ fn boot_once(
     //
     // 派生闸门只包住这一次调用：退出路径在标记置位后拿同一把闸门，因此
     // 要么这里的实例 pid 已经写出、要么退出先拿到闸门而这里在派生之前
-    // 看到标记。等待端口就绪不在闸门内，退出不会被 120s 的看门狗拖住。
+    // 看到标记。等待端口就绪不在闸门内，退出不会被等待就绪的看门狗拖住。
     let started = {
         let _spawn_gate = shutdown::spawn_gate();
         if cancelled() {
@@ -338,10 +418,11 @@ fn boot_once(
         }
         Ok(Some(mut child)) => {
             let started = Instant::now();
+            let log_path = kernel_log_path(deps);
             crate::shell::shell_events::record(
                 "kernel-startup",
                 &format!(
-                    "实例 {}/{}：已派生 pid {}，端口 {}，就绪等待上限 {READY_TIMEOUT_SECS} 秒",
+                    "实例 {}/{}：已派生 pid {}，端口 {}，初始就绪等待上限 {READY_TIMEOUT_SECS} 秒（持续有日志进度会顺延）",
                     deps.family,
                     deps.instance_id,
                     child.id(),
@@ -349,7 +430,34 @@ fn boot_once(
                 ),
             );
             deps.observe_attempt(WatchPhase::WaitingReady, attempt);
-            match watch_child(&mut child, deps.settings.port, cancelled) {
+            let mut announced_slow_start = false;
+            let family = deps.family;
+            let instance_id = deps.instance_id;
+            let port = deps.settings.port;
+            let child_pid = child.id();
+            let activity_path = log_path.clone();
+            let mut on_extended = |elapsed: Duration| {
+                if !announced_slow_start {
+                    announced_slow_start = true;
+                    deps.observe_attempt(WatchPhase::SlowStart, attempt);
+                }
+                crate::shell::shell_events::record(
+                    "kernel-startup",
+                    &format!(
+                        "实例 {family}/{instance_id}：等待 {:.0} 秒仍未就绪，但日志仍有新增，保留慢启动中的 pid {child_pid}（端口 {port}）",
+                        elapsed.as_secs_f64()
+                    ),
+                );
+            };
+            let verdict = watch_child(
+                &mut child,
+                port,
+                &activity_path,
+                cancelled,
+                &mut on_extended,
+            );
+            drop(on_extended);
+            match verdict {
                 WatchVerdict::Ready => {
                     crate::shell::shell_events::record(
                         "kernel-startup",
@@ -366,26 +474,74 @@ fn boot_once(
                 }
                 WatchVerdict::Exited(status) => {
                     let _ = child.wait();
-                    on_progress(&format!("内核进程在就绪前退出（{status}）"));
+                    let _ = lifecycle_state::mark_expected_exit(
+                        deps.family,
+                        deps.instance_id,
+                        Some(child.id()),
+                        ExpectedExitReason::StartupFailure,
+                    );
+                    let detail = format!("内核进程在就绪前退出（{status}）");
+                    on_progress(&detail);
                     deps.observe_attempt(WatchPhase::Exited, attempt);
+                    let failure = StartFailure::new(
+                        StartStage::WaitReady,
+                        StartFailureCode::ChildExitedEarly,
+                        &detail,
+                    )
+                    .with_context(
+                        deps.family,
+                        deps.instance_id,
+                        kernel::lifecycle::read_active(deps.data_dir).as_deref(),
+                    );
+                    failure.record();
                     (
-                        BootVerdict::Failed(format!("内核进程在就绪前退出（{status}）")),
+                        BootVerdict::Failed {
+                            detail,
+                            code: StartFailureCode::ChildExitedEarly,
+                            stage: StartStage::WaitReady,
+                        },
                         None,
                     )
                 }
                 WatchVerdict::Hung => {
+                    let _ = lifecycle_state::mark_expected_exit(
+                        deps.family,
+                        deps.instance_id,
+                        Some(child.id()),
+                        ExpectedExitReason::StartupFailure,
+                    );
                     let _ = child.wait();
                     crate::shell::shell_events::record(
                         "kernel-startup",
                         &format!(
-                            "实例 {}/{}：端口 {} 等待 {READY_TIMEOUT_SECS} 秒仍未监听，已终止 pid {}；内核日志：{}",
+                            "实例 {}/{}：端口 {} 连续 {READY_TIMEOUT_SECS} 秒没有日志进度且未监听，已终止 pid {}；内核日志：{}",
                             deps.family, deps.instance_id, deps.settings.port, child.id(), kernel_log_path(deps).display()
                         ),
                     );
                     deps.observe_attempt(WatchPhase::TimedOut, attempt);
+                    let failure = StartFailure::new(
+                        StartStage::WaitReady,
+                        StartFailureCode::ReadyTimeout,
+                        format!(
+                            "等待内核就绪超时（连续 {READY_TIMEOUT_SECS} 秒没有日志进度且端口未监听），已终止 pid {}",
+                            child.id()
+                        ),
+                    )
+                    .with_context(
+                        deps.family,
+                        deps.instance_id,
+                        kernel::lifecycle::read_active(deps.data_dir).as_deref(),
+                    );
+                    failure.record();
                     (BootVerdict::Hung, None)
                 }
                 WatchVerdict::Aborted => {
+                    let _ = lifecycle_state::mark_expected_exit(
+                        deps.family,
+                        deps.instance_id,
+                        Some(child.id()),
+                        ExpectedExitReason::StartupFailure,
+                    );
                     let _ = child.wait();
                     crate::shell::shell_events::record(
                         "kernel-startup",
@@ -401,12 +557,21 @@ fn boot_once(
             }
         }
         Err(e) => {
+            let detail = e.to_string();
+            let (code, stage) = start_failure::classify_start_error(&detail);
             on_progress(&format!("无法拉起内核进程：{e}"));
             // 这是"根本没起来"，不是"起来又崩了"：日志里没有任何可归因的插件
             // 证据，把它当成普通失败会让看护去停用一批无辜插件。
             {
                 deps.observe_attempt(WatchPhase::SpawnFailed, attempt);
-                (BootVerdict::SpawnFailed(e.to_string()), None)
+                (
+                    BootVerdict::SpawnFailed {
+                        detail,
+                        code,
+                        stage,
+                    },
+                    None,
+                )
             }
         }
     }
@@ -918,6 +1083,12 @@ fn guarded_start_with_cancel(
     if cancelled() {
         return (aborted_report(port), None);
     }
+    // 上一轮启动的账本对账：预期退出（主动停止 / 退出应用 / 重启 / 系统关机）
+    // 静默清理；没有预期标记且进程已不在时上报一次真正的意外退出。顺序在幂等
+    // 检查之前：如果旧进程还活着，对账只会返回 StillRunning，不写任何事故。
+    let prior_crash_incident =
+        reconcile_previous_launch(deps.data_dir, deps.family, deps.instance_id);
+    let prior_crash_happened = prior_crash_incident.is_some();
     // 幂等启动：本 data dir 的内核已经在跑就什么都不做。判据走
     // `kernel::workbench_pid`（pid 文件 + 内核身份校验），而不是"配置端口上
     // 有东西在监听"——后者一是会把用户改端口之前启动的内核读成"没在跑"、
@@ -948,6 +1119,12 @@ fn guarded_start_with_cancel(
     let manifest_snapshot =
         plugins::center::snapshot_profile_manifest_text(deps.data_dir, &deps.settings.profile);
     let mut trail: Vec<String> = Vec::new();
+    if let Some(crash) = &prior_crash_incident {
+        trail.push(format!(
+            "启动前对账发现上一次内核意外退出：{}",
+            crash.message
+        ));
+    }
     // 本次防护是否真的改过隔离 / 接线。没改过就不必用一次完整的 pnpm install
     // 去"恢复"（P2-3）。
     let mut quarantined_this_run = false;
@@ -964,7 +1141,11 @@ fn guarded_start_with_cancel(
     // 应答端口；这也属于一个正在运行的工作台。
     if matches!(verdict, BootVerdict::Ready) {
         let warning = startup_warning_from_log(&log_cursor, &kernel_log_path(deps));
-        clear_incident(deps.data_dir);
+        // 本次启动前刚上报过的「上一轮意外退出」要保留给用户看一轮；普通的
+        // 成功启动照旧清掉旧的启动事故。
+        if !prior_crash_happened {
+            clear_incident(deps.data_dir);
+        }
         return (
             StartReport {
                 port,
@@ -981,8 +1162,15 @@ fn guarded_start_with_cancel(
     // 的阶梯都失去事实基础：那只会改写 quarantine.json 与 profile 接线，把无辜
     // 插件标成故障源（用户按提示逐个处置，可能真的把它们删掉），而真实原因
     // （端口被占、版本未安装、目录不可写）自始至终没被触及。
-    let kernel_started = !matches!(verdict, BootVerdict::SpawnFailed(_));
+    let kernel_started = !matches!(verdict, BootVerdict::SpawnFailed { .. });
     trail.push(format!("常规启动失败：{}", verdict.reason()));
+    if let Some((code, stage)) = verdict.failure_fields() {
+        trail.push(format!(
+            "失败原因代码：{}（阶段：{}）",
+            code.as_str(),
+            stage.as_str()
+        ));
+    }
     // 日志写入本身失败时，下面的 `log_tail` 读到的内容可能是不完整的，
     // 而事故面板仍会引用这个日志路径。把"日志坏了"这件事放进 trail，
     // 用户才知道该看哪里（P2-3）。
@@ -1042,6 +1230,8 @@ fn guarded_start_with_cancel(
             }
             if matches!(verdict2, BootVerdict::Ready) {
                 trail.push("停用疑似插件后启动成功".to_string());
+                let recovered_code = verdict.failure_fields().map(|(code, _)| code.as_str());
+                let recovered_stage = verdict.failure_fields().map(|(_, stage)| stage.as_str());
                 let incident = Incident {
                     recovered: true,
                     safe_mode: true,
@@ -1057,6 +1247,8 @@ fn guarded_start_with_cancel(
                     cause: String::from("plugin"),
                     health: None,
                     run_id: None,
+                    reason_code: recovered_code.map(str::to_string),
+                    failure_stage: recovered_stage.map(str::to_string),
                 };
                 save_incident(deps.data_dir, &incident);
                 return (
@@ -1148,6 +1340,8 @@ fn guarded_start_with_cancel(
                     })
                     .take(MAX_SUSPECTS)
                     .collect();
+                let recovered_code = verdict.failure_fields().map(|(code, _)| code.as_str());
+                let recovered_stage = verdict.failure_fields().map(|(_, stage)| stage.as_str());
                 let incident = Incident {
                     recovered: true,
                     safe_mode: true,
@@ -1163,6 +1357,8 @@ fn guarded_start_with_cancel(
                     cause: String::from("plugin"),
                     health: None,
                     run_id: None,
+                    reason_code: recovered_code.map(str::to_string),
+                    failure_stage: recovered_stage.map(str::to_string),
                 };
                 save_incident(deps.data_dir, &incident);
                 return (
@@ -1235,6 +1431,15 @@ fn guarded_start_with_cancel(
             });
         cause = String::from("env");
     }
+    let (failure_code, failure_stage) = verdict
+        .failure_fields()
+        .unwrap_or((StartFailureCode::Other, StartStage::Spawn));
+    let structured = StartFailure::new(failure_stage, failure_code, message.clone()).with_context(
+        deps.family,
+        deps.instance_id,
+        kernel::lifecycle::read_active(deps.data_dir).as_deref(),
+    );
+    structured.record();
     let incident = Incident {
         recovered: false,
         safe_mode: false,
@@ -1248,6 +1453,8 @@ fn guarded_start_with_cancel(
         cause,
         health: None,
         run_id: None,
+        reason_code: Some(failure_code.as_str().to_string()),
+        failure_stage: Some(failure_stage.as_str().to_string()),
     };
     save_incident(deps.data_dir, &incident);
     (
@@ -1655,7 +1862,100 @@ pub fn diagnose_runtime(
         cause: cause.to_string(),
         health: Some(report),
         run_id: None,
+        reason_code: None,
+        failure_stage: None,
     };
+    save_incident(data_dir, &incident);
+    incident
+}
+
+/// 启动前对上一份启动账本做对账，并返回需要上报给界面的意外退出事故。
+///
+/// 预期退出（主动停止 / 退出应用 / 重启 / 系统关机）只清理账本并写日志；
+/// 意外退出会写事故（`cause = "crash"`），保留到下一次成功启动之前，
+/// 让概览横幅与事故面板能看到真实原因。
+pub(crate) fn reconcile_previous_launch(
+    data_dir: &Path,
+    family: &str,
+    instance_id: &str,
+) -> Option<Incident> {
+    let liveness = |pid: u32, port: u16| {
+        if family == crate::shell::instance::KERNEL_FAMILY_MCODE {
+            kernel::lifecycle::process_liveness(pid, port)
+        } else {
+            kernel::lifecycle::dsh_kernel_liveness(pid, port)
+        }
+    };
+    let outcome = lifecycle_state::reconcile_previous(family, instance_id, liveness);
+    let record = outcome.crashed_record()?;
+    let log_path = kernel::lifecycle::current_kernel_log_path(data_dir, family, instance_id);
+    Some(report_kernel_crash(
+        data_dir,
+        family,
+        instance_id,
+        record,
+        &log_path,
+    ))
+}
+
+/// 把一次已确认的内核意外退出写成现有的事故文件并落 `kernel-exit` 事件。
+/// 沿用 `Incident` 的展示与“查看日志 / 下一步”机制，不新增一套崩溃界面。
+pub(crate) fn report_kernel_crash(
+    data_dir: &Path,
+    family: &str,
+    instance_id: &str,
+    record: &LaunchRecord,
+    log_path: &Path,
+) -> Incident {
+    let label = if family == crate::shell::instance::KERNEL_FAMILY_MCODE {
+        "MiniMax 工作台内核"
+    } else {
+        "DeepSeek Harness 内核"
+    };
+    let version = if record.kernel_version.trim().is_empty() {
+        "未知版本".to_string()
+    } else {
+        record.kernel_version.clone()
+    };
+    let nonce_head: String = record.launch_nonce.chars().take(12).collect();
+    let message = format!(
+        "{label}进程在运行中意外退出（pid {}，端口 {}，版本 {version}，启动标识 {nonce_head}）。这不是主动停止或重启触发的退出。",
+        record.pid,
+        record.port,
+    );
+    let hint = String::from(
+        "请先重新启动工作台；若反复出现，请打开完整内核日志查看退出前最后几行，并尝试在「内核版本」页切换到其他已安装版本。插件改动前后对比也有助于定位。",
+    );
+    let incident = Incident {
+        recovered: false,
+        safe_mode: false,
+        message,
+        suspects: Vec::new(),
+        attempts: vec![format!(
+            "启动账本缺少预期退出标记，且 pid {} 已不在（launch nonce {}），判定为意外退出",
+            record.pid, record.launch_nonce
+        )],
+        log_tail: read_tail(log_path, LOG_TAIL_BYTES),
+        log_path: log_path.display().to_string(),
+        hint: Some(hint),
+        at: crate::shell::process::epoch_secs(),
+        cause: String::from("crash"),
+        health: None,
+        run_id: None,
+        reason_code: Some(String::from("unexpected_kernel_exit")),
+        failure_stage: Some(StartStage::Running.as_str().to_string()),
+    };
+    crate::shell::shell_events::record(
+        "kernel-exit",
+        &format!(
+            "{family}/{instance_id} pid {} port {} nonce {} {} version {}",
+            record.pid,
+            record.port,
+            record.launch_nonce,
+            log_path.display(),
+            record.kernel_version
+        ),
+    );
     save_incident(data_dir, &incident);
     incident
 }
@@ -1671,6 +1971,25 @@ mod tests {
             return;
         };
         if mode == "exit" {
+            return;
+        }
+        if let Some(path) = mode.strip_prefix("progress:") {
+            use std::io::Write;
+            for line in 0..200 {
+                if let Ok(mut file) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                {
+                    let _ = writeln!(file, "still starting {line}");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return;
+        }
+        if let Some(path) = mode.strip_prefix("writeonce:") {
+            let _ = std::fs::write(path, "first progress line\n");
+            std::thread::sleep(Duration::from_secs(10));
             return;
         }
         let _listener = if let Some(port) = mode.strip_prefix("listen:") {
@@ -1732,6 +2051,107 @@ mod tests {
         let mut child = watchdog_fixture("exit");
         let result = watch_child_for(&mut child, 0, Duration::from_secs(5), &|| false);
         assert!(matches!(result, WatchVerdict::Exited(_)));
+    }
+    /// 慢启动保留：日志持续增长的内核超过初始等待窗口也不得被杀掉；它一直
+    /// 被保留到取消判据生效（模拟壳退出），而不是被误判成挂死。
+    #[test]
+    fn watchdog_keeps_a_slow_start_that_keeps_writing_progress() {
+        let log = temp_data_dir("slow-start-progress").0.join("kernel.log");
+        std::fs::write(&log, b"").expect("create log");
+        let mut child = watchdog_fixture(&format!("progress:{}", log.display()));
+        let started = Instant::now();
+        let cancelled = || started.elapsed() >= Duration::from_millis(1800);
+        let mut extensions = 0u32;
+        let result = watch_child_with_activity(
+            &mut child,
+            // 不绑定真实端口：让循环只能靠日志进度续命。
+            0,
+            Duration::from_millis(800),
+            &cancelled,
+            &|| kernel_log_activity(&log),
+            &mut |_| extensions += 1,
+        );
+        crate::shell::process::terminate_process_tree(&mut child);
+        assert!(
+            matches!(result, WatchVerdict::Aborted),
+            "持续有进度的慢启动不能被判成 Hung：{result:?}"
+        );
+        assert!(
+            extensions >= 1,
+            "超过初始窗口后应触发一次慢启动延长（实际 {extensions}）"
+        );
+        assert!(started.elapsed() >= Duration::from_millis(1800));
+        let _ = std::fs::remove_file(&log);
+    }
+    /// 有进度不等于永远不死：最后一次日志写入之后持续静默满窗口，仍然判挂死并回收。
+    #[test]
+    fn watchdog_still_kills_a_child_that_stopped_making_progress() {
+        let log = std::env::temp_dir().join(format!(
+            "dsh-guard-stop-progress-{}-{}.log",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_file(&log);
+        let mut child = watchdog_fixture(&format!("writeonce:{}", log.display()));
+        let result = watch_child_with_activity(
+            &mut child,
+            0,
+            Duration::from_millis(700),
+            &|| false,
+            &|| kernel_log_activity(&log),
+            &mut |_| {},
+        );
+        assert!(
+            matches!(result, WatchVerdict::Hung),
+            "写完一次后彻底静默的内核仍应在静默窗口到期后判挂死：{result:?}"
+        );
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "判挂死后必须回收子进程"
+        );
+        let _ = std::fs::remove_file(&log);
+    }
+    /// 意外退出事故沿用 Incident 展示链路，并带上稳定原因代码与阶段；启动期
+    /// 失败事故也带结构化定位字段。
+    #[test]
+    fn crash_incident_records_stable_reason_code_and_stage() {
+        let (data_dir, _env) = temp_data_dir("crash-incident");
+        let log_path = data_dir.join("kernel.log");
+        std::fs::write(&log_path, b"fatal: kernel exited\n").expect("write kernel log");
+        let record = LaunchRecord {
+            schema: 1,
+            family: "dsh".into(),
+            instance_id: "default-dev".into(),
+            pid: 4242,
+            port: 3091,
+            launch_nonce: "b".repeat(32),
+            kernel_version: "0.8.10".into(),
+            started_at_ms: 1000,
+            boot_time_secs: Some(100),
+            expected_exit: None,
+            shell_pid: Some(1),
+        };
+        let incident = report_kernel_crash(&data_dir, "dsh", "default-dev", &record, &log_path);
+        assert_eq!(incident.cause, "crash");
+        assert_eq!(
+            incident.reason_code.as_deref(),
+            Some("unexpected_kernel_exit")
+        );
+        assert_eq!(incident.failure_stage.as_deref(), Some("running"));
+        assert!(incident.message.contains("4242"), "{}", incident.message);
+        assert!(incident
+            .hint
+            .as_deref()
+            .unwrap_or_default()
+            .contains("重新启动"));
+        assert!(incident.log_tail.contains("fatal: kernel exited"));
+        let loaded = load_incident(&data_dir).expect("事故已落盘");
+        assert_eq!(loaded.cause, "crash");
+        assert_eq!(
+            loaded.reason_code.as_deref(),
+            Some("unexpected_kernel_exit")
+        );
+        cleanup(&data_dir);
     }
     /// 取消判据一旦为真，看门狗必须马上回收子进程并报 `Aborted`，而不是把
     /// 它当成挂起或提前退出。这条决定了「退出清理之后还会不会留下占端口的
@@ -2571,6 +2991,8 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
                 page_url: String::from("http://127.0.0.1:4090/"),
             }),
             run_id: None,
+            reason_code: None,
+            failure_stage: None,
         };
         save_incident(&data_dir, &stored);
         let on_disk = std::fs::read_to_string(incident_path(&data_dir)).expect("read incident");
@@ -2616,6 +3038,8 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
             cause: String::from("plugin"),
             health: bundle_health,
             run_id: None,
+            reason_code: None,
+            failure_stage: None,
         };
         reclassify_frontend_bundle_incident(&mut with_suspect);
         assert_eq!(with_suspect.cause, "plugin");

@@ -403,6 +403,14 @@ pub fn instance_pid_file(family: &str, id: &str) -> PathBuf {
     instance_runtime_dir(family, id).join("pid")
 }
 
+/// 给定实例的启动凭据 / 预期退出账本：`<...>/runtime/lifecycle.json`。
+///
+/// 由 `kernel::lifecycle_state` 维护：正常停止 / 退出 / 重启写预期标记，下次启动
+/// 据此区分预期 teardown 与真正的意外崩溃。
+pub fn instance_lifecycle_file(family: &str, id: &str) -> PathBuf {
+    instance_runtime_dir(family, id).join("lifecycle.json")
+}
+
 /// 给定实例的端口文件：`<...>/runtime/port`。
 #[allow(dead_code, reason = "实例端口文件路径")]
 pub fn instance_port_file(family: &str, id: &str) -> PathBuf {

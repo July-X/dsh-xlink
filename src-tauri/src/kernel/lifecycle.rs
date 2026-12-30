@@ -38,6 +38,8 @@ use crate::shell::error::AppError;
 // 让 `cargo check` 不报警，`cargo test` 仍按"真用才不报警"的标准。
 use crate::kernel::kernel_adapter;
 use crate::kernel::kernel_deps;
+use crate::kernel::lifecycle_state::{self, ExpectedExitReason, Liveness};
+use crate::kernel::start_failure::{self, StartFailure, StartFailureCode, StartStage};
 #[cfg_attr(not(test), allow(unused_imports))]
 use crate::shell::instance::{InstanceRecord, InstanceRuntime, KERNEL_FAMILY_DSH};
 use crate::shell::settings::Settings;
@@ -1385,6 +1387,181 @@ pub fn port_open(port: u16) -> bool {
     }
 }
 
+/// 对回环端口做一次「连接 + HTTP 应答」复探的结论。
+///
+/// 只看有没有拿到任何 HTTP 响应字节：内核即使返回 404 / 401 也说明事件循环还在跑
+/// （Responsive）；连接超时、连接被拒绝、连上后读不到任何字节才是无应答。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KernelProbe {
+    Responsive,
+    ConnectTimeout,
+    ConnectionRefused,
+    ReadTimeout,
+    Closed,
+    Error,
+}
+
+impl KernelProbe {
+    pub fn is_responsive(self) -> bool {
+        matches!(self, Self::Responsive)
+    }
+}
+
+/// 复探一个可能处于慢启动或挂死的内核端口。`timeout` 同时约束连接与读取，
+/// 且只在显式重启 / 重启前复探时调用，不进 2.5s 状态轮询。
+pub(crate) fn probe_http(port: u16, timeout: std::time::Duration) -> KernelProbe {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+    let addr: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 1), port));
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(stream) => stream,
+        Err(error) => {
+            return match error.kind() {
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
+                    KernelProbe::ConnectTimeout
+                }
+                std::io::ErrorKind::ConnectionRefused => KernelProbe::ConnectionRefused,
+                _ => KernelProbe::Error,
+            }
+        }
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(request.as_bytes()).is_err() {
+        return KernelProbe::Closed;
+    }
+    let mut buf = [0u8; 64];
+    match stream.read(&mut buf) {
+        Ok(0) => KernelProbe::Closed,
+        Ok(_) => KernelProbe::Responsive,
+        Err(error) => match error.kind() {
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => {
+                KernelProbe::ReadTimeout
+            }
+            _ => KernelProbe::Closed,
+        },
+    }
+}
+
+/// 显式重启前的复探摘要。`same_instance` 绑定 pid + 端口 + launch nonce：
+/// 只有确实还是账本里那一次启动，才允许把它判成挂死并替换。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RestartCandidate {
+    pub pid: u32,
+    pub port: u16,
+    pub launch_nonce: String,
+    pub same_instance: bool,
+    pub responsive: bool,
+    pub recently_active: bool,
+}
+
+/// 显式重启时对现有实例采取的动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestartPlan {
+    StartFresh,
+    RestartNow { pid: u32 },
+    KeepSlowStart { pid: u32 },
+    RefuseUnknown { pid: u32 },
+}
+
+/// 纯判定：响应中的实例正常重启；无应答但进程仍在启动窗口 / 日志仍有进度 → 保留；
+/// 无应答且没有进度、同一实例身份已确认 → 才判定为挂死并替换。
+pub(crate) fn plan_restart_probe(candidate: Option<&RestartCandidate>) -> RestartPlan {
+    let Some(candidate) = candidate else {
+        return RestartPlan::StartFresh;
+    };
+    if !candidate.same_instance {
+        return RestartPlan::RefuseUnknown { pid: candidate.pid };
+    }
+    if candidate.responsive {
+        return RestartPlan::RestartNow { pid: candidate.pid };
+    }
+    if candidate.recently_active {
+        return RestartPlan::KeepSlowStart { pid: candidate.pid };
+    }
+    RestartPlan::RestartNow { pid: candidate.pid }
+}
+
+/// 显式重启 / 替换前的单次复探。调用方拿到摘要后再跑 [`plan_restart_probe`]。
+pub(crate) fn inspect_restart_candidate(
+    family: &str,
+    instance_id: &str,
+    log_path: &Path,
+) -> Option<RestartCandidate> {
+    let record = lifecycle_state::read_record(family, instance_id)?;
+    let same_identity = pid_identity(record.pid, Some(record.port)) == PidIdentity::Ours;
+    let pid_file_matches = shell::instance::read_pid(family, instance_id)
+        .map(|pid| pid.pid == record.pid)
+        .unwrap_or(true);
+    let same_instance = same_identity && pid_file_matches && !record.launch_nonce.trim().is_empty();
+    let recently_active = restart_recently_active(&record, log_path);
+    let responsive = if same_instance {
+        probe_http(record.port, std::time::Duration::from_millis(800)).is_responsive()
+    } else {
+        false
+    };
+    Some(RestartCandidate {
+        pid: record.pid,
+        port: record.port,
+        launch_nonce: record.launch_nonce,
+        same_instance,
+        responsive,
+        recently_active,
+    })
+}
+
+/// 最近 30 秒内启动或日志仍有写入 → 仍处于慢启动 / 工作阶段，不能仅凭一次
+/// 连接失败就判挂死。
+pub(crate) fn restart_recently_active(
+    record: &lifecycle_state::LaunchRecord,
+    log_path: &Path,
+) -> bool {
+    let now_ms = crate::shell::process::epoch_millis();
+    if now_ms.saturating_sub(record.started_at_ms) < 30_000 {
+        return true;
+    }
+    std::fs::metadata(log_path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| {
+            std::time::SystemTime::now()
+                .duration_since(modified)
+                .ok()
+                .map(|age| age < std::time::Duration::from_secs(30))
+        })
+        .unwrap_or(false)
+}
+
+/// 对无应答的候选再做一次复探（与第一次间隔 250ms，给慢启动 / 刚恢复的服务
+/// 一个应答窗口）。第二次拿到响应时按「正常重启」处理，不再记为挂死。
+pub(crate) fn reprobe_restart_candidate(
+    mut candidate: RestartCandidate,
+    log_path: &Path,
+) -> RestartCandidate {
+    if candidate.same_instance && !candidate.responsive {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        candidate.responsive =
+            probe_http(candidate.port, std::time::Duration::from_millis(800)).is_responsive();
+        // 启动时间窗口（30 秒）沿用第一次复探的结论，再叠加日志新增写入。
+        candidate.recently_active = candidate.recently_active || log_recently_written(log_path);
+    }
+    candidate
+}
+
+fn log_recently_written(log_path: &Path) -> bool {
+    std::fs::metadata(log_path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| {
+            std::time::SystemTime::now()
+                .duration_since(modified)
+                .ok()
+                .map(|age| age < std::time::Duration::from_secs(30))
+        })
+        .unwrap_or(false)
+}
+
 // 旧的单 data dir 启动路径（`start` / `start_maybe`，不注入 `DSH_HOME`）已
 // 删除：内核唯一拉起路径是下面的 [`start_instance`]。保留旧的
 // `workbench_running` / pid 文件判据——壳崩溃后由它们把存量内核识别为
@@ -1439,6 +1616,16 @@ pub fn start_instance(
     settings: &shell::settings::Settings,
 ) -> Result<Option<Child>, AppError> {
     let record = resolve_instance_record(family, id, kernel_install_root, settings)?;
+    let version = record.kernel_version.clone();
+    let fail = |stage: StartStage, code: StartFailureCode, detail: String| -> AppError {
+        let failure = StartFailure::new(stage, code, detail.clone()).with_context(
+            family,
+            id,
+            version.as_deref(),
+        );
+        failure.record();
+        AppError::Kernel(failure.detail)
+    };
     let port = record.port;
     if port_open(port) {
         if instance_workbench_running(family, id, port) {
@@ -1447,31 +1634,54 @@ pub fn start_instance(
         let owner = port_listen_pid(port)
             .map(|pid| format!("，占用者 pid {pid}"))
             .unwrap_or_default();
-        return Err(AppError::Kernel(format!(
-            "端口 {port} 已被其它进程占用{owner}，无法启动工作台。请在设置页改用其它端口，或先释放该端口"
-        )));
+        return Err(fail(
+            StartStage::HealthCheck,
+            StartFailureCode::PortBusy,
+            format!(
+                "端口 {port} 已被其它进程占用{owner}，无法启动工作台。请在设置页改用其它端口，或先释放该端口"
+            ),
+        ));
     }
     // 本壳记录里仍有该实例的内核身份（上次停止 / 孤儿回收没完成，或内核卡住
     // 不再监听端口）：继续启动会让同一实例同时跑两个内核（OPT-05）。
     if let Some(pid) = instance_workbench_pid(family, id, record.port) {
-        return Err(AppError::Kernel(format!(
-            "实例 {family}/{id} 仍有一个遗留内核进程（pid {pid}，端口 {}）：上次停止或孤儿回收没有完成。继续启动会让同一实例同时跑两个内核；请先结束该进程再重试，孤儿回收记录见「查看日志」。",
-            record.port
-        )));
+        return Err(fail(
+            StartStage::HealthCheck,
+            StartFailureCode::OrphanProcessRunning,
+            format!(
+                "实例 {family}/{id} 仍有一个遗留内核进程（pid {pid}，端口 {}）：上次停止或孤儿回收没有完成。继续启动会让同一实例同时跑两个内核；请先结束该进程再重试，孤儿回收记录见「查看日志」。",
+                record.port
+            ),
+        ));
     }
     if record.kernel_version.is_none() {
-        return Err(AppError::Kernel(
+        return Err(fail(
+            StartStage::ResolveInstance,
+            StartFailureCode::KernelVersionUnset,
             "实例尚未指定内核版本，请先在「内核版本」页安装并切换到某一版本".into(),
         ));
     }
     // P3：调用 DshAdapter 而不是直接拼内核入口——adapter 设置 DSH_HOME
     // / DSH_PROFILE / workspace cwd，并负责 profile/package.json 与
     // cordis.patch.yml 的创建。
-    let adapter = kernel_adapter::lookup(family)
-        .ok_or_else(|| AppError::Kernel(format!("内核族 {family} 暂无可用适配器")))?;
-    adapter
-        .prepare_instance(&record)
-        .map_err(|e| AppError::Kernel(format!("准备实例目录失败：{e}")))?;
+    let adapter = kernel_adapter::lookup(family).ok_or_else(|| {
+        fail(
+            StartStage::ResolveInstance,
+            StartFailureCode::AdapterUnavailable,
+            format!("内核族 {family} 暂无可用适配器"),
+        )
+    })?;
+    adapter.prepare_instance(&record).map_err(|e| {
+        let code = start_failure::classify_adapter(StartStage::PrepareInstance, &e).code;
+        let failure = StartFailure::new(
+            StartStage::PrepareInstance,
+            code,
+            format!("准备实例目录失败：{e}"),
+        )
+        .with_context(family, id, version.as_deref());
+        failure.record();
+        AppError::Kernel(failure.detail)
+    })?;
     let install_root = adapter
         .resolve_install_dir(record.kernel_version.as_deref().unwrap_or(""))
         .unwrap_or_else(|| {
@@ -1484,19 +1694,32 @@ pub fn start_instance(
     // 内核 stdout/stderr 落 [`logs_dir`]（= `paths::shell_logs_dir`，按构建
     // 模式分目录）——日志面板（`read_log_file_list`）只扫这一处；适配器里
     // 默认的 shell 日志目录与这里是同一路径，显式传参只为不依赖该默认值。
-    crate::shell::global_agents::apply_before_start(family, id)
-        .map_err(|e| AppError::Kernel(format!("全局规则未应用：{e}")))?;
-    let child = match adapter.start(&record, &install_root, node, &logs_dir(kernel_install_root)) {
-        Ok(child) => child,
-        Err(error) => {
-            // 适配器在返回错误前可能已经起过桥（launch 不阻断启动）；这里回收
-            // 本轮新建的桥，避免留下一个没有内核的监听端口与凭据（OPT-03）。
-            crate::plugins::builtin::bridge::shutdown(&crate::plugins::builtin::bridge::scope_key(
-                family, id,
-            ));
-            return Err(AppError::Kernel(format!("{error}")));
-        }
-    };
+    crate::shell::global_agents::apply_before_start(family, id).map_err(|e| {
+        fail(
+            StartStage::PrepareInstance,
+            StartFailureCode::GlobalAgentsFailed,
+            format!("全局规则未应用：{e}"),
+        )
+    })?;
+    let child =
+        match adapter.start(&record, &install_root, node, &logs_dir(kernel_install_root)) {
+            Ok(child) => child,
+            Err(error) => {
+                // 适配器在返回错误前可能已经起过桥（launch 不阻断启动）；这里回收
+                // 本轮新建的桥，避免留下一个没有内核的监听端口与凭据（OPT-03）。
+                crate::plugins::builtin::bridge::shutdown(
+                    &crate::plugins::builtin::bridge::scope_key(family, id),
+                );
+                let failure = start_failure::classify_adapter(StartStage::Spawn, &error)
+                    .with_context(family, id, version.as_deref());
+                let failure = StartFailure {
+                    detail: format!("{error}"),
+                    ..failure
+                };
+                failure.record();
+                return Err(AppError::Kernel(failure.detail));
+            }
+        };
     // 把 pid 写到 instance_pid_file，便于后续 status / stop 寻址。
     let _ = shell::instance::write_pid_with_profile(
         family,
@@ -1505,6 +1728,10 @@ pub fn start_instance(
         record.port,
         Some(&record.profile),
     );
+    // 启动凭据：后续停止 / 退出写预期标记，下次启动与实时看护据此区分预期 teardown
+    // 与真正的意外退出。
+    let _nonce =
+        lifecycle_state::record_launch(family, id, child.id(), record.port, version.as_deref());
     Ok(Some(child))
 }
 
@@ -1514,6 +1741,16 @@ pub fn start_instance(
 /// 清 pid 记录、写 `Stopped`、撤销桥接代次；`StillAlive` / `Unknown` 保留全部
 /// 重试依据并如实返回可操作的错误。
 pub fn stop_instance(family: &str, id: &str) -> Result<(), AppError> {
+    stop_instance_with_reason(family, id, ExpectedExitReason::UserStop)
+}
+
+/// 按指定原因停止实例：主动停止 / 重启 / 退出应用在动手前写入对应的预期退出标记，
+/// 下次启动对账时据此不产生崩溃报告。
+pub(crate) fn stop_instance_with_reason(
+    family: &str,
+    id: &str,
+    reason: ExpectedExitReason,
+) -> Result<(), AppError> {
     if shell::instance::load_record_from_disk(family, id).is_none() {
         return Err(AppError::Kernel(format!(
             "实例 {family}/{id} 不存在或已被删除"
@@ -1524,6 +1761,9 @@ pub fn stop_instance(family: &str, id: &str) -> Result<(), AppError> {
     // 端口时不带端口校验，仍要求命令行是本程序的 dsh 内核。
     let mut failure = None;
     if let Some(pid_record) = pid_record {
+        // 只有确认这个 pid 此刻确实是本实例的内核才写预期标记：对已经消失 /
+        // 被别的进程复用的 pid 写标记会把真正的崩溃掩盖成「主动停止」。
+        let _ = mark_expected_exit_if_kernel(family, id, pid_record.pid, pid_record.port, reason);
         match stop_tracked_pid(pid_record.pid, pid_record.port) {
             StopOutcome::Stopped => {}
             outcome => failure = outcome.failure(pid_record.pid),
@@ -2002,6 +2242,21 @@ pub(crate) fn wait_pid_identity(
     })
 }
 
+/// 仅在 `pid` 此刻仍是本实例的内核时写预期退出标记。对已经消失 / 被复用 /
+/// 无法确认的 pid 不写，避免把真正的崩溃掩盖成「主动停止」。
+pub(crate) fn mark_expected_exit_if_kernel(
+    family: &str,
+    id: &str,
+    pid: u32,
+    port: Option<u16>,
+    reason: ExpectedExitReason,
+) -> bool {
+    if pid_identity(pid, port) != PidIdentity::Ours {
+        return false;
+    }
+    lifecycle_state::mark_expected_exit(family, id, Some(pid), reason)
+}
+
 /// 停止一个**按 pid 记录追踪**的内核（内存里没有 Child 的路径：壳重启后、
 /// 指定实例、孤儿回收）。先按四态确认身份，身份不认识就不发信号；发信号后
 /// 有界等待并如实返回结论。
@@ -2416,6 +2671,25 @@ enum ProcessState {
 /// 所以这里的保守方向代价很小：最多多放宽一次看门狗。
 pub(crate) fn process_is_definitely_gone(pid: u32) -> bool {
     process_state(pid) == ProcessState::Gone
+}
+
+/// 供退出账本 / 看门狗使用的三态存活结论（不是 DSH 内核进程，例如 MiniMax）。
+pub(crate) fn process_liveness(pid: u32, _port: u16) -> Liveness {
+    match process_state(pid) {
+        ProcessState::Alive => Liveness::Alive,
+        ProcessState::Gone => Liveness::Gone,
+        ProcessState::Unknown => Liveness::Unknown,
+    }
+}
+
+/// 供退出账本 / 看门狗使用的 DSH 内核存活结论：命令行 + 端口都要对上，
+/// 避免把被复用给其它进程的 pid 当成仍在运行的内核。
+pub(crate) fn dsh_kernel_liveness(pid: u32, port: u16) -> Liveness {
+    match pid_identity(pid, Some(port)) {
+        PidIdentity::Ours => Liveness::Alive,
+        PidIdentity::Gone | PidIdentity::NotOurs => Liveness::Gone,
+        PidIdentity::Unknown(_) => Liveness::Unknown,
+    }
 }
 
 /// 查询进程存活状态（尽力而为，不猜）。与身份查询共用同一条三态查询：
@@ -4556,5 +4830,124 @@ mod orphan_recovery_tests {
             libc::kill(-(child.id() as i32), libc::SIGKILL);
         }
         let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod restart_probe_tests {
+    use super::*;
+
+    #[test]
+    fn probe_reports_responsive_only_when_the_http_endpoint_answers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind probe");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let result = probe_http(port, std::time::Duration::from_millis(800));
+        server.join().expect("probe server");
+        assert_eq!(
+            result,
+            KernelProbe::Responsive,
+            "401 也说明内核事件循环还在应答"
+        );
+        assert!(result.is_responsive());
+
+        // 监听但不回应：读超时 → 无应答。
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind silent");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+            }
+        });
+        let result = probe_http(port, std::time::Duration::from_millis(250));
+        server.join().expect("silent server");
+        assert_eq!(result, KernelProbe::ReadTimeout);
+        assert!(!result.is_responsive());
+
+        // 没有监听者：连接被拒绝（或平台返回等价的不可达）。
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind closed");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let result = probe_http(port, std::time::Duration::from_millis(250));
+        assert!(!result.is_responsive(), "{result:?}");
+    }
+
+    #[test]
+    fn restart_plan_keeps_slow_start_but_replaces_confirmed_unresponsive_same_instance() {
+        let candidate = |same_instance, responsive, recently_active| RestartCandidate {
+            pid: 4242,
+            port: 3091,
+            launch_nonce: "a".repeat(32),
+            same_instance,
+            responsive,
+            recently_active,
+        };
+        assert_eq!(plan_restart_probe(None), RestartPlan::StartFresh);
+        assert_eq!(
+            plan_restart_probe(Some(&candidate(true, true, false))),
+            RestartPlan::RestartNow { pid: 4242 },
+            "有应答实例按正常重启处理，不记挂死"
+        );
+        assert_eq!(
+            plan_restart_probe(Some(&candidate(true, false, true))),
+            RestartPlan::KeepSlowStart { pid: 4242 },
+            "无应答但仍在启动窗口 / 仍有进度：保留慢启动"
+        );
+        assert_eq!(
+            plan_restart_probe(Some(&candidate(true, false, false))),
+            RestartPlan::RestartNow { pid: 4242 },
+            "同一实例再次复探仍无应答且没有进度才判定 hung 并替换"
+        );
+        assert_eq!(
+            plan_restart_probe(Some(&candidate(false, false, false))),
+            RestartPlan::RefuseUnknown { pid: 4242 },
+            "pid + launch nonce 不能确认同一实例时拒绝强制替换"
+        );
+    }
+
+    #[test]
+    fn restart_activity_counts_recent_launch_or_recent_log_write() {
+        let record = |started_at_ms| lifecycle_state::LaunchRecord {
+            schema: 1,
+            family: "dsh".into(),
+            instance_id: "default-dev".into(),
+            pid: 4242,
+            port: 3091,
+            launch_nonce: "a".repeat(32),
+            kernel_version: "0.8.10".into(),
+            started_at_ms,
+            boot_time_secs: None,
+            expected_exit: None,
+            shell_pid: None,
+        };
+        let log = std::env::temp_dir().join(format!(
+            "dsh-restart-activity-{}-{}.log",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let _ = std::fs::remove_file(&log);
+        assert!(
+            !restart_recently_active(&record(0), &log),
+            "启动很久且没有日志写入：不再算启动活动"
+        );
+        std::fs::write(&log, "still loading\n").expect("write recent log");
+        assert!(
+            restart_recently_active(&record(0), &log),
+            "日志近期有写入：仍算有进度"
+        );
+        let now_ms = crate::shell::process::epoch_millis();
+        assert!(
+            restart_recently_active(&record(now_ms), &log),
+            "刚刚启动的实例处在启动窗口内"
+        );
+        let _ = std::fs::remove_file(&log);
     }
 }
