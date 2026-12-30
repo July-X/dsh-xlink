@@ -435,9 +435,21 @@ export function startWorkbench({ openWindow = true, enablePlugin } = {}) {
       // 不把上一轮启动的诊断事件混入本轮。
       clearLiveEvents();
       if (restart) {
-        stage = '停止工作台';
-        progress.set('正在停止工作台…');
-        await ipcCall('stop_kernel');
+        // 真实 UI 重启入口走 restart_instance（deferStart）：后端在同一把生命周期锁内
+        // 复探旧实例——慢启动中且仍有进度的进程会保留而不是被硬停。确认可停后才
+        // 继续 enablePlugin 与后续 start_kernel。
+        stage = '重启工作台';
+        progress.set('正在检查并停止工作台…');
+        const instances = await invoke('list_instances');
+        const current = (instances || []).find((item) => item && item.is_default);
+        const id = current && current.record && current.record.id;
+        if (!id) throw new Error('未找到当前默认实例，无法安全重启工作台');
+        const stopped = await invoke('restart_instance', { id, deferStart: true });
+        if (stopped && stopped.warning) {
+          progress.fail(`重启工作台：${stopped.warning}`);
+          toast(stopped.warning, 10000, 'warning');
+          return false;
+        }
       }
       if (enablePlugin) {
         stage = '启用插件';

@@ -63,6 +63,7 @@ pub enum StartFailureCode {
     WorkspaceUnwritable,
     DependencyMissing,
     DependencyFailed,
+    PreparationFailed,
     LogUnavailable,
     PortBusy,
     OrphanProcessRunning,
@@ -90,9 +91,9 @@ impl StartFailureCode {
             StartFailureCode::ProfileInvalid => "profile_invalid",
             StartFailureCode::InstancePrepareFailed => "instance_prepare_failed",
             StartFailureCode::WorkspaceUnwritable => "workspace_unwritable",
-            StartFailureCode::DependencyMissing | StartFailureCode::DependencyFailed => {
-                "dependency_failed"
-            }
+            StartFailureCode::DependencyMissing => "dependency_missing",
+            StartFailureCode::DependencyFailed => "dependency_failed",
+            StartFailureCode::PreparationFailed => "preparation_failed",
             StartFailureCode::LogUnavailable => "log_unavailable",
             StartFailureCode::PortBusy => "port_busy",
             StartFailureCode::OrphanProcessRunning => "orphan_process_running",
@@ -134,8 +135,14 @@ impl StartFailureCode {
             StartFailureCode::WorkspaceUnwritable => {
                 "请检查实例工作目录是否存在且可写（用户自定义的外部目录也要确认），修复后重试。"
             }
-            StartFailureCode::DependencyMissing | StartFailureCode::DependencyFailed => {
-                "请到「内核版本」页重新安装该内核版本（安装会校验原生依赖），或切换到其他已安装版本后重试。"
+            StartFailureCode::DependencyMissing => {
+                "内核依赖的原生模块或必需包缺失：请到「内核版本」页重新安装该内核版本（安装会校验原生依赖与锁步版本），或切换到其他已安装版本后重试。"
+            }
+            StartFailureCode::DependencyFailed => {
+                "内核依赖安装或准备步骤失败：请先查看日志里的依赖/网络/构建错误；若确实缺包再重新安装该版本，不要仅凭失败就重装。"
+            }
+            StartFailureCode::PreparationFailed => {
+                "启动前准备步骤失败（实例接线、技能同步、记忆/官网对话插件或配置保存）：请查看完整日志里的具体路径与权限，按该项提示处理后重试，不必重装内核。"
             }
             StartFailureCode::LogUnavailable => {
                 "请检查日志目录是否可写、磁盘是否已满，处理后重试；日志路径见错误详情。"
@@ -209,10 +216,12 @@ impl StartFailure {
         self
     }
 
-    /// 单行结构化日志：字段之间用空格分隔，值里的换行折成空格。
+    /// 单行结构化日志：字段之间用空格分隔；先经诊断脱敏折叠 home 路径与令牌形状，
+    /// 再把换行折成空格。日志会进「查看日志」面板，不能把绝对路径原样带出去。
     pub fn log_line(&self) -> String {
         let clean = |value: &str| -> String {
-            let single = value
+            let sanitized = crate::diagnostics::run::sanitize(value);
+            let single = sanitized
                 .replace(['\r', '\n', '\t'], " ")
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -247,7 +256,7 @@ impl StartFailure {
     pub fn user_message(&self) -> String {
         format!(
             "{}（{} / {}）。下一步：{}",
-            self.detail,
+            crate::diagnostics::run::sanitize(&self.detail),
             self.stage.as_str(),
             self.code.as_str(),
             self.code.next_step()
@@ -336,8 +345,11 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     {
         return StartFailureCode::ProfileInvalid;
     }
-    if has("原生模块") || has("原生依赖") || has("依赖锁步") {
+    if has("原生模块") || has("依赖锁步") || has("MISSING") || has("Cannot find module") {
         return StartFailureCode::DependencyMissing;
+    }
+    if has("依赖") || has("pnpm") {
+        return StartFailureCode::DependencyFailed;
     }
     if has("未安装") || has("未找到内核安装目录") {
         return StartFailureCode::KernelNotInstalled;
@@ -345,9 +357,14 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     if has("全局规则") {
         return StartFailureCode::GlobalAgentsFailed;
     }
-    if has("技能") || has("记忆") || has("ponytail") || has("官网对话") || has("原生依赖")
+    if has("技能")
+        || has("记忆")
+        || has("ponytail")
+        || has("官网对话")
+        || has("接线")
+        || has("配置保存")
     {
-        return StartFailureCode::DependencyFailed;
+        return StartFailureCode::PreparationFailed;
     }
     if has("实例记录") || has("实例不存在") || has("实例与设置不一致") {
         return StartFailureCode::InstancePrepareFailed;
@@ -378,42 +395,74 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
 pub fn classify_start_error(detail: &str) -> (StartFailureCode, StartStage) {
     let code = classify_detail(detail);
     let stage = match code {
+        StartFailureCode::NodeMissing | StartFailureCode::NodeUnsupported => StartStage::DetectNode,
         StartFailureCode::PortBusy | StartFailureCode::OrphanProcessRunning => {
             StartStage::HealthCheck
         }
-        StartFailureCode::KernelVersionUnset | StartFailureCode::AdapterUnavailable => {
-            StartStage::ResolveInstance
-        }
-        StartFailureCode::ProfileInvalid
+        StartFailureCode::KernelVersionUnset
+        | StartFailureCode::AdapterUnavailable
+        | StartFailureCode::Unsupported => StartStage::ResolveInstance,
+        StartFailureCode::PermissionDenied
+        | StartFailureCode::DiskUnwritable
+        | StartFailureCode::PathUnavailable
+        | StartFailureCode::ProfileInvalid
         | StartFailureCode::InstancePrepareFailed
         | StartFailureCode::GlobalAgentsFailed => StartStage::PrepareInstance,
         StartFailureCode::WorkspaceUnwritable
         | StartFailureCode::EntryMissing
         | StartFailureCode::KernelNotInstalled
-        | StartFailureCode::LogUnavailable => StartStage::Spawn,
-        StartFailureCode::DependencyMissing | StartFailureCode::DependencyFailed => {
-            StartStage::PrepareDependencies
-        }
-        StartFailureCode::ChildExitedEarly | StartFailureCode::ReadyTimeout => {
-            StartStage::WaitReady
-        }
-        _ => StartStage::Spawn,
+        | StartFailureCode::LogUnavailable
+        | StartFailureCode::SpawnFailed => StartStage::Spawn,
+        StartFailureCode::DependencyMissing
+        | StartFailureCode::DependencyFailed
+        | StartFailureCode::PreparationFailed => StartStage::PrepareDependencies,
+        StartFailureCode::ChildExitedEarly
+        | StartFailureCode::ReadyTimeout
+        | StartFailureCode::StartupAborted => StartStage::WaitReady,
+        StartFailureCode::Other => StartStage::Spawn,
     };
     (code, stage)
 }
 
-/// 适配器错误 → 原因码，保留 `AdapterError` 比字符串分类更准确的几类。
-pub fn classify_adapter(stage: StartStage, error: &AdapterError) -> StartFailure {
-    let code = match error {
-        AdapterError::VersionNotInstalled { .. } => StartFailureCode::KernelNotInstalled,
-        AdapterError::InvalidProfile(_) => StartFailureCode::ProfileInvalid,
-        AdapterError::PortBusy { .. } => StartFailureCode::PortBusy,
-        AdapterError::NativeModuleMissing { .. } => StartFailureCode::DependencyMissing,
-        AdapterError::Pnpm(_) => StartFailureCode::DependencyFailed,
-        AdapterError::Unsupported(_) => StartFailureCode::Unsupported,
-        AdapterError::Io(detail) => classify_detail(detail),
+/// 适配器错误 → (阶段, 原因码)。`AdapterError` 自带比字符串更准确的类别：
+/// Pnpm / 原生模块失败发生在准备依赖，版本/入口缺失与 profile 问题发生在准备实例，
+/// 端口冲突发生在健康检查，其余 Io 再按文案与调用方给的阶段兜底。
+pub fn classify_adapter_error(
+    hint_stage: StartStage,
+    error: &AdapterError,
+) -> (StartStage, StartFailureCode) {
+    let (stage, code) = match error {
+        AdapterError::VersionNotInstalled { .. } => (
+            StartStage::PrepareInstance,
+            StartFailureCode::KernelNotInstalled,
+        ),
+        AdapterError::InvalidProfile(_) => (
+            StartStage::PrepareInstance,
+            StartFailureCode::ProfileInvalid,
+        ),
+        AdapterError::PortBusy { .. } => (StartStage::HealthCheck, StartFailureCode::PortBusy),
+        AdapterError::NativeModuleMissing { .. } => (
+            StartStage::PrepareDependencies,
+            StartFailureCode::DependencyMissing,
+        ),
+        AdapterError::Pnpm(_) => (
+            StartStage::PrepareDependencies,
+            StartFailureCode::DependencyFailed,
+        ),
+        AdapterError::Unsupported(_) => {
+            (StartStage::ResolveInstance, StartFailureCode::Unsupported)
+        }
+        AdapterError::Io(detail) => {
+            let (code, inferred) = classify_start_error(detail);
+            let stage = if inferred == StartStage::Spawn && hint_stage != StartStage::Spawn {
+                hint_stage
+            } else {
+                inferred
+            };
+            (stage, code)
+        }
     };
-    StartFailure::new(stage, code, error.to_string())
+    (stage, code)
 }
 
 #[cfg(test)]
@@ -431,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn adapter_errors_map_to_stable_codes() {
+    fn adapter_errors_map_to_stable_codes_and_effective_stages() {
         let cases = [
             (
                 AdapterError::VersionNotInstalled {
@@ -439,10 +488,12 @@ mod tests {
                     version: "0.1.0".into(),
                 },
                 StartFailureCode::KernelNotInstalled,
+                StartStage::PrepareInstance,
             ),
             (
                 AdapterError::InvalidProfile("bad name".into()),
                 StartFailureCode::ProfileInvalid,
+                StartStage::PrepareInstance,
             ),
             (
                 AdapterError::PortBusy {
@@ -450,6 +501,7 @@ mod tests {
                     owner_pid: None,
                 },
                 StartFailureCode::PortBusy,
+                StartStage::HealthCheck,
             ),
             (
                 AdapterError::NativeModuleMissing {
@@ -457,24 +509,28 @@ mod tests {
                     relative: "build/Release/fs_ext.node".into(),
                 },
                 StartFailureCode::DependencyMissing,
+                StartStage::PrepareDependencies,
             ),
             (
                 AdapterError::Pnpm("exit 1".into()),
                 StartFailureCode::DependencyFailed,
+                StartStage::PrepareDependencies,
             ),
             (
                 AdapterError::Io("创建内核工作目录失败：路径不可用".into()),
                 StartFailureCode::WorkspaceUnwritable,
+                StartStage::Spawn,
             ),
             (
                 AdapterError::Io("检查内核入口失败：拒绝访问 (os error 5)".into()),
                 StartFailureCode::PermissionDenied,
+                StartStage::PrepareInstance,
             ),
         ];
-        for (error, expected) in cases {
-            let failure = classify_adapter(StartStage::Spawn, &error);
-            assert_eq!(failure.code, expected, "{error}");
-            assert_eq!(failure.stage, StartStage::Spawn);
+        for (error, code, stage) in cases {
+            let (actual_stage, actual_code) = classify_adapter_error(StartStage::Spawn, &error);
+            assert_eq!(actual_code, code, "{error}");
+            assert_eq!(actual_stage, stage, "{error}");
         }
     }
 
@@ -510,10 +566,45 @@ mod tests {
                 "准备实例目录失败：profile 名非法",
                 StartFailureCode::ProfileInvalid,
             ),
+            (
+                "MiniMax 共享技能同步失败，已取消启动",
+                StartFailureCode::PreparationFailed,
+            ),
+            ("MiniMax 记忆桥接失败", StartFailureCode::PreparationFailed),
+            (
+                "MiniMax 官网对话引用接线失败",
+                StartFailureCode::PreparationFailed,
+            ),
         ];
         for (text, expected) in cases {
             assert_eq!(classify_detail(text), expected, "{text}");
         }
+        assert_ne!(
+            StartFailureCode::DependencyMissing.as_str(),
+            StartFailureCode::DependencyFailed.as_str(),
+            "原生模块缺失与依赖准备失败必须保留区分度"
+        );
+        let (code, stage) = classify_start_error("没有可用的 Node.js，请选择安装位置");
+        assert_eq!(
+            (code, stage),
+            (StartFailureCode::NodeMissing, StartStage::DetectNode)
+        );
+        let (code, stage) = classify_start_error("收到拒绝访问 (os error 5)");
+        assert_eq!(
+            (code, stage),
+            (
+                StartFailureCode::PermissionDenied,
+                StartStage::PrepareInstance
+            )
+        );
+        let preparation = classify_detail("MiniMax 共享技能同步失败");
+        assert!(
+            !StartFailureCode::PreparationFailed
+                .next_step()
+                .contains("重新安装该内核版本"),
+            "准备步骤失败不能误导用户重装内核"
+        );
+        assert_eq!(preparation, StartFailureCode::PreparationFailed);
     }
 
     #[test]
@@ -540,6 +631,38 @@ mod tests {
     }
 
     #[test]
+    fn log_line_redacts_home_paths_and_token_shapes() {
+        let home = std::env::temp_dir().join(format!(
+            "dsh-start-failure-redact-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let detail = format!(
+            "启动 /home/alice/secret 下的内核失败：{}；token=sk-live-1234567890abcdef",
+            home.display()
+        );
+        let failure = StartFailure::new(StartStage::Spawn, StartFailureCode::SpawnFailed, detail)
+            .with_context("dsh", "default-dev", None);
+        let line = failure.log_line();
+        assert!(
+            !line.contains(&home.display().to_string()),
+            "日志不能原样带出数据根绝对路径：{line}"
+        );
+        assert!(line.contains('~'), "脱敏后应折叠成 ~：{line}");
+        assert!(
+            !line.contains("sk-live-1234567890abcdef"),
+            "日志不能带出令牌形状：{line}"
+        );
+        let message = failure.user_message();
+        assert!(!message.contains(&home.display().to_string()), "{message}");
+        assert!(!message.contains("sk-live-1234567890abcdef"), "{message}");
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn every_code_has_a_distinct_wire_name_and_non_empty_next_step() {
         let codes = [
             StartFailureCode::NodeMissing,
@@ -555,6 +678,7 @@ mod tests {
             StartFailureCode::WorkspaceUnwritable,
             StartFailureCode::DependencyMissing,
             StartFailureCode::DependencyFailed,
+            StartFailureCode::PreparationFailed,
             StartFailureCode::LogUnavailable,
             StartFailureCode::PortBusy,
             StartFailureCode::OrphanProcessRunning,
@@ -573,7 +697,7 @@ mod tests {
         for code in codes {
             assert!(!code.next_step().is_empty(), "{code:?}");
         }
-        // DependencyMissing / DependencyFailed 共享同一个对用户稳定的原因码。
-        assert_eq!(names.len(), 23);
+        // 每个枚举值都有独立线上名（DependencyMissing / DependencyFailed 也分开）。
+        assert_eq!(names.len(), codes.len());
     }
 }

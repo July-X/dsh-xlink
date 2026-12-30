@@ -23,11 +23,25 @@ use crate::shell::{instance, paths, process, settings};
 /// MiniMax 页面就绪等待的静默窗口：连续这么久没有日志进度、端口也未监听才判超时。
 /// 只要仍有进度（日志增长或端口开始监听），等待就顺延，不因总时长超过固定值而杀掉。
 const READY_SILENCE_TIMEOUT: Duration = Duration::from_secs(120);
+/// 连续有进度时的总等待上限（15 分钟）与最大延长次数。
+const READY_TOTAL_LIMIT: Duration = Duration::from_secs(15 * 60);
+const READY_MAX_EXTENSIONS: u32 = 12;
 const READY_WAIT_POLL: Duration = Duration::from_millis(300);
 const MCODE_FAMILY: &str = instance::KERNEL_FAMILY_MCODE;
 
 fn log_activity(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().map(|metadata| metadata.len())
+}
+
+/// MiniMax 页面就绪等待的计时器：静默窗口 120 秒，总等待上限 15 分钟 / 最大延长 12 次。
+/// 抽成函数让测试可以验证与生产完全相同的上限配置。
+fn readiness_wait() -> ActivityWait {
+    ActivityWait::with_limits(
+        READY_SILENCE_TIMEOUT,
+        Some(READY_TOTAL_LIMIT),
+        READY_MAX_EXTENSIONS,
+        0,
+    )
 }
 
 fn reconcile_previous_launch(config: &Config) {
@@ -1283,6 +1297,18 @@ pub fn start(
             None,
         );
         failure.record();
+        if !instance_id.trim().is_empty() {
+            let data_dir = lifecycle::data_dir(instance::KERNEL_FAMILY_DSH);
+            let log_path =
+                lifecycle::current_kernel_log_path(&data_dir, MCODE_FAMILY, &instance_id);
+            let _ = crate::diagnostics::guard::report_start_failure(
+                &data_dir,
+                MCODE_FAMILY,
+                &instance_id,
+                &failure,
+                &log_path,
+            );
+        }
     }
     result
 }
@@ -1625,9 +1651,10 @@ fn start_inner(
     };
     progress("正在等待 MiniMax 页面就绪…");
     let started = Instant::now();
-    let mut wait = ActivityWait::new(READY_SILENCE_TIMEOUT, 0);
+    let mut wait = readiness_wait();
     let mut last_log = log_activity(&log_path);
     let mut ticks: u64 = 0;
+    let mut listened_once = false;
     loop {
         {
             let mut guard = crate::lock(running());
@@ -1644,8 +1671,16 @@ fn start_inner(
                         ExpectedExitReason::StartupFailure,
                     );
                     // 根进程退出不等于整棵树退出（Unix 的 hook / 终端会脱离进程组）。
-                    // 收不到「树已空」的确认就如实报错，不假装已停止。
-                    stop_owned_process(active, false)?;
+                    // 收不到「树已空」的确认就如实报错，不假装已停止；同时回滚
+                    // StartupFailure 标记，避免仍在运行的残留进程后续崩溃被漏报。
+                    if let Err(error) = stop_owned_process(active, false) {
+                        let _ = lifecycle_state::clear_expected_exit(
+                            MCODE_FAMILY,
+                            &config.instance_id,
+                            Some(pid),
+                        );
+                        return Err(error);
+                    }
                     crate::plugins::builtin::bridge::shutdown(
                         &crate::plugins::builtin::bridge::scope_key(
                             instance::KERNEL_FAMILY_MCODE,
@@ -1710,10 +1745,15 @@ fn start_inner(
             last_log = current;
         }
         ticks += 1;
-        // 端口已经开始监听也是「仍在启动」的信号；每 10 轮（约 3 秒）查一次，
-        // 避免 Unix 上每次都派生端口查询工具。
-        let listening = ticks.is_multiple_of(10)
+        // 端口首次开始监听算一次真实进度（给页面加载一个窗口）；之后不再把
+        // 「端口不空闲」当作持续进度重置计时——绑上端口但 page_ready 永远不 200
+        // 必须在总上限 / 静默窗口内超时，而不是被错误循环无限续命。
+        let listening = !listened_once
+            && ticks.is_multiple_of(10)
             && (!port_available(config.port) || !port_available(config.miniapp_port));
+        if listening {
+            listened_once = true;
+        }
         wait.observe(now_ms, log_progress || listening);
         if wait.stalled(now_ms) {
             let _ = lifecycle_state::mark_expected_exit(
@@ -1724,8 +1764,9 @@ fn start_inner(
             );
             let cleanup = stop_inner(false, ExpectedExitReason::StartupFailure);
             return Err(format!(
-                "等待 MiniMax 工作台就绪超时（连续 {} 秒没有日志进度且端口未就绪），停止结果：{}。完整输出见 {}",
+                "等待 MiniMax 工作台就绪超时（静默窗口 {} 秒或总上限 {} 秒内没有有效页面/握手进度），停止结果：{}。完整输出见 {}",
                 READY_SILENCE_TIMEOUT.as_secs(),
+                READY_TOTAL_LIMIT.as_secs(),
                 describe_outcome(&cleanup),
                 log_path.display()
             ));
@@ -1974,18 +2015,31 @@ fn stop_inner(acknowledge_forced: bool, reason: ExpectedExitReason) -> Result<()
             }
         }
         if !active.stopped {
-            // 主动停止 / 退出应用是预期 teardown：只在根进程仍活着时落账本标记，
-            // 已意外退出的进程不能因为一次停止操作被改写成预期退出。
+            // 主动停止 / 退出应用是预期 teardown：只在确认根进程仍存活（Alive，
+            // 或自有 Child 句柄 try_wait 明确仍在跑）时写标记；Unknown 不写。
             let active_pid = active.process.id();
-            if lifecycle::process_liveness(active_pid, 0) != lifecycle_state::Liveness::Gone {
-                let _ = lifecycle_state::mark_expected_exit(
+            let alive = lifecycle::process_liveness(active_pid, 0)
+                == lifecycle_state::Liveness::Alive
+                || matches!(active.process.child.try_wait(), Ok(None));
+            let marked = alive
+                && lifecycle_state::mark_expected_exit(
                     MCODE_FAMILY,
                     &active.config.instance_id,
                     Some(active_pid),
                     reason,
                 );
+            if let Err(error) = stop_owned_process(active, acknowledge_forced) {
+                // 停止失败（StillAlive / Unknown）：回滚预期标记，仍在跑的内核
+                // 随后若真的崩溃必须仍按意外退出上报。
+                if marked {
+                    let _ = lifecycle_state::clear_expected_exit(
+                        MCODE_FAMILY,
+                        &active.config.instance_id,
+                        Some(active_pid),
+                    );
+                }
+                return Err(error);
             }
-            stop_owned_process(active, acknowledge_forced)?;
         }
         crate::plugins::builtin::bridge::shutdown(&crate::plugins::builtin::bridge::scope_key(
             instance::KERNEL_FAMILY_MCODE,
@@ -2529,6 +2583,27 @@ mod tests {
         );
         drop(guard);
         std::fs::remove_dir_all(home).expect("remove temporary home");
+    }
+
+    #[test]
+    fn mcode_readiness_wait_extends_on_progress_but_caps_total_wait() {
+        let mut wait = readiness_wait();
+        assert!(!wait.stalled(119_999));
+        assert!(wait.stalled(120_000));
+        // 每 100 秒都有日志进度：超过 120 秒仍保留，但到 15 分钟总上限必须超时。
+        for now in (100_000..=900_000).step_by(100_000) {
+            wait.observe(now, true);
+            if now < 900_000 {
+                assert!(
+                    !wait.stalled(now),
+                    "持续有进度时不应在总上限前超时 now={now}"
+                );
+            }
+        }
+        assert!(
+            wait.stalled(900_000),
+            "日志一直增长的内核到 15 分钟总上限也必须结束等待，不能无限续命"
+        );
     }
 
     #[test]
