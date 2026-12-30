@@ -286,7 +286,9 @@ pub fn classify_io(error: &std::io::Error) -> StartFailureCode {
 /// 先匹配越具体的特征，端口与权限类不要被泛泛的「失败」吞掉。
 pub fn classify_detail(detail: &str) -> StartFailureCode {
     let lower = detail.to_ascii_lowercase();
-    let has = |needle: &str| lower.contains(needle) || detail.contains(needle);
+    // 统一走 lower 做大小写不敏感匹配（英文错误码 / 模块名 / MISSING 等不再
+    // 因为原文大小写不同而漏判）。
+    let has = |needle: &str| lower.contains(&needle.to_ascii_lowercase());
     if has("找不到 node") || has("没有可用的 node") || has("找不到 node.js") {
         return StartFailureCode::NodeMissing;
     }
@@ -296,6 +298,13 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
         || has("版本不支持")
     {
         return StartFailureCode::NodeUnsupported;
+    }
+    // 壳退出 / 启动代次失效属于取消，不是失败事故：放在「技能 / 官网对话」
+    // 等准备阶段分类之前，避免「壳正在退出，…；技能运行占位清理失败」被写成
+    // 真实启动失败。注意「共享技能同步失败，已取消启动」「无法确认…已取消启动」
+    // 是真实失败，措辞是「已取消启动」而不是「启动已取消」，不会命中这里。
+    if has("壳正在退出") || has("启动已取消") || has("启动代次已改变") {
+        return StartFailureCode::StartupAborted;
     }
     if has("端口") && (has("占用") || has("已在监听")) {
         return StartFailureCode::PortBusy;
@@ -345,7 +354,12 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     {
         return StartFailureCode::ProfileInvalid;
     }
-    if has("原生模块") || has("依赖锁步") || has("MISSING") || has("Cannot find module") {
+    if has("原生模块")
+        || has("原生依赖")
+        || has("依赖锁步")
+        || has("missing")
+        || has("cannot find module")
+    {
         return StartFailureCode::DependencyMissing;
     }
     if has("依赖") || has("pnpm") {
@@ -371,9 +385,6 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     }
     if has("没有可用适配器") {
         return StartFailureCode::AdapterUnavailable;
-    }
-    if has("壳正在退出") || has("启动已取消") {
-        return StartFailureCode::StartupAborted;
     }
     if has("就绪超时") || has("等待 minimax 工作台就绪超时") {
         return StartFailureCode::ReadyTimeout;
@@ -575,10 +586,37 @@ mod tests {
                 "MiniMax 官网对话引用接线失败",
                 StartFailureCode::PreparationFailed,
             ),
+            (
+                "Cannot find module 'fs-ext' 缺少原生依赖",
+                StartFailureCode::DependencyMissing,
+            ),
+            (
+                "native build failed: MODULE_NOT_FOUND / MiSsInG binding",
+                StartFailureCode::DependencyMissing,
+            ),
+            (
+                "依赖安装失败：pnpm exit 1",
+                StartFailureCode::DependencyFailed,
+            ),
+            ("MiniMax 启动已取消", StartFailureCode::StartupAborted),
+            (
+                "壳正在退出，已取消 MiniMax 启动",
+                StartFailureCode::StartupAborted,
+            ),
+            (
+                "壳正在退出，MiniMax 启动已取消；技能运行占位清理失败：busy",
+                StartFailureCode::StartupAborted,
+            ),
+            ("MiniMax 启动代次已改变", StartFailureCode::StartupAborted),
         ];
         for (text, expected) in cases {
             assert_eq!(classify_detail(text), expected, "{text}");
         }
+        assert_eq!(
+            classify_detail("MiniMax 共享技能同步失败，已取消启动以避免加载旧副本"),
+            StartFailureCode::PreparationFailed,
+            "真实清理失败的「已取消启动」不能被取消码吞掉"
+        );
         assert_ne!(
             StartFailureCode::DependencyMissing.as_str(),
             StartFailureCode::DependencyFailed.as_str(),

@@ -10,9 +10,10 @@
 //! - 下次启动 / 状态检查时由 [`reconcile_previous`] 对账：
 //!   * 有预期标记且进程已不在 → 正常清理，不产生崩溃报告；
 //!   * 无预期标记且进程已不在 → 真正的意外退出，调用方据此上报崩溃；
-//!   * 只有拿到**不依赖墙上时钟**的启动变更证据（Linux/macOS 的 boot uuid，或 Windows
-//!     单调 uptime 回退）才归为系统关机/重启导致的预期退出；墙上时钟校正不再
-//!     被误判成关机。
+//!   * 只有拿到**不依赖墙上时钟**的启动变更证据（Linux/macOS 的 boot uuid，或同一
+//!     boot 内不可能回退的单调 uptime——对照启动时与运行期间心跳记录的最近
+//!     uptime）才归为系统关机/重启导致的预期退出；无法证明时保守按意外退出
+//!     处理，墙上时钟校正不参与判定。
 //!
 //! MiniMax 与 DSH 共用同一份账本格式。路径按实例隔离，放在
 //! `<instance_dir>/runtime/lifecycle.json`。
@@ -84,6 +85,18 @@ pub struct LaunchRecord {
     /// 启动的 uptime 比较：变小说明发生过重启；墙上时钟不参与这个判定。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot_uptime_ms: Option<u64>,
+    /// 启动时目标的进程创建时刻（身份戳，见 `skills::store_owner::process_start_id`）。
+    /// `launch_nonce` 只存在账本里、不与进程绑定；重启复探用创建时刻证明 pid 仍
+    /// 属于本次启动，而不是被另一个同端口 dsh 内核复用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start_id: Option<u64>,
+    /// 运行期间最后一次观测到的系统单调 uptime（毫秒）。启动很久之后才关机的
+    /// 机器上，单靠 `boot_uptime_ms` 会漏判跨重启（新 boot 的 uptime 可能已经
+    /// 超过旧启动时刻的 uptime）；心跳记录贴近关机前的 uptime，比较基准取两者
+    /// 更大者。新 boot 的 uptime 已超过最后观测值时仍无法证明重启，保守按意外
+    /// 退出上报，不猜关机。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_uptime_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_exit: Option<ExpectedExit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,6 +240,8 @@ pub fn record_launch(
         boot_time_secs,
         boot_id,
         boot_uptime_ms,
+        process_start_id: crate::skills::store_owner::process_start_id(pid),
+        last_seen_uptime_ms: boot_uptime_ms,
         expected_exit: None,
         shell_pid: Some(std::process::id()),
     };
@@ -262,12 +277,15 @@ pub fn mark_expected_exit(
         }
     }
     if record.expected_exit.is_some() {
+        refresh_last_seen_uptime(&mut record);
+        let _ = write_record(family, instance_id, &record);
         return true;
     }
     record.expected_exit = Some(ExpectedExit {
         reason,
         at_ms: epoch_millis(),
     });
+    refresh_last_seen_uptime(&mut record);
     match write_record(family, instance_id, &record) {
         Ok(()) => true,
         Err(error) => {
@@ -295,7 +313,9 @@ pub fn clear_expected_exit(family: &str, instance_id: &str, pid: Option<u32>) ->
             return false;
         }
     }
+    refresh_last_seen_uptime(&mut record);
     if record.expected_exit.is_none() {
+        let _ = write_record(family, instance_id, &record);
         return true;
     }
     record.expected_exit = None;
@@ -314,19 +334,87 @@ pub fn clear_expected_exit(family: &str, instance_id: &str, pid: Option<u32>) ->
     }
 }
 
+/// 运行期间心跳写入的最小间隔：既让最后一次观测值贴近关机时刻，又避免看护
+/// 每次 1.5 秒轮询都重写一次账本文件。
+const HEARTBEAT_MIN_DELTA_MS: u64 = 5_000;
+
+/// 把账本里的 `last_seen_uptime_ms` 推进到当前 uptime。只在单调前进时更新，
+/// 回退/相等不覆盖（保住跨重启证据）。返回是否发生变化。
+fn refresh_last_seen_uptime(record: &mut LaunchRecord) -> bool {
+    let Some(uptime) = uptime_ms_impl() else {
+        return false;
+    };
+    if let Some(previous) = record.last_seen_uptime_ms {
+        if uptime <= previous {
+            return false;
+        }
+    }
+    record.last_seen_uptime_ms = Some(uptime);
+    true
+}
+
+/// 看护线程周期心跳：存活期间把当前单调 uptime 记进账本（约每 5 秒一次）。
+/// 只更新 nonce 仍匹配的本次启动记录；写盘失败不影响看护。这样机器随后
+/// 关机/重启时，下一次启动仍能用「新 boot uptime 是否小于上次最后观测值」
+/// 证明重启，而不是只拿启动时刻那个可能小得多的 uptime 比较。
+pub fn touch_heartbeat(family: &str, instance_id: &str, launch_nonce: &str) {
+    let _guard = crate::lock(ledger_lock());
+    let Some(mut record) = read_record(family, instance_id) else {
+        return;
+    };
+    if record.launch_nonce != launch_nonce {
+        return;
+    }
+    let Some(uptime) = uptime_ms_impl() else {
+        return;
+    };
+    if let Some(previous) = record.last_seen_uptime_ms {
+        if uptime <= previous || uptime.saturating_sub(previous) < HEARTBEAT_MIN_DELTA_MS {
+            return;
+        }
+    }
+    record.last_seen_uptime_ms = Some(uptime);
+    let _ = write_record(family, instance_id, &record);
+}
+
 /// 纯判定：是否有**不依赖墙上时钟**的证据表明系统已经重启。
 pub fn boot_changed(record: &LaunchRecord, boot: &BootSnapshot) -> bool {
     if let (Some(recorded), Some(current)) = (record.boot_id.as_deref(), boot.boot_id.as_deref()) {
         return recorded != current;
     }
-    if let (Some(recorded), Some(current)) = (record.boot_uptime_ms, boot.uptime_ms) {
-        // 同一次启动内 uptime 只增不减；变小才说明发生过重启（Fast Startup 若保留
-        // 内核会话，uptime 不减，这里也不会误判）。
+    let recorded_uptime = match (record.boot_uptime_ms, record.last_seen_uptime_ms) {
+        (Some(launch), Some(seen)) => Some(launch.max(seen)),
+        (Some(launch), None) => Some(launch),
+        (None, Some(seen)) => Some(seen),
+        (None, None) => None,
+    };
+    if let (Some(recorded), Some(current)) = (recorded_uptime, boot.uptime_ms) {
+        // 同一次启动内 uptime 只增不减；低于启动时或最后一次心跳观测值才证明
+        // 发生过重启。Fast Startup 保留内核会话时 uptime 不回退，无法证明时
+        // 保守按意外退出上报（残余假阳性方向：干净关机后可能报一次崩溃）。
         return current < recorded;
     }
     // 没有足够的单调证据时不猜「关机」，宁可如实报告意外退出，避免墙上时钟
     // 校正造成真实崩溃漏报。
     false
+}
+
+/// 写入预期退出标记前的存活判定，优先相信自有 `Child` 句柄：
+/// - `try_wait` 返回 `Ok(Some(_))`：子进程已退出（并已回收），绝不能再写标记；
+/// - `Ok(None)`：自有子进程明确仍在跑；
+/// - 只有查询失败才回退外部 pid 存活探测，且要求明确返回 `Alive`。
+///
+/// 旧写法 `liveness == Alive || try_wait() == Ok(None)` 存在竞态：liveness 查询
+/// 之后、try_wait 之前进程刚退出，OR 仍会写预期标记，把真实崩溃吞掉。
+pub fn stop_target_alive(
+    child: &mut std::process::Child,
+    fallback: impl FnOnce() -> Liveness,
+) -> bool {
+    match child.try_wait() {
+        Ok(Some(_)) => false,
+        Ok(None) => true,
+        Err(_) => fallback() == Liveness::Alive,
+    }
 }
 
 /// 纯判定：结合上一份记录、进程存活结论、当前启动快照给出结论。
@@ -558,6 +646,9 @@ pub fn spawn_watcher(
             }
             let current = read_record(&family, &instance_id);
             let state = liveness(pid, port);
+            if state == Liveness::Alive {
+                touch_heartbeat(&family, &instance_id, &launch_nonce);
+            }
             match watch_decision(
                 current.as_ref(),
                 &launch_nonce,
@@ -649,24 +740,36 @@ fn uptime_ms_impl() -> Option<u64> {
     None
 }
 
+/// 同一次系统启动内 boot uuid 不变，进程内缓存一次即可。内核把 watcher 每
+/// 1.5 秒轮询一次 `current_boot_snapshot()`，macOS 不缓存会持续派生 `sysctl`。
 #[cfg(target_os = "linux")]
 fn boot_id_impl() -> Option<String> {
-    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-    let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT_ID
+        .get_or_init(|| {
+            let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+        .clone()
 }
 
 #[cfg(target_os = "macos")]
 fn boot_id_impl() -> Option<String> {
-    let output = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.bootsessionuuid"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!value.is_empty()).then_some(value)
+    static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT_ID
+        .get_or_init(|| {
+            let output = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", "kern.bootsessionuuid"])
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            (!value.is_empty()).then_some(value)
+        })
+        .clone()
 }
 
 #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
@@ -709,6 +812,8 @@ mod tests {
             boot_time_secs: Some(100_000),
             boot_id: Some("boot-a".into()),
             boot_uptime_ms: Some(500_000),
+            process_start_id: Some(123_456),
+            last_seen_uptime_ms: Some(500_000),
             expected_exit: None,
             shell_pid: Some(7),
         }
@@ -882,10 +987,74 @@ mod tests {
         let mut legacy = sample_record();
         legacy.boot_id = None;
         legacy.boot_uptime_ms = None;
+        legacy.last_seen_uptime_ms = None;
         assert_eq!(
             classify_previous(&legacy, Liveness::Gone, &BootSnapshot::default()),
             PreviousOutcome::UnexpectedCrash
         );
+    }
+
+    #[test]
+    fn windows_heartbeat_detects_reboot_when_new_uptime_exceeds_launch_uptime() {
+        let minutes = |value: u64| value * 60_000;
+        let mut record = sample_record();
+        record.boot_id = None;
+        record.boot_uptime_ms = Some(minutes(5));
+        // 启动后又运行了 2 小时：关机前心跳记录贴近真实旧 boot uptime。
+        record.last_seen_uptime_ms = Some(minutes(125));
+        // 重启后 30 分钟才再次启动：新 boot uptime 已超过旧「启动时刻」的
+        // 5 分钟，但低于最后观测到的 125 分钟 → 仍能证明发生过重启。
+        let rebooted = BootSnapshot {
+            wall_secs: None,
+            boot_id: None,
+            uptime_ms: Some(minutes(30)),
+        };
+        assert!(record.boot_uptime_ms.unwrap() < rebooted.uptime_ms.unwrap());
+        assert_eq!(
+            classify_previous(&record, Liveness::Gone, &rebooted),
+            PreviousOutcome::Expected(ExpectedExitReason::SystemShutdown),
+            "跨启动新 uptime 超过旧启动 uptime 时，心跳仍能证明重启"
+        );
+        // 新 boot 已经运行得比旧 boot 最后一次观测更久：无法证明重启，不猜，
+        // 按意外退出保守上报（残余假阳性方向）。
+        let later = BootSnapshot {
+            uptime_ms: Some(minutes(180)),
+            ..rebooted.clone()
+        };
+        assert_eq!(
+            classify_previous(&record, Liveness::Gone, &later),
+            PreviousOutcome::UnexpectedCrash
+        );
+        // 旧版本账本没有心跳字段时同样是无法证明的方向。
+        let legacy = LaunchRecord {
+            last_seen_uptime_ms: None,
+            ..record.clone()
+        };
+        assert_eq!(
+            classify_previous(&legacy, Liveness::Gone, &rebooted),
+            PreviousOutcome::UnexpectedCrash
+        );
+        // 心跳记录也支持跨启动前仍活着的看护判断。
+        assert_eq!(
+            watch_decision(Some(&record), &"a".repeat(32), Liveness::Gone, &rebooted),
+            WatchAction::Stop
+        );
+    }
+
+    #[test]
+    fn stop_target_alive_prefers_own_child_over_race_prone_liveness() {
+        let mut exited = crate::skills::store_owner::spawn_exiting();
+        assert!(
+            !stop_target_alive(&mut exited, || Liveness::Alive),
+            "自有 Child 已退出时，即使外部 liveness 说 Alive 也不能写预期退出标记"
+        );
+        let mut running = crate::skills::store_owner::spawn_sleeper();
+        assert!(
+            stop_target_alive(&mut running, || Liveness::Gone),
+            "自有 Child try_wait=Ok(None) 即确认仍在跑，不依赖外部探测"
+        );
+        let _ = running.kill();
+        let _ = running.wait();
     }
 
     #[test]

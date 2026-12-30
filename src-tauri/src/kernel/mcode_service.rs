@@ -17,7 +17,7 @@ use crate::kernel::kernel_adapter::{
 };
 use crate::kernel::lifecycle;
 use crate::kernel::lifecycle_state::{self, ActivityWait, ExpectedExitReason};
-use crate::kernel::start_failure::{self, StartFailure};
+use crate::kernel::start_failure::{self, StartFailure, StartFailureCode};
 use crate::shell::{instance, paths, process, settings};
 
 /// MiniMax 页面就绪等待的静默窗口：连续这么久没有日志进度、端口也未监听才判超时。
@@ -1285,32 +1285,41 @@ pub fn start(
         progress,
     );
     if let Err(error) = &result {
-        let (code, stage) = start_failure::classify_start_error(error);
-        let instance_id = load_config()
-            .ok()
-            .flatten()
-            .map(|config| config.instance_id)
-            .unwrap_or_default();
-        let failure = StartFailure::new(stage, code, error.clone()).with_context(
-            MCODE_FAMILY,
-            &instance_id,
-            None,
-        );
-        failure.record();
-        if !instance_id.trim().is_empty() {
-            let data_dir = lifecycle::data_dir(instance::KERNEL_FAMILY_DSH);
-            let log_path =
-                lifecycle::current_kernel_log_path(&data_dir, MCODE_FAMILY, &instance_id);
-            let _ = crate::diagnostics::guard::report_start_failure(
-                &data_dir,
-                MCODE_FAMILY,
-                &instance_id,
-                &failure,
-                &log_path,
-            );
-        }
+        record_failed_start(error);
     }
     result
+}
+
+/// 启动失败的统一落点：结构化日志总是记录，但取消（壳退出 / 启动代次被停止
+/// 作废）不是失败事故——不写 `last-incident.json`、不覆盖上一份事故，也不
+/// 消费 pending 崩溃摘要（那要留到真正成功启动或真实失败事故展示）。
+fn record_failed_start(error: &str) {
+    let (code, stage) = start_failure::classify_start_error(error);
+    let instance_id = load_config()
+        .ok()
+        .flatten()
+        .map(|config| config.instance_id)
+        .unwrap_or_default();
+    let failure = StartFailure::new(stage, code, error.to_string()).with_context(
+        MCODE_FAMILY,
+        &instance_id,
+        None,
+    );
+    failure.record();
+    if code == StartFailureCode::StartupAborted {
+        return;
+    }
+    if !instance_id.trim().is_empty() {
+        let data_dir = lifecycle::data_dir(instance::KERNEL_FAMILY_DSH);
+        let log_path = lifecycle::current_kernel_log_path(&data_dir, MCODE_FAMILY, &instance_id);
+        let _ = crate::diagnostics::guard::report_start_failure(
+            &data_dir,
+            MCODE_FAMILY,
+            &instance_id,
+            &failure,
+            &log_path,
+        );
+    }
 }
 
 fn start_inner(
@@ -2015,31 +2024,29 @@ fn stop_inner(acknowledge_forced: bool, reason: ExpectedExitReason) -> Result<()
             }
         }
         if !active.stopped {
-            // 主动停止 / 退出应用是预期 teardown：只在确认根进程仍存活（Alive，
-            // 或自有 Child 句柄 try_wait 明确仍在跑）时写标记；Unknown 不写。
+            // 主动停止 / 退出应用是预期 teardown：优先用自有 Child try_wait
+            // 确认根进程仍在跑，只有查询失败才回退 pid 存活探测；Unknown 不写。
             let active_pid = active.process.id();
-            let alive = lifecycle::process_liveness(active_pid, 0)
-                == lifecycle_state::Liveness::Alive
-                || matches!(active.process.child.try_wait(), Ok(None));
+            let instance_id = active.config.instance_id.clone();
+            let alive = lifecycle_state::stop_target_alive(&mut active.process.child, || {
+                lifecycle::process_liveness(active_pid, 0)
+            });
             let marked = alive
                 && lifecycle_state::mark_expected_exit(
                     MCODE_FAMILY,
-                    &active.config.instance_id,
+                    &instance_id,
                     Some(active_pid),
                     reason,
                 );
-            if let Err(error) = stop_owned_process(active, acknowledge_forced) {
-                // 停止失败（StillAlive / Unknown）：回滚预期标记，仍在跑的内核
-                // 随后若真的崩溃必须仍按意外退出上报。
-                if marked {
-                    let _ = lifecycle_state::clear_expected_exit(
-                        MCODE_FAMILY,
-                        &active.config.instance_id,
-                        Some(active_pid),
-                    );
-                }
-                return Err(error);
-            }
+            // helper 已在停止失败（StillAlive / Unknown）时回滚预期标记，
+            // 仍在跑的内核随后若真的崩溃仍按意外退出上报。
+            lifecycle::stop_with_expected_exit(
+                MCODE_FAMILY,
+                &instance_id,
+                active_pid,
+                marked,
+                || stop_owned_process(active, acknowledge_forced),
+            )?;
         }
         crate::plugins::builtin::bridge::shutdown(&crate::plugins::builtin::bridge::scope_key(
             instance::KERNEL_FAMILY_MCODE,
@@ -2604,6 +2611,85 @@ mod tests {
             wait.stalled(900_000),
             "日志一直增长的内核到 15 分钟总上限也必须结束等待，不能无限续命"
         );
+    }
+
+    #[test]
+    fn cancelled_start_keeps_last_incident_and_pending_crash_untouched() {
+        let root = std::env::temp_dir().join(format!(
+            "xlink-mcode-cancel-incident-{:032x}",
+            rand::random::<u128>()
+        ));
+        std::fs::create_dir_all(&root).expect("temp home");
+        let guard = crate::tests::scoped_xlink_home(&root);
+        let _config = test_config();
+        let data_dir = lifecycle::data_dir(instance::KERNEL_FAMILY_DSH);
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let incident = |message: &str, cause: &str| crate::diagnostics::guard::Incident {
+            recovered: false,
+            safe_mode: false,
+            message: message.to_string(),
+            suspects: Vec::new(),
+            attempts: Vec::new(),
+            log_tail: String::new(),
+            log_path: String::new(),
+            hint: None,
+            at: 1,
+            cause: cause.to_string(),
+            health: None,
+            run_id: None,
+            reason_code: None,
+            failure_stage: None,
+            prior_crash: None,
+            crash_notified: false,
+        };
+        crate::diagnostics::startup_run::save_incident(
+            &data_dir,
+            &incident("原本的失败事故", "env"),
+        );
+        crate::diagnostics::startup_run::save_pending_crash(
+            &data_dir,
+            &incident("上一轮内核崩溃", "crash"),
+        );
+        for error in [
+            "MiniMax 启动已取消",
+            "壳正在退出，已取消 MiniMax 启动",
+            "MiniMax 启动代次已改变",
+            "壳正在退出，MiniMax 启动已取消；技能运行占位清理失败：busy",
+        ] {
+            record_failed_start(error);
+            let loaded =
+                crate::diagnostics::startup_run::load_incident(&data_dir).expect("原事故必须保留");
+            assert_eq!(
+                loaded.message, "原本的失败事故",
+                "取消不是失败事故，不得覆盖 last-incident：{error}"
+            );
+            assert_eq!(loaded.cause, "env", "{error}");
+            assert_eq!(
+                crate::diagnostics::startup_run::load_pending_crash(&data_dir)
+                    .as_ref()
+                    .map(|item| item.message.as_str()),
+                Some("上一轮内核崩溃"),
+                "取消不得消费 pending 崩溃摘要：{error}"
+            );
+        }
+        // 真实失败仍然落事故并挂上 pending 摘要（只 peek、不消费）。
+        record_failed_start("端口 3090 已被其它进程占用，无法启动工作台");
+        let loaded =
+            crate::diagnostics::startup_run::load_incident(&data_dir).expect("真实失败必须写事故");
+        assert_eq!(loaded.reason_code.as_deref(), Some("port_busy"));
+        assert_eq!(
+            loaded
+                .prior_crash
+                .as_ref()
+                .map(|prior| prior.message.as_str()),
+            Some("上一轮内核崩溃")
+        );
+        assert!(
+            crate::diagnostics::startup_run::load_pending_crash(&data_dir).is_some(),
+            "失败事故只读取 pending，成功启动才消费"
+        );
+        drop(guard);
+        std::fs::remove_dir_all(root).expect("remove temp home");
     }
 
     #[test]

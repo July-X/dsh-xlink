@@ -90,6 +90,7 @@ import {
   incidentBannerTitle,
   incidentDestination,
   incidentDestinationLabel,
+  incidentPriorCrashText,
   incidentRunId,
 } from '../incidents/incidents.js';
 import { tildePath } from './labels.js';
@@ -364,6 +365,7 @@ const guardDestinationLabel = computed(() => incidentDestinationLabel(guardDesti
 // 非致命前端异常不弹模态框（见 store.js 的 showIncident）：横幅是它唯一的入口，
 // 因此这里必须显式要求打开面板，否则「查看详情」会变成空操作。
 const guardTitle = computed(() => incidentBannerTitle(store.lastIncident));
+const guardPriorCrash = computed(() => incidentPriorCrashText(store.lastIncident));
 function openIncidentDetails() {
   showIncident(store.lastIncident, { force: true });
 }
@@ -855,6 +857,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
         <div class="callout-body">
           <h3>{{ guardTitle }}</h3>
           <p>{{ guardText }}</p>
+          <p v-if="guardPriorCrash" class="muted">上一次内核意外退出：{{ guardPriorCrash }}</p>
           <div class="btn-row">
             <el-button size="small" type="warning" plain :icon="View" @click="openIncidentDetails">
               查看详情

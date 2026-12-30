@@ -931,28 +931,29 @@ pub fn run() {
                     if let Some(mut child) = guard.take() {
                         let pid = child.id();
                         let port = tracked_port.unwrap_or(current.port);
-                        // 应用退出是预期 teardown：只在确认存活（Ours 或自有 Child
-                        // 句柄明确仍在跑）时标记，Unknown 不写；停止失败回滚，保证
-                        // 仍在跑的进程随后崩溃仍可归因。
-                        let alive = kernel::lifecycle::dsh_kernel_liveness(pid, port)
-                            == kernel::lifecycle_state::Liveness::Alive
-                            || matches!(child.try_wait(), Ok(None));
-                        if alive {
-                            let _ = kernel::lifecycle_state::mark_expected_exit(
+                        // 应用退出是预期 teardown：优先用自有 Child try_wait 确认
+                        // 存活，只有查询失败才回退 pid 身份探测；停止失败由 helper
+                        // 回滚预期标记，保证仍在跑的进程随后崩溃仍可归因。
+                        let alive = kernel::lifecycle_state::stop_target_alive(&mut child, || {
+                            kernel::lifecycle::dsh_kernel_liveness(pid, port)
+                        });
+                        let marked = alive
+                            && kernel::lifecycle_state::mark_expected_exit(
                                 family,
                                 instance_id,
                                 Some(pid),
                                 kernel::lifecycle_state::ExpectedExitReason::AppExit,
                             );
-                        }
-                        let outcome = kernel::lifecycle::stop(&mut child);
-                        if outcome.failure(pid).is_some() {
-                            let _ = kernel::lifecycle_state::clear_expected_exit(
-                                family,
-                                instance_id,
-                                Some(pid),
-                            );
-                        }
+                        let _ = kernel::lifecycle::stop_with_expected_exit(
+                            family,
+                            instance_id,
+                            pid,
+                            marked,
+                            || {
+                                let outcome = kernel::lifecycle::stop(&mut child);
+                                outcome.failure(pid).map_or(Ok(()), Err)
+                            },
+                        );
                     }
                 }
                 // 判据同样不看配置端口：内核可能绑在用户改端口之前的那个
@@ -968,14 +969,16 @@ pub fn run() {
                         port,
                         kernel::lifecycle_state::ExpectedExitReason::AppExit,
                     );
-                    let failed = kernel::lifecycle::stop_tracked_pid(pid, port).failure(pid);
-                    if failed.is_some() && marked {
-                        let _ = kernel::lifecycle_state::clear_expected_exit(
-                            family,
-                            instance_id,
-                            Some(pid),
-                        );
-                    }
+                    let _ = kernel::lifecycle::stop_with_expected_exit(
+                        family,
+                        instance_id,
+                        pid,
+                        marked,
+                        || {
+                            let outcome = kernel::lifecycle::stop_tracked_pid(pid, port);
+                            outcome.failure(pid).map_or(Ok(()), Err)
+                        },
+                    );
                 }
                 kernel::lifecycle::clear_pid(&data_dir);
                 // 闸门内只认 `state.running` 与 `kernel.pid`，而这两份都要等
@@ -993,15 +996,17 @@ pub fn run() {
                         record.port,
                         kernel::lifecycle_state::ExpectedExitReason::AppExit,
                     );
-                    let failed = kernel::lifecycle::stop_tracked_pid(record.pid, record.port)
-                        .failure(record.pid);
-                    if failed.is_some() && marked {
-                        let _ = kernel::lifecycle_state::clear_expected_exit(
-                            family,
-                            instance_id,
-                            Some(record.pid),
-                        );
-                    }
+                    let _ = kernel::lifecycle::stop_with_expected_exit(
+                        family,
+                        instance_id,
+                        record.pid,
+                        marked,
+                        || {
+                            let outcome =
+                                kernel::lifecycle::stop_tracked_pid(record.pid, record.port);
+                            outcome.failure(record.pid).map_or(Ok(()), Err)
+                        },
+                    );
                     let _ = port;
                 }
             }

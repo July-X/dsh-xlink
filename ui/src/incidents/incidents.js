@@ -102,6 +102,23 @@ export function incidentDestinationLabel(destination) {
   return '前往内核版本页';
 }
 
+/// 失败事故携带的上一轮崩溃摘要（`Incident.prior_crash`）。失败事故展示时
+/// 必须把这份摘要真的渲染出来，否则 pending 崩溃摘要在连续失败中只剩 JSON 字段。
+export function incidentPriorCrashText(value) {
+  const prior = value && value.prior_crash;
+  if (!prior || typeof prior !== 'object') return '';
+  const parts = [];
+  const message = typeof prior.message === 'string' ? prior.message.trim() : '';
+  if (message) parts.push(message);
+  const meta = [];
+  const stage = typeof prior.failure_stage === 'string' ? prior.failure_stage.trim() : '';
+  const code = typeof prior.reason_code === 'string' ? prior.reason_code.trim() : '';
+  if (stage) meta.push(`阶段：${stage}`);
+  if (code) meta.push(`原因代码：${code}`);
+  if (meta.length) parts.push(meta.join(' · '));
+  return parts.join('；');
+}
+
 /// 自检类型的可读名。`health.kind` 是后端契约字面量，直接印在面板上等于把契约
 /// 丢给用户读；未知值原样透出，后端加了新类型也不至于显示成空白。
 const HEALTH_KIND_LABELS = {

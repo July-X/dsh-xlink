@@ -13,6 +13,7 @@ import {
   incidentRunId,
   bundleRouteMembers,
   incidentFailureDetail,
+  incidentPriorCrashText,
   incidentTitle,
 } from '../src/incidents/incidents.js';
 
@@ -85,6 +86,32 @@ test('内核意外退出有独立归因，并透出稳定原因代码与阶段',
   const modal = readFileSync('ui/src/incidents/IncidentModal.vue', 'utf8');
   assert.match(modal, /incidentFailureDetail\(incident\.value\)/);
   assert.match(modal, /\{\{ failureDetail \}\}/);
+});
+
+test('失败事故携带的上一轮崩溃摘要在弹层和概览横幅都实际渲染', () => {
+  const failure = {
+    cause: 'env',
+    prior_crash: {
+      message: '内核进程在运行中意外退出（pid 42）',
+      reason_code: 'unexpected_kernel_exit',
+      failure_stage: 'running',
+      at: 1700000000,
+    },
+  };
+  assert.equal(
+    incidentPriorCrashText(failure),
+    '内核进程在运行中意外退出（pid 42）；阶段：running · 原因代码：unexpected_kernel_exit'
+  );
+  assert.equal(incidentPriorCrashText({ cause: 'env' }), '', '没有 prior_crash 时不渲染空行');
+  assert.equal(incidentPriorCrashText(null), '');
+  const modal = readFileSync('ui/src/incidents/IncidentModal.vue', 'utf8');
+  assert.match(modal, /incidentPriorCrashText\(incident\.value\)/);
+  assert.match(modal, /\{\{ priorCrashText \}\}/);
+  assert.match(modal, /上一次内核意外退出/);
+  const overview = readFileSync('ui/src/shell/OverviewPanel.vue', 'utf8');
+  assert.match(overview, /incidentPriorCrashText\(store\.lastIncident\)/);
+  assert.match(overview, /\{\{ guardPriorCrash \}\}/);
+  assert.match(overview, /上一次内核意外退出/);
 });
 
 test('环境类事故的下一步是设置页，而不是内核版本页', () => {

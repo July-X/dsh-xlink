@@ -407,7 +407,7 @@ export function installLatestRelease() {
 
 // 启动编排。start_kernel 内置启动看护：命令返回时端口必然就绪（或带事故
 // 报告），看护重试含 pnpm 重装、可能数分钟，阶段消息经 channel 流进进度面板。
-export function startWorkbench({ openWindow = true, enablePlugin } = {}) {
+export function startWorkbench({ openWindow = true } = {}) {
   const run = withExclusive(async () => {
     const channel = makeChannel((msg) => {
       // 启动通道里现在混着两种消息：结构化诊断事件（后端阶段推送）与纯文本。
@@ -419,43 +419,10 @@ export function startWorkbench({ openWindow = true, enablePlugin } = {}) {
     });
     let stage = '启动';
     try {
-      let restart = false;
-      if (enablePlugin) {
-        stage = '检查工作台状态';
-        const { kernel } = await ipcCall('get_status');
-        restart = kernel.running;
-        if (restart && !await confirmDialog(
-          '重启工作台并继续配置？',
-          '启用插件需要重启工作台，会中断正在进行的对话和任务。请先保存未发送的内容。',
-          '重启并继续',
-        )) return false;
-      }
       store.starting = true;
       progress.resetLog();
       // 不把上一轮启动的诊断事件混入本轮。
       clearLiveEvents();
-      if (restart) {
-        // 真实 UI 重启入口走 restart_instance（deferStart）：后端在同一把生命周期锁内
-        // 复探旧实例——慢启动中且仍有进度的进程会保留而不是被硬停。确认可停后才
-        // 继续 enablePlugin 与后续 start_kernel。
-        stage = '重启工作台';
-        progress.set('正在检查并停止工作台…');
-        const instances = await invoke('list_instances');
-        const current = (instances || []).find((item) => item && item.is_default);
-        const id = current && current.record && current.record.id;
-        if (!id) throw new Error('未找到当前默认实例，无法安全重启工作台');
-        const stopped = await invoke('restart_instance', { id, deferStart: true });
-        if (stopped && stopped.warning) {
-          progress.fail(`重启工作台：${stopped.warning}`);
-          toast(stopped.warning, 10000, 'warning');
-          return false;
-        }
-      }
-      if (enablePlugin) {
-        stage = '启用插件';
-        progress.set('正在启用插件…');
-        await enablePlugin();
-      }
       stage = '启动';
       progress.set('正在启动工作台…');
       // 内核冷启动实测 55 秒（内核派生到端口就绪），这段时间用户面前只有面板。
@@ -507,7 +474,7 @@ export function startWorkbench({ openWindow = true, enablePlugin } = {}) {
     } finally {
       if (store.starting) {
         store.starting = false;
-        await refreshAll({ fresh: !!enablePlugin });
+        await refreshAll();
       }
     }
   });

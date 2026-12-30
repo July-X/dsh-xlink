@@ -1312,28 +1312,32 @@ pub async fn stop_kernel(app: AppHandle) -> Result<(), String> {
                     .filter(|record| record.pid == pid)
                     .and_then(|record| record.port)
                     .unwrap_or(current.port);
-                // 主动停止是预期 teardown：只在确认进程仍存活（PidIdentity::Ours
-                // 或自有 Child 句柄 try_wait 明确仍在跑）时写标记，Unknown 不写。
-                let alive = kernel::lifecycle::dsh_kernel_liveness(pid, port)
-                    == kernel::lifecycle_state::Liveness::Alive
-                    || matches!(child.try_wait(), Ok(None));
-                if alive {
-                    let _ = kernel::lifecycle_state::mark_expected_exit(
+                // 主动停止是预期 teardown：优先用自有 Child 的 try_wait 判活；
+                // 只有查询失败才回退 pid 身份探测（要明确 Alive），避免
+                // 「Alive 后立刻退出」的竞态把真实崩溃写成预期退出。
+                let alive = kernel::lifecycle_state::stop_target_alive(&mut child, || {
+                    kernel::lifecycle::dsh_kernel_liveness(pid, port)
+                });
+                let marked = alive
+                    && kernel::lifecycle_state::mark_expected_exit(
                         family,
                         instance_id,
                         Some(pid),
                         kernel::lifecycle_state::ExpectedExitReason::UserStop,
                     );
-                }
-                let outcome = kernel::lifecycle::stop(&mut child);
-                if let Some(message) = outcome.failure(pid) {
-                    // 停止失败（StillAlive / Unknown）：回滚预期标记并保留句柄重试；
-                    // 仍在跑的内核随后若真的崩溃仍必须按意外退出上报。
-                    let _ = kernel::lifecycle_state::clear_expected_exit(
-                        family,
-                        instance_id,
-                        Some(pid),
-                    );
+                let outcome = kernel::lifecycle::stop_with_expected_exit(
+                    family,
+                    instance_id,
+                    pid,
+                    marked,
+                    || {
+                        let outcome = kernel::lifecycle::stop(&mut child);
+                        outcome.failure(pid).map_or(Ok(()), Err)
+                    },
+                );
+                if let Err(message) = outcome {
+                    // 停止失败（StillAlive / Unknown）：helper 已回滚预期标记；
+                    // 保留句柄重试，仍在跑的内核随后若真的崩溃仍必须按意外退出上报。
                     failure = Some(message);
                     *guard = Some(child);
                 }
@@ -1357,14 +1361,17 @@ pub async fn stop_kernel(app: AppHandle) -> Result<(), String> {
                     port,
                     kernel::lifecycle_state::ExpectedExitReason::UserStop,
                 );
-                failure = kernel::lifecycle::stop_tracked_pid(pid, port).failure(pid);
-                if failure.is_some() && marked {
-                    let _ = kernel::lifecycle_state::clear_expected_exit(
-                        family,
-                        instance_id,
-                        Some(pid),
-                    );
-                }
+                let outcome = kernel::lifecycle::stop_with_expected_exit(
+                    family,
+                    instance_id,
+                    pid,
+                    marked,
+                    || {
+                        let outcome = kernel::lifecycle::stop_tracked_pid(pid, port);
+                        outcome.failure(pid).map_or(Ok(()), Err)
+                    },
+                );
+                failure = outcome.err();
             }
         }
         if let Some(message) = failure {

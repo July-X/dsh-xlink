@@ -204,9 +204,7 @@ pub use super::run::WatchPhase;
 
 /// 事故持久化住在 `startup_run`：那才是「事故文件属于哪条诊断链」的答案所在，
 /// 而看护只负责产生事故。
-use super::startup_run::{
-    load_incident, save_incident, save_pending_crash, take_pending_or_last_crash,
-};
+use super::startup_run::{load_incident, peek_or_migrate_crash, save_incident, save_pending_crash};
 
 pub trait StageObserver {
     /// 一个阶段推进了。`attempt` 只在看护重试时给。
@@ -219,20 +217,28 @@ pub(crate) fn reclassify(incident: &mut Incident) {
 }
 
 /// 事故文本脱敏：复用诊断运行记录的 `sanitize`（home 折叠为 ~、令牌形状剥离）。
-/// 事故会进 UI 与日志，绝对路径/令牌不应原样外露。
+/// 事故会进 UI 与日志，绝对路径/令牌不应原样外露。`log_tail` 与前端健康
+/// 证据（message/stack/page_url）保留完整长度，只脱敏不截断，避免 480 字符
+/// 上限把堆栈尾部和诊断线索切掉。
 pub(crate) fn sanitize_incident(incident: &mut Incident) {
     let sanitize = crate::diagnostics::run::sanitize;
+    let preserve = crate::diagnostics::run::sanitize_preserving_length;
     incident.message = sanitize(&incident.message);
     if let Some(hint) = incident.hint.as_mut() {
         *hint = sanitize(hint);
     }
     incident.log_path = sanitize(&incident.log_path);
-    incident.log_tail = sanitize(&incident.log_tail);
+    incident.log_tail = preserve(&incident.log_tail);
     for attempt in incident.attempts.iter_mut() {
         *attempt = sanitize(attempt);
     }
     for suspect in incident.suspects.iter_mut() {
         suspect.evidence = sanitize(&suspect.evidence);
+    }
+    if let Some(health) = incident.health.as_mut() {
+        health.message = preserve(&health.message);
+        health.stack = preserve(&health.stack);
+        health.page_url = preserve(&health.page_url);
     }
     if let Some(prior) = incident.prior_crash.as_mut() {
         prior.message = sanitize(&prior.message);
@@ -240,12 +246,14 @@ pub(crate) fn sanitize_incident(incident: &mut Incident) {
     }
 }
 
-/// 把 pending 的上一轮崩溃事故折成摘要挂到当前事故上（只消费一次）。
+/// 把 pending 的上一轮崩溃事故折成摘要挂到当前事故上。**只读取、不消费**：
+/// pending 独立保留到成功启动 `consume_crash_on_success`，这样连续多次失败
+/// 每次都能看到同一崩溃摘要，不会被第二次失败覆盖丢失。
 pub(crate) fn attach_prior_crash(data_dir: &Path, incident: &mut Incident) {
     if incident.prior_crash.is_some() {
         return;
     }
-    let Some(crash) = take_pending_or_last_crash(data_dir) else {
+    let Some(crash) = peek_or_migrate_crash(data_dir) else {
         return;
     };
     incident.prior_crash = Some(PriorCrash {
@@ -1531,12 +1539,8 @@ fn guarded_start_with_cancel(
     let (failure_code, failure_stage) = verdict
         .failure_fields()
         .unwrap_or((StartFailureCode::Other, StartStage::Spawn));
-    let structured = StartFailure::new(failure_stage, failure_code, message.clone()).with_context(
-        deps.family,
-        deps.instance_id,
-        kernel::lifecycle::read_active(deps.data_dir).as_deref(),
-    );
-    structured.record();
+    // 每次尝试失败已在 `boot_once` 里记录过一条 `kernel-start-failure`；
+    // 终态不再重复写同一失败，避免同一原因出现两行结构化日志。
     let mut incident = Incident {
         recovered: false,
         safe_mode: false,
@@ -2294,6 +2298,64 @@ mod tests {
         );
         let _ = std::fs::remove_file(&log);
     }
+    /// `log_tail` 与前端健康证据必须脱敏但不被 480 字符截断；事故面板的
+    /// 「打开日志」不能因为脱敏把 32 KiB 的堆栈尾部和真实线索切掉。
+    #[test]
+    fn sanitize_incident_redacts_paths_without_truncating_log_tail_or_health() {
+        let (data_dir, _env) = temp_data_dir("sanitize-incident");
+        let home = data_dir.parent().expect("data home");
+        let home_text = home.display().to_string();
+        let mut tail = format!(
+            "open {}/logs/kernel.log token=sk-live-1234567890\n",
+            home_text
+        );
+        tail.push_str(&"x".repeat(700));
+        tail.push_str("\nTAIL_MARKER\n");
+        let mut incident = Incident {
+            recovered: false,
+            safe_mode: false,
+            message: format!("启动失败：{home_text}/data"),
+            suspects: Vec::new(),
+            attempts: vec![format!("读取 {home_text}/logs/kernel.log")],
+            log_tail: tail,
+            log_path: format!("{home_text}/logs/kernel.log"),
+            hint: Some(format!("检查 {home_text}/logs")),
+            at: 1,
+            cause: String::from("env"),
+            health: Some(HealthReport {
+                kind: String::from("runtime-error"),
+                message: format!("页面异常：{home_text}/app"),
+                stack: format!("Error at {home_text}/plugins/main.js\n{}", "y".repeat(700)),
+                page_url: format!("http://127.0.0.1:3090/{home_text}/chat"),
+            }),
+            run_id: None,
+            reason_code: None,
+            failure_stage: None,
+            prior_crash: None,
+            crash_notified: false,
+        };
+        sanitize_incident(&mut incident);
+        assert!(!incident.log_tail.contains(&home_text));
+        assert!(incident.log_tail.contains("~/logs/kernel.log"));
+        assert!(!incident.log_tail.contains("sk-live-1234567890"));
+        assert!(
+            incident.log_tail.len() > 700 && incident.log_tail.contains("TAIL_MARKER"),
+            "log_tail 只脱敏不截断：{}",
+            incident.log_tail.len()
+        );
+        let health = incident.health.as_ref().expect("health 保留");
+        assert!(!health.message.contains(&home_text));
+        assert!(health.message.contains("~/app"), "{}", health.message);
+        assert!(!health.stack.contains(&home_text));
+        assert!(
+            health.stack.len() > 700 && health.stack.contains("yyy"),
+            "health.stack 只脱敏不截断"
+        );
+        assert!(!health.page_url.contains(&home_text));
+        assert!(health.page_url.contains("~/chat"), "{}", health.page_url);
+        cleanup(&data_dir);
+    }
+
     /// 意外退出事故沿用 Incident 展示链路，并带上稳定原因代码与阶段；启动期
     /// 失败事故也带结构化定位字段。
     #[test]
@@ -2313,6 +2375,8 @@ mod tests {
             boot_time_secs: Some(100),
             boot_id: Some("boot-test".into()),
             boot_uptime_ms: Some(500_000),
+            process_start_id: None,
+            last_seen_uptime_ms: None,
             expected_exit: None,
             shell_pid: Some(1),
         };
@@ -3581,6 +3645,31 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
             plugins::center::load_store(&data_dir).items.len(),
             1,
             "插件记录必须原样保留"
+        );
+        // 同一次彻底失败只能有一条结构化 `kernel-start-failure` 记录：boot_once
+        // 已为失败尝试记过一次，终态不得再重复写同一原因。
+        let failure_lines: Vec<String> = std::fs::read_dir(crate::shell::process::shell_logs_dir())
+            .expect("shell logs dir")
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("kernel-start-failure")
+            })
+            .flat_map(|entry| {
+                std::fs::read_to_string(entry.path())
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| line.contains("code=port_busy"))
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            failure_lines.len(),
+            1,
+            "同一失败阶段只应记录一条 kernel-start-failure：{failure_lines:?}"
         );
         drop(listener);
         cleanup(&data_dir);

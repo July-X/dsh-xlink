@@ -185,8 +185,9 @@ pub fn incident_path(data_dir: &Path) -> PathBuf {
     data_dir.join("last-incident.json")
 }
 
-/// 一次性待展示崩溃事故：检测到上一轮内核意外退出时写入，下一次成功启动 /
-/// 失败事故消费一次后删除，避免「保留一轮」被后续失败覆盖或每次启动重复弹。
+/// 一次性待展示崩溃事故：检测到上一轮内核意外退出时写入。失败事故只读取它
+/// 并附到 `Incident.prior_crash`（不删除，连续失败每次都能看到）；下一次
+/// **成功**启动消费一次后删除，避免每次启动重复弹。
 pub fn pending_crash_path(data_dir: &Path) -> PathBuf {
     data_dir.join("pending-crash.json")
 }
@@ -215,7 +216,22 @@ pub fn take_pending_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::
     Some(incident)
 }
 
-/// 取出待展示的崩溃事故：优先一次性 pending 文件；兼容上一版只写
+/// 读取待展示的崩溃事故但不消费：供失败事故附着 `prior_crash` 摘要。
+/// 兼容上一版只写 `last-incident.json` 的崩溃记录——先迁移成 pending，
+/// 这样后续失败覆盖 `last-incident.json` 后崩溃摘要也不会丢。
+pub fn peek_or_migrate_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::Incident> {
+    if let Some(incident) = load_pending_crash(data_dir) {
+        return Some(incident);
+    }
+    let existing = load_incident(data_dir)?;
+    if existing.cause != "crash" || existing.crash_notified {
+        return None;
+    }
+    save_pending_crash(data_dir, &existing);
+    Some(existing)
+}
+
+/// 成功启动时真正消费待展示的崩溃事故：优先删除 pending；兼容上一版只写
 /// `last-incident.json` 的崩溃记录，也消费一次后清掉。
 pub fn take_pending_or_last_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::Incident> {
     if let Some(incident) = take_pending_crash(data_dir) {
@@ -917,8 +933,8 @@ mod tests {
     }
 
     #[test]
-    fn crash_then_failed_start_surfaces_prior_crash_once_and_never_drops_it() {
-        let home = temp_home("pending-crash-failed");
+    fn crash_then_failed_twice_then_success_keeps_crash_summary_and_consumes_once() {
+        let home = temp_home("pending-crash-failed-twice");
         let _guard = scoped_xlink_home(&home);
         let data_dir = home.join("desktop");
         std::fs::create_dir_all(&data_dir).expect("data dir");
@@ -926,31 +942,78 @@ mod tests {
         save_incident(&data_dir, &crash);
         save_pending_crash(&data_dir, &crash);
 
-        let mut failed = incident("工作台启动失败", "env");
+        for (index, message) in ["第一次启动失败", "第二次启动失败"].iter().enumerate()
+        {
+            let mut failed = incident(message, "env");
+            crate::diagnostics::guard::publish_incident(&data_dir, &mut failed, true);
+            assert_eq!(
+                failed
+                    .prior_crash
+                    .as_ref()
+                    .map(|prior| prior.message.as_str()),
+                Some("内核进程在运行中意外退出"),
+                "第 {} 次失败仍必须显示上一轮崩溃摘要：{}",
+                index + 1,
+                message
+            );
+            assert!(
+                load_pending_crash(&data_dir).is_some(),
+                "失败事故展示时不能删除 pending，必须保留到成功启动消费"
+            );
+            let loaded = load_incident(&data_dir).expect("失败事故落盘");
+            assert_eq!(loaded.cause, "env");
+            assert_eq!(
+                loaded.prior_crash.map(|prior| prior.message),
+                Some("内核进程在运行中意外退出".to_string()),
+                "落盘的失败事故第 {} 次仍要带 prior_crash",
+                index + 1
+            );
+        }
+
+        let consumed = consume_crash_on_success(&data_dir)
+            .expect("首次成功启动消费 pending 崩溃摘要并只返回一次");
+        assert_eq!(consumed.message, "内核进程在运行中意外退出");
+        assert!(
+            load_pending_crash(&data_dir).is_none(),
+            "成功后才消费 pending"
+        );
+        assert!(
+            load_incident(&data_dir).is_none(),
+            "成功启动清理 last-incident"
+        );
+        assert!(
+            consume_crash_on_success(&data_dir).is_none(),
+            "下一次成功启动不能重复弹出同一崩溃"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn crash_then_failed_then_success_keeps_pending_until_success_then_emits_once() {
+        let home = temp_home("pending-crash-failed-success");
+        let _guard = scoped_xlink_home(&home);
+        let data_dir = home.join("desktop");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let crash = incident("MiniMax 内核意外退出", "crash");
+        save_incident(&data_dir, &crash);
+        save_pending_crash(&data_dir, &crash);
+
+        let mut failed = incident("启动失败一次", "env");
         crate::diagnostics::guard::publish_incident(&data_dir, &mut failed, true);
         assert_eq!(
             failed
                 .prior_crash
                 .as_ref()
                 .map(|prior| prior.message.as_str()),
-            Some("内核进程在运行中意外退出"),
-            "启动失败事故必须保留上一轮崩溃摘要，不能被覆盖丢失"
+            Some("MiniMax 内核意外退出")
         );
-        assert!(
-            load_pending_crash(&data_dir).is_none(),
-            "pending 只消费一次"
-        );
-        let loaded = load_incident(&data_dir).expect("失败事故落盘");
-        assert_eq!(loaded.cause, "env");
-        assert_eq!(
-            loaded.prior_crash.map(|prior| prior.message),
-            Some("内核进程在运行中意外退出".to_string())
-        );
+        assert!(load_pending_crash(&data_dir).is_some());
 
-        // 下一次失败不再重复附带同一个崩溃摘要。
-        let mut later = incident("再次启动失败", "env");
-        crate::diagnostics::guard::publish_incident(&data_dir, &mut later, true);
-        assert!(later.prior_crash.is_none());
+        let consumed = consume_crash_on_success(&data_dir).expect("失败后成功启动仍能弹出一次崩溃");
+        assert_eq!(consumed.message, "MiniMax 内核意外退出");
+        assert!(load_pending_crash(&data_dir).is_none());
+        assert!(load_incident(&data_dir).is_none());
+        assert!(consume_crash_on_success(&data_dir).is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1035,7 +1098,10 @@ mod tests {
             "事故文案不能带出 home 绝对路径：{}",
             report.message
         );
-        assert!(load_pending_crash(&data_dir).is_none());
+        assert!(
+            load_pending_crash(&data_dir).is_some(),
+            "失败事故只引用 pending 摘要，不能提前消费"
+        );
         let loaded = load_incident(&data_dir).expect("事故落盘");
         assert_eq!(loaded.reason_code.as_deref(), Some("node_missing"));
         assert!(!loaded.message.contains(&home.display().to_string()));
