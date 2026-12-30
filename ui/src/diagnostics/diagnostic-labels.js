@@ -72,6 +72,7 @@ export const CAUSE_LABELS = {
   plugin: '插件',
   skill: '技能',
   frontend: '工作台前端',
+  crash: '内核意外退出',
   unknown: '未知原因',
 };
 
@@ -319,6 +320,9 @@ export function nextStepFor(run) {
   }
   if (cause === 'skill') {
     return '问题可能与技能有关。可在「技能」页逐个停用后重启工作台确认。';
+  }
+  if (cause === 'crash') {
+    return '内核进程在运行中意外退出。请先重新启动工作台；若反复出现，请打开完整日志查看退出前的记录，并尝试在「内核版本」页切换其他版本。';
   }
   return '暂时无法确定原因。请打开完整日志查看详细信息，再决定切换版本、更换端口还是恢复配置。';
 }

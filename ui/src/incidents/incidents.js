@@ -1,3 +1,5 @@
+import { tildePath } from '../shell/labels.js';
+
 // 启动容错事故的归因口径（共享层）。
 //
 // Rust 侧 `guard.rs` 为每次启动失败产出 `cause`：`plugin` / `kernel` / `frontend` /
@@ -8,7 +10,7 @@
 // guard 侧 P2-3/P2-4 的文案修复。口径收在这里，新增 cause 只需要改一处。
 
 /// 已知归因。未知值按证据回退，最后落到 `unknown`。
-const KNOWN_CAUSES = ['plugin', 'kernel', 'kernel-boot', 'frontend', 'env', 'unknown'];
+const KNOWN_CAUSES = ['plugin', 'kernel', 'kernel-boot', 'frontend', 'env', 'crash', 'unknown'];
 
 const TITLES = {
   plugin: '工作台异常：疑似插件冲突',
@@ -16,6 +18,7 @@ const TITLES = {
   'kernel-boot': '工作台异常：组件初始化顺序异常',
   frontend: '工作台异常：工作台前端资源异常',
   env: '工作台异常：本地运行环境异常',
+  crash: '工作台内核意外退出',
   unknown: '工作台异常：暂未定位到具体原因',
 };
 
@@ -25,6 +28,7 @@ const CAUSE_LABELS = {
   'kernel-boot': '原因判断：组件初始化尚未就绪（非插件问题）',
   frontend: '原因判断：前端页面资源加载异常（暂未定位到具体插件）',
   env: '原因判断：本地运行环境问题（未修改插件配置）',
+  crash: '原因判断：内核进程在运行中意外退出',
   unknown: '原因判断：暂未定位到具体原因',
 };
 
@@ -71,7 +75,18 @@ export function incidentBannerTitle(value) {
   if ((value && value.health && value.health.kind) === 'slot-assembly') return '页面检查：界面模块正在重新加载（已自动恢复）';
   if (cause === 'frontend') return '页面检查：界面出现异常（页面可正常使用）';
   if (cause === 'env') return '工作台启动失败：本地运行环境异常';
+  if (cause === 'crash') return '工作台内核意外退出';
   return '安全恢复已生效';
+}
+
+/// 启动失败的结构化定位信息（稳定原因代码 + 阶段）。旧事故没有这两个字段时返回空串。
+export function incidentFailureDetail(value) {
+  const parts = [];
+  const stage = value && typeof value.failure_stage === 'string' ? value.failure_stage.trim() : '';
+  const code = value && typeof value.reason_code === 'string' ? value.reason_code.trim() : '';
+  if (stage) parts.push(`阶段：${stage}`);
+  if (code) parts.push(`原因代码：${code}`);
+  return parts.join(' · ');
 }
 
 /// 事故的「下一步」该去哪个面板：插件问题（或确有被隔离的插件）→ 插件页；
@@ -87,6 +102,38 @@ export function incidentDestinationLabel(destination) {
   if (destination === 'plugins') return '前往插件页';
   if (destination === 'settings') return '前往设置页';
   return '前往内核版本页';
+}
+
+/// `PriorCrash.at` 是 Unix 秒；按现有失败时间口径显示本地 `YYYY-MM-DD HH:MM`。
+function priorCrashTimeText(at) {
+  const seconds = Number(at);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/// 失败事故携带的上一轮崩溃摘要（`Incident.prior_crash`）。失败事故展示时
+/// 必须把这份摘要真的渲染出来（含发生时间与日志路径，与证据字段同一展示
+/// 口径），否则 pending 崩溃摘要在连续失败中只剩 JSON 字段。
+export function incidentPriorCrashText(value) {
+  const prior = value && value.prior_crash;
+  if (!prior || typeof prior !== 'object') return '';
+  const parts = [];
+  const message = typeof prior.message === 'string' ? prior.message.trim() : '';
+  if (message) parts.push(message);
+  const meta = [];
+  const time = priorCrashTimeText(prior.at);
+  if (time) meta.push(`时间：${time}`);
+  const stage = typeof prior.failure_stage === 'string' ? prior.failure_stage.trim() : '';
+  const code = typeof prior.reason_code === 'string' ? prior.reason_code.trim() : '';
+  if (stage) meta.push(`阶段：${stage}`);
+  if (code) meta.push(`原因代码：${code}`);
+  const logPath = typeof prior.log_path === 'string' ? prior.log_path.trim() : '';
+  if (logPath) meta.push(`日志：${tildePath(logPath)}`);
+  if (meta.length) parts.push(meta.join(' · '));
+  return parts.join('；');
 }
 
 /// 自检类型的可读名。`health.kind` 是后端契约字面量，直接印在面板上等于把契约

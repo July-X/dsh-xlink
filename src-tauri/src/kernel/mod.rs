@@ -8,6 +8,7 @@ pub(crate) mod kernel_adapter;
 pub(crate) mod kernel_deps;
 pub(crate) mod kernel_evidence;
 pub(crate) mod lifecycle;
+pub(crate) mod lifecycle_state;
 pub(crate) mod mcode_install;
 #[cfg(windows)]
 pub(crate) mod mcode_job;
@@ -19,6 +20,7 @@ pub(crate) mod package_activity;
 pub(crate) mod patch_file;
 pub(crate) mod profile_manifest;
 pub(crate) mod skill_wiring;
+pub(crate) mod start_failure;
 // 仅 Windows：进程命令行与 TCP 监听表的原生快路径（状态轮询用）。
 #[cfg(target_os = "windows")]
 pub(crate) mod win_probe;

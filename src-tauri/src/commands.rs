@@ -1051,6 +1051,56 @@ pub(crate) fn register_child(
     replace_child_slot(&state.running, child)
 }
 
+/// 为刚启动成功的内核挂上后台退出看护：进程意外消失且账本没有预期退出标记时，
+/// 沿用现有 `Incident` / `harness-fault` 机制上报崩溃；主动停止 / 退出 / 重启
+/// 会先写预期标记，看护自行退出，不产生崩溃报告。
+pub(crate) fn spawn_kernel_exit_watcher(
+    app: &AppHandle,
+    data_dir: &Path,
+    family: &str,
+    instance_id: &str,
+) {
+    let Some(record) = kernel::lifecycle_state::read_record(family, instance_id) else {
+        return;
+    };
+    let liveness: fn(u32, u16) -> kernel::lifecycle_state::Liveness =
+        if family == shell::instance::KERNEL_FAMILY_MCODE {
+            kernel::lifecycle::process_liveness
+        } else {
+            kernel::lifecycle::dsh_kernel_liveness
+        };
+    let app_handle = app.clone();
+    let data_dir = data_dir.to_path_buf();
+    let family_owned = family.to_string();
+    let instance_owned = instance_id.to_string();
+    kernel::lifecycle_state::spawn_watcher(
+        family,
+        instance_id,
+        &record.launch_nonce,
+        record.pid,
+        record.port,
+        liveness,
+        move |record| {
+            let log_path = kernel::lifecycle::current_kernel_log_path(
+                &data_dir,
+                &family_owned,
+                &instance_owned,
+            );
+            let incident = guard::report_kernel_crash(
+                &data_dir,
+                &family_owned,
+                &instance_owned,
+                &record,
+                &log_path,
+                true,
+            );
+            if let Some(window) = app_handle.get_window("main") {
+                let _ = window.emit("harness-fault", &incident);
+            }
+        },
+    );
+}
+
 /// 在启动防护下启动当前活动的内核。幂等：如果端口已经有应答则返回
 /// 一份 no-op 报告。
 ///
@@ -1108,6 +1158,9 @@ pub(crate) fn start_kernel_blocking(
         // 那两步也要进时间线，所以记录本身要更早开，只是它的 family /
         // instance 需要先解析一次。这里复用同一次解析，不重复走注册表。
         let kernel_version = crate::kernel::lifecycle::read_active(data_dir).unwrap_or_default();
+        // 在 Node 探测之前先对账上一轮启动凭据：即便 Node 缺失导致启动提前失败，
+        // 上轮崩溃的 ledger 也会被清理，pending 崩溃事故会附到下面的失败事故里。
+        let _ = guard::reconcile_previous_launch(data_dir, family, instance_id);
         let mut recorder = startup_run::begin(
             send,
             family,
@@ -1186,6 +1239,16 @@ pub(crate) fn start_kernel_blocking(
         }
         if report.running {
             remember_startup_warning(app, report.warning.as_deref());
+            // 成功启动统一收尾：清掉 last-incident（旧崩溃/旧启动失败），并把本轮
+            // 应展示的崩溃事故只提示一次。带 recovered 事故的启动已由 guard 把
+            // pending 崩溃摘要附到 recovered 事故上并静默消费 pending，这里不重复消费。
+            if report.incident.is_none() {
+                if let Some(incident) = startup_run::consume_crash_on_success(data_dir) {
+                    if let Some(window) = app.get_window("main") {
+                        let _ = window.emit("harness-fault", &incident);
+                    }
+                }
+            }
         }
         Ok(report)
     }
@@ -1236,6 +1299,8 @@ pub async fn stop_kernel(app: AppHandle) -> Result<(), String> {
         let state = app.state::<AppState>();
         let _lifecycle_guard = crate::lock(&state.lifecycle);
         let _ = harness_window::close_surface(&app);
+        let (family, instance_id) = shell::instance::resolve_default();
+        let current = settings::load_for_shell(settings::current_mode());
         let mut failure: Option<String> = None;
         let mut had_child = false;
         {
@@ -1243,9 +1308,36 @@ pub async fn stop_kernel(app: AppHandle) -> Result<(), String> {
             if let Some(mut child) = guard.take() {
                 had_child = true;
                 let pid = child.id();
-                let outcome = kernel::lifecycle::stop(&mut child);
-                if let Some(message) = outcome.failure(pid) {
-                    // 进程仍在 / 状态未知：句柄放回槽位，下一次停止还能重试。
+                let port = kernel::lifecycle::read_pid_record(&data_dir)
+                    .filter(|record| record.pid == pid)
+                    .and_then(|record| record.port)
+                    .unwrap_or(current.port);
+                // 主动停止是预期 teardown：优先用自有 Child 的 try_wait 判活；
+                // 只有查询失败才回退 pid 身份探测（要明确 Alive），避免
+                // 「Alive 后立刻退出」的竞态把真实崩溃写成预期退出。
+                let alive = kernel::lifecycle_state::stop_target_alive(&mut child, || {
+                    kernel::lifecycle::dsh_kernel_liveness(pid, port)
+                });
+                let marked = alive
+                    && kernel::lifecycle_state::mark_expected_exit(
+                        family,
+                        instance_id,
+                        Some(pid),
+                        kernel::lifecycle_state::ExpectedExitReason::UserStop,
+                    );
+                let outcome = kernel::lifecycle::stop_with_expected_exit(
+                    family,
+                    instance_id,
+                    pid,
+                    marked,
+                    || {
+                        let outcome = kernel::lifecycle::stop(&mut child);
+                        outcome.failure(pid).map_or(Ok(()), Err)
+                    },
+                );
+                if let Err(message) = outcome {
+                    // 停止失败（StillAlive / Unknown）：helper 已回滚预期标记；
+                    // 保留句柄重试，仍在跑的内核随后若真的崩溃仍必须按意外退出上报。
                     failure = Some(message);
                     *guard = Some(child);
                 }
@@ -1256,14 +1348,30 @@ pub async fn stop_kernel(app: AppHandle) -> Result<(), String> {
             // 端口不是判据：内核可能绑在用户改端口之前那个端口上，所以先用
             // pid 文件；记录缺失才用配置端口反查监听者。`stop_tracked_pid`
             // 内部会做四态身份校验，pid 被复用给无关进程时是 no-op。
-            let current = settings::load_for_shell(settings::current_mode());
             let tracked = match kernel::lifecycle::read_pid_record(&data_dir) {
                 Some(record) => Some((record.pid, record.port)),
                 None => kernel::lifecycle::workbench_pid(&data_dir, &current)
                     .map(|pid| (pid, Some(current.port))),
             };
             if let Some((pid, port)) = tracked {
-                failure = kernel::lifecycle::stop_tracked_pid(pid, port).failure(pid);
+                let marked = kernel::lifecycle::mark_expected_exit_if_kernel(
+                    family,
+                    instance_id,
+                    pid,
+                    port,
+                    kernel::lifecycle_state::ExpectedExitReason::UserStop,
+                );
+                let outcome = kernel::lifecycle::stop_with_expected_exit(
+                    family,
+                    instance_id,
+                    pid,
+                    marked,
+                    || {
+                        let outcome = kernel::lifecycle::stop_tracked_pid(pid, port);
+                        outcome.failure(pid).map_or(Ok(()), Err)
+                    },
+                );
+                failure = outcome.err();
             }
         }
         if let Some(message) = failure {
@@ -1273,7 +1381,6 @@ pub async fn stop_kernel(app: AppHandle) -> Result<(), String> {
         }
         // 只有确认进程及受管后代退出后才清理记录与桥。
         kernel::lifecycle::clear_pid(&data_dir);
-        let (family, instance_id) = shell::instance::resolve_default();
         crate::plugins::builtin::bridge::shutdown(&crate::plugins::builtin::bridge::scope_key(
             family,
             instance_id,
@@ -2597,6 +2704,15 @@ pub async fn start_mcode(app: AppHandle, on_progress: Channel<String>) -> Result
         let id = status
             .instance_id
             .ok_or("MiniMax 实例记录不存在，请查看日志")?;
+        let data_dir = app.state::<AppState>().data_dir.clone();
+        spawn_kernel_exit_watcher(&app, &data_dir, shell::instance::KERNEL_FAMILY_MCODE, &id);
+        // 成功启动统一收尾：清掉 last-incident，并把 pending 崩溃事故只提示一次。
+        if let Some(incident) = crate::diagnostics::startup_run::consume_crash_on_success(&data_dir)
+        {
+            if let Some(window) = app.get_window("main") {
+                let _ = window.emit("harness-fault", &incident);
+            }
+        }
         crate::harness::mcode_window::open(&app, &id, port)
     })
     .await?;
@@ -3576,78 +3692,314 @@ pub async fn start_instance(
     let data_dir = app.state::<AppState>().data_dir.clone();
     blocking(
         move || -> Result<kernel::lifecycle::InstanceStartReport, String> {
-            const ABORTED: &str = "壳正在退出，已取消启动";
             let _guard = crate::lock(shell::instance::lifecycle_mutex());
-            // 壳正在退出时不再派生新内核：与看护路径共用同一套退出标记与
-            // 派生闸门，否则这条入口能在退出清理之后拉起一个占端口的孤儿。
-            if crate::shell::shutdown::is_shutting_down() {
-                return Err(String::from(ABORTED));
-            }
-            let settings = settings::load_for_shell(settings::current_mode());
-            // 不走 cached_node —— instance 启动可能发生在面板不知道的实例上；
-            // 至少重探一次避免拿旧缓存拒绝。
-            let node_info = {
-                use crate::node::detect::resolve as node_resolve;
-                let mut probe = settings.clone();
-                probe.node_path = None;
-                node_resolve(&probe, &data_dir)
-            };
-            if !node_info.ok {
-                return Err(node_info.reason.clone());
-            }
-            let node_path = PathBuf::from(node_info.path.clone());
-            let family = shell::instance::KERNEL_FAMILY_DSH;
-            // 派生闸门只包住 `start_instance`：退出路径拿同一把闸门，
-            // 拿到后就能确定「不会再有新的实例 pid」。
-            let child = {
-                let _spawn_gate = crate::shell::shutdown::spawn_gate();
-                if crate::shell::shutdown::is_shutting_down() {
-                    return Err(String::from(ABORTED));
-                }
-                kernel::lifecycle::start_instance(family, &id, &data_dir, &node_path, &settings)
-                    .map_err(|e| format!("{e}"))?
-            };
-            let now_ms = crate::shell::process::epoch_millis();
-            let mut runtime = shell::instance::load_runtime(family, &id);
-            runtime.status = shell::instance::InstanceStatus::Running;
-            runtime.last_updated_ms = now_ms;
-            runtime.port = Some(settings.port);
-            let _ = shell::instance::save_runtime(family, &id, &runtime);
-            if child.is_some() {
-                crate::plugins::builtin::upstream::schedule_check(family, &id);
-            }
-            Ok(kernel::lifecycle::InstanceStartReport {
-                instance_id: id,
-                started: child.is_some(),
-                warning: None,
-            })
+            start_instance_locked(&app, &data_dir, &id)
         },
     )
     .await
 }
 
+/// 启动实例的实体；调用方必须持有 `lifecycle_mutex`。
+fn start_instance_locked(
+    app: &AppHandle,
+    data_dir: &Path,
+    id: &str,
+) -> Result<kernel::lifecycle::InstanceStartReport, String> {
+    const ABORTED: &str = "壳正在退出，已取消启动";
+    let id = id.to_string();
+    let data_dir = data_dir.to_path_buf();
+    // 壳正在退出时不再派生新内核：与看护路径共用同一套退出标记与
+    // 派生闸门，否则这条入口能在退出清理之后拉起一个占端口的孤儿。
+    if crate::shell::shutdown::is_shutting_down() {
+        return Err(String::from(ABORTED));
+    }
+    let settings = settings::load_for_shell(settings::current_mode());
+    let family = shell::instance::KERNEL_FAMILY_DSH;
+    let log_path = kernel::lifecycle::current_kernel_log_path(&data_dir, family, &id);
+    let emit_incident = |incident: &guard::Incident| {
+        if let Some(window) = app.get_window("main") {
+            let _ = window.emit("harness-fault", incident);
+        }
+    };
+    // 先对账上一份启动凭据：预期退出静默清理；真正的意外退出写 pending 事故，
+    // 这样即便随后 Node 探测失败也能把崩溃摘要附到失败事故里，不会泄露 ledger。
+    let _ = guard::reconcile_previous_launch(&data_dir, family, &id);
+    // 不走 cached_node —— instance 启动可能发生在面板不知道的实例上；
+    // 至少重探一次避免拿旧缓存拒绝。
+    let node_info = {
+        use crate::node::detect::resolve as node_resolve;
+        let mut probe = settings.clone();
+        probe.node_path = None;
+        node_resolve(&probe, &data_dir)
+    };
+    if !node_info.ok {
+        let code = crate::kernel::start_failure::classify_detail(&node_info.reason);
+        let failure = crate::kernel::start_failure::StartFailure::new(
+            crate::kernel::start_failure::StartStage::DetectNode,
+            code,
+            node_info.reason.clone(),
+        )
+        .with_context(
+            family,
+            &id,
+            kernel::lifecycle::read_active(&data_dir).as_deref(),
+        );
+        failure.record();
+        let incident = guard::report_start_failure(&data_dir, family, &id, &failure, &log_path);
+        emit_incident(&incident);
+        return Err(node_info.reason.clone());
+    }
+    let node_path = PathBuf::from(node_info.path.clone());
+    // 派生闸门只包住 `start_instance`：退出路径拿同一把闸门，
+    // 拿到后就能确定「不会再有新的实例 pid」。
+    let child = {
+        let _spawn_gate = crate::shell::shutdown::spawn_gate();
+        if crate::shell::shutdown::is_shutting_down() {
+            return Err(String::from(ABORTED));
+        }
+        kernel::lifecycle::start_instance_detailed(family, &id, &data_dir, &node_path, &settings)
+            .map_err(|failure| {
+                failure.record();
+                let incident =
+                    guard::report_start_failure(&data_dir, family, &id, &failure, &log_path);
+                emit_incident(&incident);
+                failure.detail
+            })?
+    };
+    let now_ms = crate::shell::process::epoch_millis();
+    let mut runtime = shell::instance::load_runtime(family, &id);
+    runtime.status = shell::instance::InstanceStatus::Running;
+    runtime.last_updated_ms = now_ms;
+    runtime.port = Some(settings.port);
+    let _ = shell::instance::save_runtime(family, &id, &runtime);
+    if child.is_some() {
+        spawn_kernel_exit_watcher(app, &data_dir, family, &id);
+        crate::plugins::builtin::upstream::schedule_check(family, &id);
+    }
+    // 成功启动统一清理 last-incident 并只提示一次 pending 崩溃。
+    if let Some(incident) = crate::diagnostics::startup_run::consume_crash_on_success(&data_dir) {
+        emit_incident(&incident);
+    }
+    Ok(kernel::lifecycle::InstanceStartReport {
+        instance_id: id,
+        started: child.is_some(),
+        warning: None,
+    })
+}
+
 /// UI 按实例停止。
 #[tauri::command]
 pub async fn stop_instance(app: AppHandle, id: String) -> Result<(), String> {
-    let data_dir = app.state::<AppState>().data_dir.clone();
+    let _ = app;
     blocking(move || -> Result<(), String> {
         let _guard = crate::lock(shell::instance::lifecycle_mutex());
         let family = shell::instance::KERNEL_FAMILY_DSH;
         kernel::lifecycle::stop_instance(family, &id).map_err(|e| format!("{e}"))?;
-        let _ = data_dir;
         Ok(())
     })
     .await
 }
 
-/// UI 按实例重启（stop + 重新启动）。
+/// 探测 + 决策 + 停止在调用方已持有 `lifecycle_mutex` 的同一次临界区里完成，
+/// 避免「探测后实例被替换 / 锁释放窗口」导致停错实例。`defer_start` 为真时只
+/// 按复探结论停止旧实例（供 UI 在启用插件等步骤后再启动）；否则在同一把锁内
+/// 继续启动。
+fn restart_instance_locked(
+    app: &AppHandle,
+    data_dir: &Path,
+    id: &str,
+    defer_start: bool,
+) -> Result<kernel::lifecycle::InstanceStartReport, String> {
+    restart_instance_with(data_dir, id, defer_start, |data_dir, id| {
+        start_instance_locked(app, data_dir, id)
+    })
+}
+
+/// 重启流程的可测试核心：探测、决策、停止在调用方已持有的同一把生命周期锁内；
+/// 需要继续启动时调用 `start`。`defer_start` 只停止，由 UI 在完成中间步骤后再
+/// 走正常启动入口。
+fn restart_instance_with(
+    data_dir: &Path,
+    id: &str,
+    defer_start: bool,
+    start: impl FnOnce(&Path, &str) -> Result<kernel::lifecycle::InstanceStartReport, String>,
+) -> Result<kernel::lifecycle::InstanceStartReport, String> {
+    const ABORTED: &str = "壳正在退出，已取消重启";
+    let family = shell::instance::KERNEL_FAMILY_DSH;
+    let log_path = kernel::lifecycle::current_kernel_log_path(data_dir, family, id);
+    let candidate = kernel::lifecycle::inspect_restart_candidate(family, id, &log_path);
+    let candidate = match candidate {
+        Some(candidate)
+            if candidate.identity == kernel::lifecycle::RestartIdentity::SameInstance
+                && !candidate.responsive =>
+        {
+            Some(kernel::lifecycle::reprobe_restart_candidate(
+                candidate, &log_path,
+            ))
+        }
+        other => other,
+    };
+    match kernel::lifecycle::plan_restart_probe(candidate.as_ref()) {
+        kernel::lifecycle::RestartPlan::KeepSlowStart { pid } => {
+            Ok(kernel::lifecycle::InstanceStartReport {
+                instance_id: id.to_string(),
+                started: false,
+                warning: Some(format!(
+                    "实例 {id} 的进程 {pid} 仍在启动中且暂时没有应答，复探后保留现有进程（未判定为挂死）；请稍后再确认状态"
+                )),
+            })
+        }
+        kernel::lifecycle::RestartPlan::RefuseUnknown { pid } => Err(format!(
+            "实例 {id} 的进程 {pid} 无法按 pid + launch nonce 确认仍属于当前实例，已拒绝强制重启；请先查看状态与日志"
+        )),
+        kernel::lifecycle::RestartPlan::RestartNow { .. }
+        | kernel::lifecycle::RestartPlan::StartFresh => {
+            let _ = guard::reconcile_previous_launch(data_dir, family, id);
+            if crate::shell::shutdown::is_shutting_down() {
+                return Err(String::from(ABORTED));
+            }
+            // stop_instance_with_reason 只在确认 Ours 时写 Restart 标记，停止失败会
+            // 自动回滚；Gone/StartFresh 路径不会写预期标记。
+            kernel::lifecycle::stop_instance_with_reason(
+                family,
+                id,
+                kernel::lifecycle_state::ExpectedExitReason::Restart,
+            )
+            .map_err(|e| e.to_string())?;
+            if defer_start {
+                return Ok(kernel::lifecycle::InstanceStartReport {
+                    instance_id: id.to_string(),
+                    started: false,
+                    warning: None,
+                });
+            }
+            if crate::shell::shutdown::is_shutting_down() {
+                return Err(String::from(ABORTED));
+            }
+            start(data_dir, id)
+        }
+    }
+}
+
+/// UI 按实例重启。
+///
+/// 显式重启前先复探现有实例：有应答的实例按正常重启处理；无应答但仍在完整
+/// 就绪窗口 / 日志仍有进度（含轮转日志）的慢启动会保留、不判挂死；进程已不在
+/// （Gone）按新鲜启动处理；只有 pid + launch nonce 确认还是同一实例且再次复探
+/// 仍无应答时，才替换挂死的旧进程。探测、决策、停止、启动全在同一把
+/// `lifecycle_mutex` 内完成。
 #[tauri::command]
 pub async fn restart_instance(
     app: AppHandle,
     id: String,
+    defer_start: Option<bool>,
 ) -> Result<kernel::lifecycle::InstanceStartReport, String> {
-    stop_instance(app.clone(), id.clone()).await?;
-    start_instance(app, id).await
+    let data_dir = app.state::<AppState>().data_dir.clone();
+    let defer_start = defer_start.unwrap_or(false);
+    blocking(
+        move || -> Result<kernel::lifecycle::InstanceStartReport, String> {
+            let _guard = crate::lock(shell::instance::lifecycle_mutex());
+            restart_instance_locked(&app, &data_dir, &id, defer_start)
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+mod restart_flow_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn temp_restart_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!(
+            "dsh-restart-flow-{tag}-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        home
+    }
+
+    fn setup_instance(data_dir: &Path, family: &str, id: &str) -> PathBuf {
+        let home = data_dir.parent().expect("data parent").to_path_buf();
+        std::fs::create_dir_all(data_dir).expect("data dir");
+        let record = shell::instance::InstanceRecord::new(
+            id,
+            family,
+            3091,
+            crate::shell::process::epoch_millis(),
+        );
+        shell::instance::ensure_instance_dirs(&record).expect("instance dirs");
+        shell::instance::save_record_to_disk(&record).expect("save instance record");
+        home
+    }
+
+    #[test]
+    fn restart_instance_gone_ledger_reconciles_crash_without_writing_expected() {
+        let home = temp_restart_home("gone");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let data_dir = home.join("desktop");
+        let _ = setup_instance(&data_dir, "dsh", "restart-gone");
+        // 当前测试进程的命令行不是 dsh 内核 → pid_identity = NotOurs => Gone。
+        crate::kernel::lifecycle_state::record_launch(
+            "dsh",
+            "restart-gone",
+            std::process::id(),
+            3091,
+            Some("0.8.10"),
+        );
+        let started = AtomicBool::new(false);
+        let report = restart_instance_with(&data_dir, "restart-gone", true, |_, _| {
+            started.store(true, Ordering::SeqCst);
+            panic!("defer_start 不应调用启动");
+        })
+        .expect("Gone 实例按新鲜启动路径处理并停止旧记录");
+        assert!(!report.started);
+        assert!(report.warning.is_none());
+        assert!(
+            crate::kernel::lifecycle_state::read_record("dsh", "restart-gone").is_none(),
+            "Gone 账本由启动前对账消费，且不能写 Restart 预期标记掩盖崩溃"
+        );
+        assert!(
+            crate::diagnostics::startup_run::load_pending_crash(&data_dir).is_some(),
+            "没有预期标记的 Gone 账本应产生一次性崩溃事故"
+        );
+        assert!(!started.load(Ordering::SeqCst));
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn restart_instance_without_defer_starts_after_stop_under_same_lock_contract() {
+        let home = temp_restart_home("start");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let data_dir = home.join("desktop");
+        let _ = setup_instance(&data_dir, "dsh", "restart-start");
+        crate::kernel::lifecycle_state::record_launch(
+            "dsh",
+            "restart-start",
+            std::process::id(),
+            3091,
+            Some("0.8.10"),
+        );
+        let called = AtomicBool::new(false);
+        let report = restart_instance_with(&data_dir, "restart-start", false, |_, id| {
+            called.store(true, Ordering::SeqCst);
+            Ok(kernel::lifecycle::InstanceStartReport {
+                instance_id: id.to_string(),
+                started: true,
+                warning: None,
+            })
+        })
+        .expect("重启成功");
+        assert!(
+            called.load(Ordering::SeqCst),
+            "defer_start=false 必须继续启动"
+        );
+        assert!(report.started);
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
 
 #[cfg(test)]

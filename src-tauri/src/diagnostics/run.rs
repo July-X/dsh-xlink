@@ -119,6 +119,8 @@ pub enum WatchPhase {
     AlreadyServing,
     /// 进程已派生，等端口就绪。
     WaitingReady,
+    /// 超过初始等待窗口但仍有进度（日志增长等），继续保留慢启动的内核。
+    SlowStart,
     /// 端口已应答。
     PortReady,
     /// 派生失败。
@@ -331,6 +333,13 @@ pub fn sanitize(text: &str) -> String {
     sanitize_with_roots(text, &home_roots())
 }
 
+/// 与 [`sanitize`] 相同的 home 折叠与令牌剥离，但**不截断长度**。用于
+/// `Incident.log_tail`、前端健康堆栈等需要保留完整证据的字段：把 32 KiB 的
+/// 堆栈截成 480 字符会直接丢掉真正要看的尾部。
+pub fn sanitize_preserving_length(text: &str) -> String {
+    sanitize_with_roots_and_limit(text, &home_roots(), None)
+}
+
 /// 需要折叠的路径根：用户 home，加上可能覆盖它的 `DSH_XLINK_HOME`。
 fn home_roots() -> Vec<PathBuf> {
     let mut roots = vec![crate::shell::paths::dirs_home()];
@@ -349,7 +358,14 @@ fn home_roots() -> Vec<PathBuf> {
 /// 纪律写着「裸 `std::env::set_var` 拦不住别的测试正持着同一把 env 锁」——
 /// 这次是它自己撞上了。
 fn sanitize_with_roots(text: &str, roots: &[PathBuf]) -> String {
-    const MAX_CHARS: usize = 480;
+    sanitize_with_roots_and_limit(text, roots, Some(480))
+}
+
+fn sanitize_with_roots_and_limit(
+    text: &str,
+    roots: &[PathBuf],
+    max_chars: Option<usize>,
+) -> String {
     // 长的先折：两者有包含关系时（数据根就在 home 下），先折短的会让长的
     // 永远匹配不上——`~/…` 已经把前缀替掉了。
     let mut ordered: Vec<&PathBuf> = roots.iter().collect();
@@ -364,10 +380,12 @@ fn sanitize_with_roots(text: &str, roots: &[PathBuf]) -> String {
         }
     }
     out = super::mask::strip_token_shapes(&out);
-    if out.chars().count() > MAX_CHARS {
-        let mut truncated: String = out.chars().take(MAX_CHARS).collect();
-        truncated.push('…');
-        return truncated;
+    if let Some(max_chars) = max_chars {
+        if out.chars().count() > max_chars {
+            let mut truncated: String = out.chars().take(max_chars).collect();
+            truncated.push('…');
+            return truncated;
+        }
     }
     out
 }
@@ -1265,6 +1283,38 @@ mod tests {
         let text = sanitize(&long);
         assert!(text.chars().count() <= 481, "超长字段必须截断");
         assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn sanitize_preserving_length_still_redacts_without_truncating_evidence() {
+        let home = temp_home("sanitize-preserve");
+        let _guard = scoped_xlink_home(&home);
+        let mut text = format!(
+            "日志 {}/logs/kernel.log token=sk-abcdef1234567890 ",
+            home.display()
+        );
+        text.push_str(&"x".repeat(900));
+        text.push_str(" TAIL_MARKER");
+        let preserved = sanitize_preserving_length(&text);
+        assert!(
+            !preserved.contains(&home.display().to_string()),
+            "home 路径仍必须折叠"
+        );
+        assert!(preserved.contains("~/logs/kernel.log"), "{preserved}");
+        assert!(
+            !preserved.contains("sk-abcdef1234567890"),
+            "令牌形状仍必须剥离"
+        );
+        assert!(
+            preserved.ends_with("TAIL_MARKER") && preserved.chars().count() > 900,
+            "保留长度版本不得截断尾部证据"
+        );
+        assert!(
+            sanitize(&text).chars().count() <= 481,
+            "普通 sanitize 仍保持 480 截断"
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -14,8 +14,10 @@ import {
   incidentCauseLabel,
   incidentDestination,
   incidentDestinationLabel,
+  incidentFailureDetail,
   incidentHealthSections,
   incidentHealthPlainText,
+  incidentPriorCrashText,
   incidentRunId,
 } from './incidents.js';
 
@@ -26,6 +28,12 @@ const cause = computed(() => incidentCause(incident.value));
 const title = computed(() => incidentTitle(incident.value));
 
 const causeLabel = computed(() => incidentCauseLabel(incident.value));
+
+// 结构化失败定位：稳定原因代码 + 发生阶段，旧事故没有这两个字段时为空。
+const failureDetail = computed(() => incidentFailureDetail(incident.value));
+
+// 上一次运行时崩溃摘要：失败事故也可能携带，必须在面板正文可见。
+const priorCrashText = computed(() => incidentPriorCrashText(incident.value));
 
 // 关联的启动运行记录。运行期事故没有——此时不显示「查看启动诊断」：
 // 按钮只能打开「最近一条启动」，那可能是另一次成功启动（2026-10-18 实机）。
@@ -130,6 +138,10 @@ async function resolveSuspect(id, action) {
 
     <div v-if="incident" class="incident-body" style="display: flex; flex-direction: column; gap: 12px">
       <p style="margin: 0">{{ incident.message || '' }}</p>
+      <p v-if="failureDetail" class="muted" style="margin: 0">{{ failureDetail }}</p>
+      <div v-if="priorCrashText" class="muted" role="note">
+        <strong>上一次内核意外退出：</strong>{{ priorCrashText }}
+      </div>
       <p v-if="kernelVersion" class="muted" style="margin: 0">当前内核版本：{{ kernelVersion }}</p>
       <el-tag class="incident-cause" effect="plain" size="small">{{ causeLabel }}</el-tag>
 
