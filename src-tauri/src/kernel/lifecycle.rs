@@ -1478,21 +1478,31 @@ pub(crate) enum RestartPlan {
     RefuseUnknown { pid: u32 },
 }
 
+/// 进程创建时刻证据：
+/// - 账本本来没有记录 `process_start_id`（旧版本账本或启动时读取失败）→ `None`，
+///   表示按旧证据（pid + 端口 + pid 文件 + launch nonce + 响应者 pid）降级放行；
+/// - 有记录时，当前必须可读且相等 → `Some(true)`；查不到或不等 → `Some(false)`
+///   （pid 被另一同端口 dsh 内核复用，或当前无法校验，保守拒绝强制替换）。
+pub(crate) fn process_start_evidence(recorded: Option<u64>, current: Option<u64>) -> Option<bool> {
+    recorded.map(|expected| current == Some(expected))
+}
+
 /// 把进程身份四态映射成重启候选身份。纯函数，便于穷举 Gone / NotOurs /
-/// Unknown 与 pid 文件不一致等组合。
+/// Unknown、pid 文件不一致与进程创建时刻（匹配 / 不匹配 / 旧账本缺失）等组合。
 pub(crate) fn restart_identity_of(
     identity: &PidIdentity,
     pid_file_matches: bool,
     has_launch_nonce: bool,
-    process_start_matches: bool,
+    process_start_matches: Option<bool>,
 ) -> RestartIdentity {
     match identity {
         PidIdentity::Gone | PidIdentity::NotOurs => RestartIdentity::Gone,
         PidIdentity::Unknown(_) => RestartIdentity::Unknown,
         PidIdentity::Ours => {
-            // launch nonce 只写在账本里、不在进程上；必须再拿进程创建时刻与
-            // 账本记录绑定，挡住 pid 被另一个同端口 dsh 内核复用后冒充同一实例。
-            if pid_file_matches && has_launch_nonce && process_start_matches {
+            // launch nonce 只写在账本里、不在进程上；有创建时刻记录时必须与
+            // 账本绑定，挡住 pid 被另一个同端口 dsh 内核复用后冒充同一实例。
+            // 旧账本没有该字段（None）时保留明确日志后按旧证据降级放行。
+            if pid_file_matches && has_launch_nonce && process_start_matches != Some(false) {
                 RestartIdentity::SameInstance
             } else {
                 RestartIdentity::Unknown
@@ -1526,30 +1536,53 @@ pub(crate) fn inspect_restart_candidate(
     instance_id: &str,
     log_path: &Path,
 ) -> Option<RestartCandidate> {
+    inspect_restart_candidate_with(
+        family,
+        instance_id,
+        log_path,
+        &|pid, port| pid_identity(pid, port),
+        &|pid| crate::skills::store_owner::process_start_id(pid),
+        &|port| probe_http(port, std::time::Duration::from_millis(800)).is_responsive(),
+        &|port| port_listen_pid(port),
+    )
+}
+
+/// 复探的可注入实现（探测/进程读取替身供测试覆盖旧账本与读取失败路径）。
+fn inspect_restart_candidate_with(
+    family: &str,
+    instance_id: &str,
+    log_path: &Path,
+    identity_of_pid: &dyn Fn(u32, Option<u16>) -> PidIdentity,
+    process_start_of_pid: &dyn Fn(u32) -> Option<u64>,
+    http_ready: &dyn Fn(u16) -> bool,
+    listener_of_port: &dyn Fn(u16) -> Option<u32>,
+) -> Option<RestartCandidate> {
     let record = lifecycle_state::read_record(family, instance_id)?;
     let pid_file_matches = shell::instance::read_pid(family, instance_id)
         .map(|pid| pid.pid == record.pid)
         .unwrap_or(true);
-    let process_start_matches = match record.process_start_id {
-        Some(recorded) => {
-            crate::skills::store_owner::process_start_id(record.pid) == Some(recorded)
-        }
-        None => false,
-    };
-    let identity = restart_identity_of(
-        &pid_identity(record.pid, Some(record.port)),
+    let process_start_matches =
+        process_start_evidence(record.process_start_id, process_start_of_pid(record.pid));
+    let mut identity = restart_identity_of(
+        &identity_of_pid(record.pid, Some(record.port)),
         pid_file_matches,
         !record.launch_nonce.trim().is_empty(),
         process_start_matches,
     );
+    if record.process_start_id.is_none() && identity == RestartIdentity::SameInstance {
+        crate::shell::shell_events::record(
+            "kernel-lifecycle",
+            &format!(
+                "显式重启复探：实例 {family}/{instance_id} 的账本缺少 process_start_id（旧版本账本或启动时读取失败），按 pid + 端口 + pid 文件 + launch nonce 旧证据降级放行"
+            ),
+        );
+    }
     let recently_active = restart_recently_active_from_ms(record.started_at_ms, log_path);
-    let mut identity = identity;
     let responsive = if identity == RestartIdentity::SameInstance {
-        let probe = probe_http(record.port, std::time::Duration::from_millis(800));
-        if probe.is_responsive() {
+        if http_ready(record.port) {
             // 端口应答必须确实是本实例 pid 在监听；被其它监听者冒答时不能把它
             // 当成同一实例的证据。
-            match port_listen_pid(record.port) {
+            match listener_of_port(record.port) {
                 Some(listener) if listener != record.pid => {
                     identity = RestartIdentity::Unknown;
                     false
@@ -5118,38 +5151,162 @@ mod restart_probe_tests {
 
     #[test]
     fn restart_identity_maps_gone_not_ours_and_unknown_distinctly() {
+        let matched = Some(true);
         assert_eq!(
-            restart_identity_of(&PidIdentity::Gone, true, true, true),
+            restart_identity_of(&PidIdentity::Gone, true, true, matched),
             RestartIdentity::Gone
         );
         assert_eq!(
-            restart_identity_of(&PidIdentity::NotOurs, true, true, true),
+            restart_identity_of(&PidIdentity::NotOurs, true, true, matched),
             RestartIdentity::Gone,
             "pid 被复用给非内核进程说明旧内核已不在，按 Gone 处理"
         );
         assert_eq!(
-            restart_identity_of(&PidIdentity::Unknown("权限不足".into()), true, true, true),
+            restart_identity_of(
+                &PidIdentity::Unknown("权限不足".into()),
+                true,
+                true,
+                matched
+            ),
             RestartIdentity::Unknown
         );
         assert_eq!(
-            restart_identity_of(&PidIdentity::Ours, true, true, true),
+            restart_identity_of(&PidIdentity::Ours, true, true, matched),
             RestartIdentity::SameInstance
         );
         assert_eq!(
-            restart_identity_of(&PidIdentity::Ours, false, true, true),
+            restart_identity_of(&PidIdentity::Ours, true, true, None),
+            RestartIdentity::SameInstance,
+            "旧账本没有 process_start_id 时按旧证据降级放行，不能恒判 Unknown"
+        );
+        assert_eq!(
+            restart_identity_of(&PidIdentity::Ours, false, true, matched),
             RestartIdentity::Unknown,
             "pid 文件不一致时不能确认同一实例"
         );
         assert_eq!(
-            restart_identity_of(&PidIdentity::Ours, true, false, true),
+            restart_identity_of(&PidIdentity::Ours, true, false, matched),
             RestartIdentity::Unknown,
             "账本缺少 launch nonce 时不能确认同一实例"
         );
         assert_eq!(
-            restart_identity_of(&PidIdentity::Ours, true, true, false),
+            restart_identity_of(&PidIdentity::Ours, true, true, Some(false)),
             RestartIdentity::Unknown,
-            "进程创建时刻与账本不匹配（pid 被另一 dsh 内核复用）时拒绝强制替换"
+            "有 process_start_id 记录但当前不匹配/查不到时拒绝强制替换"
         );
+        assert_eq!(process_start_evidence(None, None), None);
+        assert_eq!(process_start_evidence(None, Some(7)), None);
+        assert_eq!(process_start_evidence(Some(7), Some(7)), Some(true));
+        assert_eq!(process_start_evidence(Some(7), Some(8)), Some(false));
+        assert_eq!(
+            process_start_evidence(Some(7), None),
+            Some(false),
+            "有记录但当前查询失败必须保守判 Unknown，不能当旧账本放行"
+        );
+    }
+
+    #[test]
+    fn inspect_restart_candidate_allows_legacy_ledger_and_rejects_process_start_failures() {
+        let home = std::env::temp_dir().join(format!(
+            "dsh-restart-legacy-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&home).expect("temp home");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let log = home.join("kernel.log");
+        let pid = std::process::id();
+        lifecycle_state::record_launch("dsh", "legacy-start", pid, 3091, Some("0.8.10"));
+        let path = lifecycle_state::ledger_path("dsh", "legacy-start");
+        let ours = |_: u32, _: Option<u16>| PidIdentity::Ours;
+        let ready = |_: u16| true;
+        let listener = |_: u16| Some(pid);
+
+        // 旧账本：没有 process_start_id → 按 pid+端口+pid 文件+nonce 旧证据降级放行，
+        // 并写日志说明降级原因。
+        let mut legacy = lifecycle_state::read_record("dsh", "legacy-start").expect("record");
+        legacy.process_start_id = None;
+        std::fs::write(&path, serde_json::to_vec(&legacy).expect("json"))
+            .expect("write legacy ledger");
+        let candidate = inspect_restart_candidate_with(
+            "dsh",
+            "legacy-start",
+            &log,
+            &ours,
+            &|_| None,
+            &ready,
+            &listener,
+        )
+        .expect("候选");
+        assert_eq!(
+            candidate.identity,
+            RestartIdentity::SameInstance,
+            "旧账本无 process_start_id 时不能恒 RefuseUnknown"
+        );
+        assert!(candidate.responsive);
+        let lifecycle_logs: Vec<String> =
+            std::fs::read_dir(crate::shell::process::shell_logs_dir())
+                .expect("logs dir")
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .contains("kernel-lifecycle")
+                })
+                .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+                .collect();
+        assert!(
+            lifecycle_logs
+                .iter()
+                .any(|text| text.contains("缺少 process_start_id")),
+            "旧账本降级放行必须留下日志：{lifecycle_logs:?}"
+        );
+
+        // 有记录但当前查询失败（None）→ Unknown，不得降级放行。
+        let mut recorded = legacy.clone();
+        recorded.process_start_id = Some(123_456);
+        std::fs::write(&path, serde_json::to_vec(&recorded).expect("json"))
+            .expect("write recorded ledger");
+        let unreadable = inspect_restart_candidate_with(
+            "dsh",
+            "legacy-start",
+            &log,
+            &ours,
+            &|_| None,
+            &ready,
+            &listener,
+        )
+        .expect("候选");
+        assert_eq!(unreadable.identity, RestartIdentity::Unknown);
+
+        // 当前查询到但不等（pid 被另一同端口内核复用）→ Unknown。
+        let mismatched = inspect_restart_candidate_with(
+            "dsh",
+            "legacy-start",
+            &log,
+            &ours,
+            &|_| Some(999_999),
+            &ready,
+            &listener,
+        )
+        .expect("候选");
+        assert_eq!(mismatched.identity, RestartIdentity::Unknown);
+
+        // 记录可读且相等 → SameInstance。
+        let matched = inspect_restart_candidate_with(
+            "dsh",
+            "legacy-start",
+            &log,
+            &ours,
+            &|_| Some(123_456),
+            &ready,
+            &listener,
+        )
+        .expect("候选");
+        assert_eq!(matched.identity, RestartIdentity::SameInstance);
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -5431,6 +5588,26 @@ mod restart_probe_tests {
             )
             .contains("stop_with_expected_exit"),
             "退出清理的停止失败分支必须走统一回滚 helper"
+        );
+        let guard = include_str!("../diagnostics/guard.rs");
+        let watchdog = section(guard, "fn settle_watchdog_stop_with(", "enum BootVerdict");
+        assert!(
+            watchdog.contains("stop_with_expected_exit"),
+            "DSH 看门狗 Hung/Aborted 的停止失败分支必须走统一回滚 helper"
+        );
+        assert!(
+            watchdog.contains("StopOutcome::Stopped") && !watchdog.contains("child.wait()"),
+            "看门狗只有确认 Stopped 才写预期标记，且不得无界 child.wait()"
+        );
+        let boot = section(guard, "let verdict = watch_child(", "Err(failure) => {");
+        assert!(
+            boot.matches("settle_watchdog_stop_note(").count() >= 2,
+            "boot_once 的 Hung 与 Aborted 分支都必须经 settle_watchdog_stop_note 收尾"
+        );
+        assert!(
+            guard.contains("consume_attached_prior_crash(deps.data_dir, &incident);")
+                && guard.matches("publish_recovered_incident(").count() >= 3,
+            "两个 recovered 成功分支都必须经 publish_recovered_incident 静默消费 pending 崩溃摘要"
         );
     }
 

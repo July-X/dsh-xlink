@@ -1,3 +1,5 @@
+import { tildePath } from '../shell/labels.js';
+
 // 启动容错事故的归因口径（共享层）。
 //
 // Rust 侧 `guard.rs` 为每次启动失败产出 `cause`：`plugin` / `kernel` / `frontend` /
@@ -102,8 +104,19 @@ export function incidentDestinationLabel(destination) {
   return '前往内核版本页';
 }
 
+/// `PriorCrash.at` 是 Unix 秒；按现有失败时间口径显示本地 `YYYY-MM-DD HH:MM`。
+function priorCrashTimeText(at) {
+  const seconds = Number(at);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 /// 失败事故携带的上一轮崩溃摘要（`Incident.prior_crash`）。失败事故展示时
-/// 必须把这份摘要真的渲染出来，否则 pending 崩溃摘要在连续失败中只剩 JSON 字段。
+/// 必须把这份摘要真的渲染出来（含发生时间与日志路径，与证据字段同一展示
+/// 口径），否则 pending 崩溃摘要在连续失败中只剩 JSON 字段。
 export function incidentPriorCrashText(value) {
   const prior = value && value.prior_crash;
   if (!prior || typeof prior !== 'object') return '';
@@ -111,10 +124,14 @@ export function incidentPriorCrashText(value) {
   const message = typeof prior.message === 'string' ? prior.message.trim() : '';
   if (message) parts.push(message);
   const meta = [];
+  const time = priorCrashTimeText(prior.at);
+  if (time) meta.push(`时间：${time}`);
   const stage = typeof prior.failure_stage === 'string' ? prior.failure_stage.trim() : '';
   const code = typeof prior.reason_code === 'string' ? prior.reason_code.trim() : '';
   if (stage) meta.push(`阶段：${stage}`);
   if (code) meta.push(`原因代码：${code}`);
+  const logPath = typeof prior.log_path === 'string' ? prior.log_path.trim() : '';
+  if (logPath) meta.push(`日志：${tildePath(logPath)}`);
   if (meta.length) parts.push(meta.join(' · '));
   return parts.join('；');
 }

@@ -274,6 +274,15 @@ pub(crate) fn publish_incident(data_dir: &Path, incident: &mut Incident, pending
     save_incident(data_dir, incident);
 }
 
+/// recovered 成功事故已经把 pending 崩溃摘要展示进 `prior_crash` 后，静默消费
+/// pending：下一次干净成功不得再次弹出同一崩溃；recovered `last-incident` 保留
+/// 给面板与概览横幅展示。失败事故不走这里（pending 要留到成功或重复失败展示）。
+pub(crate) fn consume_attached_prior_crash(data_dir: &Path, incident: &Incident) {
+    if incident.prior_crash.is_some() {
+        let _ = crate::diagnostics::startup_run::take_pending_crash(data_dir);
+    }
+}
+
 /// 事故文件路径。本模块的测试要断言它落过盘，而事故持久化本体已经搬到
 /// `startup_run`。
 #[cfg(test)]
@@ -304,9 +313,12 @@ fn kernel_log_path(deps: &GuardDeps<'_>) -> PathBuf {
 enum WatchVerdict {
     Ready,
     Exited(std::process::ExitStatus),
-    Hung,
-    /// 壳开始退出：看门狗已终止并回收子进程，调用方不要再重试或隔离插件。
-    Aborted,
+    /// 静默窗口 / 总上限到期：带上停止子进程的真实结论，调用方据此决定能否
+    /// 写 `startup_failure` 预期标记。
+    Hung(kernel::lifecycle::StopOutcome),
+    /// 壳开始退出：看门狗尝试终止子进程并带回 `StopOutcome`，调用方不要再
+    /// 重试或隔离插件；只有确认停止才写预期标记。
+    Aborted(kernel::lifecycle::StopOutcome),
 }
 /// 监听一个刚刚派生的内核，直至端口应答、进程退出、壳退出或达到截止时间。
 /// 被判为挂起或取消的子进程会在此处被终止（整体进程组，与「关闭工作台」
@@ -369,6 +381,28 @@ fn watch_child_with_activity(
     activity: &dyn Fn() -> Option<u64>,
     on_extended: &mut dyn FnMut(Duration),
 ) -> WatchVerdict {
+    watch_child_with_stop(
+        child,
+        port,
+        timeout,
+        cancelled,
+        activity,
+        on_extended,
+        &mut |child| kernel::lifecycle::stop(child),
+    )
+}
+
+/// 看门狗停止子进程这一步可注入（测试模拟 `StillAlive` / `Unknown` 免依赖
+/// 系统权限），返回值原样带回给 `boot_once` 做预期退出标记决策。
+fn watch_child_with_stop(
+    child: &mut Child,
+    port: u16,
+    timeout: Duration,
+    cancelled: &dyn Fn() -> bool,
+    activity: &dyn Fn() -> Option<u64>,
+    on_extended: &mut dyn FnMut(Duration),
+    stop_child: &mut dyn FnMut(&mut Child) -> kernel::lifecycle::StopOutcome,
+) -> WatchVerdict {
     let started = Instant::now();
     let timeout_ms = timeout.as_millis() as u64;
     let mut wait = start_wait(timeout);
@@ -376,8 +410,8 @@ fn watch_child_with_activity(
     let mut extended = false;
     loop {
         if cancelled() {
-            let _ = kernel::lifecycle::stop(child);
-            return WatchVerdict::Aborted;
+            let outcome = stop_child(child);
+            return WatchVerdict::Aborted(outcome);
         }
         if kernel::lifecycle::port_open(port) {
             return WatchVerdict::Ready;
@@ -400,8 +434,8 @@ fn watch_child_with_activity(
         }
         wait.observe(now_ms, progressed);
         if wait.stalled(now_ms) {
-            let _ = kernel::lifecycle::stop(child);
-            return WatchVerdict::Hung;
+            let outcome = stop_child(child);
+            return WatchVerdict::Hung(outcome);
         }
         if !extended && now_ms >= timeout_ms {
             extended = true;
@@ -409,6 +443,120 @@ fn watch_child_with_activity(
         }
         std::thread::sleep(Duration::from_millis(WATCH_POLL_MILLIS));
     }
+}
+
+/// 停止未确认后做最后一次有界等待的时间上限，避免在启动/退出路径上拖长，
+/// 也绝不对未确认退出的子进程调用无界 `child.wait()`。
+const WATCHDOG_STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 看门狗判定 Hung / Aborted 后对子进程的收尾。只有确认停止才写
+/// `startup_failure` 预期标记；停止结果仍是 `StillAlive` / `Unknown` 时**不写
+/// 预期标记**（保留账本让残留进程随后真实崩溃仍可按意外退出上报），并如实
+/// 返回清理失败说明。`confirm_exit` 只在未确认停止时做有界复查，测试可注入。
+fn settle_watchdog_stop_with(
+    child: &mut Child,
+    port: u16,
+    outcome: kernel::lifecycle::StopOutcome,
+    family: &str,
+    instance_id: &str,
+    confirm_exit: &dyn Fn(u32, Option<u16>, Duration) -> bool,
+) -> Result<(), String> {
+    let pid = child.id();
+    let stopped = outcome == kernel::lifecycle::StopOutcome::Stopped
+        || confirm_exit(pid, Some(port), WATCHDOG_STOP_CONFIRM_TIMEOUT);
+    let marked = if stopped {
+        // 已确认退出/回收：短暂 `try_wait` 只做非阻塞收尸，不调用无界 wait。
+        let _ = child.try_wait();
+        lifecycle_state::mark_expected_exit(
+            family,
+            instance_id,
+            Some(pid),
+            ExpectedExitReason::StartupFailure,
+        )
+    } else {
+        false
+    };
+    let result = if stopped {
+        Ok(())
+    } else {
+        Err(outcome
+            .failure(pid)
+            .unwrap_or_else(|| format!("无法确认内核进程 {pid} 是否已停止；清理结果未确认")))
+    };
+    kernel::lifecycle::stop_with_expected_exit(family, instance_id, pid, marked, || result)
+}
+
+fn settle_watchdog_stop(
+    child: &mut Child,
+    port: u16,
+    outcome: kernel::lifecycle::StopOutcome,
+    family: &str,
+    instance_id: &str,
+) -> Result<(), String> {
+    settle_watchdog_stop_with(
+        child,
+        port,
+        outcome,
+        family,
+        instance_id,
+        &|pid, port, timeout| {
+            matches!(
+                kernel::lifecycle::wait_pid_identity(pid, port, timeout),
+                kernel::lifecycle::PidIdentity::Gone | kernel::lifecycle::PidIdentity::NotOurs
+            )
+        },
+    )
+}
+
+/// 收尾 Hung/Aborted 的已停进程并生成可拼进 detail/日志的清理说明。
+fn settle_watchdog_stop_note(
+    child: &mut Child,
+    port: u16,
+    outcome: kernel::lifecycle::StopOutcome,
+    family: &str,
+    instance_id: &str,
+) -> (Option<String>, String) {
+    let cleanup_failure = settle_watchdog_stop(child, port, outcome, family, instance_id).err();
+    let note = cleanup_failure
+        .as_deref()
+        .map(|message| format!("；清理失败：{message}"))
+        .unwrap_or_default();
+    (cleanup_failure, note)
+}
+
+/// 构造并落盘一次 recovered（停用可疑插件 / 安全模式）启动成功事故：挂上
+/// pending 崩溃摘要后静默消费 pending，避免下一次干净成功重复弹同一崩溃。
+fn publish_recovered_incident(
+    deps: &GuardDeps<'_>,
+    verdict: &BootVerdict,
+    message: String,
+    suspects: Vec<Suspect>,
+    attempts: Vec<String>,
+    log_tail: String,
+) -> Incident {
+    let recovered_code = verdict.failure_fields().map(|(code, _)| code.as_str());
+    let recovered_stage = verdict.failure_fields().map(|(_, stage)| stage.as_str());
+    let mut incident = Incident {
+        recovered: true,
+        safe_mode: true,
+        message,
+        suspects,
+        attempts,
+        log_tail,
+        log_path: kernel_log_path(deps).display().to_string(),
+        hint: None,
+        at: crate::shell::process::epoch_secs(),
+        cause: String::from("plugin"),
+        health: None,
+        run_id: None,
+        reason_code: recovered_code.map(str::to_string),
+        failure_stage: recovered_stage.map(str::to_string),
+        prior_crash: None,
+        crash_notified: false,
+    };
+    publish_incident(deps.data_dir, &mut incident, true);
+    consume_attached_prior_crash(deps.data_dir, &incident);
+    incident
 }
 
 enum BootVerdict {
@@ -428,9 +576,13 @@ enum BootVerdict {
         code: StartFailureCode,
         stage: StartStage,
     },
-    Hung,
+    Hung {
+        cleanup_failure: Option<String>,
+    },
     /// 壳开始退出，本次启动已取消。不得再重试、隔离插件或写事故。
-    Aborted,
+    Aborted {
+        cleanup_failure: Option<String>,
+    },
 }
 impl BootVerdict {
     fn reason(&self) -> String {
@@ -438,10 +590,19 @@ impl BootVerdict {
             BootVerdict::Ready => String::from("启动成功"),
             BootVerdict::Failed { detail, .. } => detail.clone(),
             BootVerdict::SpawnFailed { detail, .. } => detail.clone(),
-            BootVerdict::Hung => format!(
-                "等待内核就绪超时（静默窗口 {READY_TIMEOUT_SECS} 秒或总等待上限 {READY_TOTAL_LIMIT_SECS} 秒内没有有效进度）"
-            ),
-            BootVerdict::Aborted => String::from(ABORTED_WARNING),
+            BootVerdict::Hung { cleanup_failure } => {
+                let base = format!(
+                    "等待内核就绪超时（静默窗口 {READY_TIMEOUT_SECS} 秒或总等待上限 {READY_TOTAL_LIMIT_SECS} 秒内没有有效进度）"
+                );
+                match cleanup_failure {
+                    Some(message) => format!("{base}；{message}"),
+                    None => base,
+                }
+            }
+            BootVerdict::Aborted { cleanup_failure } => match cleanup_failure {
+                Some(message) => format!("{ABORTED_WARNING}；{message}"),
+                None => String::from(ABORTED_WARNING),
+            },
         }
     }
 
@@ -449,22 +610,34 @@ impl BootVerdict {
         match self {
             BootVerdict::Failed { code, stage, .. }
             | BootVerdict::SpawnFailed { code, stage, .. } => Some((*code, *stage)),
-            BootVerdict::Hung => Some((StartFailureCode::ReadyTimeout, StartStage::WaitReady)),
-            BootVerdict::Aborted => Some((StartFailureCode::StartupAborted, StartStage::WaitReady)),
+            BootVerdict::Hung { .. } => {
+                Some((StartFailureCode::ReadyTimeout, StartStage::WaitReady))
+            }
+            BootVerdict::Aborted { .. } => {
+                Some((StartFailureCode::StartupAborted, StartStage::WaitReady))
+            }
             BootVerdict::Ready => None,
         }
     }
 }
 
 /// 退出期间取消启动时返回给调用方的报告。`running: false` 是此刻的事实；
-/// warning 让事件日志留下可查的原因。
+/// warning 让事件日志留下可查的原因（含取消时未能确认停止的清理失败）。
 fn aborted_report(port: u16) -> StartReport {
+    aborted_report_with_cleanup(port, None)
+}
+
+fn aborted_report_with_cleanup(port: u16, cleanup_failure: Option<String>) -> StartReport {
+    let warning = match cleanup_failure {
+        Some(message) => format!("{ABORTED_WARNING}；{message}"),
+        None => String::from(ABORTED_WARNING),
+    };
     StartReport {
         port,
         running: false,
         safe_mode: false,
         incident: None,
-        warning: Some(String::from(ABORTED_WARNING)),
+        warning: Some(warning),
         run_id: None,
     }
 }
@@ -478,7 +651,12 @@ fn boot_once(
     cancelled: &dyn Fn() -> bool,
 ) -> (BootVerdict, Option<Child>) {
     if cancelled() {
-        return (BootVerdict::Aborted, None);
+        return (
+            BootVerdict::Aborted {
+                cleanup_failure: None,
+            },
+            None,
+        );
     }
     deps.observe_attempt(WatchPhase::Spawning, attempt);
     // 唯一拉起路径走实例适配器：`start_instance` 内部同步壳侧权威状态
@@ -492,7 +670,12 @@ fn boot_once(
     let started = {
         let _spawn_gate = shutdown::spawn_gate();
         if cancelled() {
-            return (BootVerdict::Aborted, None);
+            return (
+                BootVerdict::Aborted {
+                    cleanup_failure: None,
+                },
+                None,
+            );
         }
         kernel::lifecycle::start_instance_detailed(
             deps.family,
@@ -505,7 +688,12 @@ fn boot_once(
     match started {
         Ok(None) => {
             if cancelled() {
-                return (BootVerdict::Aborted, None);
+                return (
+                    BootVerdict::Aborted {
+                        cleanup_failure: None,
+                    },
+                    None,
+                );
             }
             deps.observe_attempt(WatchPhase::AlreadyServing, attempt);
             (
@@ -603,19 +791,24 @@ fn boot_once(
                         None,
                     )
                 }
-                WatchVerdict::Hung => {
-                    let _ = lifecycle_state::mark_expected_exit(
+                WatchVerdict::Hung(outcome) => {
+                    let (cleanup_failure, cleanup_note) = settle_watchdog_stop_note(
+                        &mut child,
+                        deps.settings.port,
+                        outcome,
                         deps.family,
                         deps.instance_id,
-                        Some(child.id()),
-                        ExpectedExitReason::StartupFailure,
                     );
-                    let _ = child.wait();
                     crate::shell::shell_events::record(
                         "kernel-startup",
                         &format!(
-                            "实例 {}/{}：端口 {} 等待内核就绪超时（静默窗口 {READY_TIMEOUT_SECS} 秒或总上限 {READY_TOTAL_LIMIT_SECS} 秒），已终止 pid {}；内核日志：{}",
-                            deps.family, deps.instance_id, deps.settings.port, child.id(), kernel_log_path(deps).display()
+                            "实例 {}/{}：端口 {} 等待内核就绪超时（静默窗口 {READY_TIMEOUT_SECS} 秒或总上限 {READY_TOTAL_LIMIT_SECS} 秒），已终止 pid {}{}；内核日志：{}",
+                            deps.family,
+                            deps.instance_id,
+                            deps.settings.port,
+                            child.id(),
+                            cleanup_note,
+                            kernel_log_path(deps).display()
                         ),
                     );
                     deps.observe_attempt(WatchPhase::TimedOut, attempt);
@@ -623,8 +816,9 @@ fn boot_once(
                         StartStage::WaitReady,
                         StartFailureCode::ReadyTimeout,
                         format!(
-                            "等待内核就绪超时（静默窗口 {READY_TIMEOUT_SECS} 秒或总上限 {READY_TOTAL_LIMIT_SECS} 秒内没有有效进度），已终止 pid {}",
-                            child.id()
+                            "等待内核就绪超时（静默窗口 {READY_TIMEOUT_SECS} 秒或总上限 {READY_TOTAL_LIMIT_SECS} 秒内没有有效进度），已终止 pid {}{}",
+                            child.id(),
+                            cleanup_note
                         ),
                     )
                     .with_context(
@@ -633,26 +827,27 @@ fn boot_once(
                         kernel::lifecycle::read_active(deps.data_dir).as_deref(),
                     );
                     failure.record();
-                    (BootVerdict::Hung, None)
+                    (BootVerdict::Hung { cleanup_failure }, None)
                 }
-                WatchVerdict::Aborted => {
-                    let _ = lifecycle_state::mark_expected_exit(
+                WatchVerdict::Aborted(outcome) => {
+                    let (cleanup_failure, cleanup_note) = settle_watchdog_stop_note(
+                        &mut child,
+                        deps.settings.port,
+                        outcome,
                         deps.family,
                         deps.instance_id,
-                        Some(child.id()),
-                        ExpectedExitReason::StartupFailure,
                     );
-                    let _ = child.wait();
                     crate::shell::shell_events::record(
                         "kernel-startup",
                         &format!(
-                            "实例 {}/{}：壳开始退出，已终止尚未就绪的 pid {}",
+                            "实例 {}/{}：壳开始退出，已终止尚未就绪的 pid {}{}",
                             deps.family,
                             deps.instance_id,
-                            child.id()
+                            child.id(),
+                            cleanup_note
                         ),
                     );
-                    (BootVerdict::Aborted, None)
+                    (BootVerdict::Aborted { cleanup_failure }, None)
                 }
             }
         }
@@ -1237,8 +1432,11 @@ fn guarded_start_with_cancel(
     // 第 1 次尝试：完全按既有接线启动。
     on_progress("正在启动工作台…");
     let (verdict, child) = boot_once(deps, on_progress, None, cancelled);
-    if matches!(verdict, BootVerdict::Aborted) {
-        return (aborted_report(port), None);
+    if let BootVerdict::Aborted { cleanup_failure } = &verdict {
+        return (
+            aborted_report_with_cleanup(port, cleanup_failure.clone()),
+            None,
+        );
     }
     // 没有子进程但得到 `Ready` 判定，意味着流程中途已有别的东西开始
     // 应答端口；这也属于一个正在运行的工作台。
@@ -1314,7 +1512,7 @@ fn guarded_start_with_cancel(
             refresh_wiring(deps, on_progress, &mut trail);
             deps.observe_attempt(WatchPhase::RetryPlugins, Some(2));
             let (verdict2, child2) = boot_once(deps, on_progress, Some(2), cancelled);
-            if matches!(verdict2, BootVerdict::Aborted) {
+            if let BootVerdict::Aborted { cleanup_failure } = &verdict2 {
                 // 取消发生在「已经写了隔离记录、也重接过线」之后：不还原就会
                 // 把用户一批插件静默留成停用状态，而且没有任何事故记录能解释。
                 if quarantined_this_run {
@@ -1327,33 +1525,23 @@ fn guarded_start_with_cancel(
                         on_progress,
                     );
                 }
-                return (aborted_report(port), None);
+                return (
+                    aborted_report_with_cleanup(port, cleanup_failure.clone()),
+                    None,
+                );
             }
             if matches!(verdict2, BootVerdict::Ready) {
                 trail.push("停用疑似插件后启动成功".to_string());
-                let recovered_code = verdict.failure_fields().map(|(code, _)| code.as_str());
-                let recovered_stage = verdict.failure_fields().map(|(_, stage)| stage.as_str());
-                let mut incident = Incident {
-                    recovered: true,
-                    safe_mode: true,
-                    message: String::from(
+                let incident = publish_recovered_incident(
+                    deps,
+                    &verdict,
+                    String::from(
                         "工作台已在停用以下插件后成功启动。请查看错误原因，选择移除或保持禁用；确认插件已修复后可重新启用。",
                     ),
                     suspects,
-                    attempts: trail,
-                    log_tail: tail,
-                    log_path: kernel_log_path(deps).display().to_string(),
-                    hint: None,
-                    at: crate::shell::process::epoch_secs(),
-                    cause: String::from("plugin"),
-                    health: None,
-                    run_id: None,
-                    reason_code: recovered_code.map(str::to_string),
-                    failure_stage: recovered_stage.map(str::to_string),
-                    prior_crash: None,
-                    crash_notified: false,
-                };
-                publish_incident(deps.data_dir, &mut incident, true);
+                    trail,
+                    tail,
+                );
                 return (
                     StartReport {
                         port,
@@ -1412,7 +1600,7 @@ fn guarded_start_with_cancel(
             refresh_wiring(deps, on_progress, &mut trail);
             deps.observe_attempt(WatchPhase::RetrySafeMode, Some(3));
             let (verdict3, child3) = boot_once(deps, on_progress, Some(3), cancelled);
-            if matches!(verdict3, BootVerdict::Aborted) {
+            if let BootVerdict::Aborted { cleanup_failure } = &verdict3 {
                 // 安全模式这次也被取消：已经写过的隔离 / 接线要还原，且不能
                 // 把「取消」写成一条失败事故——那是两件不同的事。
                 rollback_guard_changes(
@@ -1423,7 +1611,10 @@ fn guarded_start_with_cancel(
                     &mut trail,
                     on_progress,
                 );
-                return (aborted_report(port), None);
+                return (
+                    aborted_report_with_cleanup(port, cleanup_failure.clone()),
+                    None,
+                );
             }
             if matches!(verdict3, BootVerdict::Ready) {
                 trail.push("安全模式（全部第三方插件停用）下启动成功".to_string());
@@ -1443,29 +1634,16 @@ fn guarded_start_with_cancel(
                     })
                     .take(MAX_SUSPECTS)
                     .collect();
-                let recovered_code = verdict.failure_fields().map(|(code, _)| code.as_str());
-                let recovered_stage = verdict.failure_fields().map(|(_, stage)| stage.as_str());
-                let mut incident = Incident {
-                    recovered: true,
-                    safe_mode: true,
-                    message: String::from(
+                let incident = publish_recovered_incident(
+                    deps,
+                    &verdict,
+                    String::from(
                         "工作台仅在不加载任何第三方插件时才能启动，已将全部插件临时停用。请逐个查看并决定移除或恢复。",
                     ),
-                    suspects: all_suspects,
-                    attempts: trail,
-                    log_tail: tail,
-                    log_path: kernel_log_path(deps).display().to_string(),
-                    hint: None,
-                    at: crate::shell::process::epoch_secs(),
-                    cause: String::from("plugin"),
-                    health: None,
-                    run_id: None,
-                    reason_code: recovered_code.map(str::to_string),
-                    failure_stage: recovered_stage.map(str::to_string),
-                    prior_crash: None,
-                    crash_notified: false,
-                };
-                publish_incident(deps.data_dir, &mut incident, true);
+                    all_suspects,
+                    trail,
+                    tail,
+                );
                 return (
                     StartReport {
                         port,
@@ -2211,7 +2389,109 @@ mod tests {
         let mut child = watchdog_fixture("hang");
         let result = watch_child_for(&mut child, 0, Duration::from_millis(100), &|| false);
         assert!(child.try_wait().unwrap().is_some(), "超时必须回收进程");
-        assert!(matches!(result, WatchVerdict::Hung));
+        assert!(matches!(result, WatchVerdict::Hung(_)));
+    }
+
+    #[test]
+    fn watchdog_carries_injected_stop_failure_in_hung_and_aborted() {
+        let mut hung = watchdog_fixture("hang");
+        let result = watch_child_with_stop(
+            &mut hung,
+            0,
+            Duration::from_millis(50),
+            &|| false,
+            &|| None,
+            &mut |_| {},
+            &mut |_| kernel::lifecycle::StopOutcome::StillAlive,
+        );
+        assert!(
+            matches!(
+                result,
+                WatchVerdict::Hung(kernel::lifecycle::StopOutcome::StillAlive)
+            ),
+            "Hung 必须携带真实停止结论：{result:?}"
+        );
+        assert!(
+            hung.try_wait().unwrap().is_none(),
+            "注入 StillAlive 时不应对子进程做无界 wait，仍需保持存活"
+        );
+        crate::shell::process::terminate_process_tree(&mut hung);
+
+        let mut aborted = watchdog_fixture("hang");
+        let result = watch_child_with_stop(
+            &mut aborted,
+            0,
+            Duration::from_secs(5),
+            &|| true,
+            &|| None,
+            &mut |_| {},
+            &mut |_| kernel::lifecycle::StopOutcome::Unknown("没有权限".into()),
+        );
+        assert!(
+            matches!(
+                result,
+                WatchVerdict::Aborted(kernel::lifecycle::StopOutcome::Unknown(_))
+            ),
+            "Aborted 必须携带真实停止结论：{result:?}"
+        );
+        crate::shell::process::terminate_process_tree(&mut aborted);
+    }
+
+    #[test]
+    fn watchdog_stop_failure_keeps_crash_attributable_and_confirmed_stop_marks_expected() {
+        let (data_dir, _env) = temp_data_dir("stop-failure-marker");
+        let (family, instance_id) = crate::shell::instance::resolve_default();
+        let port = 0u16;
+        let mut child = watchdog_fixture("hang");
+        let pid = child.id();
+        lifecycle_state::record_launch(family, instance_id, pid, port, None);
+        let failed = settle_watchdog_stop_with(
+            &mut child,
+            port,
+            kernel::lifecycle::StopOutcome::StillAlive,
+            family,
+            instance_id,
+            &|_, _, _| false,
+        );
+        assert!(
+            failed.is_err(),
+            "未确认停止必须如实返回清理失败：{failed:?}"
+        );
+        assert!(
+            lifecycle_state::read_record(family, instance_id)
+                .expect("ledger")
+                .expected_exit
+                .is_none(),
+            "停止未确认时绝不能写 StartupFailure 预期标记，否则后续真实崩溃会被吞掉"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "不得无界等待未停止子进程"
+        );
+        crate::shell::process::terminate_process_tree(&mut child);
+
+        // 确认已停止（Stopped）才写预期标记。
+        let mut stopped_child = watchdog_fixture("exit");
+        let stopped_pid = stopped_child.id();
+        let _ = stopped_child.wait();
+        lifecycle_state::record_launch(family, instance_id, stopped_pid, port, None);
+        let settled = settle_watchdog_stop_with(
+            &mut stopped_child,
+            port,
+            kernel::lifecycle::StopOutcome::Stopped,
+            family,
+            instance_id,
+            &|_, _, _| false,
+        );
+        assert!(settled.is_ok());
+        assert_eq!(
+            lifecycle_state::read_record(family, instance_id)
+                .and_then(|record| record.expected_exit)
+                .map(|exit| exit.reason),
+            Some(ExpectedExitReason::StartupFailure)
+        );
+        lifecycle_state::clear_record(family, instance_id);
+        cleanup(&data_dir);
     }
 
     #[test]
@@ -2241,7 +2521,7 @@ mod tests {
         );
         crate::shell::process::terminate_process_tree(&mut child);
         assert!(
-            matches!(result, WatchVerdict::Aborted),
+            matches!(result, WatchVerdict::Aborted(_)),
             "持续有进度的慢启动不能被判成 Hung：{result:?}"
         );
         assert!(
@@ -2289,7 +2569,7 @@ mod tests {
             &mut |_| {},
         );
         assert!(
-            matches!(result, WatchVerdict::Hung),
+            matches!(result, WatchVerdict::Hung(_)),
             "写完一次后彻底静默的内核仍应在静默窗口到期后判挂死：{result:?}"
         );
         assert!(
@@ -2422,7 +2702,10 @@ mod tests {
     fn watchdog_cancellation_stops_the_child_and_reports_aborted() {
         let mut child = watchdog_fixture("hang");
         let result = watch_child_for(&mut child, 0, Duration::from_secs(5), &|| true);
-        assert!(matches!(result, WatchVerdict::Aborted));
+        assert!(matches!(
+            result,
+            WatchVerdict::Aborted(kernel::lifecycle::StopOutcome::Stopped)
+        ));
         assert!(child.try_wait().unwrap().is_some(), "取消时必须回收进程");
     }
     /// 壳开始退出时 `guarded_start` 必须立刻返回取消报告：不派生内核、

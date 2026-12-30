@@ -101,7 +101,10 @@ const JS_BUDGET = 1_544_000;
 // 完成 SubscriptionUsageCard / AccountsPanel / UsageSourceStats / OverviewPanel / LogViewer
 // 卡片化与阅读器工具栏升级，无新增前端依赖；实测 CSS 355,396 bytes（index.css gzip 39.81 kB），
 // 留 ~6.6 KB 余量。
-const CSS_BUDGET = 362_000;
+// 362000 → 368000（2026-12-31，事故面板展示上一轮崩溃摘要 prior_crash 的时间与日志路径）：
+// IncidentModal / OverviewPanel 渲染 prior_crash 后真实 vite build 实测 CSS 361,829 bytes
+//（index.css gzip 40.70 kB），旧预算仅余 171 字节；按既有口径留 ~6 KB 余量，无新增前端依赖。
+const CSS_BUDGET = 368_000;
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const assets = join(root, 'ui', 'dist', 'assets');

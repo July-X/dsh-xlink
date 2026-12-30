@@ -1241,7 +1241,7 @@ pub(crate) fn start_kernel_blocking(
             remember_startup_warning(app, report.warning.as_deref());
             // 成功启动统一收尾：清掉 last-incident（旧崩溃/旧启动失败），并把本轮
             // 应展示的崩溃事故只提示一次。带 recovered 事故的启动已由 guard 把
-            // pending 崩溃摘要附到 recovered 事故上，不在这里重复消费。
+            // pending 崩溃摘要附到 recovered 事故上并静默消费 pending，这里不重复消费。
             if report.incident.is_none() {
                 if let Some(incident) = startup_run::consume_crash_on_success(data_dir) {
                     if let Some(window) = app.get_window("main") {

@@ -95,15 +95,25 @@ test('失败事故携带的上一轮崩溃摘要在弹层和概览横幅都实�
       message: '内核进程在运行中意外退出（pid 42）',
       reason_code: 'unexpected_kernel_exit',
       failure_stage: 'running',
+      log_path: '~/logs/kernel.log',
       at: 1700000000,
     },
   };
-  assert.equal(
-    incidentPriorCrashText(failure),
-    '内核进程在运行中意外退出（pid 42）；阶段：running · 原因代码：unexpected_kernel_exit'
+  const priorText = incidentPriorCrashText(failure);
+  assert.ok(priorText.startsWith('内核进程在运行中意外退出（pid 42）；时间：'), priorText);
+  assert.match(priorText, /时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}/);
+  assert.ok(
+    priorText.includes('阶段：running · 原因代码：unexpected_kernel_exit'),
+    priorText
   );
+  assert.ok(priorText.includes('日志：~/logs/kernel.log'), priorText);
   assert.equal(incidentPriorCrashText({ cause: 'env' }), '', '没有 prior_crash 时不渲染空行');
   assert.equal(incidentPriorCrashText(null), '');
+  assert.equal(
+    incidentPriorCrashText({ prior_crash: { message: '仅消息' } }),
+    '仅消息',
+    '旧记录缺时间/日志字段时不补空占位'
+  );
   const modal = readFileSync('ui/src/incidents/IncidentModal.vue', 'utf8');
   assert.match(modal, /incidentPriorCrashText\(incident\.value\)/);
   assert.match(modal, /\{\{ priorCrashText \}\}/);

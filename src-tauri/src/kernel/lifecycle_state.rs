@@ -334,9 +334,10 @@ pub fn clear_expected_exit(family: &str, instance_id: &str, pid: Option<u32>) ->
     }
 }
 
-/// 运行期间心跳写入的最小间隔：既让最后一次观测值贴近关机时刻，又避免看护
-/// 每次 1.5 秒轮询都重写一次账本文件。
-const HEARTBEAT_MIN_DELTA_MS: u64 = 5_000;
+/// 运行期间心跳写入的最小间隔：让最后一次观测值贴近关机时刻，同时避免看护
+/// 每次 1.5 秒轮询都完整改写（含 sync）账本文件——30 秒粒度把双内核写入从
+/// 约 2.8 万次/天降到约 5.8 千次/天。
+const HEARTBEAT_MIN_DELTA_MS: u64 = 30_000;
 
 /// 把账本里的 `last_seen_uptime_ms` 推进到当前 uptime。只在单调前进时更新，
 /// 回退/相等不覆盖（保住跨重启证据）。返回是否发生变化。
@@ -353,7 +354,27 @@ fn refresh_last_seen_uptime(record: &mut LaunchRecord) -> bool {
     true
 }
 
-/// 看护线程周期心跳：存活期间把当前单调 uptime 记进账本（约每 5 秒一次）。
+/// 心跳写入纯判定：nonce 必须匹配；已有 last_seen 时只有单调前进且至少达到
+/// `HEARTBEAT_MIN_DELTA_MS` 才更新；回退 / 相等绝不覆盖（保住跨重启证据）。
+fn heartbeat_should_update(
+    recorded_nonce: &str,
+    launch_nonce: &str,
+    previous_uptime_ms: Option<u64>,
+    current_uptime_ms: u64,
+) -> bool {
+    if recorded_nonce != launch_nonce {
+        return false;
+    }
+    match previous_uptime_ms {
+        None => true,
+        Some(previous) => {
+            current_uptime_ms > previous
+                && current_uptime_ms.saturating_sub(previous) >= HEARTBEAT_MIN_DELTA_MS
+        }
+    }
+}
+
+/// 看护线程周期心跳：存活期间把当前单调 uptime 记进账本（最多约每 30 秒一次）。
 /// 只更新 nonce 仍匹配的本次启动记录；写盘失败不影响看护。这样机器随后
 /// 关机/重启时，下一次启动仍能用「新 boot uptime 是否小于上次最后观测值」
 /// 证明重启，而不是只拿启动时刻那个可能小得多的 uptime 比较。
@@ -362,16 +383,16 @@ pub fn touch_heartbeat(family: &str, instance_id: &str, launch_nonce: &str) {
     let Some(mut record) = read_record(family, instance_id) else {
         return;
     };
-    if record.launch_nonce != launch_nonce {
-        return;
-    }
     let Some(uptime) = uptime_ms_impl() else {
         return;
     };
-    if let Some(previous) = record.last_seen_uptime_ms {
-        if uptime <= previous || uptime.saturating_sub(previous) < HEARTBEAT_MIN_DELTA_MS {
-            return;
-        }
+    if !heartbeat_should_update(
+        &record.launch_nonce,
+        launch_nonce,
+        record.last_seen_uptime_ms,
+        uptime,
+    ) {
+        return;
     }
     record.last_seen_uptime_ms = Some(uptime);
     let _ = write_record(family, instance_id, &record);
@@ -747,9 +768,17 @@ fn boot_id_impl() -> Option<String> {
     static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     BOOT_ID
         .get_or_init(|| {
-            let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
-            let trimmed = text.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
+            let value = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .ok()
+                .map(|text| text.trim().to_string())
+                .filter(|value| !value.is_empty());
+            if value.is_none() {
+                crate::shell::shell_events::record(
+                    "kernel-lifecycle",
+                    "读取系统 boot_id 失败，进程内缓存 None：本次进程按单调 uptime 回退判定重启",
+                );
+            }
+            value
         })
         .clone()
 }
@@ -759,15 +788,20 @@ fn boot_id_impl() -> Option<String> {
     static BOOT_ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     BOOT_ID
         .get_or_init(|| {
-            let output = std::process::Command::new("/usr/sbin/sysctl")
+            let value = std::process::Command::new("/usr/sbin/sysctl")
                 .args(["-n", "kern.bootsessionuuid"])
                 .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .filter(|value| !value.is_empty());
+            if value.is_none() {
+                crate::shell::shell_events::record(
+                    "kernel-lifecycle",
+                    "读取系统 boot_id 失败，进程内缓存 None：本次进程按单调 uptime 回退判定重启",
+                );
             }
-            let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            (!value.is_empty()).then_some(value)
+            value
         })
         .clone()
 }
@@ -1039,6 +1073,68 @@ mod tests {
             watch_decision(Some(&record), &"a".repeat(32), Liveness::Gone, &rebooted),
             WatchAction::Stop
         );
+    }
+
+    #[test]
+    fn heartbeat_requires_matching_nonce_and_never_moves_backwards_or_spams_writes() {
+        assert!(!heartbeat_should_update("a", "b", Some(100_000), 200_000));
+        assert!(
+            !heartbeat_should_update("a", "a", Some(100_000), 99_999),
+            "回退不能覆盖已记录的最后观测值"
+        );
+        assert!(!heartbeat_should_update("a", "a", Some(100_000), 100_000));
+        assert!(
+            !heartbeat_should_update("a", "a", Some(100_000), 129_999),
+            "不足最小间隔不写账本，避免 1.5s 轮询写放大"
+        );
+        assert!(heartbeat_should_update("a", "a", Some(100_000), 130_000));
+        assert!(heartbeat_should_update("a", "a", None, 5));
+
+        let home = temp_home("heartbeat");
+        let _guard = crate::tests::scoped_xlink_home(&home);
+        let nonce = record_launch(
+            "dsh",
+            "default-dev",
+            std::process::id(),
+            3091,
+            Some("0.8.10"),
+        );
+        let mut record = read_record("dsh", "default-dev").expect("record");
+        let baseline = record.last_seen_uptime_ms.expect("记录启动时心跳");
+        record.last_seen_uptime_ms = Some(baseline.saturating_sub(60_000));
+        let lowered = record.last_seen_uptime_ms;
+        write_record("dsh", "default-dev", &record).expect("write lowered heartbeat");
+        let wrong = "b".repeat(32);
+        touch_heartbeat("dsh", "default-dev", &wrong);
+        assert_eq!(
+            read_record("dsh", "default-dev")
+                .expect("record")
+                .last_seen_uptime_ms,
+            lowered,
+            "nonce 不匹配的心跳不得改写账本"
+        );
+        touch_heartbeat("dsh", "default-dev", &nonce);
+        let advanced = read_record("dsh", "default-dev")
+            .expect("record")
+            .last_seen_uptime_ms
+            .expect("updated");
+        assert!(
+            advanced >= baseline,
+            "匹配 nonce 且超过最小间隔时应推进心跳：{advanced} < {baseline}"
+        );
+        let future = advanced.saturating_add(10_000_000);
+        record.last_seen_uptime_ms = Some(future);
+        write_record("dsh", "default-dev", &record).expect("write future heartbeat");
+        touch_heartbeat("dsh", "default-dev", &nonce);
+        assert_eq!(
+            read_record("dsh", "default-dev")
+                .expect("record")
+                .last_seen_uptime_ms,
+            Some(future),
+            "当前 uptime 小于记录值（回退）时不得覆盖"
+        );
+        drop(_guard);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

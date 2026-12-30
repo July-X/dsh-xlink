@@ -209,11 +209,25 @@ pub fn load_pending_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::
     serde_json::from_str(&text).ok()
 }
 
-/// 读取并删除 pending crash（只消费一次）。
+/// 读取并删除 pending crash（只消费一次）。文件损坏时也删除并记一条事件日志，
+/// 否则坏文件会永久残留、后续每次启动都静默解析失败。
 pub fn take_pending_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::Incident> {
-    let incident = load_pending_crash(data_dir)?;
-    let _ = std::fs::remove_file(pending_crash_path(data_dir));
-    Some(incident)
+    let path = pending_crash_path(data_dir);
+    let text = std::fs::read_to_string(&path).ok()?;
+    match serde_json::from_str::<crate::diagnostics::guard::Incident>(&text) {
+        Ok(incident) => {
+            let _ = std::fs::remove_file(&path);
+            Some(incident)
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&path);
+            crate::shell::shell_events::record(
+                "kernel-lifecycle",
+                &format!("清理损坏的 pending-crash.json：{}", path.display()),
+            );
+            None
+        }
+    }
 }
 
 /// 读取待展示的崩溃事故但不消费：供失败事故附着 `prior_crash` 摘要。
@@ -1057,6 +1071,80 @@ mod tests {
             load_incident(&data_dir).is_none(),
             "但仍要清掉 last-incident"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn recovered_success_consumes_attached_pending_crash_so_next_clean_start_is_quiet() {
+        let home = temp_home("recovered-pending");
+        let _guard = scoped_xlink_home(&home);
+        let data_dir = home.join("desktop");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let crash = incident("内核进程在运行中意外退出", "crash");
+        save_incident(&data_dir, &crash);
+        save_pending_crash(&data_dir, &crash);
+
+        let mut recovered = incident("工作台已在停用可疑插件后成功启动", "plugin");
+        recovered.recovered = true;
+        recovered.safe_mode = true;
+        crate::diagnostics::guard::publish_incident(&data_dir, &mut recovered, true);
+        assert_eq!(
+            recovered
+                .prior_crash
+                .as_ref()
+                .map(|prior| prior.message.as_str()),
+            Some("内核进程在运行中意外退出"),
+            "recovered 事故展示前已附着 pending 摘要"
+        );
+        crate::diagnostics::guard::consume_attached_prior_crash(&data_dir, &recovered);
+        assert!(
+            load_pending_crash(&data_dir).is_none(),
+            "recovered 成功展示后必须静默消费 pending"
+        );
+        let stored = load_incident(&data_dir).expect("recovered last-incident 保留");
+        assert!(stored.recovered && stored.safe_mode);
+        assert_eq!(
+            stored.prior_crash.map(|prior| prior.message),
+            Some("内核进程在运行中意外退出".to_string())
+        );
+
+        let next = consume_crash_on_success(&data_dir);
+        assert!(
+            next.is_none(),
+            "下一次干净成功不得再次弹出同一崩溃：{next:?}"
+        );
+        assert!(
+            load_incident(&data_dir).is_none(),
+            "干净成功清掉旧 recovered 横幅"
+        );
+
+        let guard_source = include_str!("guard.rs");
+        assert!(
+            guard_source.contains("consume_attached_prior_crash(deps.data_dir, &incident);")
+                && guard_source.matches("publish_recovered_incident(").count() >= 3,
+            "两个 recovered 成功分支都必须经 publish_recovered_incident 静默消费 pending"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn corrupt_pending_crash_file_is_removed_instead_of_lingering_forever() {
+        let home = temp_home("corrupt-pending");
+        let _guard = scoped_xlink_home(&home);
+        let data_dir = home.join("desktop");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let path = pending_crash_path(&data_dir);
+        std::fs::write(&path, b"{not json").expect("write corrupt pending");
+        assert!(load_pending_crash(&data_dir).is_none());
+        assert!(take_pending_crash(&data_dir).is_none());
+        assert!(
+            !path.exists(),
+            "损坏 pending 必须在 take 时删除，不能永久残留"
+        );
+
+        std::fs::write(&path, b"{not json").expect("write corrupt pending again");
+        assert!(consume_crash_on_success(&data_dir).is_none());
+        assert!(!path.exists(), "成功启动收尾同样会清理损坏 pending");
         let _ = std::fs::remove_dir_all(&home);
     }
 
