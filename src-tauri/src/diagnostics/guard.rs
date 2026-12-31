@@ -236,14 +236,21 @@ pub(crate) fn sanitize_incident(incident: &mut Incident) {
         suspect.evidence = sanitize(&suspect.evidence);
     }
     if let Some(health) = incident.health.as_mut() {
-        health.message = preserve(&health.message);
-        health.stack = preserve(&health.stack);
-        health.page_url = preserve(&health.page_url);
+        sanitize_health(health);
     }
     if let Some(prior) = incident.prior_crash.as_mut() {
         prior.message = sanitize(&prior.message);
         prior.log_path = sanitize(&prior.log_path);
     }
+}
+
+/// 前端健康报告的脱敏口径：只脱敏、不截断（保留堆栈尾部证据）。
+/// 落盘与运行时事故去重共用它，两边必须比较同一份文本。
+fn sanitize_health(health: &mut HealthReport) {
+    let preserve = crate::diagnostics::run::sanitize_preserving_length;
+    health.message = preserve(&health.message);
+    health.stack = preserve(&health.stack);
+    health.page_url = preserve(&health.page_url);
 }
 
 /// 把 pending 的上一轮崩溃事故折成摘要挂到当前事故上。**只读取、不消费**：
@@ -351,10 +358,11 @@ fn watch_child_for(
     watch_child_with_activity(child, port, timeout, cancelled, &|| None, &mut |_| {})
 }
 
-/// 内核日志文件的当前长度；读不到（尚未创建）返回 None。长度变化视为
-/// 「内核仍在产出进度」——慢启动的插件加载 / 编译阶段往往持续写日志。
+/// 同前缀内核日志（含跨午夜的新日期文件与轮转备份）最近一次写入时刻；
+/// 没有日志返回 None。写入时刻变化视为「内核仍在产出进度」——慢启动的
+/// 插件加载 / 编译阶段往往持续写日志，跨午夜后写入会落到新日期文件。
 fn kernel_log_activity(path: &Path) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|metadata| metadata.len())
+    kernel::lifecycle::latest_log_write_epoch_ms(path)
 }
 
 /// 启动等待计时器：静默窗口 + 总上限（15 分钟）+ 最大延长次数（12）。
@@ -1382,11 +1390,8 @@ fn guarded_start_with_cancel(
     if cancelled() {
         return (aborted_report(port), None);
     }
-    // 上一轮启动的账本对账：预期退出（主动停止 / 退出应用 / 重启 / 系统关机）
-    // 静默清理；没有预期标记且进程已不在时上报一次真正的意外退出。顺序在幂等
-    // 检查之前：如果旧进程还活着，对账只会返回 StillRunning，不写任何事故。
-    let prior_crash_incident =
-        reconcile_previous_launch(deps.data_dir, deps.family, deps.instance_id);
+    // 上一轮启动账本已由启动入口（commands::start_kernel_blocking）在 Node 探测
+    // 前对账；这里不再重复对账，否则账本已被第一次对账清掉，第二次恒为空。
     // 幂等启动：本 data dir 的内核已经在跑就什么都不做。判据走
     // `kernel::workbench_pid`（pid 文件 + 内核身份校验），而不是"配置端口上
     // 有东西在监听"——后者一是会把用户改端口之前启动的内核读成"没在跑"、
@@ -1417,12 +1422,6 @@ fn guarded_start_with_cancel(
     let manifest_snapshot =
         plugins::center::snapshot_profile_manifest_text(deps.data_dir, &deps.settings.profile);
     let mut trail: Vec<String> = Vec::new();
-    if let Some(crash) = &prior_crash_incident {
-        trail.push(format!(
-            "启动前对账发现上一次内核意外退出：{}",
-            crash.message
-        ));
-    }
     // 本次防护是否真的改过隔离 / 接线。没改过就不必用一次完整的 pnpm install
     // 去"恢复"（P2-3）。
     let mut quarantined_this_run = false;
@@ -1947,8 +1946,13 @@ pub fn diagnose_runtime(
 ) -> Incident {
     let now = crate::shell::process::epoch_secs();
     let attempt = runtime_attempt(&report);
+    // 落盘的健康证据已脱敏（home 折叠成 ~、令牌形状剥离），去重必须在同一
+    // 口径下比较，否则含本地路径 / 令牌的重复上报永远命不中。
+    let mut compare_report = report.clone();
+    sanitize_health(&mut compare_report);
     if let Some(existing) = load_incident(data_dir) {
-        if existing.health.as_ref() == Some(&report) && now.saturating_sub(existing.at) < 60 {
+        if existing.health.as_ref() == Some(&compare_report) && now.saturating_sub(existing.at) < 60
+        {
             return existing;
         }
     }
@@ -2577,6 +2581,29 @@ mod tests {
             "判挂死后必须回收子进程"
         );
         let _ = std::fs::remove_file(&log);
+    }
+    /// 跨午夜后内核写入新日期文件：进度检测必须跟着新文件变化，否则一直在
+    /// 增长的慢启动会被误判成静默挂死。
+    #[test]
+    fn log_activity_follows_midnight_rollover_to_new_date_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-guard-activity-rollover-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("create log dir");
+        let old_day = dir.join("dev-dsh-default-dev-kernel-2026-12-30.log");
+        let next_day = dir.join("dev-dsh-default-dev-kernel-2026-12-31.log");
+        std::fs::write(&old_day, "day one\n").expect("write old-day log");
+        let before = kernel_log_activity(&old_day).expect("activity before rollover");
+        std::thread::sleep(Duration::from_millis(25));
+        std::fs::write(&next_day, "day two progress\n").expect("write next-day log");
+        let after = kernel_log_activity(&old_day).expect("activity after rollover");
+        assert!(
+            after > before,
+            "跨午夜后新日期文件的写入必须算作进度：{before} -> {after}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
     /// `log_tail` 与前端健康证据必须脱敏但不被 480 字符截断；事故面板的
     /// 「打开日志」不能因为脱敏把 32 KiB 的堆栈尾部和真实线索切掉。
@@ -3404,6 +3431,47 @@ open@http://127.0.0.1:4090/plugins/:1011:28";
             incident.health.map(|health| health.kind),
             Some(String::from("unhandled-rejection")),
             "自检证据必须原样留在事故里"
+        );
+        cleanup(&data_dir);
+    }
+    #[test]
+    fn runtime_incident_dedupes_after_health_sanitization() {
+        let (data_dir, _xlink_home) = temp_data_dir("runtime-dedupe-sanitized");
+        let home_text = data_dir
+            .parent()
+            .expect("data parent")
+            .display()
+            .to_string();
+        let report = HealthReport {
+            kind: "runtime-error".into(),
+            message: format!("页面异常：{home_text}/app.js"),
+            stack: format!("Error: boom\n    at run ({home_text}/app.js:1:1)"),
+            page_url: "http://127.0.0.1:4090/".into(),
+        };
+        let (family, instance_id) = crate::shell::instance::resolve_default();
+        let first = diagnose_runtime(&data_dir, family, instance_id, report.clone());
+        assert!(
+            !first
+                .health
+                .as_ref()
+                .expect("health")
+                .message
+                .contains(&home_text),
+            "落盘的健康证据应已脱敏"
+        );
+        // 把已存事故的时间改早 10 秒：若第二次没有命中去重而重算，at 会变回当前时间。
+        let path = crate::diagnostics::startup_run::incident_path(&data_dir);
+        let mut stored: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read stored incident"))
+                .expect("stored incident json");
+        let old_at = first.at.saturating_sub(10);
+        stored["at"] = serde_json::json!(old_at);
+        std::fs::write(&path, serde_json::to_vec(&stored).expect("encode incident"))
+            .expect("rewrite stored incident");
+        let second = diagnose_runtime(&data_dir, family, instance_id, report);
+        assert_eq!(
+            second.at, old_at,
+            "60 秒内同一报告（含 home 路径）必须命中去重返回原事故"
         );
         cleanup(&data_dir);
     }

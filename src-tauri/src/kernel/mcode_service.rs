@@ -54,6 +54,13 @@ fn reconcile_previous_launch(config: &Config) {
     );
 }
 
+/// 启动尚未就绪的同一实例正被启动循环看管时，`status()` 不得抢先对账：
+/// 子进程在记录启动凭据后、下次 `try_wait` 前退出时，账本还没有预期退出
+/// 标记，对账会把它误报成运行期意外崩溃并清掉账本。
+fn should_defer_status_reconcile(active: Option<(&str, bool, bool)>, instance_id: &str) -> bool {
+    active.is_some_and(|(active_id, ready, stopped)| active_id == instance_id && !ready && !stopped)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Config {
     instance_id: String,
@@ -867,7 +874,18 @@ pub fn status() -> Result<McodeStatus, String> {
     // 不在了」去做无意义的重启。
     let _ = try_recover_stale_run_record();
     if let Ok(Some(config)) = load_config() {
-        reconcile_previous_launch(&config);
+        let active = {
+            let guard = crate::lock(running());
+            guard
+                .as_ref()
+                .map(|entry| (entry.config.instance_id.clone(), entry.ready, entry.stopped))
+        };
+        let active_ref = active
+            .as_ref()
+            .map(|(id, ready, stopped)| (id.as_str(), *ready, *stopped));
+        if !should_defer_status_reconcile(active_ref, &config.instance_id) {
+            reconcile_previous_launch(&config);
+        }
     }
     let config = load_config()?;
     let (node_path, node_version) = resolve_node_cached(config.as_ref());
@@ -1278,14 +1296,16 @@ pub fn start(
 ) -> Result<u16, String> {
     // 能自动打扫干净的记录不该用「请先重启电脑」挡住启动。
     let _ = try_recover_stale_run_record();
+    let mut instance_id = String::new();
     let result = start_inner(
         memory_source,
         ponytail_source,
         official_chat_source,
         progress,
+        &mut instance_id,
     );
     if let Err(error) = &result {
-        record_failed_start(error);
+        record_failed_start(error, &instance_id);
     }
     result
 }
@@ -1293,13 +1313,17 @@ pub fn start(
 /// 启动失败的统一落点：结构化日志总是记录，但取消（壳退出 / 启动代次被停止
 /// 作废）不是失败事故——不写 `last-incident.json`、不覆盖上一份事故，也不
 /// 消费 pending 崩溃摘要（那要留到真正成功启动或真实失败事故展示）。
-fn record_failed_start(error: &str) {
+fn record_failed_start(error: &str, instance_id_hint: &str) {
     let (code, stage) = start_failure::classify_start_error(error);
-    let instance_id = load_config()
-        .ok()
-        .flatten()
-        .map(|config| config.instance_id)
-        .unwrap_or_default();
+    let instance_id = if instance_id_hint.trim().is_empty() {
+        load_config()
+            .ok()
+            .flatten()
+            .map(|config| config.instance_id)
+            .unwrap_or_default()
+    } else {
+        instance_id_hint.to_string()
+    };
     let failure = StartFailure::new(stage, code, error.to_string()).with_context(
         MCODE_FAMILY,
         &instance_id,
@@ -1327,6 +1351,7 @@ fn start_inner(
     ponytail_source: Option<&Path>,
     official_chat_source: Option<&Path>,
     progress: &mut dyn FnMut(&str),
+    instance_id_out: &mut String,
 ) -> Result<u16, String> {
     let generation = START_GENERATION.load(Ordering::SeqCst);
     let _start = crate::lock(start_lock());
@@ -1349,6 +1374,9 @@ fn start_inner(
         Some(config) => (config, false),
         None => (new_config()?, true),
     };
+    // 首次启动的配置要等 Node / 安装包检查通过后才落盘；先把实例 id 交给
+    // 失败落点，检查失败时事故记录才拿得到归属与日志路径。
+    *instance_id_out = config.instance_id.clone();
     // 启动前先对账上一轮启动凭据：预期退出（主动停止 / 退出应用 / 重启 / 系统
     // 关机）静默清理；没有预期标记且进程已不在时才上报一次真正的意外退出。
     reconcile_previous_launch(&config);
@@ -2656,7 +2684,7 @@ mod tests {
             "MiniMax 启动代次已改变",
             "壳正在退出，MiniMax 启动已取消；技能运行占位清理失败：busy",
         ] {
-            record_failed_start(error);
+            record_failed_start(error, "");
             let loaded =
                 crate::diagnostics::startup_run::load_incident(&data_dir).expect("原事故必须保留");
             assert_eq!(
@@ -2673,7 +2701,7 @@ mod tests {
             );
         }
         // 真实失败仍然落事故并挂上 pending 摘要（只 peek、不消费）。
-        record_failed_start("端口 3090 已被其它进程占用，无法启动工作台");
+        record_failed_start("端口 3090 已被其它进程占用，无法启动工作台", "");
         let loaded =
             crate::diagnostics::startup_run::load_incident(&data_dir).expect("真实失败必须写事故");
         assert_eq!(loaded.reason_code.as_deref(), Some("port_busy"));
@@ -2688,6 +2716,55 @@ mod tests {
             crate::diagnostics::startup_run::load_pending_crash(&data_dir).is_some(),
             "失败事故只读取 pending，成功启动才消费"
         );
+        drop(guard);
+        std::fs::remove_dir_all(root).expect("remove temp home");
+    }
+
+    #[test]
+    fn status_reconcile_defers_while_same_instance_is_still_starting() {
+        assert!(should_defer_status_reconcile(
+            Some(("mcode-a", false, false)),
+            "mcode-a"
+        ));
+        assert!(!should_defer_status_reconcile(
+            Some(("mcode-a", true, false)),
+            "mcode-a"
+        ));
+        assert!(!should_defer_status_reconcile(
+            Some(("mcode-a", false, true)),
+            "mcode-a"
+        ));
+        assert!(!should_defer_status_reconcile(
+            Some(("mcode-b", false, false)),
+            "mcode-a"
+        ));
+        assert!(!should_defer_status_reconcile(None, "mcode-a"));
+    }
+
+    #[test]
+    fn first_run_failure_uses_generated_instance_id_before_config_is_saved() {
+        let root = std::env::temp_dir().join(format!(
+            "xlink-mcode-first-run-incident-{:032x}",
+            rand::random::<u128>()
+        ));
+        std::fs::create_dir_all(&root).expect("temp home");
+        let guard = crate::tests::scoped_xlink_home(&root);
+        let data_dir = lifecycle::data_dir(instance::KERNEL_FAMILY_DSH);
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        assert!(
+            load_config().expect("load config").is_none(),
+            "首次启动前配置尚未保存"
+        );
+        record_failed_start("没有可用的 Node.js，请选择安装位置", "mcode-first-run");
+        let loaded = crate::diagnostics::startup_run::load_incident(&data_dir)
+            .expect("首次启动失败也必须写事故");
+        assert_eq!(loaded.cause, "env");
+        assert_eq!(loaded.reason_code.as_deref(), Some("node_missing"));
+        assert_eq!(loaded.failure_stage.as_deref(), Some("detect-node"));
+        assert!(loaded
+            .attempts
+            .iter()
+            .any(|item| item.contains("mcode-first-run")));
         drop(guard);
         std::fs::remove_dir_all(root).expect("remove temp home");
     }

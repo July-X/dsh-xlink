@@ -205,16 +205,16 @@ pub fn save_pending_crash(data_dir: &Path, incident: &crate::diagnostics::guard:
 }
 
 pub fn load_pending_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::Incident> {
-    let text = std::fs::read_to_string(pending_crash_path(data_dir)).ok()?;
-    serde_json::from_str(&text).ok()
+    let bytes = std::fs::read(pending_crash_path(data_dir)).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// 读取并删除 pending crash（只消费一次）。文件损坏时也删除并记一条事件日志，
 /// 否则坏文件会永久残留、后续每次启动都静默解析失败。
 pub fn take_pending_crash(data_dir: &Path) -> Option<crate::diagnostics::guard::Incident> {
     let path = pending_crash_path(data_dir);
-    let text = std::fs::read_to_string(&path).ok()?;
-    match serde_json::from_str::<crate::diagnostics::guard::Incident>(&text) {
+    let bytes = std::fs::read(&path).ok()?;
+    match serde_json::from_slice::<crate::diagnostics::guard::Incident>(&bytes) {
         Ok(incident) => {
             let _ = std::fs::remove_file(&path);
             Some(incident)
@@ -1193,6 +1193,23 @@ mod tests {
         let loaded = load_incident(&data_dir).expect("事故落盘");
         assert_eq!(loaded.reason_code.as_deref(), Some("node_missing"));
         assert!(!loaded.message.contains(&home.display().to_string()));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn non_utf8_pending_crash_is_removed_instead_of_lingering_forever() {
+        let home = temp_home("pending-non-utf8");
+        let _guard = scoped_xlink_home(&home);
+        let data_dir = home.join("desktop");
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let path = pending_crash_path(&data_dir);
+        std::fs::write(&path, [0xffu8, 0xfe, 0xfd]).expect("write non-utf8 pending");
+        assert!(load_pending_crash(&data_dir).is_none());
+        assert!(take_pending_crash(&data_dir).is_none());
+        assert!(
+            !path.exists(),
+            "非法 UTF-8 的 pending 也必须在 take 时删除，不能永久残留"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

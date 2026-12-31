@@ -289,9 +289,8 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     // 统一走 lower 做大小写不敏感匹配（英文错误码 / 模块名 / MISSING 等不再
     // 因为原文大小写不同而漏判）。
     let has = |needle: &str| lower.contains(&needle.to_ascii_lowercase());
-    if has("找不到 node") || has("没有可用的 node") || has("找不到 node.js") {
-        return StartFailureCode::NodeMissing;
-    }
+    // 版本不兼容必须排在「未检测到满足 dsh 要求」之前：只找到旧版 Node 时
+    // 后者也会出现，且文案里同时带着「不满足 dsh 要求」。
     if has("不满足 dsh 要求")
         || has("不符合 minimax 要求")
         || has("不支持 minimax 内核")
@@ -299,12 +298,28 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     {
         return StartFailureCode::NodeUnsupported;
     }
+    if has("找不到 node")
+        || has("没有可用的 node")
+        || has("找不到 node.js")
+        || has("未检测到满足 dsh 要求")
+        || has("未找到可用 node")
+    {
+        return StartFailureCode::NodeMissing;
+    }
     // 壳退出 / 启动代次失效属于取消，不是失败事故：放在「技能 / 官网对话」
     // 等准备阶段分类之前，避免「壳正在退出，…；技能运行占位清理失败」被写成
     // 真实启动失败。注意「共享技能同步失败，已取消启动」「无法确认…已取消启动」
     // 是真实失败，措辞是「已取消启动」而不是「启动已取消」，不会命中这里。
     if has("壳正在退出") || has("启动已取消") || has("启动代次已改变") {
         return StartFailureCode::StartupAborted;
+    }
+    // 超时与早退的文案会附上停止结果 / 依赖提示（可能含「端口仍被占用」或
+    // 「请检查安装和依赖」），主因判断必须排在端口、权限、依赖等关键词之前。
+    if has("就绪超时") {
+        return StartFailureCode::ReadyTimeout;
+    }
+    if has("服务提前退出") {
+        return StartFailureCode::ChildExitedEarly;
     }
     if has("端口") && (has("占用") || has("已在监听")) {
         return StartFailureCode::PortBusy;
@@ -333,7 +348,10 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     {
         return StartFailureCode::DiskUnwritable;
     }
-    if has("无法启动内核") || has("无法拉起内核进程") || has("启动 minimax 服务失败")
+    if has("无法启动内核")
+        || has("无法拉起内核进程")
+        || has("启动 minimax 服务失败")
+        || has("启动 minimax 工作台失败")
     {
         return StartFailureCode::SpawnFailed;
     }
@@ -385,12 +403,6 @@ pub fn classify_detail(detail: &str) -> StartFailureCode {
     }
     if has("没有可用适配器") {
         return StartFailureCode::AdapterUnavailable;
-    }
-    if has("就绪超时") || has("等待 minimax 工作台就绪超时") {
-        return StartFailureCode::ReadyTimeout;
-    }
-    if has("服务提前退出") {
-        return StartFailureCode::ChildExitedEarly;
     }
     if has("尚未安装 minimax") || has("未安装 minimax") {
         return StartFailureCode::KernelNotInstalled;
@@ -643,6 +655,39 @@ mod tests {
             "准备步骤失败不能误导用户重装内核"
         );
         assert_eq!(preparation, StartFailureCode::PreparationFailed);
+    }
+
+    #[test]
+    fn real_error_messages_keep_their_primary_failure_code() {
+        let cases = [
+            (
+                "未检测到满足 dsh 要求（^22.19 || >=24）的 Node.js。请通过下列任一方式安装 Node.js 22.19+",
+                StartFailureCode::NodeMissing,
+            ),
+            (
+                "未检测到满足 dsh 要求（^22.19 || >=24）的 Node.js。检测到 /usr/bin/node（版本 18.0.0 不满足 dsh 要求（^22.19 || >=24））。",
+                StartFailureCode::NodeUnsupported,
+            ),
+            (
+                "配置路径不可用且未找到可用 node。请通过下列任一方式安装 Node.js",
+                StartFailureCode::NodeMissing,
+            ),
+            (
+                "MiniMax 服务提前退出（exit status: 1），完整输出见 /tmp/kernel.log；请检查安装和依赖",
+                StartFailureCode::ChildExitedEarly,
+            ),
+            (
+                "等待 MiniMax 工作台就绪超时（静默窗口 120 秒或总上限 900 秒内没有有效页面/握手进度），停止结果：MiniMax 进程已停止，但工作台或应用端口仍被占用；保留进程记录，请检查残留进程后重试。完整输出见 /tmp/kernel.log",
+                StartFailureCode::ReadyTimeout,
+            ),
+            (
+                "I/O 错误：启动 MiniMax 工作台失败：boom。日志：/tmp/kernel.log",
+                StartFailureCode::SpawnFailed,
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(classify_detail(text), expected, "{text}");
+        }
     }
 
     #[test]

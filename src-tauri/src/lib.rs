@@ -988,7 +988,6 @@ pub fn run() {
                 if let Some(record) = shell::instance::read_pid(family, instance_id) {
                     // 启动中断 / 尚未就绪的内核同样按预期退出口径标记；只在它仍活着
                     // 时标记，已崩溃的内核保持可归因的意外退出状态。
-                    let port = record.port.unwrap_or(current.port);
                     let marked = kernel::lifecycle::mark_expected_exit_if_kernel(
                         family,
                         instance_id,
@@ -1007,7 +1006,6 @@ pub fn run() {
                             outcome.failure(record.pid).map_or(Ok(()), Err)
                         },
                     );
-                    let _ = port;
                 }
             }
             // 事件订阅线程是壳自己的：退出前显式停掉并等在途的重连/读循环
