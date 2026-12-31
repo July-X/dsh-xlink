@@ -1823,11 +1823,18 @@ mod dashboard_tests {
 
     #[test]
     fn opendesign_dashboard_and_relay_normalization_include_provider() {
-        let mut st = SwitchState::default();
-        st.enabled = true;
-        st.relay.enabled = true;
-        st.relay.order = vec!["opendesign".into(), "chatgpt".into()];
-        st.relay.targets.opendesign = Some(relay_target("xlink-opendesign", "gpt-6-luna"));
+        let mut st = SwitchState {
+            enabled: true,
+            relay: RelayConfig {
+                enabled: true,
+                order: vec!["opendesign".into(), "chatgpt".into()],
+                targets: RelayTargets {
+                    opendesign: Some(relay_target("xlink-opendesign", "gpt-6-luna")),
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
         st.opendesign_active = Some("od-1".into());
         st.order.opendesign = vec!["od-1".into()];
         st.opendesign_usage_guard = UsageGuard {
