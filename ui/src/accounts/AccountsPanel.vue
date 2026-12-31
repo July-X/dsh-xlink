@@ -21,6 +21,9 @@ import {
   refreshChatgptCatalog,
   removeChatgptAccount,
   removeKeyAccount,
+  RELAY_DEFAULT_ROUTES,
+  RELAY_PROVIDERS,
+  relayDefaultEffort,
   setAccountAlias,
   setAccountPaused,
   setAutoSwitchEnabled,
@@ -39,12 +42,6 @@ const POLICY_TIP =
 const RELAY_TIP =
   '默认关闭。开启后，当前厂商没有可用账号时按顺序接力到下一个已配置模型的厂商，任务结束回到环首第一个可用厂商；手动改模型后不再接力或切回。';
 
-const RELAY_ORDER = ['chatgpt', 'opencode', 'minimaxCn'];
-const RELAY_DEFAULT_ROUTES = {
-  chatgpt: 'xlink-openai-chatgpt',
-  opencode: 'opencode',
-  minimaxCn: 'minimax-cn',
-};
 const relayRouteOptions = ['opencode', 'opencode-go'];
 
 const REASON_LABELS = {
@@ -311,7 +308,7 @@ function relayUnsupported() {
 
 function relayOrderList() {
   const order = accountsStore.relay?.order;
-  return Array.isArray(order) && order.length > 0 ? order : RELAY_ORDER;
+  return Array.isArray(order) && order.length > 0 ? order : RELAY_PROVIDERS;
 }
 
 function relayTarget(key) {
@@ -383,7 +380,7 @@ function relayPayload(overrides = {}) {
   const order = (overrides.order ?? relayOrderList()).slice();
   const sourceTargets = overrides.targets ?? relay.targets ?? {};
   const targets = {};
-  for (const key of RELAY_ORDER) {
+  for (const key of RELAY_PROVIDERS) {
     const target = sourceTargets[key];
     if (!target?.model) continue;
     const route = target.route || relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
@@ -427,9 +424,7 @@ async function onRelayModelChange(key, modelId) {
     return;
   }
   const model = (relayModels(key) || []).find((entry) => entry?.id === id);
-  const patch = { model: id, reasoningEffort: '' };
-  if (typeof model?.defaultEffort === 'string' && model.defaultEffort) patch.reasoningEffort = model.defaultEffort;
-  await saveRelay({ targets: relayTargetsWith(key, patch) });
+  await saveRelay({ targets: relayTargetsWith(key, { model: id, reasoningEffort: relayDefaultEffort(model) }) });
 }
 
 async function onRelayEffortChange(key, effortId) {
@@ -617,7 +612,7 @@ async function onSubmitAdd({ label, apiKey }) {
                 <el-input
                   :model-value="relayTarget(provider)?.reasoningEffort || ''"
                   size="small"
-                  placeholder="档位（可选）"
+                  placeholder="思考档位"
                   :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
                   @change="(value) => onRelayFieldChange(provider, 'reasoningEffort', value)"
                 />

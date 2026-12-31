@@ -91,6 +91,8 @@ pub(crate) struct InstanceCapability {
     pub(crate) pre_step: bool,
     pub(crate) credentials_ready: bool,
     pub(crate) relay: bool,
+    #[serde(skip)]
+    pub(crate) kernel_agent_status: bool,
     pub(crate) updated_at: u64,
 }
 
@@ -196,6 +198,11 @@ pub(crate) fn record_kernel_capability(instance: &str, kernel_dir: &Path) {
             .map(|text| text.contains("agent/request-finish"))
             .unwrap_or(false)
     });
+    let has_agent_status = ["lib/index.js", "src/agent.ts"].iter().any(|rel| {
+        std::fs::read_to_string(agent_loop.join(rel))
+            .map(|text| text.contains("agent/status"))
+            .unwrap_or(false)
+    });
     let mut rt = runtime().lock().unwrap_or_else(|p| p.into_inner());
     rt.restart(instance);
     let entry = rt
@@ -209,12 +216,14 @@ pub(crate) fn record_kernel_capability(instance: &str, kernel_dir: &Path) {
             pre_step: false,
             credentials_ready: false,
             relay: false,
+            kernel_agent_status: false,
             updated_at: 0,
         });
     entry.kernel_version = kernel_version;
     entry.kernel_request_finish = has_hook;
     entry.plugin_handshake = false;
     entry.relay = false;
+    entry.kernel_agent_status = has_agent_status;
     entry.updated_at = now_ms();
 }
 
@@ -351,7 +360,7 @@ pub(crate) fn handle_handshake(scope: &str, body: &[u8]) -> serde_json::Value {
     };
     entry.plugin_handshake = true;
     entry.pre_step = hooks.pre_step;
-    entry.relay = hooks.relay;
+    entry.relay = hooks.relay && entry.kernel_agent_status;
     entry.credentials_ready = creds.describe && creds.set && creds.resolve && creds.unset;
     entry.updated_at = now_ms();
     let response = serde_json::json!({ "ok": true, "protocol": 1,
@@ -850,15 +859,7 @@ fn relay_preflight(state: &SwitchState, current: Provider) -> Result<(), &'stati
     if !state.relay.enabled {
         return Err("relay-disabled");
     }
-    let conflict = state.conflict_for(current).is_some();
-    let last_failed = state.last_result.as_ref().is_some_and(|result| {
-        result.provider == current.as_str()
-            && matches!(
-                result.reason.as_str(),
-                "state-save-failed" | "credential-conflict"
-            )
-    });
-    if conflict || last_failed {
+    if state.conflict_for(current).is_some() {
         return Err("state-untrusted");
     }
     Ok(())
@@ -869,54 +870,70 @@ fn scan_relay_targets(
     sequence: &[Provider],
     visited: &[Provider],
     usable: &dyn Fn(Provider) -> bool,
-) -> Result<(Provider, RelayTarget), &'static str> {
+) -> (Result<(Provider, RelayTarget), &'static str>, Vec<Provider>) {
     let mut saw_unconfigured = false;
     let mut saw_configured_unusable = false;
+    let mut skipped_unconfigured = Vec::new();
     for &provider in sequence {
         if visited.contains(&provider) {
             continue;
         }
         let Some(target) = state.relay.targets.target_for(provider) else {
             saw_unconfigured = true;
+            skipped_unconfigured.push(provider);
             continue;
         };
         if !usable(provider) {
             saw_configured_unusable = true;
             continue;
         }
-        return Ok((provider, target.clone()));
+        return (Ok((provider, target.clone())), skipped_unconfigured);
     }
-    if saw_configured_unusable {
-        Err("no-usable-account")
+    let reason = if saw_configured_unusable {
+        "no-usable-account"
     } else if saw_unconfigured {
-        Err("no-target")
+        "no-target"
     } else {
-        Err("all-visited")
-    }
+        "all-visited"
+    };
+    (Err(reason), skipped_unconfigured)
 }
 
 /// 任务结束回到环首：忽略 current 之后的游标，仍先检查开关与状态可信度。
+fn first_relay_scan(
+    state: &SwitchState,
+    current: Provider,
+    visited: &[Provider],
+    usable: &dyn Fn(Provider) -> bool,
+) -> (Result<(Provider, RelayTarget), &'static str>, Vec<Provider>) {
+    if let Err(reason) = relay_preflight(state, current) {
+        return (Err(reason), Vec::new());
+    }
+    let order = relay_order(state);
+    scan_relay_targets(state, &order, visited, usable)
+}
+
 pub(crate) fn first_relay_target(
     state: &SwitchState,
     current: Provider,
     visited: &[Provider],
     usable: &dyn Fn(Provider) -> bool,
 ) -> Result<(Provider, RelayTarget), &'static str> {
-    relay_preflight(state, current)?;
-    let order = relay_order(state);
-    scan_relay_targets(state, &order, visited, usable)
+    first_relay_scan(state, current, visited, usable).0
 }
 
 /// 接力纯判定：当前厂商可用则不动，否则只向后找，不回绕。
-pub(crate) fn next_relay_target(
+fn next_relay_scan(
     state: &SwitchState,
     current: Provider,
     visited: &[Provider],
     usable: &dyn Fn(Provider) -> bool,
-) -> Result<(Provider, RelayTarget), &'static str> {
-    relay_preflight(state, current)?;
+) -> (Result<(Provider, RelayTarget), &'static str>, Vec<Provider>) {
+    if let Err(reason) = relay_preflight(state, current) {
+        return (Err(reason), Vec::new());
+    }
     if usable(current) {
-        return Err("current-usable");
+        return (Err("current-usable"), Vec::new());
     }
     let order = relay_order(state);
     let start = order
@@ -924,6 +941,15 @@ pub(crate) fn next_relay_target(
         .position(|provider| *provider == current)
         .map_or(order.len(), |index| index + 1);
     scan_relay_targets(state, &order[start..], visited, usable)
+}
+
+pub(crate) fn next_relay_target(
+    state: &SwitchState,
+    current: Provider,
+    visited: &[Provider],
+    usable: &dyn Fn(Provider) -> bool,
+) -> Result<(Provider, RelayTarget), &'static str> {
+    next_relay_scan(state, current, visited, usable).0
 }
 
 #[derive(Deserialize)]
@@ -936,6 +962,8 @@ struct RelayRequest {
     visited: Vec<String>,
     #[serde(default)]
     reset: bool,
+    #[serde(default)]
+    current_exhausted: bool,
 }
 
 fn relay_next_json(provider: Provider, target: &RelayTarget) -> serde_json::Value {
@@ -948,6 +976,17 @@ fn relay_next_json(provider: Provider, target: &RelayTarget) -> serde_json::Valu
         next["reasoningEffort"] = serde_json::json!(effort);
     }
     next
+}
+
+fn relay_reply(reason: &str, skipped: &[Provider]) -> serde_json::Value {
+    let mut response = serde_json::json!({ "reason": reason });
+    if !skipped.is_empty() {
+        response["skipped"] = serde_json::json!(skipped
+            .iter()
+            .map(|provider| provider.config_key())
+            .collect::<Vec<_>>());
+    }
+    response
 }
 
 fn relay_at(
@@ -982,20 +1021,30 @@ fn relay_at(
         return (serde_json::json!({ "reason": "state-untrusted" }), None);
     };
     let selection = {
-        let usable_provider = |provider: Provider| usable(&st, provider);
+        let current_exhausted = req.current_exhausted && !req.reset;
+        let usable_provider = |provider: Provider| {
+            !(current_exhausted && provider == current) && usable(&st, provider)
+        };
         if req.reset {
-            first_relay_target(&st, current, &visited, &usable_provider)
+            first_relay_scan(&st, current, &visited, &usable_provider)
         } else {
-            next_relay_target(&st, current, &visited, &usable_provider)
+            next_relay_scan(&st, current, &visited, &usable_provider)
         }
     };
+    let (selection, skipped) = selection;
     let (next_provider, target) = match selection {
         Ok(next) => next,
-        Err(reason) => return (serde_json::json!({ "reason": reason }), None),
+        Err(reason) => return (relay_reply(reason, &skipped), None),
     };
-    if req.reset && next_provider == current {
-        // 环首就是当前厂商：无需切换，也不能记一条 from == to 的 relay-switched。
-        return (serde_json::json!({ "reason": "current-usable" }), None);
+    if req.reset {
+        // 任务结束复位只选目标，不写切换历史：它不是额度用尽触发的接力。
+        if next_provider == current {
+            return (relay_reply("current-usable", &skipped), None);
+        }
+        let next = relay_next_json(next_provider, &target);
+        let mut response = relay_reply("ok", &skipped);
+        response["next"] = next;
+        return (response, Some(next_provider));
     }
     let next = relay_next_json(next_provider, &target);
     st.record_result(SwitchResult {
@@ -1007,12 +1056,11 @@ fn relay_at(
         reason: "relay-switched".to_string(),
     });
     if save(state_path, &st).is_err() {
-        return (serde_json::json!({ "reason": "state-untrusted" }), None);
+        return (relay_reply("state-untrusted", &skipped), None);
     }
-    (
-        serde_json::json!({ "next": next, "reason": "ok" }),
-        Some(next_provider),
-    )
+    let mut response = relay_reply("ok", &skipped);
+    response["next"] = next;
+    (response, Some(next_provider))
 }
 
 fn relay_candidates(provider: Provider, mode: &str) -> Vec<CandidateInfo> {
@@ -2084,6 +2132,7 @@ mod tests {
             pre_step: true,
             credentials_ready: true,
             relay: true,
+            kernel_agent_status: true,
             updated_at: 0,
         }
     }
@@ -2499,6 +2548,7 @@ mod tests {
             pre_step: true,
             credentials_ready: false,
             relay: false,
+            kernel_agent_status: true,
             updated_at: 0,
         };
         assert!(cap.ready(Provider::Chatgpt));
@@ -4039,27 +4089,6 @@ mod tests {
             next_relay_target(&st, Provider::Opencode, &[], &|_| true).unwrap_err(),
             "state-untrusted"
         );
-        let mut st = full_relay_state();
-        st.last_result = Some(SwitchResult {
-            at: 1,
-            provider: "minimax_cn".into(),
-            instance: None,
-            from: None,
-            to: None,
-            reason: "state-save-failed".into(),
-        });
-        assert_eq!(
-            next_relay_target(&st, Provider::MinimaxCn, &[], &|_| true).unwrap_err(),
-            "state-untrusted"
-        );
-        assert!(
-            next_relay_target(&st, Provider::Chatgpt, &[], &|p| p == Provider::Opencode).is_ok(),
-            "其他厂商的失败记录不应阻断当前厂商"
-        );
-        assert_eq!(
-            first_relay_target(&st, Provider::MinimaxCn, &[], &|_| true).unwrap_err(),
-            "state-untrusted"
-        );
         let reset = full_relay_state();
         let (next, _) = first_relay_target(&reset, Provider::MinimaxCn, &[], &|_| true).unwrap();
         assert_eq!(next, Provider::Chatgpt);
@@ -4140,6 +4169,7 @@ mod tests {
         let dir = crate::shell::paths::test_helpers::temp_dir("relay-reset");
         let path = dir.join("state.json");
         state::save_state(&path, &full_relay_state()).unwrap();
+        let before_reset = state::load_state(&path).unwrap();
         let scope = "dsh:relay-reset";
         let body = serde_json::json!({
             "instance": scope,
@@ -4160,7 +4190,8 @@ mod tests {
         assert_eq!(response["next"]["provider"], "opencode");
         assert_eq!(next, Some(Provider::Opencode));
         let saved = state::load_state(&path).unwrap();
-        assert_eq!(saved.last_result.unwrap().provider, "minimax_cn");
+        assert_eq!(saved.last_result, before_reset.last_result);
+        assert_eq!(saved.history, before_reset.history);
         let history_after_reset = saved.history.len();
 
         // 环首（chatgpt）已可用且当前就在环首时，reset 不应写 from == to 的历史。
@@ -4229,6 +4260,55 @@ mod tests {
     }
 
     #[test]
+    fn relay_at_treats_exhausted_current_and_reports_unconfigured_skips() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("relay-exhausted");
+        let path = dir.join("state.json");
+        let mut st = full_relay_state();
+        st.relay.targets.opencode = None;
+        state::save_state(&path, &st).unwrap();
+        let scope = "dsh:relay-exhausted";
+        let usable = |_: &SwitchState, provider: Provider| {
+            matches!(provider, Provider::Chatgpt | Provider::MinimaxCn)
+        };
+        let body = serde_json::json!({
+            "instance": scope,
+            "current": "chatgpt",
+            "currentExhausted": true
+        })
+        .to_string();
+        let (response, next) = relay_at(
+            scope,
+            body.as_bytes(),
+            &path,
+            &usable,
+            9,
+            &state::save_state,
+        );
+        assert_eq!(response["reason"], "ok");
+        assert_eq!(response["next"]["provider"], "minimaxCn");
+        assert_eq!(response["skipped"], serde_json::json!(["opencode"]));
+        assert_eq!(next, Some(Provider::MinimaxCn));
+
+        let mut st = full_relay_state();
+        st.relay.targets.opencode = None;
+        state::save_state(&path, &st).unwrap();
+        let body = serde_json::json!({ "instance": scope, "current": "chatgpt" }).to_string();
+        let unusable = |_: &SwitchState, _: Provider| false;
+        let (response, next) = relay_at(
+            scope,
+            body.as_bytes(),
+            &path,
+            &unusable,
+            10,
+            &state::save_state,
+        );
+        assert_eq!(response["reason"], "no-usable-account");
+        assert_eq!(response["skipped"], serde_json::json!(["opencode"]));
+        assert_eq!(next, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn usable_account_count_applies_pause_cooldown_reauth_and_availability() {
         let mut st = SwitchState::default();
         st.paused.chatgpt = vec!["paused".into()];
@@ -4274,6 +4354,17 @@ mod tests {
     fn handshake_stores_catalogs_and_relay_capability_without_empty_overwrite() {
         let scope = "dsh:relay-handshake";
         let dir = crate::shell::paths::test_helpers::temp_dir("relay-handshake");
+        let agent_loop = dir
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh-agent-loop");
+        std::fs::create_dir_all(agent_loop.join("lib")).unwrap();
+        std::fs::write(agent_loop.join("package.json"), r#"{"version":"test"}"#).unwrap();
+        std::fs::write(
+            agent_loop.join("lib/index.js"),
+            "agent/request-finish agent/status",
+        )
+        .unwrap();
         record_kernel_capability(scope, &dir);
         let body = serde_json::json!({
             "instance": scope,
@@ -4312,6 +4403,26 @@ mod tests {
         let response = handle_handshake(scope, body.as_bytes());
         assert_eq!(response["relay"], false);
         assert!(catalogs_snapshot().contains_key("opencode-go"));
+
+        let old_scope = "dsh:relay-handshake-old";
+        let old_dir = crate::shell::paths::test_helpers::temp_dir("relay-handshake-old");
+        let old_agent_loop = old_dir
+            .join("node_modules")
+            .join("@deepseek-ai")
+            .join("dsh-agent-loop");
+        std::fs::create_dir_all(old_agent_loop.join("lib")).unwrap();
+        std::fs::write(old_agent_loop.join("package.json"), r#"{"version":"old"}"#).unwrap();
+        std::fs::write(old_agent_loop.join("lib/index.js"), "agent/request-finish").unwrap();
+        record_kernel_capability(old_scope, &old_dir);
+        let old_body = serde_json::json!({
+            "instance": old_scope,
+            "hooks": { "relay": true }
+        })
+        .to_string();
+        let old_response = handle_handshake(old_scope, old_body.as_bytes());
+        assert_eq!(old_response["ok"], true);
+        assert_eq!(old_response["relay"], false);
+        let _ = std::fs::remove_dir_all(old_dir);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

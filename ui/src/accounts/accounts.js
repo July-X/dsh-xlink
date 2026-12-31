@@ -19,8 +19,8 @@ const defaultKeySection = () => ({
 
 const defaultUsageGuard = () => ({ enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 });
 
-const RELAY_PROVIDERS = ['chatgpt', 'opencode', 'minimaxCn'];
-const RELAY_DEFAULT_ROUTES = {
+export const RELAY_PROVIDERS = ['chatgpt', 'opencode', 'minimaxCn'];
+export const RELAY_DEFAULT_ROUTES = {
   chatgpt: 'xlink-openai-chatgpt',
   opencode: 'opencode',
   minimaxCn: 'minimax-cn',
@@ -37,6 +37,14 @@ export const defaultRelay = () => ({
   },
   catalogs: {},
 });
+
+export function relayDefaultEffort(model) {
+  if (typeof model?.defaultEffort === 'string' && model.defaultEffort) return model.defaultEffort;
+  const first = Array.isArray(model?.efforts)
+    ? model.efforts.find((effort) => typeof effort?.id === 'string' && effort.id)
+    : null;
+  return first ? first.id : '';
+}
 
 function normalizeRelayOrder(order) {
   const result = [];

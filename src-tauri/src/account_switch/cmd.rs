@@ -244,10 +244,14 @@ fn relay_catalog_status(
     let Some(model) = models.iter().find(|model| model.id == target.model) else {
         return (false, Some("model-not-in-catalog"));
     };
-    if let Some(effort) = target.reasoning_effort.as_deref() {
-        if !model.efforts.iter().any(|option| option.id == effort) {
-            return (false, Some("effort-not-supported"));
+    match target.reasoning_effort.as_deref() {
+        Some(effort) => {
+            if !model.efforts.iter().any(|option| option.id == effort) {
+                return (false, Some("effort-not-supported"));
+            }
         }
+        None if !model.efforts.is_empty() => return (false, Some("effort-required")),
+        None => {}
     }
     (true, None)
 }
@@ -1459,6 +1463,25 @@ mod dashboard_tests {
         no_effort.reasoning_effort = None;
         assert_eq!(
             relay_catalog_status(Some(&no_effort), &catalogs),
+            (false, Some("effort-required"))
+        );
+        let plain = RelayTarget {
+            route: "opencode".into(),
+            model: "model-b".into(),
+            reasoning_effort: None,
+        };
+        let mut plain_catalogs = catalogs;
+        plain_catalogs
+            .get_mut("opencode")
+            .unwrap()
+            .push(broker::RelayCatalogModel {
+                id: "model-b".into(),
+                name: "Model B".into(),
+                efforts: vec![],
+                default_effort: None,
+            });
+        assert_eq!(
+            relay_catalog_status(Some(&plain), &plain_catalogs),
             (true, None)
         );
     }

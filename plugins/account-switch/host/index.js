@@ -248,6 +248,7 @@ export function createAccountSwitchPlugin(deps = {}) {
           relaySet: null,
           pendingResend: null,
           resendOnIdle: false,
+          resendMessage: null,
           firstUser: new Map(),
         };
         agentStates.set(agent, state);
@@ -277,6 +278,16 @@ export function createAccountSwitchPlugin(deps = {}) {
       }
     }
 
+    function logSkippedTargets(action, skipped, noted) {
+      if (!Array.isArray(skipped)) return;
+      for (const raw of skipped) {
+        if (typeof raw !== 'string' || noted.has(raw)) continue;
+        noted.add(raw);
+        const key = normalizeProviderKey(raw) || raw;
+        logRelay('warn', `跳过${action}目标 ${key}：未配置接力模型`);
+      }
+    }
+
     async function validateRelayTarget(target) {
       const llm = getService(ctx, 'llm');
       if (!hasCatalogCapability(llm)) return { ok: false, reason: '目录能力不可用' };
@@ -286,16 +297,20 @@ export function createAccountSwitchPlugin(deps = {}) {
       } catch {
         return { ok: false, reason: '读取模型目录失败' };
       }
-      if (target.selection.reasoningEffort) {
-        try {
-          const info = await llm.resolveModelInfo(target.selection.provider, target.selection.model);
-          const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : [];
-          if (!efforts.some((effort) => effort?.id === target.selection.reasoningEffort)) {
-            return { ok: false, reason: `档位 ${target.selection.reasoningEffort} 不在模型目录中` };
-          }
-        } catch {
-          return { ok: false, reason: '读取模型档位失败' };
+      let efforts;
+      try {
+        const info = await llm.resolveModelInfo(target.selection.provider, target.selection.model);
+        efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : [];
+      } catch {
+        return { ok: false, reason: '读取模型档位失败' };
+      }
+      const effort = target.selection.reasoningEffort;
+      if (effort) {
+        if (!efforts.some((option) => option?.id === effort)) {
+          return { ok: false, reason: `档位 ${effort} 不在模型目录中` };
         }
+      } else if (efforts.length > 0) {
+        return { ok: false, reason: '模型需要选择思考档位' };
       }
       return { ok: true, selection: target.selection };
     }
@@ -312,7 +327,9 @@ export function createAccountSwitchPlugin(deps = {}) {
         state.visited.clear();
         return false;
       }
+      const baseline = state.relaySet ?? current;
       const skipped = new Set();
+      const noted = new Set();
       for (let attempt = 0; attempt < 3; attempt += 1) {
         let response;
         try {
@@ -320,10 +337,12 @@ export function createAccountSwitchPlugin(deps = {}) {
             instance: bridge.instance,
             current: currentKey,
             visited: [...new Set([...state.visited, ...skipped])],
+            currentExhausted: true,
           });
         } catch {
           return false;
         }
+        logSkippedTargets('接力', response?.skipped, noted);
         const target = normalizeRelayTarget(response?.next);
         if (!target) return false;
         const check = await validateRelayTarget(target);
@@ -333,7 +352,7 @@ export function createAccountSwitchPlugin(deps = {}) {
           continue;
         }
         const latest = readCurrentSelection(agent);
-        if (state.relaySet && latest && !sameSelection(latest, state.relaySet)) {
+        if (latest && baseline && !sameSelection(latest, baseline)) {
           state.relaySet = null;
           state.visited.clear();
           return false;
@@ -366,6 +385,7 @@ export function createAccountSwitchPlugin(deps = {}) {
         state.relaySet = null;
         state.visited.clear();
         state.pendingResend = null;
+        state.resendMessage = null;
       };
       try {
         const current = readCurrentSelection(agent);
@@ -383,6 +403,7 @@ export function createAccountSwitchPlugin(deps = {}) {
           return;
         }
         const skipped = new Set();
+        const noted = new Set();
         for (let attempt = 0; attempt < 3; attempt += 1) {
           let response;
           try {
@@ -395,6 +416,7 @@ export function createAccountSwitchPlugin(deps = {}) {
           } catch {
             break;
           }
+          logSkippedTargets('复位', response?.skipped, noted);
           const target = normalizeRelayTarget(response?.next);
           if (!target) break;
           const check = await validateRelayTarget(target);
@@ -404,6 +426,7 @@ export function createAccountSwitchPlugin(deps = {}) {
             continue;
           }
           if (agent.status !== 'idle') {
+            // 新任务已开始：不改当前选择；保留 relaySet，等这个任务结束再复位。
             if (!sameSelection(readCurrentSelection(agent), relaySet)) finish();
             return;
           }
@@ -768,6 +791,10 @@ export function createAccountSwitchPlugin(deps = {}) {
         ctx.inject(['credentials'], () => {
           handshake = handshake.then(reportHandshake);
         });
+        // 目录能力依赖 llm 服务；服务晚就绪时也要补报 relay 能力。
+        ctx.inject(['llm'], () => {
+          handshake = handshake.then(reportHandshake);
+        });
       } catch {
         // fail-open：拿不到注入入口时仍保留启动握手。
       }
@@ -776,6 +803,9 @@ export function createAccountSwitchPlugin(deps = {}) {
     ctx.on('agent/pre-step', async (payload, next) => {
       const state = stateFor(payload?.agent);
       if (state && payload?.step === 1 && payload?.turn !== undefined && Array.isArray(payload.messages)) {
+        const resuming = Boolean(state.resendMessage && payload.messages.includes(state.resendMessage));
+        state.resendMessage = null;
+        if (!resuming) state.visited.clear();
         const firstUser = payload.messages.find((message) => message?.source?.kind === 'user');
         if (firstUser) {
           state.firstUser.set(payload.turn, firstUser);
@@ -851,7 +881,8 @@ export function createAccountSwitchPlugin(deps = {}) {
         return skip('限额事件未切换：broker 不可达');
       }
       if (!decision?.retry) {
-        if (RELAY_TRIGGER_REASONS.has(decision?.reason)) {
+        const error = typeof decision?.error === 'string' && decision.error ? `（${decision.error}）` : '';
+        if (!decision?.error && RELAY_TRIGGER_REASONS.has(decision?.reason)) {
           try {
             const relayed = await tryRelayAfterQuota({
               agent: payload?.agent,
@@ -865,7 +896,7 @@ export function createAccountSwitchPlugin(deps = {}) {
             // fail-open：接力异常保留原错误。
           }
         }
-        return skip(`限额事件未切换：${decision?.reason ?? 'broker 无响应'}`);
+        return skip(`限额事件未切换：${decision?.reason ?? 'broker 无响应'}${error}`);
       }
       if (typeof decision.accountCount === 'number' && decision.accountCount > 0) {
         knownAccountCounts.set(poolKey, decision.accountCount);
@@ -927,12 +958,14 @@ export function createAccountSwitchPlugin(deps = {}) {
                     state.relaySet = null;
                     state.visited.clear();
                     state.pendingResend = null;
+                    state.resendMessage = null;
                   }
                   return;
                 }
+                state.resendMessage = pending.message;
                 agent.send(pending.message, 'next-turn', true);
               } catch {
-                // fail-open
+                state.resendMessage = null;
               }
             });
             return;
@@ -945,6 +978,7 @@ export function createAccountSwitchPlugin(deps = {}) {
             state.relaySet = null;
             state.visited.clear();
             state.pendingResend = null;
+            state.resendMessage = null;
           }
         }
       } catch {

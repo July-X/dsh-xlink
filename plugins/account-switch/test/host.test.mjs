@@ -239,6 +239,7 @@ test('凭据服务晚到时会重新握手并恢复 OpenCode 自动切换', asyn
   creds = fullCreds;
   const injected = injections.find((entry) => entry.deps.includes('credentials'));
   assert.ok(injected);
+  assert.ok(injections.some((entry) => entry.deps.includes('llm')), 'llm 就绪后也要补报接力能力');
   await injected.callback();
   const handshakes = requests.filter((r) => r.url.endsWith('/handshake'));
   assert.equal(handshakes.length, 2);
@@ -1135,7 +1136,12 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
   const result = await finish(relayFinishPayload(agent, 'xlink-openai-chatgpt'), () => 'pass');
   assert.equal(result, 'pass');
   assert.deepEqual(agent.selected, [{ provider: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' }]);
-  assert.deepEqual(relayBodies[0], { instance: 'dsh/default', current: 'chatgpt', visited: [] });
+  assert.deepEqual(relayBodies[0], {
+    instance: 'dsh/default',
+    current: 'chatgpt',
+    visited: [],
+    currentExhausted: true,
+  });
   assert.equal(logs.length, 0);
   assert.equal(infoLogs.length, 1);
   assert.match(infoLogs[0], /^account-switch: 接力 chatgpt → opencode/);
@@ -1565,6 +1571,206 @@ test('多 agent 与并发 turn 状态隔离：visited 独立、pendingResend 按
   assert.equal(multi.sent[0].message, msg1, '只重投匹配 turn 的首步消息');
   assert.equal(multi.sent[0].target, 'next-turn');
   assert.equal(multi.sent[0].wakeup, true);
+});
+
+test('quotaHit 带 state-save-failed 错误时不接力', async () => {
+  const relayBodies = [];
+  const { listeners, logs } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [] }] }),
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/quotaHit')) {
+        return { retry: false, reason: 'all-paused', error: 'state-save-failed' };
+      }
+      if (url.endsWith('/relay')) {
+        relayBodies.push(body);
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } };
+      }
+      return { ok: true };
+    },
+  });
+  const agent = fakeAgent();
+  const result = await listeners.get('agent/request-finish')(
+    relayFinishPayload(agent, 'xlink-openai-chatgpt'),
+    () => 'pass',
+  );
+  assert.equal(result, 'pass');
+  assert.equal(relayBodies.length, 0);
+  assert.deepEqual(agent.selected, []);
+  assert.ok(logs.includes('account-switch: xlink-openai-chatgpt 限额事件未切换：all-paused（state-save-failed）'));
+});
+
+test('模型有档位列表但目标未带档位时跳过并 warn，不回落默认档位', async () => {
+  const { listeners, logs } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    bridgeHandler: (url) => {
+      if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
+      if (url.endsWith('/relay')) {
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } };
+      }
+      return { ok: true };
+    },
+  });
+  const agent = fakeAgent();
+  const result = await listeners.get('agent/request-finish')(
+    relayFinishPayload(agent, 'xlink-openai-chatgpt'),
+    () => 'pass',
+  );
+  assert.equal(result, 'pass');
+  assert.deepEqual(agent.selected, []);
+  assert.ok(logs.some((line) => /^account-switch: 跳过接力目标 opencode：模型需要选择思考档位/.test(line)));
+  assert.ok(logs.includes('account-switch: xlink-openai-chatgpt 限额事件未切换：no-other-account'));
+});
+
+test('桥返回 skipped 时把未配置厂商写进内核日志', async () => {
+  const { listeners, logs, infoLogs } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    bridgeHandler: (url) => {
+      if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
+      if (url.endsWith('/relay')) {
+        return {
+          reason: 'ok',
+          skipped: ['minimaxCn'],
+          next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+        };
+      }
+      return { ok: true };
+    },
+  });
+  const agent = fakeAgent();
+  const result = await listeners.get('agent/request-finish')(
+    relayFinishPayload(agent, 'xlink-openai-chatgpt'),
+    () => 'pass',
+  );
+  assert.equal(result, 'pass');
+  assert.deepEqual(agent.selected, [{ provider: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' }]);
+  assert.ok(logs.includes('account-switch: 跳过接力目标 minimax_cn：未配置接力模型'));
+  assert.equal(infoLogs.length, 1);
+});
+
+test('首次接力等待期间用户手动改模型时不覆盖', async () => {
+  let releaseRelay;
+  let relayRequested;
+  const gate = new Promise((resolve) => { releaseRelay = resolve; });
+  const requested = new Promise((resolve) => { relayRequested = resolve; });
+  const { listeners, infoLogs } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    bridgeHandler: async (url) => {
+      if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
+      if (url.endsWith('/relay')) {
+        relayRequested();
+        await gate;
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' } };
+      }
+      return { ok: true };
+    },
+  });
+  const agent = fakeAgent({ provider: 'xlink-openai-chatgpt', model: 'gpt-5' });
+  const pending = listeners.get('agent/request-finish')(
+    relayFinishPayload(agent, 'xlink-openai-chatgpt'),
+    () => 'pass',
+  );
+  await requested;
+  agent.setCurrent({ provider: 'minimax-cn', model: 'manual-model' });
+  releaseRelay();
+  const result = await pending;
+  assert.equal(result, 'pass');
+  assert.deepEqual(agent.selected, []);
+  assert.equal(infoLogs.length, 0);
+});
+
+test('自动续跑的新 turn 保留 visited', async () => {
+  const relayBodies = [];
+  const { listeners } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
+      if (url.endsWith('/relay')) {
+        relayBodies.push(body);
+        if (body.current === 'chatgpt') {
+          return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' } };
+        }
+        return { reason: 'all-visited' };
+      }
+      return { ok: true };
+    },
+  });
+  const agent = fakeAgent();
+  const msg = { id: 'u1', role: 'user', source: { kind: 'user' } };
+  const preStep = listeners.get('agent/pre-step');
+  await preStep({
+    agent, turn: 1, step: 1, messages: [msg], modelSelection: { provider: 'xlink-openai-chatgpt' },
+  }, async () => 'ok');
+  await listeners.get('agent/request-finish')(relayFinishPayload(agent, 'xlink-openai-chatgpt'), () => 'pass');
+  listeners.get('agent/error')({ agent, turn: 1, step: 1, error: { failure: { code: 'QUOTA' } } });
+  agent.status = 'idle';
+  listeners.get('agent/status')({ agent, status: 'idle' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(agent.sent.length, 1);
+  agent.status = 'running';
+  await preStep({
+    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode' },
+  }, async () => 'ok');
+  await listeners.get('agent/request-finish')(relayFinishPayload(agent, 'opencode', { turn: 2 }), () => 'pass');
+  assert.equal(relayBodies.length, 2);
+  assert.deepEqual([...relayBodies[1].visited].sort(), ['chatgpt', 'opencode']);
+});
+
+test('复位在途时新任务开始：不抢改模型，新任务 visited 清空', async () => {
+  let releaseReset;
+  let resetRequested;
+  const gate = new Promise((resolve) => { releaseReset = resolve; });
+  const requested = new Promise((resolve) => { resetRequested = resolve; });
+  const relayBodies = [];
+  const { listeners } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalogLlm({
+      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'minimax-cn': [{ id: 'm2', name: 'M2' }],
+      'xlink-openai-chatgpt': [{ id: 'gpt-5', name: 'GPT-5' }],
+    }),
+    bridgeHandler: async (url, body) => {
+      if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
+      if (url.endsWith('/relay')) {
+        if (body.reset) {
+          resetRequested();
+          await gate;
+          return { reason: 'ok', next: { provider: 'chatgpt', route: 'xlink-openai-chatgpt', model: 'gpt-5' } };
+        }
+        relayBodies.push(body);
+        if (body.current === 'chatgpt') {
+          return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' } };
+        }
+        return { reason: 'ok', next: { provider: 'minimaxCn', route: 'minimax-cn', model: 'm2' } };
+      }
+      return { ok: true };
+    },
+  });
+  const agent = fakeAgent();
+  const finish = listeners.get('agent/request-finish');
+  const status = listeners.get('agent/status');
+  await finish(relayFinishPayload(agent, 'xlink-openai-chatgpt'), () => 'pass');
+  assert.equal(agent.selected.length, 1);
+  agent.status = 'idle';
+  status({ agent, status: 'idle' });
+  await requested;
+  agent.status = 'running';
+  const msg = { id: 'new', role: 'user', source: { kind: 'user' } };
+  await listeners.get('agent/pre-step')({
+    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode' },
+  }, async () => 'ok');
+  releaseReset();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(agent.selected.length, 1, '新任务已开始时复位不得改模型');
+  await finish(relayFinishPayload(agent, 'opencode', { turn: 2 }), () => 'pass');
+  assert.equal(relayBodies.length, 2);
+  assert.deepEqual(relayBodies[1].visited, [], '新任务清空上一任务 visited');
+  assert.deepEqual(agent.selected.at(-1), { provider: 'minimax-cn', model: 'm2' });
 });
 
 test('旧内核缺少目录或 agent API 时接力安全跳过，不崩且不改模型', async () => {

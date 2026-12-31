@@ -52,6 +52,7 @@ const {
   setRelay,
   normalizeRelay,
   defaultRelay,
+  relayDefaultEffort,
   logoutAllChatgpt,
   switchChatgptAccount,
   removeChatgptAccount,
@@ -302,6 +303,13 @@ test('accountsStore 归一 relay 配置，setRelay 提交完整 enabled/order/ta
   assert.deepEqual(normalized.targets, { chatgpt: { route: 'xlink-openai-chatgpt', model: 'x' } });
   assert.deepEqual(normalized.providers.chatgpt, { usableAccounts: 3, catalogOk: false, catalogReason: '失效' });
   assert.deepEqual(normalized.providers.opencode, { usableAccounts: 0, catalogOk: true, catalogReason: '' });
+});
+
+test('relayDefaultEffort 优先默认档位，其次第一个档位，无档位列表留空', () => {
+  assert.equal(relayDefaultEffort({ defaultEffort: 'high', efforts: [{ id: 'low' }, { id: 'high' }] }), 'high');
+  assert.equal(relayDefaultEffort({ efforts: [{ id: 'low' }, { id: 'high' }] }), 'low');
+  assert.equal(relayDefaultEffort({ efforts: [] }), '');
+  assert.equal(relayDefaultEffort({}), '');
 });
 
 test('动作中卸载并重新挂载，成功和失败都释放忙碌状态且能再次操作', async () => {
