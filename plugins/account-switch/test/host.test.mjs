@@ -34,8 +34,10 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelO
   const listeners = new Map();
   const requests = [];
   const injections = [];
+  const logs = [];
   const services = modelServices(routes, modelOptions);
   const ctx = {
+    logger: { warn: (line) => logs.push(line) },
     get: (key) => {
       if (key === 'credentials') return getCredentials ? getCredentials() : creds;
       if (key === 'llm') return services.llm;
@@ -72,7 +74,7 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelO
   });
   if (!inject) delete ctx.inject;
   apply(ctx);
-  return { listeners, requests, injections };
+  return { listeners, requests, injections, logs };
 }
 
 function writableOpenCodeCreds(initial = new Map()) {
@@ -304,7 +306,7 @@ test('ChatGPT 仅接管 QUOTA；非 QUOTA、非托管路由与无候选直接透
 
 test('RATE_LIMIT 也上报 quotaHit 并标记 rateLimited，由 broker 决定是否换号', async () => {
   const quotaBodies = [];
-  const { listeners } = makeHarness({
+  const { listeners, logs } = makeHarness({
     bridgeHandler: (url, body) => {
       if (url.endsWith('/quotaHit')) {
         quotaBodies.push(body);
@@ -325,7 +327,46 @@ test('RATE_LIMIT 也上报 quotaHit 并标记 rateLimited，由 broker 决定是
     attemptId: 's:1',
     startTime: 100,
     rateLimited: true,
+    quotaExhausted: false,
   }]);
+  assert.deepEqual(logs, ['account-switch: xlink-openai-chatgpt 限额事件未切换：rate-limit-not-exhausted']);
+});
+
+test('只有 MiniMax 国内站的额度用尽措辞才带 quotaExhausted', async () => {
+  const quotaBodies = [];
+  const { listeners } = makeHarness({
+    routes: { 'minimax-cn': 'MINIMAX_CN_API_KEY', opencode: 'OPENCODE_API_KEY' },
+    creds: {
+      describe: async () => ({ configured: false, writable: true }),
+      set: async () => {},
+      resolve: async () => undefined,
+      unset: async () => {},
+    },
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/quotaHit')) {
+        quotaBodies.push(body);
+        return { retry: false, reason: 'rate-limit-not-exhausted' };
+      }
+      return { ok: true };
+    },
+  });
+  const finish = (provider, step, message) => listeners.get('agent/request-finish')({
+    agent: { id: 'a1' }, turn: 1, step, attemptId: `${provider}:${step}`, startTime: 100,
+    config: { provider },
+    reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message } },
+  }, () => 'pass');
+  const exhausted = '429 {"type":"error","error":{"type":"rate_limit_error","message":"当前已达到 Token Plan 用量上限。 (2067)"}}';
+  const transient = '429 {"type":"error","error":{"type":"rate_limit_error","message":"触发限流，请稍后再试 (1002)"}}';
+  await finish('minimax-cn', 1, exhausted);
+  await finish('minimax-cn', 2, transient);
+  await finish('opencode', 3, exhausted);
+  await finish('xlink-openai-chatgpt', 4, exhausted);
+  assert.deepEqual(quotaBodies.map((body) => [body.provider, body.quotaExhausted]), [
+    ['minimax-cn', true],
+    ['minimax-cn', false],
+    ['opencode', false],
+    ['xlink-openai-chatgpt', false],
+  ]);
 });
 
 test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key 指纹', async () => {
@@ -914,6 +955,7 @@ test('MiniMax-CN QUOTA 切换重试并在 beforeResend 强制同步新 Key', asy
     attemptId: 'mm:1',
     startTime: 100,
     rateLimited: false,
+    quotaExhausted: false,
   }]);
   assert.equal(requests.filter((r) => r.url.endsWith('/quotaHit')).length, 1);
 

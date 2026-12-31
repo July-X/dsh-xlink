@@ -756,6 +756,9 @@ struct QuotaHitRequest {
     /// `RATE_LIMIT`（429）上报：多数是临时限流，先用用量读数确认额度用尽才换号。
     #[serde(default)]
     rate_limited: bool,
+    /// 429 正文已写明额度用尽（如 MiniMax 的「Token Plan 用量上限」）：读数只定冷却时间，不再当门槛。
+    #[serde(default)]
+    quota_exhausted: bool,
 }
 
 fn mark_handled(rt: &mut RuntimeState, key: (String, u64, String)) {
@@ -822,23 +825,26 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
     if req.rate_limited {
         let mode = crate::shell::settings::current_mode().as_str().to_string();
         let xlink_home = crate::shell::paths::xlink_home();
-        match rate_limit_exhausted_reset_at(
-            provider,
-            &state::state_file(),
-            &|| {
-                let kind = provider.vault_kind().expect("API Key 池必须有 vault");
-                opencode_vault::load_accounts_with_kind(
-                    kind,
-                    &opencode_vault::vault_file_for(kind),
-                    &mode,
-                    &xlink_home,
-                    crate::openai::vault::keyring_get,
-                )
-            },
-            &|key| fetch_key_usage(provider, key),
-            &now_ms,
-        ) {
-            Ok(until) => req.reset_at_ms = Some(until),
+        let confirmed = || {
+            rate_limit_exhausted_reset_at(
+                provider,
+                &state::state_file(),
+                &|| {
+                    let kind = provider.vault_kind().expect("API Key 池必须有 vault");
+                    opencode_vault::load_accounts_with_kind(
+                        kind,
+                        &opencode_vault::vault_file_for(kind),
+                        &mode,
+                        &xlink_home,
+                        crate::openai::vault::keyring_get,
+                    )
+                },
+                &|key| fetch_key_usage(provider, key),
+                &now_ms,
+            )
+        };
+        match rate_limit_reset_at(req.quota_exhausted, confirmed) {
+            Ok(until) => req.reset_at_ms = until,
             Err(reason) => return serde_json::json!({ "retry": false, "reason": reason }),
         }
     }
@@ -1348,6 +1354,19 @@ fn fetch_key_usage(provider: Provider, key: &str) -> FetchOutcome {
 /// 限流（429）按额度用尽处理的门槛：任一窗口已用 ≥98%（剩余 ≤2%，界面四舍五入后显示 1% 或 0%）。
 const USAGE_EXHAUSTED_PERCENT: u8 = 98;
 
+/// 限流放行门槛：`quota_exhausted`（目前只有 MiniMax 国内站按正文措辞上报）时，读数只用来定
+/// 冷却到期时间，读不到或未达门槛也放行（冷却用默认 5 小时）；其余 429 仍要读数确认，避免临时限流误冷却账号。
+fn rate_limit_reset_at(
+    quota_exhausted: bool,
+    confirm: impl FnOnce() -> Result<u64, &'static str>,
+) -> Result<Option<u64>, &'static str> {
+    match confirm() {
+        Ok(until) => Ok(Some(until)),
+        Err(_) if quota_exhausted => Ok(None),
+        Err(reason) => Err(reason),
+    }
+}
+
 /// 限流是否其实是额度用尽：读当前号用量，命中门槛才放行换号，并返回应冷却到的重置时刻。
 /// 不满足时返回原因，调用方直接透传原错误，避免临时限流误冷却账号。
 fn rate_limit_exhausted_reset_at(
@@ -1826,6 +1845,7 @@ mod tests {
                     start_time: 1,
                     reset_at_ms: None,
                     rate_limited: false,
+                    quota_exhausted: false,
                 };
                 let pool = if provider.is_key_pool() {
                     QuotaPool::KeyPool(provider, oc_pool(&[("a", "key-a"), ("b", "key-b")]))
@@ -2060,6 +2080,7 @@ mod tests {
                 start_time: 0,
                 reset_at_ms: None,
                 rate_limited: false,
+                quota_exhausted: false,
             };
             let mut changed = false;
             let result = commit_quota_hit(
@@ -3016,6 +3037,25 @@ mod tests {
     }
 
     #[test]
+    fn explicit_quota_message_switches_without_usage_confirmation() {
+        // 正文写明用尽：读数只定冷却时间，说没用尽或读不到都放行。
+        assert_eq!(rate_limit_reset_at(true, || Ok(7)), Ok(Some(7)));
+        assert_eq!(
+            rate_limit_reset_at(true, || Err("rate-limit-not-exhausted")),
+            Ok(None)
+        );
+        assert_eq!(
+            rate_limit_reset_at(true, || Err("usage-unavailable")),
+            Ok(None)
+        );
+        // 没有明确措辞：仍按读数确认，临时限流不换号。
+        assert_eq!(
+            rate_limit_reset_at(false, || Err("usage-unavailable")),
+            Err("usage-unavailable")
+        );
+    }
+
+    #[test]
     fn usage_guard_picks_candidate_with_most_remaining() {
         let now = 55_000u64;
         let key_a = unique_usage_key("most-a");
@@ -3130,6 +3170,7 @@ mod tests {
                 start_time: 1,
                 reset_at_ms: None,
                 rate_limited: false,
+                quota_exhausted: false,
             },
             QuotaPool::KeyPool(
                 Provider::Opencode,

@@ -21,6 +21,9 @@ const KEY_POOLS = {
     handshakeKey: 'minimaxCn',
     routes: ['minimax-cn'],
     label: 'MiniMax-CN',
+    // 只有 MiniMax 把套餐额度用尽报成 429 且正文写明（2067 用量上限、2056 用量达到上限、1008 余额不足）；
+    // 1002 / 2062 这类临时限流不含这些词。别的账号池不套用这条判断，仍按用量读数确认。
+    quotaExhaustedText: /用量上限|用量达到上限|余额不足/,
   },
 };
 const POOL_BY_ROUTE = new Map();
@@ -458,11 +461,20 @@ export function createAccountSwitchPlugin(deps = {}) {
       const pass = () => (typeof next === 'function' ? next() : undefined);
       const reason = payload?.reason;
       const provider = payload?.config?.provider;
-      // RATE_LIMIT（429）也上报：MiniMax 等把套餐额度用尽报成限流，broker 读用量确认后才换号。
+      // RATE_LIMIT（429）也上报：MiniMax 等把套餐额度用尽报成限流，由 broker 按用量读数或正文措辞确认后换号。
       const code = reason?.failure?.code;
       if (reason?.kind !== 'error' || (code !== 'QUOTA' && code !== 'RATE_LIMIT') || !isManaged(provider)) {
         return pass();
       }
+      // 放弃换号的每个分支都留一行内核日志（含 broker 给的原因）：否则下次只能靠猜。
+      const skip = (detail) => {
+        try {
+          ctx.logger?.warn?.(`account-switch: ${provider} ${detail}`);
+        } catch {
+          // 日志不能反过来打断这一轮。
+        }
+        return pass();
+      };
       const pool = POOL_BY_ROUTE.get(provider);
       const handshakeKey = pool ? pool.handshakeKey : 'chatgpt';
       const poolKey = pool ? pool.poolKey : 'chatgpt';
@@ -472,12 +484,12 @@ export function createAccountSwitchPlugin(deps = {}) {
           handshake = handshake.then(reportHandshake);
           ready = await handshake;
         }
-        if (!ready?.ok || ready[handshakeKey] !== true) return pass();
+        if (!ready?.ok || ready[handshakeKey] !== true) return skip('限额事件未切换：握手未就绪');
         if (pool && (!hasCredentials(getCredentials()) || !configuredPoolRefs(ctx, pool)?.refs)) {
-          return pass();
+          return skip('限额事件未切换：凭据能力或模型配置不可用');
         }
       } catch {
-        return pass();
+        return skip('限额事件未切换：握手或读取模型配置异常');
       }
       const stepKey = `${payload?.agent?.id ?? 'unknown'}:${payload?.turn ?? 0}:${payload?.step ?? 0}`;
       const used = stepRetries.get(stepKey) ?? 0;
@@ -494,12 +506,14 @@ export function createAccountSwitchPlugin(deps = {}) {
           attemptId: payload?.attemptId ?? '',
           startTime: payload?.startTime ?? 0,
           rateLimited: code === 'RATE_LIMIT',
+          // 本池正文已写明额度用尽：用量读数滞后或读不到都不该拦住换号，交给 broker 决定冷却时间。
+          quotaExhausted: code === 'RATE_LIMIT' && Boolean(pool?.quotaExhaustedText?.test(reason?.failure?.message ?? '')),
         });
       } catch {
-        return pass();
+        return skip('限额事件未切换：broker 不可达');
       }
       if (!decision?.retry) {
-        return pass();
+        return skip(`限额事件未切换：${decision?.reason ?? 'broker 无响应'}`);
       }
       if (typeof decision.accountCount === 'number' && decision.accountCount > 0) {
         knownAccountCounts.set(poolKey, decision.accountCount);
