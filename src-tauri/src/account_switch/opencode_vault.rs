@@ -1,5 +1,6 @@
 //! API Key 加密凭据库：OpenCode 用 `shell/<mode>/account-switch/opencode-keys.bin`，
-//! MiniMax 国内站用 `shell/<mode>/account-switch/minimax-cn-keys.bin`。
+//! MiniMax 国内站用 `shell/<mode>/account-switch/minimax-cn-keys.bin`，OpenDesign 用
+//! `shell/<mode>/account-switch/opendesign-keys.bin`。
 //! 复用 `openai::vault` 的 XOV1 AES-256-GCM 封装与系统钥匙串文件密钥。
 
 use std::collections::HashMap;
@@ -29,6 +30,14 @@ pub(crate) const MINIMAX_CN_VAULT: VaultKind = VaultKind {
     id_prefix: "mmcn-",
 };
 
+/// OpenDesign 一个账号对应一个订阅工作区：`api_key` 是模型网关推理 Key，
+/// `control_key` / `workspace_id` 是控制面额度凭据，只留在壳侧 vault。
+pub(crate) const OPENDESIGN_VAULT: VaultKind = VaultKind {
+    label: "OpenDesign",
+    file_name: "opendesign-keys.bin",
+    id_prefix: "od-",
+};
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct OpencodeAccount {
@@ -37,6 +46,29 @@ pub(crate) struct OpencodeAccount {
     pub(crate) api_key: String,
     #[serde(default)]
     pub(crate) added_at: u64,
+    /// 仅 OpenDesign 使用：控制面凭据（`vela_ctrl_…`），不进入 DSH 模型凭据层。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) control_key: Option<String>,
+    /// 仅 OpenDesign 使用：账号所属工作区 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace_id: Option<String>,
+}
+
+impl OpencodeAccount {
+    /// 额度查询用的凭据：OpenDesign 是 control key + workspace，其余池是 API Key。
+    /// OpenDesign 组合串只在本进程内流转，绝不落盘或写日志。
+    pub(crate) fn quota_key(&self, provider: super::broker::Provider) -> Option<String> {
+        if provider == super::broker::Provider::Opendesign {
+            let control = self.control_key.as_deref()?.trim();
+            let workspace = self.workspace_id.as_deref()?.trim();
+            if control.is_empty() || workspace.is_empty() {
+                return None;
+            }
+            return Some(format!("{control}\n{workspace}"));
+        }
+        let key = self.api_key.trim();
+        (!key.is_empty()).then(|| key.to_string())
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -230,6 +262,8 @@ pub(crate) fn add_account_with_kind(
         label: clean_label,
         api_key: key_trimmed.to_string(),
         added_at: super::state::now_ms(),
+        control_key: None,
+        workspace_id: None,
     };
     accounts.entries.insert(entry.id.clone(), entry.clone());
     save_accounts_for(kind, path, &file_key, &accounts)?;

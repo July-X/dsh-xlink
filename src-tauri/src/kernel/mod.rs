@@ -13,6 +13,7 @@ pub(crate) mod mcode_install;
 #[cfg(windows)]
 pub(crate) mod mcode_job;
 pub(crate) mod mcode_service;
+pub(crate) mod opendesign_wiring;
 // 仅非 Windows：MiniMax 子进程树跟踪与停止确认（Unix 没有 Job Object）。
 #[cfg(not(windows))]
 pub(crate) mod mcode_tree;

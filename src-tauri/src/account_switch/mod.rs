@@ -3,6 +3,7 @@
 pub(crate) mod broker;
 pub(crate) mod cmd;
 pub(crate) mod opencode_vault;
+pub(crate) mod opendesign;
 pub(crate) mod state;
 
 pub(crate) const MAX_ACCOUNTS_PER_PROVIDER: usize = 2;

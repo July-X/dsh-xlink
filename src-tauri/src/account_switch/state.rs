@@ -15,7 +15,8 @@ pub(crate) const USAGE_GUARD_DEFAULT_PERCENT: u8 = 80;
 pub(crate) const USAGE_GUARD_5H_MS: u64 = 5 * 60 * 60 * 1000;
 pub(crate) const USAGE_GUARD_7D_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const USAGE_GUARD_CACHE_TTL_MS: u64 = 60 * 1000;
-pub(crate) const DEFAULT_RELAY_ORDER: [&str; 3] = ["chatgpt", "opencode", "minimaxCn"];
+pub(crate) const DEFAULT_RELAY_ORDER: [&str; 4] =
+    ["chatgpt", "opencode", "minimaxCn", "opendesign"];
 
 fn default_usage_guard_percent() -> u8 {
     USAGE_GUARD_DEFAULT_PERCENT
@@ -67,6 +68,8 @@ pub(crate) struct RelayTargets {
     pub(crate) opencode: Option<RelayTarget>,
     #[serde(default, alias = "minimax_cn", skip_serializing_if = "Option::is_none")]
     pub(crate) minimax_cn: Option<RelayTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) opendesign: Option<RelayTarget>,
 }
 
 impl RelayTargets {
@@ -75,6 +78,7 @@ impl RelayTargets {
             Provider::Chatgpt => self.chatgpt.as_ref(),
             Provider::Opencode => self.opencode.as_ref(),
             Provider::MinimaxCn => self.minimax_cn.as_ref(),
+            Provider::Opendesign => self.opendesign.as_ref(),
         }
     }
 }
@@ -109,6 +113,8 @@ pub(crate) struct ProviderLists {
     pub(crate) opencode: Vec<String>,
     #[serde(default)]
     pub(crate) minimax_cn: Vec<String>,
+    #[serde(default)]
+    pub(crate) opendesign: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -120,6 +126,8 @@ pub(crate) struct ProviderCooldowns {
     pub(crate) opencode: HashMap<String, u64>,
     #[serde(default)]
     pub(crate) minimax_cn: HashMap<String, u64>,
+    #[serde(default)]
+    pub(crate) opendesign: HashMap<String, u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -131,6 +139,8 @@ pub(crate) struct ProviderTimestamps {
     pub(crate) opencode: Option<u64>,
     #[serde(default)]
     pub(crate) minimax_cn: Option<u64>,
+    #[serde(default)]
+    pub(crate) opendesign: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -163,12 +173,17 @@ pub(crate) struct SwitchState {
     /// MiniMax 国内站独立的用量阈值配置，与 OpenCode 互不干扰。
     #[serde(default)]
     pub(crate) minimax_cn_usage_guard: UsageGuard,
+    /// OpenDesign 独立的用量阈值配置。
+    #[serde(default)]
+    pub(crate) opendesign_usage_guard: UsageGuard,
     /// OpenCode 用量阈值换号后「用到用完再换」的账号 ID；MiniMax-CN 使用独立字段。
     #[serde(default)]
     pub(crate) opencode_usage_guard_hold: Option<String>,
     /// MiniMax 国内站「用到用完再换」的账号 ID。
     #[serde(default)]
     pub(crate) minimax_cn_usage_guard_hold: Option<String>,
+    #[serde(default)]
+    pub(crate) opendesign_usage_guard_hold: Option<String>,
     /// ChatGPT 账号自定义别名（sub -> 别名）；空别名不写入，恢复默认。
     #[serde(default)]
     pub(crate) chatgpt_aliases: HashMap<String, String>,
@@ -198,6 +213,14 @@ pub(crate) struct SwitchState {
     pub(crate) minimax_cn_owned_key_hashes: Vec<String>,
     #[serde(default)]
     pub(crate) minimax_cn_conflict: Option<String>,
+    /// OpenDesign 当前全局 active 账号 ID。
+    #[serde(default)]
+    pub(crate) opendesign_active: Option<String>,
+    /// 已从 OpenDesign vault 移除的 Key 指纹（最多 64 个）。
+    #[serde(default)]
+    pub(crate) opendesign_owned_key_hashes: Vec<String>,
+    #[serde(default)]
+    pub(crate) opendesign_conflict: Option<String>,
     #[serde(default)]
     pub(crate) revision: u64,
     #[serde(default)]
@@ -225,6 +248,7 @@ impl SwitchState {
             Provider::Chatgpt => &self.order.chatgpt,
             Provider::Opencode => &self.order.opencode,
             Provider::MinimaxCn => &self.order.minimax_cn,
+            Provider::Opendesign => &self.order.opendesign,
         }
     }
 
@@ -233,6 +257,7 @@ impl SwitchState {
             Provider::Chatgpt => &mut self.order.chatgpt,
             Provider::Opencode => &mut self.order.opencode,
             Provider::MinimaxCn => &mut self.order.minimax_cn,
+            Provider::Opendesign => &mut self.order.opendesign,
         }
     }
 
@@ -241,6 +266,7 @@ impl SwitchState {
             Provider::Chatgpt => &self.paused.chatgpt,
             Provider::Opencode => &self.paused.opencode,
             Provider::MinimaxCn => &self.paused.minimax_cn,
+            Provider::Opendesign => &self.paused.opendesign,
         }
     }
 
@@ -249,6 +275,7 @@ impl SwitchState {
             Provider::Chatgpt => &mut self.paused.chatgpt,
             Provider::Opencode => &mut self.paused.opencode,
             Provider::MinimaxCn => &mut self.paused.minimax_cn,
+            Provider::Opendesign => &mut self.paused.opendesign,
         }
     }
 
@@ -257,6 +284,7 @@ impl SwitchState {
             Provider::Chatgpt => &self.cooldowns.chatgpt,
             Provider::Opencode => &self.cooldowns.opencode,
             Provider::MinimaxCn => &self.cooldowns.minimax_cn,
+            Provider::Opendesign => &self.cooldowns.opendesign,
         }
     }
 
@@ -265,6 +293,7 @@ impl SwitchState {
             Provider::Chatgpt => &mut self.cooldowns.chatgpt,
             Provider::Opencode => &mut self.cooldowns.opencode,
             Provider::MinimaxCn => &mut self.cooldowns.minimax_cn,
+            Provider::Opendesign => &mut self.cooldowns.opendesign,
         }
     }
 
@@ -273,6 +302,7 @@ impl SwitchState {
             Provider::Chatgpt => self.floors.chatgpt,
             Provider::Opencode => self.floors.opencode,
             Provider::MinimaxCn => self.floors.minimax_cn,
+            Provider::Opendesign => self.floors.opendesign,
         }
     }
 
@@ -281,6 +311,7 @@ impl SwitchState {
             Provider::Chatgpt => self.floors.chatgpt = value,
             Provider::Opencode => self.floors.opencode = value,
             Provider::MinimaxCn => self.floors.minimax_cn = value,
+            Provider::Opendesign => self.floors.opendesign = value,
         }
     }
 
@@ -289,6 +320,7 @@ impl SwitchState {
             Provider::Chatgpt => self.active_changed_at.chatgpt,
             Provider::Opencode => self.active_changed_at.opencode,
             Provider::MinimaxCn => self.active_changed_at.minimax_cn,
+            Provider::Opendesign => self.active_changed_at.opendesign,
         }
     }
 
@@ -297,6 +329,7 @@ impl SwitchState {
             Provider::Chatgpt => self.active_changed_at.chatgpt = value,
             Provider::Opencode => self.active_changed_at.opencode = value,
             Provider::MinimaxCn => self.active_changed_at.minimax_cn = value,
+            Provider::Opendesign => self.active_changed_at.opendesign = value,
         }
     }
 
@@ -306,6 +339,7 @@ impl SwitchState {
             Provider::Chatgpt => None,
             Provider::Opencode => self.opencode_active.as_deref(),
             Provider::MinimaxCn => self.minimax_cn_active.as_deref(),
+            Provider::Opendesign => self.opendesign_active.as_deref(),
         }
     }
 
@@ -314,6 +348,7 @@ impl SwitchState {
             Provider::Chatgpt => {}
             Provider::Opencode => self.opencode_active = value,
             Provider::MinimaxCn => self.minimax_cn_active = value,
+            Provider::Opendesign => self.opendesign_active = value,
         }
     }
 
@@ -322,6 +357,7 @@ impl SwitchState {
             Provider::Chatgpt => &[],
             Provider::Opencode => &self.opencode_owned_key_hashes,
             Provider::MinimaxCn => &self.minimax_cn_owned_key_hashes,
+            Provider::Opendesign => &self.opendesign_owned_key_hashes,
         }
     }
 
@@ -333,6 +369,7 @@ impl SwitchState {
             Provider::Chatgpt => None,
             Provider::Opencode => Some(&mut self.opencode_owned_key_hashes),
             Provider::MinimaxCn => Some(&mut self.minimax_cn_owned_key_hashes),
+            Provider::Opendesign => Some(&mut self.opendesign_owned_key_hashes),
         }
     }
 
@@ -341,6 +378,7 @@ impl SwitchState {
             Provider::Chatgpt => None,
             Provider::Opencode => self.opencode_conflict.as_deref(),
             Provider::MinimaxCn => self.minimax_cn_conflict.as_deref(),
+            Provider::Opendesign => self.opendesign_conflict.as_deref(),
         }
     }
 
@@ -349,6 +387,7 @@ impl SwitchState {
             Provider::Chatgpt => {}
             Provider::Opencode => self.opencode_conflict = value,
             Provider::MinimaxCn => self.minimax_cn_conflict = value,
+            Provider::Opendesign => self.opendesign_conflict = value,
         }
     }
 
@@ -356,6 +395,7 @@ impl SwitchState {
         match provider {
             Provider::Chatgpt | Provider::Opencode => &self.usage_guard,
             Provider::MinimaxCn => &self.minimax_cn_usage_guard,
+            Provider::Opendesign => &self.opendesign_usage_guard,
         }
     }
 
@@ -363,6 +403,7 @@ impl SwitchState {
         match provider {
             Provider::Chatgpt | Provider::Opencode => &mut self.usage_guard,
             Provider::MinimaxCn => &mut self.minimax_cn_usage_guard,
+            Provider::Opendesign => &mut self.opendesign_usage_guard,
         }
     }
 
@@ -372,6 +413,7 @@ impl SwitchState {
             Provider::Chatgpt => None,
             Provider::Opencode => self.opencode_usage_guard_hold.as_deref(),
             Provider::MinimaxCn => self.minimax_cn_usage_guard_hold.as_deref(),
+            Provider::Opendesign => self.opendesign_usage_guard_hold.as_deref(),
         }
     }
 
@@ -380,6 +422,7 @@ impl SwitchState {
             Provider::Chatgpt => {}
             Provider::Opencode => self.opencode_usage_guard_hold = value,
             Provider::MinimaxCn => self.minimax_cn_usage_guard_hold = value,
+            Provider::Opendesign => self.opendesign_usage_guard_hold = value,
         }
     }
 }
@@ -771,7 +814,10 @@ mod tests {
         let old: SwitchState = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(old.enabled);
         assert!(!old.relay.enabled);
-        assert_eq!(old.relay.order, vec!["chatgpt", "opencode", "minimaxCn"]);
+        assert_eq!(
+            old.relay.order,
+            vec!["chatgpt", "opencode", "minimaxCn", "opendesign"]
+        );
         assert_eq!(old.relay.targets, RelayTargets::default());
 
         let mut st = SwitchState::default();
@@ -790,7 +836,7 @@ mod tests {
         assert_eq!(json["relay"]["enabled"], true);
         assert_eq!(
             json["relay"]["order"],
-            serde_json::json!(["chatgpt", "opencode", "minimaxCn"])
+            serde_json::json!(["chatgpt", "opencode", "minimaxCn", "opendesign"])
         );
         assert_eq!(json["relay"]["targets"]["minimaxCn"]["route"], "minimax-cn");
         assert!(json["relay"]["targets"]["minimaxCn"]

@@ -19,11 +19,12 @@ const defaultKeySection = () => ({
 
 const defaultUsageGuard = () => ({ enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 });
 
-export const RELAY_PROVIDERS = ['chatgpt', 'opencode', 'minimaxCn'];
+export const RELAY_PROVIDERS = ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
 export const RELAY_DEFAULT_ROUTES = {
   chatgpt: 'xlink-openai-chatgpt',
   opencode: 'opencode',
   minimaxCn: 'minimax-cn',
+  opendesign: 'xlink-opendesign',
 };
 
 export const defaultRelay = () => ({
@@ -34,6 +35,7 @@ export const defaultRelay = () => ({
     chatgpt: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
     opencode: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
     minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+    opendesign: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
   },
   catalogs: {},
 });
@@ -116,10 +118,12 @@ export const accountsStore = reactive({
   lastError: '',
   usageGuard: defaultUsageGuard(),
   minimaxCnUsageGuard: defaultUsageGuard(),
+  opendesignUsageGuard: defaultUsageGuard(),
   relay: defaultRelay(),
   chatgpt: { readError: null, activeId: null, accounts: [] },
   opencode: defaultKeySection(),
   minimaxCn: defaultKeySection(),
+  opendesign: defaultKeySection(),
 });
 
 let readRevision = 0;
@@ -169,6 +173,7 @@ function applyDashboard(data) {
     : (data?.lastResult ? [data.lastResult] : []);
   accountsStore.usageGuard = normalizeUsageGuard(data?.usageGuard);
   accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
+  accountsStore.opendesignUsageGuard = normalizeUsageGuard(data?.opendesignUsageGuard);
   accountsStore.relay = normalizeRelay(data?.relay);
   accountsStore.chatgpt = {
     readError: data?.chatgpt?.readError ?? null,
@@ -177,6 +182,7 @@ function applyDashboard(data) {
   };
   accountsStore.opencode = normalizeKeySection(data?.opencode);
   accountsStore.minimaxCn = normalizeKeySection(data?.minimaxCn);
+  accountsStore.opendesign = normalizeKeySection(data?.opendesign);
 }
 
 function applyStatus(status) {
@@ -262,6 +268,12 @@ export const setRelay = (enabled, order, targets) =>
   runDashboardAction('更新跨厂商接力', () =>
     invoke('account_switch_set_relay', { enabled, order, targets }));
 
+// OpenDesign vela 设备码登录：开始返回 userCode/授权页，轮询成功时后端已落盘账号。
+export const startOpendesignLogin = () => invoke('opendesign_login_start');
+export const pollOpendesignLogin = (flowId) => invoke('opendesign_login_poll', { flowId });
+export const cancelOpendesignLogin = (flowId) =>
+  flowId ? invoke('opendesign_login_cancel', { flowId }).catch(() => {}) : Promise.resolve();
+
 export const setAccountAlias = (provider, id, alias) =>
   runDashboardAction('修改别名', () => invoke('account_switch_set_alias', { provider, id, alias }));
 
@@ -297,6 +309,7 @@ export const logoutAllChatgpt = (expectedAccountCount) =>
 const KEY_PROVIDER_LABELS = {
   opencode: 'OpenCode',
   minimax_cn: 'MiniMax-CN',
+  opendesign: 'OpenDesign',
 };
 
 function keyProviderLabel(provider) {

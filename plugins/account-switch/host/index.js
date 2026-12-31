@@ -25,6 +25,12 @@ const KEY_POOLS = {
     // 1002 / 2062 这类临时限流不含这些词。别的账号池不套用这条判断，仍按用量读数确认。
     quotaExhaustedText: /用量上限|用量达到上限|余额不足/,
   },
+  opendesign: {
+    poolKey: 'opendesign',
+    handshakeKey: 'opendesign',
+    routes: ['xlink-opendesign'],
+    label: 'OpenDesign',
+  },
 };
 const POOL_BY_ROUTE = new Map();
 for (const pool of Object.values(KEY_POOLS)) {
@@ -35,12 +41,13 @@ function isManaged(provider) {
   return MANAGED_CHATGPT.has(provider) || POOL_BY_ROUTE.has(provider);
 }
 
-const RELAY_CATALOG_ROUTES = ['xlink-openai-chatgpt', 'opencode', 'opencode-go', 'minimax-cn'];
+const RELAY_CATALOG_ROUTES = ['xlink-openai-chatgpt', 'opencode', 'opencode-go', 'minimax-cn', 'xlink-opendesign'];
 const RELAY_PROVIDER_KEYS = {
   chatgpt: 'chatgpt',
   opencode: 'opencode',
   minimax_cn: 'minimax_cn',
   minimaxCn: 'minimax_cn',
+  opendesign: 'opendesign',
 };
 const RELAY_TRIGGER_REASONS = new Set([
   'no-other-account',

@@ -16,8 +16,8 @@ function modelServices(routes = DEFAULT_ROUTES, { nativeAuth = {} } = {}) {
   const entries = Object.entries(routes);
   const providers = entries.map(([provider]) => ({
     provider,
-    settingsNs: 'llm-pi-ai',
-    settingsPath: ['providers', provider],
+    settingsNs: provider === 'xlink-opendesign' ? 'xlink-opendesign-provider' : 'llm-pi-ai',
+    settingsPath: provider === 'xlink-opendesign' ? [] : ['providers', provider],
     ...(nativeAuth[provider] ? { nativeAuth: nativeAuth[provider] } : {}),
   }));
   const profiles = Object.fromEntries(entries.map(([provider, ref]) => [
@@ -26,7 +26,17 @@ function modelServices(routes = DEFAULT_ROUTES, { nativeAuth = {} } = {}) {
   ]));
   return {
     llm: { listConfigurableProviders: () => providers },
-    settings: { describe: () => [{ ns: 'llm-pi-ai', value: { providers: profiles } }] },
+    settings: {
+      describe: () => [
+        { ns: 'llm-pi-ai', value: { providers: profiles } },
+        ...(profiles['xlink-opendesign']
+          ? [{
+              ns: 'xlink-opendesign-provider',
+              value: { provider: 'xlink-opendesign', apiKeyEnv: profiles['xlink-opendesign'].apiKeyEnv },
+            }]
+          : []),
+      ],
+    },
   };
 }
 
@@ -66,7 +76,7 @@ function makeHarness({ creds, getCredentials, bridgeHandler, env, routes, modelO
     return {
       ok: true,
       text: async () => JSON.stringify(url.endsWith('/handshake')
-        ? { chatgpt: true, opencode: true, minimaxCn: true, ...out } : out),
+        ? { chatgpt: true, opencode: true, minimaxCn: true, opendesign: true, ...out } : out),
     };
   };
   const apply = createAccountSwitchPlugin({
@@ -881,6 +891,50 @@ test('MiniMax-CN 路由同步独立 Key 并只触发自身的用量保护', asyn
   assert.deepEqual(sync.body.fingerprints, { MINIMAX_CN_API_KEY: sha('sk-old') });
   assert.equal(sync.body.appliedRevision, null);
   assert.equal(values.get('MINIMAX_CN_API_KEY'), 'sk-minimax-new');
+});
+
+test('OpenDesign 路由同步 OPENDESIGN_API_KEY 并用 opendesign 标识上报限额与用量保护', async () => {
+  const { creds, values } = writableOpenCodeCreds(new Map([
+    ['OPENDESIGN_API_KEY', 'sk-od-old'],
+  ]));
+  const { listeners, requests } = makeHarness({
+    creds,
+    routes: { 'xlink-opendesign': 'OPENDESIGN_API_KEY' },
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/usageGuard')) return { switched: false };
+      if (url.endsWith('/sync')) {
+        return {
+          ok: true,
+          revision: 3,
+          accountCount: 2,
+          writes: body.refs.map((ref) => ({ ref, key: 'sk-od-new' })),
+        };
+      }
+      if (url.endsWith('/quotaHit')) return { retry: true, accountCount: 2 };
+      return { ok: true };
+    },
+  });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'xlink-opendesign' } }, async () => {});
+  const guard = requests.find((r) => r.url.endsWith('/usageGuard'));
+  assert.deepEqual(guard.body, { provider: 'xlink-opendesign', instance: 'dsh/default' });
+  const sync = requests.find((r) => r.url.endsWith('/sync'));
+  assert.equal(sync.body.provider, 'xlink-opendesign');
+  assert.deepEqual(sync.body.refs, ['OPENDESIGN_API_KEY']);
+  assert.equal(values.get('OPENDESIGN_API_KEY'), 'sk-od-new');
+
+  const finish = listeners.get('agent/request-finish');
+  const action = await finish({
+    agent: { id: 'od-agent' },
+    turn: 1,
+    step: 1,
+    attemptId: 'od:1:1',
+    startTime: 100,
+    config: { provider: 'xlink-opendesign' },
+    reason: { kind: 'error', failure: { code: 'QUOTA' } },
+  }, async () => undefined);
+  assert.equal(action.kind, 'retry');
+  const quotaHit = requests.find((r) => r.url.endsWith('/quotaHit'));
+  assert.equal(quotaHit.body.provider, 'xlink-opendesign');
 });
 
 test('MiniMax-CN 内置路由未写 apiKeyEnv 时回退唯一原生默认 env，自定义多 env 不猜', async () => {

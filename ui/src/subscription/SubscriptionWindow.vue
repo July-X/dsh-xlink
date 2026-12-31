@@ -52,10 +52,7 @@ const rows = computed(() =>
   providers.value.map((provider) => ({
     provider,
     tiers: provider.kind === 'plan' ? planTierRows(provider) : [],
-    balances:
-      provider.kind === 'balance'
-        ? provider.balances.map((balance) => balanceRow(balance)).filter(Boolean)
-        : [],
+    balances: (provider.balances || []).map((balance) => balanceRow(balance)).filter(Boolean),
     shortState: providerShortState(provider),
     queried: queriedAtLabel(provider),
     queriedCompact: queriedAgeCompact(provider),
@@ -122,7 +119,7 @@ const lastFetched = computed(() => {
 
         <section v-for="row in rows" :key="row.provider.id" class="sub-section">
           <div class="sub-section-head">
-            <h3>{{ row.provider.label }}{{ row.provider.id === 'openai_codex' ? '' : row.provider.kind === 'plan' ? ' 套餐额度' : ' 按量余额' }}</h3>
+            <h3>{{ row.provider.label }}{{ row.provider.plan_name ? ' ' + row.provider.plan_name : '' }}{{ row.provider.id === 'openai_codex' ? '' : row.provider.kind === 'plan' ? ' 套餐额度' : ' 按量余额' }}</h3>
             <span
               v-if="row.queriedCompact"
               class="age-pill"
@@ -157,6 +154,12 @@ const lastFetched = computed(() => {
               </template>
             </div>
             <p v-if="!row.tiers.length && !row.shortState" class="muted sub-empty">暂无窗口数据。</p>
+            <div v-if="row.balances.length" class="sub-balance-list">
+              <div v-for="(item, index) in row.balances" :key="'plan-balance-' + index" class="sub-balance" :title="item.tip">
+                <span class="sub-balance-text">{{ item.main }}</span>
+                <span v-if="item.detail" class="sub-balance-detail">{{ item.detail }}</span>
+              </div>
+            </div>
           </template>
 
           <!-- 余额类（DeepSeek 多币种 / 2api.store 单行剩余额度）：主行总额 +

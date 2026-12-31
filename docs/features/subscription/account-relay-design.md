@@ -85,11 +85,12 @@ fn next_relay_target(
 ```text
 relay: {
   enabled: boolean,
-  order: ["chatgpt", "opencode", "minimaxCn"],
+  order: ["chatgpt", "opencode", "minimaxCn", "opendesign"],
   targets: {
     chatgpt?:   { route: "xlink-openai-chatgpt", model: string, reasoningEffort?: string },
     opencode?:  { route: "opencode" | "opencode-go", model: string, reasoningEffort?: string },
     minimaxCn?: { route: "minimax-cn", model: string, reasoningEffort?: string }
+  opendesign?: { route: "xlink-opendesign", model: string, reasoningEffort?: string }
   }
 }
 ```
@@ -106,13 +107,13 @@ relay: {
 `POST /v1/account-switch/relay`（`src-tauri/src/plugins/builtin/bridge.rs`，与现有四条路由并列，handler 同样校验 `req.instance == scope`）：
 
 ```text
-入参 { instance, current: "chatgpt"|"opencode"|"minimax_cn", visited: string[], reset?: boolean, currentExhausted?: boolean }
+入参 { instance, current: "chatgpt"|"opencode"|"minimax_cn"|"opendesign", visited: string[], reset?: boolean, currentExhausted?: boolean }
 返回 { next?: { provider, route, model, reasoningEffort? }, reason, skipped?: string[] }
 ```
 
 原因码：`ok`、`relay-disabled`、`instance-mismatch`、`unmanaged-provider`、`current-usable`、`state-untrusted`、`no-target`、`all-visited`、`no-usable-account`。
 
-- `current`、`visited` 同时接受 `minimax_cn` 与 `minimaxCn`；返回的 `next.provider` 用配置键（`chatgpt` / `opencode` / `minimaxCn`）。
+- `current`、`visited` 同时接受 `minimax_cn` 与 `minimaxCn`；返回的 `next.provider` 用配置键（`chatgpt` / `opencode` / `minimaxCn` / `opendesign`）。OpenDesign 路由固定 `xlink-opendesign`。
 - `currentExhausted: true` 由插件在额度失败触发接力时上报：内齿轮关闭时当前账号不会被记冷却，broker 据此跳过 `usable(current)` 检查，保证两个开关独立；reset 忽略该字段。
 - `reset: true` 是任务结束复位用的向后兼容扩展：忽略 current 之后的游标，从环首取第一个可用目标；环首就是当前厂商时返回 `current-usable`。复位不写切换历史。
 - `skipped` 列出扫描时因未配置接力模型而跳过的厂商（配置键），供插件写内核日志。
@@ -120,7 +121,7 @@ relay: {
 ### 5.2 Tauri 命令
 
 - `account_switch_set_relay(enabled, order, targets)` → 返回 `AccountSwitchDashboard`。
-- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn: { usableAccounts, catalogOk, catalogReason } }, catalogs }`（当前配置 + 各厂商可用账号数 + 目录校验结果 + 最近一次握手目录）。
+- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn, opendesign: { usableAccounts, catalogOk, catalogReason } }, catalogs }`（当前配置 + 各厂商可用账号数 + 目录校验结果 + 最近一次握手目录）。
 - 命令注册到 `src-tauri/src/lib.rs` 与 capability 白名单。
 
 ### 5.3 握手扩展
@@ -153,7 +154,7 @@ catalogs: { "opencode": [{ id, name, efforts: [{ id, name }], defaultEffort? }],
 `ui/src/accounts/AccountsPanel.vue` 策略卡新增一行「跨厂商接力（Beta）」：
 
 - 开关（默认关）。
-- 三个厂商的上下箭头排序（复用现有 `setProviderOrder` 的交互）。
+- 四个厂商（ChatGPT / OpenCode / MiniMax 国内站 / OpenDesign）的上下箭头排序（复用现有 `setProviderOrder` 的交互）。
 - 每个厂商的模型下拉与档位下拉；档位必填（模型没有 `efforts` 时留空），默认项标 `defaultEffort`，无默认项时默认选第一个档位；没配模型的厂商显示「未配置，不参与接力」。
 - 切换记录里显示 `relay-switched`：「A 额度用尽，已接力到 B」；任务结束复位不写切换记录。
 

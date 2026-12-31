@@ -13,11 +13,11 @@ use serde::Serialize;
 use super::credentials::{CredentialSource, ResolvedCredential};
 use super::subscription::{
     self, FetchOutcome, ProviderCacheEntry, SubscriptionCacheDoc, TierView, PROVIDER_MINIMAX_CN,
-    PROVIDER_OPENCODE,
+    PROVIDER_OPENCODE, PROVIDER_OPENDESIGN,
 };
 use crate::account_switch::broker::{provider_lock, Provider};
 use crate::account_switch::opencode_vault::{
-    self, OpencodeAccount, OpencodeAccounts, MINIMAX_CN_VAULT, OPENCODE_VAULT,
+    self, OpencodeAccount, OpencodeAccounts, MINIMAX_CN_VAULT, OPENCODE_VAULT, OPENDESIGN_VAULT,
 };
 use crate::account_switch::state;
 use crate::openai::vault;
@@ -38,6 +38,7 @@ fn pool_spec(provider_id: &str) -> Option<(Provider, opencode_vault::VaultKind)>
     match provider_id {
         PROVIDER_OPENCODE => Some((Provider::Opencode, OPENCODE_VAULT)),
         PROVIDER_MINIMAX_CN => Some((Provider::MinimaxCn, MINIMAX_CN_VAULT)),
+        PROVIDER_OPENDESIGN => Some((Provider::Opendesign, OPENDESIGN_VAULT)),
         _ => None,
     }
 }
@@ -163,6 +164,13 @@ fn refresh_pool_quotas_with(
         return (Vec::new(), dirty);
     }
 
+    // OpenDesign 的额度凭据是 Control Key + workspace；其余池仍用 API Key。
+    let switch_provider = pool_spec(provider_id).map(|(provider, _)| provider);
+    let quota_key = |acct: &OpencodeAccount| -> String {
+        switch_provider
+            .and_then(|provider| acct.quota_key(provider))
+            .unwrap_or_default()
+    };
     let resolved_active_id = configured_active_id
         .filter(|id| ordered_accounts.iter().any(|acct| acct.id == *id))
         .map(str::to_string)
@@ -170,21 +178,25 @@ fn refresh_pool_quotas_with(
             let primary_fp = primary_entry?.credential_fingerprint.as_str();
             ordered_accounts
                 .iter()
-                .find(|acct| subscription::credential_fingerprint(&acct.api_key) == primary_fp)
+                .find(|acct| subscription::credential_fingerprint(&quota_key(acct)) == primary_fp)
                 .map(|acct| acct.id.clone())
         });
 
     let reuses_primary = |acct: &OpencodeAccount| {
         resolved_active_id.as_deref() == Some(acct.id.as_str())
             && primary_entry.is_some_and(|entry| {
-                entry.credential_fingerprint == subscription::credential_fingerprint(&acct.api_key)
+                entry.credential_fingerprint
+                    == subscription::credential_fingerprint(&quota_key(acct))
             })
     };
-    let pool_credential = |acct: &OpencodeAccount| ResolvedCredential {
-        reference: format!("account-pool:{provider_id}:{}", acct.id),
-        value: Some(acct.api_key.clone()),
-        source: CredentialSource::CredentialsYaml,
-        cache_binding: None,
+    let pool_credential = |acct: &OpencodeAccount| {
+        let key = quota_key(acct);
+        ResolvedCredential {
+            reference: format!("account-pool:{provider_id}:{}", acct.id),
+            value: (!key.is_empty()).then_some(key),
+            source: CredentialSource::CredentialsYaml,
+            cache_binding: None,
+        }
     };
 
     // 非活跃账号的查询并发发出：断网 / 代理黑洞时最坏耗时从 30s×N 降到 30s。
@@ -314,6 +326,8 @@ mod tests {
             label: label.to_string(),
             api_key: key.to_string(),
             added_at: 1,
+            control_key: None,
+            workspace_id: None,
         }
     }
 

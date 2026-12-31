@@ -464,6 +464,46 @@ impl KernelAdapter for DshAdapter {
                 eprintln!("{line}");
             }
         }
+        // OpenDesign 模型路由（pi-ai 自定义 provider 行）：与技能接线同一套 patch 纪律，
+        // 失败也不阻断工作台启动；后续登录/账号同步依赖这条路由，失败会记进事件日志。
+        // 旧内核没有 `@deepseek-ai/dsh-llm-pi-ai/provider` 子路径时不写，避免 loader 启动失败。
+        let supports_opendesign = record.kernel_version.as_deref().is_some_and(|version| {
+            let root = crate::kernel::lifecycle::kernel_dir(
+                &crate::kernel::lifecycle::data_dir(&record.kernel_family),
+                version,
+            );
+            crate::kernel::opendesign_wiring::kernel_supports_provider_row(&root)
+        });
+        if supports_opendesign {
+            let current = match std::fs::read_to_string(&patch_yml) {
+                Ok(text) => text,
+                Err(_) => existing.clone(),
+            };
+            match crate::kernel::opendesign_wiring::ensure_opendesign_wiring(&current) {
+                Ok(next) if next != current => {
+                    if let Err(error) =
+                        crate::shell::atomic_write::atomic_write_preserving_permissions(
+                            &patch_yml,
+                            next.as_bytes(),
+                        )
+                    {
+                        let line = format!(
+                            "OpenDesign 路由接线写入失败（{}）：{error}；模型选择器可能看不到 OpenDesign",
+                            patch_yml.display()
+                        );
+                        crate::shell::shell_events::record("opendesign-wiring", &line);
+                        eprintln!("{line}");
+                    }
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    let line =
+                        format!("跳过 OpenDesign 路由接线（{why}）：{}", patch_yml.display());
+                    crate::shell::shell_events::record("opendesign-wiring", &line);
+                    eprintln!("{line}");
+                }
+            }
+        }
         Ok(())
     }
 

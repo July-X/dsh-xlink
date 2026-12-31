@@ -277,8 +277,7 @@ pub fn run() {
             // 内置 pstack 的中文覆盖层：种子/更新后把已安装包里的英文技能正文
             // 按指纹换成中文译本；上游变了的文件保持原文。只改中央库文件，
             // 链接模式立即生效；复制模式随后由 reconcile 按新内容修复。
-            if let Some(locale_root) =
-                crate::skills::pstack_i18n::resolve_locale_root(app.handle())
+            if let Some(locale_root) = crate::skills::pstack_i18n::resolve_locale_root(app.handle())
             {
                 let outcome = crate::skills::pstack_i18n::apply_installed(&locale_root);
                 if outcome.changed {
@@ -717,6 +716,9 @@ pub fn run() {
             account_switch::cmd::key_account_switch,
             account_switch::cmd::key_account_remove,
             account_switch::cmd::key_account_import_current,
+            account_switch::cmd::opendesign_login_start,
+            account_switch::cmd::opendesign_login_poll,
+            account_switch::cmd::opendesign_login_cancel,
             account_switch::cmd::opencode_account_add,
             account_switch::cmd::opencode_account_switch,
             account_switch::cmd::opencode_account_remove,

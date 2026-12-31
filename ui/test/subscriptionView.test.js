@@ -599,3 +599,14 @@ test('标志本体用 currentColor 的 provider 在暗色主题有第二份，�
     assert.ok(existsSync(publicDir + darkFile), `${id} 的暗色版本必须真的存在`);
   }
 });
+
+test('OpenDesign 套餐卡与独立窗口展示档位名和钱包余额', () => {
+  const card = readFileSync(new URL('../src/subscription/SubscriptionUsageCard.vue', import.meta.url), 'utf8');
+  const win = readFileSync(new URL('../src/subscription/SubscriptionWindow.vue', import.meta.url), 'utf8');
+  assert.match(card, /row\.provider\.plan_name/, '套餐卡应展示 OpenDesign 档位名');
+  assert.match(win, /row\.provider\.plan_name/, '独立窗口应展示 OpenDesign 档位名');
+  assert.match(card, /\(provider\.balances \|\| \[\]\)\.map/, 'plan provider 的钱包余额也进入套餐卡');
+  assert.match(win, /\(provider\.balances \|\| \[\]\)\.map/, 'plan provider 的钱包余额也进入独立窗口');
+  assert.match(card, /plan-balance-block/);
+  assert.match(win, /sub-balance-list/);
+});

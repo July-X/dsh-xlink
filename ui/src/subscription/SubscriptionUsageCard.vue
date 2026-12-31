@@ -150,10 +150,7 @@ const planRows = computed(() =>
       provider,
       tiers: provider.kind === 'plan' ? planTierRows(provider) : [],
       accounts: provider.kind === 'plan' ? mapAccountQuotaRows(provider) : [],
-      balances:
-        provider.kind === 'balance'
-          ? provider.balances.map((balance) => balanceCardRow(balance)).filter(Boolean)
-          : [],
+      balances: (provider.balances || []).map((balance) => balanceCardRow(balance)).filter(Boolean),
       shortState: providerShortState(provider),
       queried: queriedAtLabel(provider),
       queriedCompact: queriedAgeCompact(provider),
@@ -359,6 +356,7 @@ watch(
                   <img class="plan-provider-mark" :src="providerLogo(row.provider.id)" alt="" />
                 </span>
                 <span class="plan-provider-name">{{ row.provider.label }}</span>
+                <span v-if="row.provider.plan_name" class="plan-provider-sub">{{ row.provider.plan_name }}</span>
                 <span v-if="row.accounts.length >= 2" class="plan-provider-sub">{{ row.accounts.length }} 个账号</span>
               </span>
               <button
@@ -442,6 +440,22 @@ watch(
                   >
                     {{ resetText(tier) }}
                   </span>
+                </div>
+              </div>
+              <div v-if="row.balances.length" class="plan-balance-block">
+                <div
+                  v-for="(item, index) in row.balances"
+                  :key="'plan-balance-' + index"
+                  :title="item.tip"
+                  class="plan-balance"
+                >
+                  <div class="plan-balance-left">
+                    <span class="plan-balance-label">{{ item.label }}</span>
+                    <span v-if="item.parts.length" class="plan-balance-detail">
+                      <span v-for="part in item.parts" :key="part">{{ part }}</span>
+                    </span>
+                  </div>
+                  <strong class="plan-balance-total">{{ item.total }}</strong>
                 </div>
               </div>
               <!-- 错误归属分区的 provider（OpenAI）的短状态 + ⓘ 点击 tooltip；

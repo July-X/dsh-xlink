@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue';
 import { ArrowDown, ArrowUp, EditPen, InfoFilled, Plus, Refresh, User } from '@element-plus/icons-vue';
-import { confirmDialog } from '../shell/notify.js';
+import { confirmDialog, openExternalLink } from '../shell/notify.js';
 import { openHarnessWindow } from '../store.js';
 import { loadSubscriptionSummary, providerLogo, refreshSubscription, subscription } from '../subscription/subscription.js';
 import { formatAccountQuotaInline, formatProviderQuotaInline } from '../subscription/sessionQuotaStrip.js';
@@ -32,12 +32,15 @@ import {
   setUsageGuard,
   switchChatgptAccount,
   switchKeyAccount,
+  startOpendesignLogin,
+  pollOpendesignLogin,
+  cancelOpendesignLogin,
 } from './accounts.js';
 
 const MAX_ACCOUNTS_PER_PROVIDER = 2;
 
 const POLICY_TIP =
-  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站的当前号达到 5h / 7d（周）阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个。跨厂商接力默认关闭，开启后按顺序在额度用尽时接力到下一厂商的已配置模型；不自动改模型。';
+  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode、MiniMax 国内站与 OpenDesign 的当前号达到 5h / 7d（周）阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个。跨厂商接力默认关闭，开启后按顺序在额度用尽时接力到下一厂商的已配置模型；不自动改模型。';
 
 const RELAY_TIP =
   '默认关闭。开启后，当前厂商没有可用账号时按顺序接力到下一个已配置模型的厂商，任务结束回到环首第一个可用厂商；手动改模型后不再接力或切回。';
@@ -63,6 +66,7 @@ const PROVIDER_LABELS = {
   opencode: 'OpenCode',
   minimax_cn: 'MiniMax（国内站）',
   minimaxCn: 'MiniMax（国内站）',
+  opendesign: 'OpenDesign',
 };
 
 const KEY_SECTIONS = [
@@ -113,6 +117,30 @@ const KEY_SECTIONS = [
     labelPlaceholder: '例如：国内主号 / 备用号',
     keyPlaceholder: '输入后加密保存，不会回显明文',
   },
+  {
+    key: 'opendesign',
+    provider: 'opendesign',
+    subscriptionId: 'opendesign',
+    title: 'OpenDesign',
+    hint: 'vela 登录',
+    addLabel: '连接 OpenDesign',
+    guardStoreKey: 'opendesignUsageGuard',
+    guardScope: '仅 OpenDesign · 需开启上方自动切换',
+    guardAriaLabel: '按用量提前切换 OpenDesign 账号',
+    guardHint:
+      '默认 80%。Go 有 5h / 7d 窗口，Plus 及以上只有 7d；缺席窗口自动跳过。当前号达到阈值就换到剩余额度最多的号，查询失败时保留原账号。',
+    thresholdLabels: ['5h ≥', '周 ≥'],
+    emptyText:
+      '尚未连接 OpenDesign 订阅。点击「连接 OpenDesign」走 vela 登录，授权后自动保存推理 Key 与额度凭据并加密存储。',
+    unmanagedText: '',
+    readErrorPrefix: 'OpenDesign 凭据库读取失败，请刷新重试。',
+    conflictPrefix: '凭据冲突已暂停自动切换',
+    removeTitle: '移除 OpenDesign 订阅',
+    dialogTitle: '连接 OpenDesign',
+    dialogDescription: '',
+    labelPlaceholder: '',
+    keyPlaceholder: '',
+  },
 ];
 
 const keySections = KEY_SECTIONS;
@@ -124,14 +152,136 @@ const renameOpen = ref(false);
 const renameTarget = ref(null);
 const renameAlias = ref('');
 const relayRouteDrafts = ref({});
+const odLogin = ref({
+  open: false,
+  starting: false,
+  flowId: '',
+  userCode: '',
+  activationUrl: '',
+  error: '',
+  expiresAtMs: 0,
+  pollIntervalMs: 2000,
+});
+let odPollTimer = null;
+let odDisposed = false;
+
+function stopOpendesignPolling() {
+  if (odPollTimer) {
+    clearTimeout(odPollTimer);
+    odPollTimer = null;
+  }
+}
+
+function scheduleOpendesignPoll(delay) {
+  stopOpendesignPolling();
+  odPollTimer = setTimeout(() => {
+    odPollTimer = null;
+    void pollOpendesignLoginOnce();
+  }, Math.max(1000, Number(delay) || 2000));
+}
+
+function cancelOpendesignLoginDialog() {
+  stopOpendesignPolling();
+  const flowId = odLogin.value.flowId;
+  odLogin.value.flowId = '';
+  odLogin.value.open = false;
+  if (flowId) void cancelOpendesignLogin(flowId);
+}
+
+function onOpendesignDialogClosed() {
+  stopOpendesignPolling();
+  const flowId = odLogin.value.flowId;
+  odLogin.value.flowId = '';
+  if (flowId) void cancelOpendesignLogin(flowId);
+  odLogin.value.error = '';
+  odLogin.value.starting = false;
+  odLogin.value.userCode = '';
+  odLogin.value.activationUrl = '';
+}
+
+function odLoginErrorText(error) {
+  const text = typeof error === 'string' ? error : error?.message || String(error);
+  return text.replace(/^Error:\s*/, '') || 'OpenDesign 登录失败';
+}
+
+async function openOpendesignLogin() {
+  if (odLogin.value.starting) return;
+  stopOpendesignPolling();
+  odLogin.value = {
+    open: true,
+    starting: true,
+    flowId: '',
+    userCode: '',
+    activationUrl: '',
+    error: '',
+    expiresAtMs: 0,
+    pollIntervalMs: 2000,
+  };
+  try {
+    const res = await startOpendesignLogin();
+    if (odDisposed) {
+      if (res?.flowId) void cancelOpendesignLogin(res.flowId);
+      return;
+    }
+    odLogin.value.flowId = res?.flowId || '';
+    odLogin.value.userCode = res?.userCode || '';
+    odLogin.value.activationUrl = res?.activationUrl || '';
+    odLogin.value.expiresAtMs = Number(res?.expiresAtMs) || 0;
+    odLogin.value.pollIntervalMs = Number(res?.pollIntervalMs) || 2000;
+    if (!odLogin.value.flowId || !odLogin.value.userCode) {
+      throw new Error('OpenDesign 登录响应缺少设备码');
+    }
+    scheduleOpendesignPoll(odLogin.value.pollIntervalMs);
+  } catch (error) {
+    odLogin.value.flowId = '';
+    odLogin.value.error = odLoginErrorText(error);
+  } finally {
+    odLogin.value.starting = false;
+  }
+}
+
+async function pollOpendesignLoginOnce() {
+  const flowId = odLogin.value.flowId;
+  if (!flowId) return;
+  if (odLogin.value.expiresAtMs && Date.now() >= odLogin.value.expiresAtMs) {
+    odLogin.value.flowId = '';
+    stopOpendesignPolling();
+    void cancelOpendesignLogin(flowId);
+    odLogin.value.error = 'OpenDesign 授权已过期，请重新发起';
+    return;
+  }
+  try {
+    const res = await pollOpendesignLogin(flowId);
+    if (odDisposed || odLogin.value.flowId !== flowId) return;
+    if (res?.status === 'success') {
+      odLogin.value.flowId = '';
+      stopOpendesignPolling();
+      odLogin.value.open = false;
+      await loadAccounts();
+      loadSubscriptionSummary();
+      return;
+    }
+    scheduleOpendesignPoll(odLogin.value.pollIntervalMs);
+  } catch (error) {
+    if (odDisposed || odLogin.value.flowId !== flowId) return;
+    odLogin.value.flowId = '';
+    stopOpendesignPolling();
+    odLogin.value.error = odLoginErrorText(error);
+  }
+}
 
 let dispose;
 onMounted(() => {
+  odDisposed = false;
   dispose = followAccounts();
   loadSubscriptionSummary();
 });
 onUnmounted(() => {
+  odDisposed = true;
   dispose?.();
+  stopOpendesignPolling();
+  const flowId = odLogin.value.flowId;
+  if (flowId) void cancelOpendesignLogin(flowId);
 });
 
 function refreshAll() {
@@ -243,6 +393,10 @@ function chatLabel(item) {
 }
 
 function openAdd(section) {
+  if (section.provider === 'opendesign') {
+    void openOpendesignLogin();
+    return;
+  }
   addSection.value = section;
   addOpen.value = true;
 }
@@ -509,7 +663,7 @@ async function onSubmitAdd({ label, apiKey }) {
               :class="instanceReady(cap) ? 'is-ready' : 'is-unsupported'"
             >
               {{ cap.instance }} · {{ !instanceReady(cap) ? '当前内核仅支持手动切换'
-                : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，OpenCode / MiniMax 暂不支持自动同步' }}
+                : cap.preStep && cap.credentialsReady ? '自动切换就绪' : '仅 ChatGPT 自动切换就绪，其余服务商暂不支持自动同步' }}
             </span>
           </div>
         </div>
@@ -869,7 +1023,7 @@ async function onSubmitAdd({ label, apiKey }) {
                   :precision="0"
                   :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
                   controls-position="right"
-                  aria-label="5 小时额度已用百分比阈值"
+                  :aria-label="section.key === 'opendesign' ? 'OpenDesign 5 小时额度已用百分比阈值' : '5 小时额度已用百分比阈值'"
                   @change="value => onThresholdChange(section, 'fiveHourPercent', value)"
                 />
                 <span>%</span>
@@ -885,7 +1039,7 @@ async function onSubmitAdd({ label, apiKey }) {
                   :precision="0"
                   :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
                   controls-position="right"
-                  :aria-label="section.key === 'minimaxCn' ? '周额度已用百分比阈值' : '7 天额度已用百分比阈值'"
+                  :aria-label="section.key === 'opendesign' ? 'OpenDesign 周额度已用百分比阈值' : section.key === 'minimaxCn' ? '周额度已用百分比阈值' : '7 天额度已用百分比阈值'"
                   @change="value => onThresholdChange(section, 'sevenDayPercent', value)"
                 />
                 <span>%</span>
@@ -1071,6 +1225,51 @@ async function onSubmitAdd({ label, apiKey }) {
       <template #footer>
         <el-button :disabled="accountsStore.busy" @click="renameOpen = false">取消</el-button>
         <el-button type="primary" :loading="accountsStore.busy" :disabled="accountsStore.busy" @click="submitRename">保存</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog
+      v-model="odLogin.open"
+      title="连接 OpenDesign"
+      width="min(460px, 92vw)"
+      append-to-body
+      :close-on-click-modal="false"
+      :close-on-press-escape="!odLogin.starting"
+      :show-close="!odLogin.starting"
+      @closed="onOpendesignDialogClosed"
+    >
+      <div class="accounts-dialog-body od-login">
+        <p v-if="odLogin.starting" class="od-login__hint">正在向 OpenDesign 申请设备码…</p>
+        <template v-else-if="odLogin.error">
+          <el-alert :title="odLogin.error" type="warning" :closable="false" show-icon class="accounts-alert" />
+          <p class="od-login__hint">如问题持续，请取消后重新发起。</p>
+        </template>
+        <template v-else>
+          <p class="od-login__hint">已在系统浏览器打开官方授权页，请确认下方设备码完成 vela 登录：</p>
+          <div class="od-login__code" aria-label="OpenDesign 设备码">{{ odLogin.userCode }}</div>
+          <el-button
+            v-if="odLogin.activationUrl"
+            size="small"
+            text
+            type="primary"
+            @click="openExternalLink(odLogin.activationUrl, 'OpenDesign 授权页')"
+          >
+            重新打开授权页
+          </el-button>
+          <p class="od-login__hint">
+            授权完成后本窗口会自动保存订阅并刷新。凭据只保存到本机加密凭据库；Control Key 仅调用只读额度接口，不会发送给模型网关。
+          </p>
+        </template>
+      </div>
+      <template #footer>
+        <el-button :disabled="odLogin.starting" @click="cancelOpendesignLoginDialog">取消</el-button>
+        <el-button
+          v-if="odLogin.error"
+          type="primary"
+          :loading="odLogin.starting"
+          @click="openOpendesignLogin"
+        >
+          重新发起
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -1843,6 +2042,27 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   color: var(--text-secondary);
   font-size: var(--fs-4);
   line-height: 1.5;
+}
+
+:global(.od-login__hint) {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--fs-4);
+  line-height: 1.5;
+}
+
+:global(.od-login__code) {
+  align-self: center;
+  padding: 8px 21px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-7);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  font-variant-numeric: tabular-nums;
+  user-select: all;
 }
 
 .accounts-row__actions {

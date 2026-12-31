@@ -19,6 +19,8 @@ const emptyDashboard = () => ({
   chatgpt: { activeId: null, accounts: [] },
   opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
   minimaxCn: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
+  opendesign: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
+  opendesignUsageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
 });
 
 let invoke = async (command) => {
@@ -58,6 +60,9 @@ const {
   removeChatgptAccount,
   openAccountsTab,
   pendingUsageTab,
+  startOpendesignLogin,
+  pollOpendesignLogin,
+  cancelOpendesignLogin,
 } = await import('../src/accounts/accounts.js');
 
 test('openAccountsTab 切到用量页并标记 accounts 目标页签', () => {
@@ -256,7 +261,7 @@ test('accountsStore 归一 relay 配置，setRelay 提交完整 enabled/order/ta
 
   await loadAccounts();
   assert.equal(accountsStore.relay.enabled, true);
-  assert.deepEqual(accountsStore.relay.order, ['minimaxCn', 'opencode', 'chatgpt']);
+  assert.deepEqual(accountsStore.relay.order, ['minimaxCn', 'opencode', 'chatgpt', 'opendesign']);
   assert.deepEqual(accountsStore.relay.targets, targets);
   assert.equal(accountsStore.relay.providers.opencode.usableAccounts, 0);
   assert.equal(accountsStore.relay.providers.opencode.catalogOk, false);
@@ -287,7 +292,7 @@ test('accountsStore 归一 relay 配置，setRelay 提交完整 enabled/order/ta
   await loadAccounts();
   assert.deepEqual(accountsStore.relay, defaultRelay());
   assert.equal(accountsStore.relay.enabled, false);
-  assert.deepEqual(accountsStore.relay.order, ['chatgpt', 'opencode', 'minimaxCn']);
+  assert.deepEqual(accountsStore.relay.order, ['chatgpt', 'opencode', 'minimaxCn', 'opendesign']);
   assert.deepEqual(accountsStore.relay.targets, {});
   assert.equal(accountsStore.relay.providers.chatgpt.usableAccounts, 0);
   assert.equal(accountsStore.relay.providers.chatgpt.catalogOk, true);
@@ -299,10 +304,62 @@ test('accountsStore 归一 relay 配置，setRelay 提交完整 enabled/order/ta
     targets: { chatgpt: { model: 'x' }, opencode: { route: '', model: '  ' } },
     providers: { chatgpt: { usableAccounts: 3, catalogOk: false, catalogReason: '失效' } },
   });
-  assert.deepEqual(normalized.order, ['opencode', 'chatgpt', 'minimaxCn']);
+  assert.deepEqual(normalized.order, ['opencode', 'chatgpt', 'minimaxCn', 'opendesign']);
   assert.deepEqual(normalized.targets, { chatgpt: { route: 'xlink-openai-chatgpt', model: 'x' } });
   assert.deepEqual(normalized.providers.chatgpt, { usableAccounts: 3, catalogOk: false, catalogReason: '失效' });
   assert.deepEqual(normalized.providers.opencode, { usableAccounts: 0, catalogOk: true, catalogReason: '' });
+});
+
+test('OpenDesign 登录命令透传 flowId，dashboard 归一 OpenDesign 段落与用量保护', async () => {
+  const calls = [];
+  const previous = invoke;
+  invoke = async (command, args = {}) => {
+    calls.push([command, args]);
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    if (command === 'opendesign_login_start') {
+      return {
+        flowId: 'dev-1',
+        userCode: 'ABC123',
+        activationUrl: 'https://open-design.ai/cloud/cli/activate?deviceId=dev-1&userCode=ABC123',
+        expiresAtMs: 123,
+        pollIntervalMs: 2000,
+      };
+    }
+    if (command === 'opendesign_login_poll') return { status: 'pending' };
+    if (command === 'opendesign_login_cancel') return {};
+    return {
+      ...emptyDashboard(),
+      opendesignUsageGuard: { enabled: true, fiveHourPercent: 60, sevenDayPercent: 70 },
+      opendesign: {
+        activeId: 'od-1',
+        conflict: null,
+        unmanagedKeyPresent: false,
+        accounts: [{ id: 'od-1', label: 'OpenDesign · ws', maskedKey: 'sk-…abcd', active: true, paused: false, cooldownUntil: null }],
+      },
+    };
+  };
+  try {
+    await loadAccounts();
+    assert.equal(accountsStore.opendesign.accounts.length, 1);
+    assert.equal(accountsStore.opendesign.activeId, 'od-1');
+    assert.deepEqual(accountsStore.opendesignUsageGuard, { enabled: true, fiveHourPercent: 60, sevenDayPercent: 70 });
+    const start = await startOpendesignLogin();
+    assert.equal(start.flowId, 'dev-1');
+    assert.deepEqual(await pollOpendesignLogin('dev-1'), { status: 'pending' });
+    await cancelOpendesignLogin('dev-1');
+    assert.deepEqual(
+      calls.filter(([command]) => command.startsWith('opendesign_')),
+      [
+        ['opendesign_login_start', {}],
+        ['opendesign_login_poll', { flowId: 'dev-1' }],
+        ['opendesign_login_cancel', { flowId: 'dev-1' }],
+      ]
+    );
+  } finally {
+    invoke = previous;
+  }
 });
 
 test('relayDefaultEffort 优先默认档位，其次第一个档位，无档位列表留空', () => {
@@ -411,7 +468,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
   const stubs = {
     '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
-    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\nexport function formatActionError(a, b) { return String(b || a); }\nexport function toastActionError() {}\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\nexport function openExternalLink() {}\nexport function formatActionError(a, b) { return String(b || a); }\nexport function toastActionError() {}\n',
   };
   const hook = registerHooks({
     load(url, context, next) {
@@ -723,6 +780,28 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
       labelPlaceholder: '例如：国内主号 / 备用号',
       keyPlaceholder: '输入后加密保存，不会回显明文',
     },
+    {
+      key: 'opendesign',
+      provider: 'opendesign',
+      subscriptionId: 'opendesign',
+      title: 'OpenDesign',
+      hint: 'vela 登录',
+      addLabel: '连接 OpenDesign',
+      guardStoreKey: 'opendesignUsageGuard',
+      guardScope: '仅 OpenDesign · 需开启上方自动切换',
+      guardAriaLabel: '按用量提前切换 OpenDesign 账号',
+      guardHint: '默认 80%。Go 有 5h / 7d 窗口，Plus 及以上只有 7d；缺席窗口自动跳过。',
+      thresholdLabels: ['5h ≥', '周 ≥'],
+      emptyText: '尚未连接 OpenDesign 订阅。点击「连接 OpenDesign」走 vela 登录，授权后自动保存推理 Key 与额度凭据并加密存储。',
+      unmanagedText: '',
+      readErrorPrefix: 'OpenDesign 凭据库读取失败，请刷新重试。',
+      conflictPrefix: '凭据冲突已暂停自动切换',
+      removeTitle: '移除 OpenDesign 订阅',
+      dialogTitle: '连接 OpenDesign',
+      dialogDescription: '',
+      labelPlaceholder: '',
+      keyPlaceholder: '',
+    },
   ];
   const { descriptor } = parse(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'));
   const { code } = compile(descriptor.template.content, {
@@ -732,10 +811,11 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   });
   const render = new Function('Vue', code)(Vue);
 
-  const renderPanel = (sections = {}) => {
+  const renderPanel = (sections = {}, overrides = {}) => {
     const app = Vue.createSSRApp({
       render,
       data: () => ({
+        ...overrides,
         POLICY_TIP: 'tip',
         RELAY_TIP: 'tip',
         relayRouteOptions: ['opencode', 'opencode-go'],
@@ -778,14 +858,17 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
             unmanagedKeyPresent: true,
             accounts: [{ id: 'mmcn-1', label: '国内主号', maskedKey: 'sk-…mm99', active: true, paused: false, cooldownUntil: null }],
           },
+          opendesignUsageGuard: { enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 },
+          opendesign: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: [] },
           relay: {
             enabled: false,
-            order: ['chatgpt', 'opencode', 'minimaxCn'],
+            order: ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'],
             targets: {},
             providers: {
               chatgpt: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
               opencode: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
               minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+              opendesign: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
             },
             catalogs: {},
           },
@@ -814,7 +897,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         },
         relayOrderList() {
           const order = this.accountsStore.relay?.order;
-          return Array.isArray(order) && order.length > 0 ? order : ['chatgpt', 'opencode', 'minimaxCn'];
+          return Array.isArray(order) && order.length > 0 ? order : ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
         },
         relayTarget(key) {
           return this.accountsStore.relay?.targets?.[key] || null;
@@ -826,7 +909,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         relayRoute(key) {
           const target = this.relayTarget(key);
           if (target?.route) return target.route;
-          return { chatgpt: 'xlink-openai-chatgpt', opencode: 'opencode', minimaxCn: 'minimax-cn' }[key] || '';
+          return { chatgpt: 'xlink-openai-chatgpt', opencode: 'opencode', minimaxCn: 'minimax-cn', opendesign: 'xlink-opendesign' }[key] || '';
         },
         relayCatalog(route) {
           const list = this.accountsStore.relay?.catalogs?.[route];
@@ -882,11 +965,16 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         renameOpen: false,
         renameTarget: null,
         renameAlias: '',
+        odLogin: { open: false, starting: false, flowId: '', userCode: '', activationUrl: '', error: '', expiresAtMs: 0, pollIntervalMs: 2000 },
+        openOpendesignLogin() {},
+        cancelOpendesignLoginDialog() {},
+        onOpendesignDialogClosed() {},
         PROVIDER_LABELS: {
           chatgpt: 'ChatGPT',
           opencode: 'OpenCode',
           minimax_cn: 'MiniMax（国内站）',
           minimaxCn: 'MiniMax（国内站）',
+          opendesign: 'OpenDesign',
         },
         REASON_LABELS: {
           'quota-switched': '额度用尽，已自动切换',
@@ -920,6 +1008,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
         providerLogo: (id) => (id ? `/${id}.svg` : null),
         accountQuotaText: (_id, item) => (item.active ? '5h 已用 33%' : ''),
+        ...overrides,
       }),
     });
     app.component('el-dialog', (attrs, { slots }) => Vue.h('el-dialog', attrs, [...(slots.default?.() ?? []), ...(slots.footer?.() ?? [])]));
@@ -938,7 +1027,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /用量达到阈值，已提前切换/);
   assert.match(html, /mmcn-1 → mmcn-2/);
   assert.match(html, /14:32:38/);
-  assert.match(html, /仅 ChatGPT 自动切换就绪，OpenCode \/ MiniMax 暂不支持自动同步/);
+  assert.match(html, /仅 ChatGPT 自动切换就绪，其余服务商暂不支持自动同步/);
   assert.match(html, /a\*\*\*@example\.com/);
   assert.match(html, /冷却中/);
   assert.match(html, /解除冷却/);
@@ -965,11 +1054,22 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /凭据冲突已暂停自动切换：MINIMAX_CN_API_KEY 冲突/);
   assert.match(html, /2\/2 个账号/);
   assert.match(html, /1\/2 个账号/);
+  assert.match(html, /连接 OpenDesign/);
+  assert.match(html, /尚未连接 OpenDesign 订阅/);
+  const odDialogHtml = await renderPanel({}, {
+    odLogin: { open: true, starting: false, flowId: 'dev-1', userCode: 'ABC123', activationUrl: 'https://open-design.ai/cloud/cli/activate', error: '', expiresAtMs: 0, pollIntervalMs: 2000 },
+  });
+  assert.match(odDialogHtml, /ABC123/);
+  assert.match(odDialogHtml, /Control Key 仅调用只读额度接口/);
+  const odErrorHtml = await renderPanel({}, {
+    odLogin: { open: true, starting: false, flowId: '', userCode: '', activationUrl: '', error: 'OpenDesign 授权被拒绝', expiresAtMs: 0, pollIntervalMs: 2000 },
+  });
+  assert.match(odErrorHtml, /OpenDesign 授权被拒绝/);
   assert.match(html, /title="每个厂商最多配置 2 个账号，请先移除现有账号后再添加"/);
   assert.match(html, /跨厂商接力/);
   assert.match(html, /aria-label="跨厂商接力"/);
   assert.match(html, /当前内核不支持跨厂商接力，请更新内核后再开启/);
-  assert.equal((html.match(/未配置，不参与接力/g) || []).length, 3, '默认三个厂商都未配置模型');
+  assert.equal((html.match(/未配置，不参与接力/g) || []).length, 4, '默认四个厂商都未配置模型');
   const unsupportedRelaySwitch = html.match(/<el-switch(?=[^>]*aria-label="跨厂商接力")[^>]*>/)?.[0] ?? '';
   assert.match(unsupportedRelaySwitch, /\sdisabled/, '当前内核缺少 relay 能力时应禁用接力开关');
 
@@ -977,7 +1077,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
     instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true, relay: true }],
     relay: {
       enabled: true,
-      order: ['opencode', 'chatgpt', 'minimaxCn'],
+      order: ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'],
       targets: {
         opencode: { route: 'opencode', model: 'm1', reasoningEffort: 'high' },
         chatgpt: { route: 'xlink-openai-chatgpt', model: 'gpt-5', reasoningEffort: 'high' },
@@ -986,6 +1086,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         chatgpt: { usableAccounts: 2, catalogOk: true, catalogReason: '' },
         opencode: { usableAccounts: 1, catalogOk: false, catalogReason: '模型不在目录' },
         minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+        opendesign: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
       },
       catalogs: {
         opencode: [{
@@ -1020,7 +1121,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(relayHtml, /label="GPT-5"/);
   assert.match(relayHtml, /label="低"/);
   assert.equal((relayHtml.match(/label="高（默认）"/g) || []).length, 2, '默认档位应标记 defaultEffort');
-  assert.equal((relayHtml.match(/未配置，不参与接力/g) || []).length, 1, '已配置厂商不再显示未配置提示');
+  assert.equal((relayHtml.match(/未配置，不参与接力/g) || []).length, 2, '已配置厂商不再显示未配置提示');
+  assert.ok(relayList.includes('OpenDesign'), '接力列表展示 OpenDesign');
   assert.match(relayHtml, /额度用尽，已跨厂商接力/);
   assert.match(relayHtml, /ChatGPT 额度用尽，已接力到 OpenCode/);
   assert.match(relayHtml, /accounts-history-dot is-ok/);
@@ -1062,7 +1164,7 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   const iconsStub = 'const Icon = () => null;\n' + icons.map((name) => `export const ${name} = Icon;`).join('\n') + '\n';
   const stubs = {
     '/ui/src/store.js': 'export function openHarnessWindow() {}\n',
-    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\nexport function formatActionError(a, b) { return String(b || a); }\nexport function toastActionError() {}\n',
+    '/ui/src/shell/notify.js': 'export async function confirmDialog() { return true; }\nexport function openExternalLink() {}\nexport function formatActionError(a, b) { return String(b || a); }\nexport function toastActionError() {}\n',
   };
   const hook = registerHooks({
     load(url, context, next) {
@@ -1182,6 +1284,16 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
       dashboard = makeDashboard({ minimaxCn: { ...dashboard.minimaxCn, conflict: null } });
       return dashboard;
     }
+    if (command === 'opendesign_login_start') {
+      return {
+        flowId: 'dev-1',
+        userCode: 'ABC123',
+        activationUrl: 'https://open-design.ai/cloud/cli/activate?deviceId=dev-1&userCode=ABC123',
+        expiresAtMs: Date.now() + 60_000,
+        pollIntervalMs: 60_000,
+      };
+    }
+    if (command === 'opendesign_login_cancel') return {};
     return dashboard;
   };
 
@@ -1261,4 +1373,19 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   await Vue.nextTick();
   assert.ok(calls.some(([cmd, args]) => cmd === 'key_account_add'
     && args?.provider === 'minimax_cn' && args.label === '国内新号' && args.apiKey === 'sk-mm-new-7777'));
+
+  // OpenDesign「连接」走 vela 设备码弹窗，展示 userCode，取消会通知后端清理待定登录。
+  const connectBtn = buttonWith('连接 OpenDesign');
+  assert.ok(connectBtn, 'OpenDesign 卡片提供「连接 OpenDesign」按钮');
+  await connectBtn.props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.match(textOf(root), /ABC123/);
+  assert.ok(calls.some(([cmd]) => cmd === 'opendesign_login_start'));
+  const odCancelBtn = buttonWith('取消');
+  assert.ok(odCancelBtn, 'OpenDesign 登录弹窗提供取消按钮');
+  await odCancelBtn.props.onClick();
+  await settle();
+  await Vue.nextTick();
+  assert.ok(calls.some(([cmd, args]) => cmd === 'opendesign_login_cancel' && args?.flowId === 'dev-1'));
 });

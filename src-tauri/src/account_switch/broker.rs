@@ -24,6 +24,7 @@ pub(crate) enum Provider {
     Chatgpt,
     Opencode,
     MinimaxCn,
+    Opendesign,
 }
 
 impl Provider {
@@ -33,6 +34,7 @@ impl Provider {
             "opencode" | "opencode-go" => Some(Self::Opencode),
             // 仅严格匹配国内站路由；`minimax` / `minimax-en` / `minimax-2api` 等绝不纳入。
             "minimax-cn" | "minimax_cn" => Some(Self::MinimaxCn),
+            "xlink-opendesign" | "opendesign" => Some(Self::Opendesign),
             _ => None,
         }
     }
@@ -42,6 +44,7 @@ impl Provider {
             Self::Chatgpt => "chatgpt",
             Self::Opencode => "opencode",
             Self::MinimaxCn => "minimax_cn",
+            Self::Opendesign => "opendesign",
         }
     }
 
@@ -50,6 +53,7 @@ impl Provider {
             Self::Chatgpt => "chatgpt",
             Self::Opencode => "opencode",
             Self::MinimaxCn => "minimaxCn",
+            Self::Opendesign => "opendesign",
         }
     }
 
@@ -65,11 +69,12 @@ impl Provider {
             Self::Chatgpt => "ChatGPT",
             Self::Opencode => "OpenCode",
             Self::MinimaxCn => "MiniMax-CN",
+            Self::Opendesign => "OpenDesign",
         }
     }
 
     pub(crate) fn is_key_pool(self) -> bool {
-        matches!(self, Self::Opencode | Self::MinimaxCn)
+        matches!(self, Self::Opencode | Self::MinimaxCn | Self::Opendesign)
     }
 
     pub(crate) fn vault_kind(self) -> Option<opencode_vault::VaultKind> {
@@ -77,6 +82,7 @@ impl Provider {
             Self::Chatgpt => None,
             Self::Opencode => Some(opencode_vault::OPENCODE_VAULT),
             Self::MinimaxCn => Some(opencode_vault::MINIMAX_CN_VAULT),
+            Self::Opendesign => Some(opencode_vault::OPENDESIGN_VAULT),
         }
     }
 }
@@ -157,10 +163,12 @@ pub(crate) fn provider_lock(provider: Provider) -> &'static Mutex<()> {
     static CHATGPT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static OPENCODE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     static MINIMAX_CN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    static OPENDESIGN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     match provider {
         Provider::Chatgpt => CHATGPT_LOCK.get_or_init(|| Mutex::new(())),
         Provider::Opencode => OPENCODE_LOCK.get_or_init(|| Mutex::new(())),
         Provider::MinimaxCn => MINIMAX_CN_LOCK.get_or_init(|| Mutex::new(())),
+        Provider::Opendesign => OPENDESIGN_LOCK.get_or_init(|| Mutex::new(())),
     }
 }
 
@@ -272,7 +280,7 @@ fn apply_manual_change(
             st.floors.chatgpt = Some(now);
             st.active_changed_at.chatgpt = Some(now);
         }
-        Provider::Opencode | Provider::MinimaxCn => {
+        Provider::Opencode | Provider::MinimaxCn | Provider::Opendesign => {
             st.set_floor_for(provider, Some(now));
             st.set_active_changed_at_for(provider, Some(now));
             st.revision = st.revision.wrapping_add(1);
@@ -367,6 +375,7 @@ pub(crate) fn handle_handshake(scope: &str, body: &[u8]) -> serde_json::Value {
         "chatgpt": entry.ready(Provider::Chatgpt),
         "opencode": entry.ready(Provider::Opencode),
         "minimaxCn": entry.ready(Provider::MinimaxCn),
+        "opendesign": entry.ready(Provider::Opendesign),
         "relay": entry.relay && entry.plugin_handshake });
     if !catalogs.is_empty() {
         rt.catalogs = catalogs;
@@ -852,6 +861,17 @@ fn relay_order(state: &SwitchState) -> Vec<Provider> {
             }
         }
     }
+    // 旧状态文件里的 order 不含后来新增的厂商；追加到末尾，避免升级后永远不参与接力。
+    for provider in [
+        Provider::Chatgpt,
+        Provider::Opencode,
+        Provider::MinimaxCn,
+        Provider::Opendesign,
+    ] {
+        if !order.contains(&provider) {
+            order.push(provider);
+        }
+    }
     order
 }
 
@@ -913,6 +933,7 @@ fn first_relay_scan(
     scan_relay_targets(state, &order, visited, usable)
 }
 
+#[allow(dead_code, reason = "接力纯判定，供单测直接验证环与 visited 语义")]
 pub(crate) fn first_relay_target(
     state: &SwitchState,
     current: Provider,
@@ -943,6 +964,7 @@ fn next_relay_scan(
     scan_relay_targets(state, &order[start..], visited, usable)
 }
 
+#[allow(dead_code, reason = "接力纯判定，供单测直接验证环与 visited 语义")]
 pub(crate) fn next_relay_target(
     state: &SwitchState,
     current: Provider,
@@ -1074,7 +1096,7 @@ fn relay_candidates(provider: Provider, mode: &str) -> Vec<CandidateInfo> {
         .flatten()
         .map(|vault| chatgpt_candidates(&vault.snapshot()))
         .unwrap_or_default(),
-        Provider::Opencode | Provider::MinimaxCn => {
+        Provider::Opencode | Provider::MinimaxCn | Provider::Opendesign => {
             let kind = provider.vault_kind().expect("API Key 池必须有 vault");
             opencode_vault::load_accounts_with_kind(
                 kind,
@@ -1092,14 +1114,19 @@ fn relay_candidates(provider: Provider, mode: &str) -> Vec<CandidateInfo> {
 pub(crate) fn handle_relay(scope: &str, body: &[u8]) -> serde_json::Value {
     let (response, next) = {
         // 固定 provider → state 的全局锁序，避免与命令层/其他 broker 路由互锁。
-        let _guards: Vec<_> = [Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn]
-            .into_iter()
-            .map(|provider| {
-                provider_lock(provider)
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-            })
-            .collect();
+        let _guards: Vec<_> = [
+            Provider::Chatgpt,
+            Provider::Opencode,
+            Provider::MinimaxCn,
+            Provider::Opendesign,
+        ]
+        .into_iter()
+        .map(|provider| {
+            provider_lock(provider)
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        })
+        .collect();
         let mode = crate::shell::settings::current_mode().as_str().to_string();
         let now = now_ms();
         let cache = RefCell::new(HashMap::<Provider, Vec<CandidateInfo>>::new());
@@ -1258,7 +1285,7 @@ pub(crate) fn handle_quota_hit(scope: &str, body: &[u8]) -> serde_json::Value {
                 crate::openai::vault::keyring_get,
             )
             .map(QuotaPool::Chatgpt),
-            Provider::Opencode | Provider::MinimaxCn => {
+            Provider::Opencode | Provider::MinimaxCn | Provider::Opendesign => {
                 let kind = provider.vault_kind().expect("API Key 池必须有 vault");
                 opencode_vault::load_accounts_with_kind(
                     kind,
@@ -1361,7 +1388,9 @@ fn commit_quota_hit(
     };
     let current_active = match provider {
         Provider::Chatgpt => active,
-        Provider::Opencode | Provider::MinimaxCn => st.active_for(provider).map(str::to_string),
+        Provider::Opencode | Provider::MinimaxCn | Provider::Opendesign => {
+            st.active_for(provider).map(str::to_string)
+        }
     };
     let now = now_ms();
     let account_count = candidates.len();
@@ -1581,8 +1610,10 @@ struct UsageReading {
 }
 
 fn usage_reading_from_outcome(outcome: FetchOutcome) -> Option<UsageReading> {
-    let FetchOutcome::Success(ProviderData::Plan { tiers }) = outcome else {
-        return None;
+    let tiers = match outcome {
+        FetchOutcome::Success(ProviderData::Plan { tiers }) => tiers,
+        FetchOutcome::Success(ProviderData::PlanWithBalance { tiers, .. }) => tiers,
+        _ => return None,
     };
     let mut reading = UsageReading::default();
     let mut reliable = false;
@@ -1734,6 +1765,7 @@ fn fetch_key_usage(provider: Provider, key: &str) -> FetchOutcome {
             crate::usage::subscription::PROVIDER_MINIMAX_CN,
             key,
         ),
+        Provider::Opendesign => crate::usage::subscription_opendesign::fetch_plan(key),
         Provider::Chatgpt => unreachable!("ChatGPT 不使用 API Key 用量"),
     }
 }
@@ -1766,7 +1798,7 @@ fn rate_limit_exhausted_reset_at(
     if !provider.is_key_pool() {
         return Err("rate-limit-unverified");
     }
-    let (api_key, fingerprint) = {
+    let (quota_key, fingerprint) = {
         let _state = state::state_lock()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -1776,18 +1808,16 @@ fn rate_limit_exhausted_reset_at(
         }
         let active_id = st.active_for(provider).ok_or("not-signed-in")?;
         let accounts = load_vault().map_err(|_| "vault-unavailable")?;
-        let api_key = accounts
+        let quota_key = accounts
             .entries
             .get(active_id)
-            .ok_or("active-key-unavailable")?
-            .api_key
-            .trim()
-            .to_string();
-        let fingerprint = state::key_fingerprint(&api_key).ok_or("active-key-unavailable")?;
-        (api_key, fingerprint)
+            .and_then(|account| account.quota_key(provider))
+            .ok_or("active-key-unavailable")?;
+        let fingerprint = state::key_fingerprint(&quota_key).ok_or("active-key-unavailable")?;
+        (quota_key, fingerprint)
     };
     let reading =
-        load_usage_reading(&fingerprint, &api_key, now, fetch).ok_or("usage-unavailable")?;
+        load_usage_reading(&fingerprint, &quota_key, now, fetch).ok_or("usage-unavailable")?;
     let exhausted = UsageGuard {
         enabled: true,
         five_hour_percent: USAGE_EXHAUSTED_PERCENT,
@@ -1824,7 +1854,7 @@ fn usage_guard_candidates(
         .filter(|id| !paused.iter().any(|p| p == id))
         .filter(|id| !cooldowns.get(id).is_some_and(|until| *until > now))
         .filter_map(|id| {
-            let key = accounts.entries.get(&id)?.api_key.trim().to_string();
+            let key = accounts.entries.get(&id)?.quota_key(provider)?;
             state::key_fingerprint(&key).map(|_| (id, key))
         })
         .collect()
@@ -1860,7 +1890,10 @@ fn usage_guard_snapshot(
     let Some(entry) = accounts.entries.get(&active_id) else {
         return Err("active-key-unavailable");
     };
-    let Some(fingerprint) = state::key_fingerprint(&entry.api_key) else {
+    let Some(api_key) = entry.quota_key(provider) else {
+        return Err("active-key-unavailable");
+    };
+    let Some(fingerprint) = state::key_fingerprint(&api_key) else {
         return Err("active-key-unavailable");
     };
     if st.usage_guard_hold_for(provider) == Some(active_id.as_str()) {
@@ -1872,7 +1905,7 @@ fn usage_guard_snapshot(
     }
     Ok(UsageGuardSnapshot {
         active_id,
-        api_key: entry.api_key.trim().to_string(),
+        api_key,
         fingerprint,
         revision: st.revision,
         guard: st.usage_guard_for(provider).clone(),
@@ -1976,7 +2009,13 @@ fn handle_usage_guard_for(
     let Some(entry) = accounts.entries.get(&snapshot.active_id) else {
         return usage_guard_reply(false, "state-changed");
     };
-    if state::key_fingerprint(&entry.api_key).as_deref() != Some(snapshot.fingerprint.as_str()) {
+    if entry
+        .quota_key(provider)
+        .as_deref()
+        .and_then(state::key_fingerprint)
+        .as_deref()
+        != Some(snapshot.fingerprint.as_str())
+    {
         return usage_guard_reply(false, "state-changed");
     }
 
@@ -2882,6 +2921,8 @@ mod tests {
             label: id.into(),
             api_key: key.into(),
             added_at: 1,
+            control_key: None,
+            workspace_id: None,
         }
     }
 
@@ -4007,8 +4048,31 @@ mod tests {
             chatgpt: Some(relay_target("xlink-openai-chatgpt", "gpt")),
             opencode: Some(relay_target("opencode-go", "oc-model")),
             minimax_cn: Some(relay_target("minimax-cn", "mm-model")),
+            opendesign: None,
         };
         st
+    }
+
+    #[test]
+    fn relay_ring_moves_from_minimax_to_opendesign_and_stops_at_tail() {
+        let mut st = full_relay_state();
+        st.relay.targets.opendesign = Some(relay_target("xlink-opendesign", "od-model"));
+        let (next, target) = next_relay_target(&st, Provider::MinimaxCn, &[], &|p| {
+            p == Provider::Opendesign
+        })
+        .unwrap();
+        assert_eq!(next, Provider::Opendesign);
+        assert_eq!(next.config_key(), "opendesign");
+        assert_eq!(target.route, "xlink-opendesign");
+        assert_eq!(target.model, "od-model");
+        assert_eq!(
+            next_relay_target(&st, Provider::Opendesign, &[], &|_| false).unwrap_err(),
+            "all-visited"
+        );
+        let (first, _) =
+            first_relay_target(&st, Provider::Opendesign, &[], &|p| p == Provider::Chatgpt)
+                .unwrap();
+        assert_eq!(first, Provider::Chatgpt);
     }
 
     #[test]
@@ -4043,7 +4107,8 @@ mod tests {
         assert_eq!(target.route, "minimax-cn");
         assert_eq!(
             next_relay_target(&st, Provider::MinimaxCn, &[], &|_| false).unwrap_err(),
-            "all-visited"
+            "no-target",
+            "尾部的 OpenDesign 未配置 target，跳过它后按未配置目标分类"
         );
         assert_eq!(
             next_relay_target(
@@ -4053,7 +4118,7 @@ mod tests {
                 &|_| false,
             )
             .unwrap_err(),
-            "all-visited"
+            "no-target"
         );
 
         let mut partial = full_relay_state();
@@ -4303,7 +4368,10 @@ mod tests {
             &state::save_state,
         );
         assert_eq!(response["reason"], "no-usable-account");
-        assert_eq!(response["skipped"], serde_json::json!(["opencode"]));
+        assert_eq!(
+            response["skipped"],
+            serde_json::json!(["opencode", "opendesign"])
+        );
         assert_eq!(next, None);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -53,6 +53,7 @@ use crate::shell::window;
 use crate::usage::credentials::{self as credentials, ResolvedCredential};
 use crate::usage::{
     subscription_antigravity, subscription_api2store, subscription_openai, subscription_opencode,
+    subscription_opendesign,
 };
 
 /// 缓存文档的 schema 版本。v2 起绑定实例 / profile / 凭据指纹。
@@ -92,11 +93,14 @@ pub const PROVIDER_API2STORE: &str = "api2store";
 /// Antigravity（Google）：没有 API Key，额度由用户已启用的 ACP 集成调用官方
 /// CLI 读取（agy usage --json），实现与授权边界见 subscription_antigravity 模块头。
 pub const PROVIDER_ANTIGRAVITY: &str = "antigravity";
+/// OpenDesign 套餐：凭据是壳侧账号 vault 里的 Control Key（不是模型 API Key），
+/// 额度端点见 [`subscription_opendesign`]。
+pub const PROVIDER_OPENDESIGN: &str = "opendesign";
 
 /// 视图里的固定输出顺序：概览卡与独立窗口都按它排列。DeepSeek 是余额类
 /// 数据、更新最直观，放在最前（用户指定的展示顺序）；新接入的 provider
 /// **追加在末尾**，不重排既有分区——卡片位置在两次刷新之间跳行比排在后面更糟。
-const PROVIDER_ORDER: [&str; 8] = [
+const PROVIDER_ORDER: [&str; 9] = [
     PROVIDER_DEEPSEEK,
     PROVIDER_MINIMAX_CN,
     PROVIDER_MINIMAX_EN,
@@ -105,6 +109,7 @@ const PROVIDER_ORDER: [&str; 8] = [
     PROVIDER_OPENCODE,
     PROVIDER_API2STORE,
     PROVIDER_ANTIGRAVITY,
+    PROVIDER_OPENDESIGN,
 ];
 
 /// 缓存条目的凭据状态：凭据可用（含「还没验证过」）。
@@ -140,6 +145,7 @@ fn provider_label(id: &str) -> &'static str {
         PROVIDER_OPENCODE => "opencode",
         PROVIDER_API2STORE => "2api",
         PROVIDER_ANTIGRAVITY => "Antigravity",
+        PROVIDER_OPENDESIGN => "OpenDesign",
         _ => "未知供应商",
     }
 }
@@ -257,6 +263,9 @@ pub struct ProviderCacheEntry {
     pub tiers: Vec<CacheTier>,
     #[serde(default)]
     pub balances: Vec<CacheBalance>,
+    /// 套餐档位显示名（目前仅 OpenDesign 的 preflight 给出）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_name: Option<String>,
 }
 
 /// 缓存文档归属的实例 / profile：切换实例或 profile 后旧文档整体作废。
@@ -335,6 +344,9 @@ pub struct ProviderView {
     pub balances: Vec<BalanceView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<super::subscription_accounts::AccountQuotaView>,
+    /// 套餐档位显示名（目前仅 OpenDesign 提供）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_name: Option<String>,
 }
 
 /// 视图携带的当前实例 / profile：独立窗口与主面板都展示它，避免用户误解
@@ -420,15 +432,20 @@ pub fn subscription_view(provider: Option<&str>, force: bool) -> Result<Subscrip
         let antigravity = (id == PROVIDER_ANTIGRAVITY)
             .then(subscription_antigravity::resolved)
             .flatten();
+        // OpenDesign 的额度凭据来自壳侧账号 vault 的 Control Key，不是模型 Key。
+        let opendesign = (id == PROVIDER_OPENDESIGN)
+            .then(subscription_opendesign::resolved_active)
+            .flatten();
         // 2api.store 的用量端点跟着自定义 provider 那一行的 baseURL 走；其余
         // provider 的查询端点是模块常量，这个值恒为 None 且被忽略。
         let base_url = credentials::binding_base_url(id, &bindings);
-        let credential = match (openai.as_ref(), antigravity.as_ref()) {
-            (Some(usage), _) => {
+        let credential = match (openai.as_ref(), antigravity.as_ref(), opendesign.as_ref()) {
+            (Some(usage), _, _) => {
                 subscription_openai::resolved_credential(usage, codex_usage_enabled)
             }
-            (None, Some(resolved)) => Some(resolved.clone()),
-            (None, None) => credentials::resolve_provider(id, &bindings, &dsh_home),
+            (None, Some(resolved), _) => Some(resolved.clone()),
+            (None, None, Some(resolved)) => Some(resolved.clone()),
+            (None, None, None) => credentials::resolve_provider(id, &bindings, &dsh_home),
         };
         let configured = credential.as_ref().is_some_and(|c| c.value.is_some());
         let (entry, fetch_error, dirty) = refresh_provider_entry(
@@ -673,6 +690,7 @@ pub(crate) fn build_provider_view(
             })
             .collect(),
         accounts: Vec::new(),
+        plan_name: entry.plan_name.clone(),
     }
 }
 
@@ -696,6 +714,12 @@ pub(crate) enum ProviderData {
         is_available: bool,
         balances: Vec<CacheBalance>,
     },
+    /// OpenDesign：套餐窗口与钱包余额同属一张卡，一起缓存。
+    PlanWithBalance {
+        plan_name: Option<String>,
+        tiers: Vec<CacheTier>,
+        balances: Vec<CacheBalance>,
+    },
 }
 
 fn entry_from_data(id: &str, data: ProviderData) -> ProviderCacheEntry {
@@ -710,6 +734,15 @@ fn entry_from_data(id: &str, data: ProviderData) -> ProviderCacheEntry {
             balances,
         } => {
             entry.is_available = Some(is_available);
+            entry.balances = balances;
+        }
+        ProviderData::PlanWithBalance {
+            plan_name,
+            tiers,
+            balances,
+        } => {
+            entry.plan_name = plan_name;
+            entry.tiers = tiers;
             entry.balances = balances;
         }
     }
@@ -729,6 +762,7 @@ pub(super) fn fetch_provider(
         PROVIDER_ANTIGRAVITY => subscription_antigravity::fetch(key),
         // 端点由用户填的 baseURL 推导（见 subscription_api2store 模块头）。
         PROVIDER_API2STORE => subscription_api2store::fetch(key, base_url),
+        PROVIDER_OPENDESIGN => subscription_opendesign::fetch(key),
         _ => fetch_minimax(id, key),
     }
 }
@@ -854,6 +888,10 @@ fn credential_rejected_message(provider: &str, status: u16) -> String {
         PROVIDER_API2STORE => (
             "2api",
             "请到工作台的模型设置更新这个自定义 provider（Base URL 指向 2api.store）的 API Key",
+        ),
+        PROVIDER_OPENDESIGN => (
+            "OpenDesign",
+            "请在「用量分析 → AI 账号」重新连接 OpenDesign，或更新 Control Key",
         ),
         PROVIDER_MINIMAX_EN => ("MiniMax-EN", MINIMAX_REAUTH_STEP),
         _ => ("MiniMax-CN", MINIMAX_REAUTH_STEP),
@@ -1697,6 +1735,7 @@ mod tests {
             PROVIDER_OPENCODE,
             PROVIDER_API2STORE,
             PROVIDER_ANTIGRAVITY,
+            PROVIDER_OPENDESIGN,
         ];
         for id in all {
             assert!(PROVIDER_ORDER.contains(&id), "{id} 不在 PROVIDER_ORDER 里");

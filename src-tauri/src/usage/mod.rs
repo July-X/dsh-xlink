@@ -27,6 +27,9 @@ pub(crate) mod subscription_api2store;
 // opencode（厂商）Go 套餐的三窗口容量：端点与响应形状自成一类，同一半理由独立成模块
 // （订阅层仍是「每家一个 query + parse 纯函数」的扩展位）。
 pub(crate) mod subscription_opencode;
+// OpenDesign：套餐额度走控制面（Control Key + workspace），模型调用走另一条
+// amr-link 路由；凭据不是模型 Key，因此额度与账号池各自独立成模块。
+pub(crate) mod subscription_opendesign;
 // Antigravity（Google）套餐额度：没有 API Key，额度由已启用的 ACP 集成调用
 // 官方 CLI 读取（`agy usage --json`），实现见模块头。
 pub(crate) mod subscription_antigravity;

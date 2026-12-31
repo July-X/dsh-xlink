@@ -9,6 +9,7 @@ use tauri::{AppHandle, Emitter};
 
 use super::broker::{self, InstanceCapability, Provider, EVENT_CHANGED};
 use super::opencode_vault;
+use super::opendesign::{self, LoginOutcome};
 use super::state::{
     self, effective_order, now_ms, RelayConfig, RelayTarget, RelayTargets, SwitchResult,
     SwitchState, UsageGuard,
@@ -74,6 +75,7 @@ pub struct RelayProvidersStatus {
     pub chatgpt: RelayProviderStatus,
     pub opencode: RelayProviderStatus,
     pub minimax_cn: RelayProviderStatus,
+    pub opendesign: RelayProviderStatus,
 }
 
 #[derive(Serialize, Clone)]
@@ -92,19 +94,21 @@ pub struct AccountSwitchDashboard {
     pub enabled: bool,
     pub usage_guard: UsageGuard,
     pub minimax_cn_usage_guard: UsageGuard,
+    pub opendesign_usage_guard: UsageGuard,
     pub instances: Vec<InstanceCapability>,
     pub last_result: Option<SwitchResult>,
     pub history: Vec<SwitchResult>,
     pub chatgpt: ChatgptSection,
     pub opencode: OpencodeSection,
     pub minimax_cn: OpencodeSection,
+    pub opendesign: OpencodeSection,
     pub relay: RelayDashboard,
 }
 
 fn key_pool_provider(provider: &str) -> Result<Provider, String> {
     let parsed = Provider::from_route(provider).ok_or_else(|| "不支持的 provider".to_string())?;
     if !parsed.is_key_pool() {
-        return Err("仅支持 OpenCode 与 MiniMax-CN（国内站）API Key 账号池".to_string());
+        return Err("仅支持 OpenCode、MiniMax-CN 与 OpenDesign 账号池".to_string());
     }
     Ok(parsed)
 }
@@ -114,6 +118,9 @@ fn credential_provider_name(provider: Provider) -> Option<&'static str> {
         Provider::Chatgpt => None,
         Provider::Opencode => Some(credentials::PROVIDER_OPENCODE),
         Provider::MinimaxCn => Some(credentials::PROVIDER_MINIMAX_CN),
+        // OpenDesign 的模型推理 Key 由 SDK 经 DSH 凭据同步写入；自动纳管需要 Control Key，
+        // 不能从模型凭据链猜测，统一走 vela 登录创建账号。
+        Provider::Opendesign => None,
     }
 }
 
@@ -181,7 +188,16 @@ fn build_dashboard() -> Result<AccountSwitchDashboard, String> {
         &xlink_home,
         vault::keyring_get,
     );
-    Ok(dashboard_from_vaults(st, chatgpt, opencode, minimax_cn))
+    let opendesign = opencode_vault::load_accounts_with_kind(
+        opencode_vault::OPENDESIGN_VAULT,
+        &opencode_vault::vault_file_for(opencode_vault::OPENDESIGN_VAULT),
+        &mode,
+        &xlink_home,
+        vault::keyring_get,
+    );
+    Ok(dashboard_from_vaults(
+        st, chatgpt, opencode, minimax_cn, opendesign,
+    ))
 }
 
 fn key_pool_section(
@@ -277,6 +293,7 @@ fn relay_dashboard(
     chatgpt: &Result<flow::AccountsSnapshot, String>,
     opencode: &Result<opencode_vault::OpencodeAccounts, String>,
     minimax_cn: &Result<opencode_vault::OpencodeAccounts, String>,
+    opendesign: &Result<opencode_vault::OpencodeAccounts, String>,
     now: u64,
 ) -> RelayDashboard {
     let catalogs = broker::catalogs_snapshot();
@@ -289,6 +306,10 @@ fn relay_dashboard(
         .map(broker::vault_candidates)
         .unwrap_or_default();
     let minimax_candidates = minimax_cn
+        .as_ref()
+        .map(broker::vault_candidates)
+        .unwrap_or_default();
+    let opendesign_candidates = opendesign
         .as_ref()
         .map(broker::vault_candidates)
         .unwrap_or_default();
@@ -308,10 +329,17 @@ fn relay_dashboard(
             &catalogs,
             now,
         ),
+        opendesign: relay_provider_status(
+            st,
+            Provider::Opendesign,
+            &opendesign_candidates,
+            &catalogs,
+            now,
+        ),
     };
     RelayDashboard {
         enabled: st.relay.enabled,
-        order: st.relay.order.clone(),
+        order: relay_display_order(&st.relay.order),
         targets: st.relay.targets.clone(),
         providers,
         catalogs,
@@ -323,9 +351,10 @@ fn dashboard_from_vaults(
     chatgpt: Result<flow::AccountsSnapshot, String>,
     opencode: Result<opencode_vault::OpencodeAccounts, String>,
     minimax_cn: Result<opencode_vault::OpencodeAccounts, String>,
+    opendesign: Result<opencode_vault::OpencodeAccounts, String>,
 ) -> AccountSwitchDashboard {
     let now = now_ms();
-    let relay = relay_dashboard(&st, &chatgpt, &opencode, &minimax_cn, now);
+    let relay = relay_dashboard(&st, &chatgpt, &opencode, &minimax_cn, &opendesign, now);
     let (cg_snap, cg_error) = match chatgpt {
         Ok(snapshot) => (snapshot, None),
         Err(error) => (
@@ -361,6 +390,7 @@ fn dashboard_from_vaults(
 
     let opencode_section = key_pool_section(&st, Provider::Opencode, opencode, now);
     let minimax_section = key_pool_section(&st, Provider::MinimaxCn, minimax_cn, now);
+    let opendesign_section = key_pool_section(&st, Provider::Opendesign, opendesign, now);
 
     let history = if !st.history.is_empty() {
         st.history.clone()
@@ -372,6 +402,7 @@ fn dashboard_from_vaults(
         enabled: st.enabled,
         usage_guard: st.usage_guard.clone(),
         minimax_cn_usage_guard: st.minimax_cn_usage_guard.clone(),
+        opendesign_usage_guard: st.opendesign_usage_guard.clone(),
         instances: broker::capabilities_snapshot(),
         last_result: st.last_result,
         history,
@@ -382,6 +413,7 @@ fn dashboard_from_vaults(
         },
         opencode: opencode_section,
         minimax_cn: minimax_section,
+        opendesign: opendesign_section,
         relay,
     }
 }
@@ -391,16 +423,21 @@ fn emit_dashboard_changed(app: &AppHandle) {
 }
 
 fn lock_providers(providers: &[Provider]) -> Vec<MutexGuard<'static, ()>> {
-    // 固定全局锁序：ChatGPT → OpenCode → MiniMax-CN，涉及多个 provider 的命令不会互相死锁。
-    [Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn]
-        .into_iter()
-        .filter(|provider| providers.contains(provider))
-        .map(|provider| {
-            broker::provider_lock(provider)
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-        })
-        .collect()
+    // 固定全局锁序：ChatGPT → OpenCode → MiniMax-CN → OpenDesign，涉及多个 provider 的命令不会互相死锁。
+    [
+        Provider::Chatgpt,
+        Provider::Opencode,
+        Provider::MinimaxCn,
+        Provider::Opendesign,
+    ]
+    .into_iter()
+    .filter(|provider| providers.contains(provider))
+    .map(|provider| {
+        broker::provider_lock(provider)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    })
+    .collect()
 }
 
 fn mutate_state_unlocked(app: &AppHandle, f: impl FnOnce(&mut SwitchState)) -> Result<(), String> {
@@ -484,17 +521,24 @@ pub async fn account_switch_set_enabled(
     crate::commands::blocking(move || {
         mutate_state(
             &app,
-            &[Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn],
+            &[
+                Provider::Chatgpt,
+                Provider::Opencode,
+                Provider::MinimaxCn,
+                Provider::Opendesign,
+            ],
             |st| {
                 st.enabled = enabled;
                 st.auto_switch_explicit = true;
                 st.set_usage_guard_hold_for(Provider::Opencode, None);
                 st.set_usage_guard_hold_for(Provider::MinimaxCn, None);
+                st.set_usage_guard_hold_for(Provider::Opendesign, None);
                 if !enabled {
                     let now = now_ms();
                     st.set_floor_for(Provider::Chatgpt, Some(now));
                     st.set_floor_for(Provider::Opencode, Some(now));
                     st.set_floor_for(Provider::MinimaxCn, Some(now));
+                    st.set_floor_for(Provider::Opendesign, Some(now));
                 }
             },
         )
@@ -532,7 +576,7 @@ pub async fn account_switch_set_alias(
                 drop(_guards);
                 build_dashboard()
             }
-            Provider::Opencode | Provider::MinimaxCn => {
+            Provider::Opencode | Provider::MinimaxCn | Provider::Opendesign => {
                 let _guards = lock_providers(&[p]);
                 let mode = settings::current_mode().as_str().to_string();
                 let xlink_home = crate::shell::paths::xlink_home();
@@ -588,8 +632,35 @@ fn relay_provider_for_token(token: &str) -> Option<Provider> {
         "chatgpt" => Some(Provider::Chatgpt),
         "opencode" => Some(Provider::Opencode),
         "minimaxCn" | "minimax_cn" => Some(Provider::MinimaxCn),
+        "opendesign" => Some(Provider::Opendesign),
         _ => None,
     }
+}
+
+fn relay_display_order(order: &[String]) -> Vec<String> {
+    let mut providers = Vec::new();
+    for token in order {
+        let Some(provider) = relay_provider_for_token(token) else {
+            continue;
+        };
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
+    for provider in [
+        Provider::Chatgpt,
+        Provider::Opencode,
+        Provider::MinimaxCn,
+        Provider::Opendesign,
+    ] {
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
+    providers
+        .into_iter()
+        .map(|provider| provider.config_key().to_string())
+        .collect()
 }
 
 fn normalize_relay_target(
@@ -609,6 +680,7 @@ fn normalize_relay_target(
             "opencode 或 opencode-go",
         ),
         Provider::MinimaxCn => (target.route == "minimax-cn", "minimax-cn"),
+        Provider::Opendesign => (target.route == "xlink-opendesign", "xlink-opendesign"),
     };
     if !valid_route {
         return Err(format!(
@@ -645,7 +717,12 @@ fn normalize_relay_config(
         }
         providers.push(provider);
     }
-    for provider in [Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn] {
+    for provider in [
+        Provider::Chatgpt,
+        Provider::Opencode,
+        Provider::MinimaxCn,
+        Provider::Opendesign,
+    ] {
         if !providers.contains(&provider) {
             providers.push(provider);
         }
@@ -660,6 +737,7 @@ fn normalize_relay_config(
             chatgpt: normalize_relay_target(Provider::Chatgpt, targets.chatgpt)?,
             opencode: normalize_relay_target(Provider::Opencode, targets.opencode)?,
             minimax_cn: normalize_relay_target(Provider::MinimaxCn, targets.minimax_cn)?,
+            opendesign: normalize_relay_target(Provider::Opendesign, targets.opendesign)?,
         },
     })
 }
@@ -675,7 +753,12 @@ pub async fn account_switch_set_relay(
     crate::commands::blocking(move || {
         mutate_state(
             &app,
-            &[Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn],
+            &[
+                Provider::Chatgpt,
+                Provider::Opencode,
+                Provider::MinimaxCn,
+                Provider::Opendesign,
+            ],
             |st| {
                 st.relay = relay;
                 st.revision = st.revision.wrapping_add(1);
@@ -757,6 +840,9 @@ fn add_key_account_inner(
     api_key: &str,
 ) -> Result<AccountSwitchDashboard, String> {
     let p = key_pool_provider(provider)?;
+    if p == Provider::Opendesign {
+        return Err("OpenDesign 请通过「连接 OpenDesign」完成 vela 登录后添加账号".to_string());
+    }
     let _guards = lock_providers(&[p]);
     let mode = settings::current_mode().as_str().to_string();
     let xlink_home = crate::shell::paths::xlink_home();
@@ -900,6 +986,9 @@ fn remove_key_account_inner(
 
 /// 导入当前工作台 Key 到指定 key 池（调用方必须已持有该 provider 锁）。
 fn import_key_account_locked(app: &AppHandle, p: Provider) -> Result<(), String> {
+    if p == Provider::Opendesign {
+        return Err("OpenDesign 请通过 vela 登录添加账号，不支持导入当前模型 Key".to_string());
+    }
     let mode = settings::current_mode().as_str().to_string();
     let xlink_home = crate::shell::paths::xlink_home();
     let kind = p.vault_kind().expect("API Key 池必须有 vault");
@@ -1131,6 +1220,158 @@ pub async fn opencode_account_import_current(
     crate::commands::blocking(move || import_key_account_inner(&app, "opencode")).await
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OpendesignLoginStartView {
+    pub flow_id: String,
+    pub user_code: String,
+    pub activation_url: String,
+    pub expires_at_ms: u64,
+    pub poll_interval_ms: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct OpendesignLoginPollView {
+    pub status: String,
+}
+
+fn store_opendesign_account(
+    app: &AppHandle,
+    control_key: &str,
+    runtime_key: &str,
+    workspace_id: &str,
+) -> Result<(), String> {
+    let p = Provider::Opendesign;
+    let _guards = lock_providers(&[p]);
+    let mode = settings::current_mode().as_str().to_string();
+    let xlink_home = crate::shell::paths::xlink_home();
+    let kind = opencode_vault::OPENDESIGN_VAULT;
+    let vault_path = opencode_vault::vault_file_for(kind);
+    let file_key =
+        vault::load_file_key_with(&mode, &xlink_home, vault::keyring_get, vault::keyring_put)?;
+    let mut accounts = opencode_vault::load_accounts_for(kind, &vault_path, &file_key)?;
+    let previous = accounts.clone();
+    let existing_id = accounts
+        .entries
+        .values()
+        .find(|entry| entry.workspace_id.as_deref() == Some(workspace_id))
+        .map(|entry| entry.id.clone());
+    let entry = if let Some(id) = existing_id {
+        let entry = accounts
+            .entries
+            .get_mut(&id)
+            .ok_or_else(|| "OpenDesign 账号不存在或已被移除".to_string())?;
+        entry.api_key = runtime_key.to_string();
+        entry.control_key = Some(control_key.to_string());
+        entry.workspace_id = Some(workspace_id.to_string());
+        entry.clone()
+    } else {
+        if accounts.entries.len() >= super::MAX_ACCOUNTS_PER_PROVIDER {
+            return Err(super::max_accounts_error("OpenDesign"));
+        }
+        let label = format!(
+            "OpenDesign · {}",
+            workspace_id.chars().take(8).collect::<String>()
+        );
+        let entry = opencode_vault::OpencodeAccount {
+            id: opencode_vault::new_account_id_for(kind),
+            label,
+            api_key: runtime_key.to_string(),
+            added_at: now_ms(),
+            control_key: Some(control_key.to_string()),
+            workspace_id: Some(workspace_id.to_string()),
+        };
+        accounts.entries.insert(entry.id.clone(), entry.clone());
+        entry
+    };
+    opencode_vault::save_accounts_for(kind, &vault_path, &file_key, &accounts)?;
+    let saved = mutate_state_unlocked(app, |st| {
+        if st.active_for(p).is_none() {
+            st.set_active_for(p, Some(entry.id.clone()));
+            st.set_active_changed_at_for(p, Some(now_ms()));
+            st.revision = st.revision.wrapping_add(1);
+        }
+        if !st.order_for(p).contains(&entry.id) {
+            st.order_for_mut(p).push(entry.id.clone());
+        }
+        st.set_conflict_for(p, None);
+    });
+    if let Err(error) = saved {
+        let message =
+            match opencode_vault::save_accounts_for(kind, &vault_path, &file_key, &previous) {
+                Ok(()) => error,
+                Err(restore) => format!("{error}；恢复 OpenDesign 凭据库失败：{restore}"),
+            };
+        return Err(message);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn opendesign_login_start(app: AppHandle) -> Result<OpendesignLoginStartView, String> {
+    crate::commands::blocking(move || -> Result<OpendesignLoginStartView, String> {
+        let start = opendesign::start_login()?;
+        {
+            use tauri_plugin_opener::OpenerExt;
+            let _ = app
+                .opener()
+                .open_url(start.activation_url.clone(), None::<&str>);
+        }
+        Ok(OpendesignLoginStartView {
+            flow_id: start.flow_id,
+            user_code: start.user_code,
+            activation_url: start.activation_url,
+            expires_at_ms: start.expires_at_ms,
+            poll_interval_ms: start.poll_interval_ms,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn opendesign_login_poll(
+    app: AppHandle,
+    flow_id: String,
+) -> Result<OpendesignLoginPollView, String> {
+    crate::commands::blocking(move || match opendesign::poll_login(&flow_id)? {
+        LoginOutcome::Pending => Ok(OpendesignLoginPollView {
+            status: "pending".to_string(),
+        }),
+        LoginOutcome::Approved {
+            control_key,
+            runtime_key,
+        } => {
+            let workspace = crate::usage::subscription_opendesign::fetch_workspace(&control_key)
+                .map_err(|error| {
+                    opendesign::cancel_login(&flow_id);
+                    format!("OpenDesign 登录已通过，但读取当前工作区失败：{error}")
+                })?;
+            if let Err(error) =
+                store_opendesign_account(&app, &control_key, &runtime_key, &workspace)
+            {
+                opendesign::cancel_login(&flow_id);
+                return Err(error);
+            }
+            opendesign::complete_login(&flow_id);
+            emit_dashboard_changed(&app);
+            Ok(OpendesignLoginPollView {
+                status: "success".to_string(),
+            })
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn opendesign_login_cancel(flow_id: String) -> Result<(), String> {
+    crate::commands::blocking(move || -> Result<(), String> {
+        opendesign::cancel_login(&flow_id);
+        Ok(())
+    })
+    .await
+}
+
 #[cfg(test)]
 mod dashboard_tests {
     use super::*;
@@ -1149,6 +1390,7 @@ mod dashboard_tests {
             no_chatgpt(),
             Err("钥匙串不可用".into()),
             Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         assert!(dashboard.chatgpt.read_error.is_none());
         assert_eq!(
@@ -1162,6 +1404,7 @@ mod dashboard_tests {
             Err("读取失败".into()),
             Err("解密失败".into()),
             Err("国内站凭据库损坏".into()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(both).unwrap();
         assert_eq!(json["chatgpt"]["readError"], "读取失败");
@@ -1173,6 +1416,7 @@ mod dashboard_tests {
             no_chatgpt(),
             Ok(opencode_vault::OpencodeAccounts::default()),
             Err("仅国内站失败".into()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(isolated).unwrap();
         assert!(json["opencode"]
@@ -1211,6 +1455,7 @@ mod dashboard_tests {
             }),
             Ok(opencode_vault::OpencodeAccounts::default()),
             Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(dashboard).unwrap();
         assert_eq!(json["chatgpt"]["accounts"][0]["alias"], "主号");
@@ -1236,6 +1481,8 @@ mod dashboard_tests {
             label: "国内主号".into(),
             api_key: "sk-minimax-secret-9999".into(),
             added_at: 1,
+            control_key: None,
+            workspace_id: None,
         };
         accounts.entries.insert(entry.id.clone(), entry);
         let dashboard = dashboard_from_vaults(
@@ -1243,6 +1490,7 @@ mod dashboard_tests {
             no_chatgpt(),
             Ok(opencode_vault::OpencodeAccounts::default()),
             Ok(accounts),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(dashboard).unwrap();
         assert_eq!(json["minimaxCn"]["activeId"], "mmcn-1");
@@ -1274,6 +1522,8 @@ mod dashboard_tests {
             label: "旧账号".into(),
             api_key: "oc_s-old-key".into(),
             added_at: 1,
+            control_key: None,
+            workspace_id: None,
         };
         accounts.entries.insert(entry.id.clone(), entry);
         assert!(
@@ -1318,6 +1568,7 @@ mod dashboard_tests {
             no_chatgpt(),
             Ok(opencode_vault::OpencodeAccounts::default()),
             Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(dashboard).unwrap();
         assert_eq!(json["history"].as_array().unwrap().len(), 1);
@@ -1350,11 +1601,15 @@ mod dashboard_tests {
                     model: " mm ".into(),
                     reasoning_effort: Some("   ".into()),
                 }),
+                opendesign: None,
             },
         )
         .unwrap();
         assert!(cfg.enabled);
-        assert_eq!(cfg.order, vec!["minimaxCn", "chatgpt", "opencode"]);
+        assert_eq!(
+            cfg.order,
+            vec!["minimaxCn", "chatgpt", "opencode", "opendesign"]
+        );
         let opencode = cfg.targets.opencode.unwrap();
         assert_eq!(opencode.model, "oc model");
         assert_eq!(opencode.reasoning_effort.as_deref(), Some("high"));
@@ -1365,7 +1620,10 @@ mod dashboard_tests {
         let filled =
             normalize_relay_config(false, vec!["opencode".into()], RelayTargets::default())
                 .unwrap();
-        assert_eq!(filled.order, vec!["opencode", "chatgpt", "minimaxCn"]);
+        assert_eq!(
+            filled.order,
+            vec!["opencode", "chatgpt", "minimaxCn", "opendesign"]
+        );
 
         let err = normalize_relay_config(true, vec!["gemini".into()], RelayTargets::default())
             .unwrap_err();
@@ -1522,6 +1780,8 @@ mod dashboard_tests {
                 label: id.into(),
                 api_key: key.into(),
                 added_at: 1,
+                control_key: None,
+                workspace_id: None,
             };
             opencode_accounts.entries.insert(entry.id.clone(), entry);
         }
@@ -1530,12 +1790,13 @@ mod dashboard_tests {
             chatgpt,
             Ok(opencode_accounts),
             Err("国内站不可用".into()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
         );
         let json = serde_json::to_value(dashboard).unwrap();
         assert_eq!(json["relay"]["enabled"], true);
         assert_eq!(
             json["relay"]["order"],
-            serde_json::json!(["chatgpt", "opencode", "minimaxCn"])
+            serde_json::json!(["chatgpt", "opencode", "minimaxCn", "opendesign"])
         );
         assert_eq!(
             json["relay"]["targets"]["opencode"]["route"],
@@ -1552,5 +1813,75 @@ mod dashboard_tests {
             "catalog-unavailable"
         );
         assert!(json["relay"]["catalogs"].is_object());
+    }
+
+    #[test]
+    fn opendesign_dashboard_and_relay_normalization_include_provider() {
+        let mut st = SwitchState::default();
+        st.enabled = true;
+        st.relay.enabled = true;
+        st.relay.order = vec!["opendesign".into(), "chatgpt".into()];
+        st.relay.targets.opendesign = Some(relay_target("xlink-opendesign", "gpt-6-luna"));
+        st.opendesign_active = Some("od-1".into());
+        st.order.opendesign = vec!["od-1".into()];
+        st.opendesign_usage_guard = UsageGuard {
+            enabled: true,
+            five_hour_percent: 65,
+            seven_day_percent: 75,
+        };
+        let mut accounts = opencode_vault::OpencodeAccounts::default();
+        let entry = opencode_vault::OpencodeAccount {
+            id: "od-1".into(),
+            label: "OD 主号".into(),
+            api_key: "sk-od-runtime-1234".into(),
+            added_at: 1,
+            control_key: Some("vela_ctrl_secret".into()),
+            workspace_id: Some("ws-od".into()),
+        };
+        accounts.entries.insert(entry.id.clone(), entry);
+        let dashboard = dashboard_from_vaults(
+            st,
+            no_chatgpt(),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(opencode_vault::OpencodeAccounts::default()),
+            Ok(accounts),
+        );
+        let json = serde_json::to_value(dashboard).unwrap();
+        assert_eq!(json["opendesign"]["accounts"][0]["label"], "OD 主号");
+        assert_eq!(json["opendesign"]["accounts"][0]["maskedKey"], "sk-…1234");
+        assert_eq!(json["opendesignUsageGuard"]["sevenDayPercent"], 75);
+        assert_eq!(
+            json["relay"]["providers"]["opendesign"]["usableAccounts"],
+            1
+        );
+        assert_eq!(
+            json["relay"]["order"],
+            serde_json::json!(["opendesign", "chatgpt", "opencode", "minimaxCn"])
+        );
+        assert_eq!(
+            json["relay"]["targets"]["opendesign"]["route"],
+            "xlink-opendesign"
+        );
+
+        let cfg = normalize_relay_config(
+            true,
+            vec!["opendesign".into()],
+            RelayTargets {
+                opendesign: Some(relay_target("xlink-opendesign", "gpt-6-luna")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cfg.targets.opendesign.unwrap().model, "gpt-6-luna");
+        let err = normalize_relay_config(
+            true,
+            vec![],
+            RelayTargets {
+                opendesign: Some(relay_target("opencode", "m")),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("xlink-opendesign"), "{err}");
     }
 }

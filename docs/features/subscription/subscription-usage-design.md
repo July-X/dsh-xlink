@@ -7,11 +7,12 @@
 > 本文档描述桌面外壳的「云端套餐用量」功能：查询并展示 MiniMax Token Plan 的双窗口额度
 > 进度、DeepSeek 按量余额、智谱 GLM 编程套餐的双窗口额度、OpenAI（ChatGPT 套餐）
 > 的 5 小时 / 7 天窗口、opencode（厂商）Go 套餐的滚动 5 小时 / 周 / 月三窗口，以及
-> 2api.store（TokenShop 中转）自定义 provider 的密钥剩余额度，以及 Antigravity
-> （Google）经本机官方 CLI 读取的 Gemini / Claude-GPT 两组套餐额度。当前代码
-> 实际接入 **8 个 provider**
+> 2api.store（TokenShop 中转）自定义 provider 的密钥剩余额度、Antigravity
+> （Google）经本机官方 CLI 读取的 Gemini / Claude-GPT 两组套餐额度，以及 OpenDesign
+> 控制面的档位 / 5h+7d 窗口 / 钱包余额。当前代码
+> 实际接入 **9 个 provider**
 > （`subscription.rs` 的 `PROVIDER_ORDER`：`deepseek` / `minimax_cn` / `minimax_en` /
-> `zai_coding_cn` / `openai_codex` / `opencode_go` / `api2store` / `antigravity`），下面各章按「套餐类（plan）/ 余额类
+> `zai_coding_cn` / `openai_codex` / `opencode_go` / `api2store` / `antigravity` / `opendesign`），下面各章按「套餐类（plan）/ 余额类
 > （balance）」两种形态统一描述。OpenAI 一节（接口规格）单列了它与另外六家的三处差别：凭据来自壳
 > 自己的 OAuth vault 而非内核凭据链、必须带账号上下文请求头、必须走代理路由。
 > opencode 一节单列它与其余六家的一处差别：`resetsAt` 是 ISO 8601 字符串而不是
@@ -79,6 +80,7 @@ HTTP 栈适配（ureq + spawn_blocking，非 reqwest）、原始凭据不跨壳�
 | opencode（Go 套餐） | 滚动 5 小时 / 周 / 月三窗口的**剩余百分比**与重置时间（与 opencode 自己的用量界面同源） | 绝对剩余 token 数；套餐档位名；窗口的 `status` 字段（真机只见 `ok`，语义未经核实，本版本不透出，见下） |
 | 2api.store（TokenShop 中转） | 密钥的**剩余额度**（USD；钱包模式给钱包余额，额度模式给总配额剩余）与凭据是否可用（`is_active` / `isValid`） | 绝对剩余 token 数；`rate_limits[]` 的 5h / 1d / 7d 周期窗口与消费明细（`usage` / `daily_usage` / `model_stats`）本版本不展示；套餐档位名（`planName` 本版本不透出） |
 | Antigravity（Google） | Gemini 与 Claude/GPT 两组的 5 小时 / 周窗口**剩余百分比**与重置时间（官方 CLI 用它自己的登录态查询） | 绝对剩余 token 数；套餐档位名；CLI 的登录凭据（壳只运行 CLI，不读它的凭据文件） |
+| OpenDesign | 套餐档位名、5h / 7d 窗口**剩余百分比**与重置时间、钱包 USD 余额（Control Key 调控制面只读 GET） | 绝对剩余 token 数；Top Model Credits 的单独窗口；推理 Key 不能查额度 |
 
 注意 OpenAI 的窗口**可能缺席**：接口按账号返回，一次响应里可能只有 7 天窗口而没有
 5 小时窗口（也可能反过来）。缺席的窗口不画进度条——分区里少那一行（两个窗口都缺席
@@ -477,6 +479,16 @@ HTTP 200 并包含两个额度窗口。因此此前把问题归为「账号 id �
 - 未登录 / CLI 过旧（没有 `usage` 子命令）给可操作提示；超时按瞬时失败保留上次结果。
   不把 CLI 原文回显到面板（可能带账号信息），未知失败只指向「终端运行 `agy usage`」。
 
+### OpenDesign：控制面 `billing/preflight` + `wallet/balance`（2026-12-31）
+
+| 项 | 值 |
+| --- | --- |
+| 凭据 | Control Key（`vela_ctrl_…`）+ workspace ID；由「AI账号 → 连接 OpenDesign」的 vela 设备码登录取得并存入壳侧加密 OpenDesign vault。模型推理 Key（`sk-amr-…`）不能查额度，不用于这里。 |
+| 端点（只读 GET） | `https://amr-api.open-design.ai/api/v1/workspaces/current`（解析工作区）、`/api/v1/workspaces/{id}/billing/preflight`、`/api/v1/workspaces/{id}/wallet/balance`；Bearer Control Key + `x-vela-workspace-id`，不发 Cookie、不跟随重定向。 |
+| preflight | `codingPlan.eligible` / `tier` / `windows[]`（`durationSeconds` 18000→`5h`、604800→`weekly`；`usedCredits` / `limitCredits` / `remainingCredits` 为十进制字符串；`resetsAt` ISO 或 null）。`tier` 映射为档位（Go / Go Plus / Go Pro / Go Max / Go Ultra）；`eligible:false` 不显示窗口，不猜零额度。 |
+| 钱包 | 要求 `billingScopeVersion == 2`、工作区与成员身份匹配、`balanceUsd` 为金额字符串（数字也透传）。钱包失败时用 preflight 顶层 `balanceUsd` 兜底；身份不一致拒绝展示；钱包和额度独立查询，不互相伪造 0。 |
+| 设备码授权 | 用户点击按钮后 POST `/api/v1/cli/device-authorizations` 与轮询 `.../{deviceId}/token` 建授权会话，成功后响应顶层返回 `controlKey` 与 `runtimeKey`。这是仅有的两个授权 POST；不写订阅、钱包、API Key 或工作区，也不把 Control Key 发往模型网关 `amr-link`。Control Key 是控制面凭据、目前无网页自助吊销入口，日志与 UI 绝不回显。 |
+
 ## 凭据设计
 
 ### 复用当前内核模型凭据
@@ -624,7 +636,7 @@ cc-switch 用 reqwest async；本仓库用 **ureq 3 阻塞式**（`default-featu
   `credential_status` 与 `error`。
 - 文件损坏按 `usage_ctx()` 同款文案处理（提示可删除重建），绝不静默清空。
 
-### 多账号逐账号额度（OpenCode / MiniMax 国内站）
+### 多账号逐账号额度（OpenCode / MiniMax 国内站 / OpenDesign）
 
 账号池里有 ≥ 2 个账号时（`usage/subscription_accounts.rs`），除主查询外再给出逐账号额度：
 
