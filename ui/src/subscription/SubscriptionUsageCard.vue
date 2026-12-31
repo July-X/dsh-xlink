@@ -902,6 +902,9 @@ html.dark .plan-provider-logo--opencode_go .plan-provider-mark {
 .plan-provider-logo--opencode_go {
   --logo-rgb: 94, 100, 118;
 }
+.plan-provider-logo--opendesign {
+  --logo-rgb: 79, 125, 255;
+}
 .plan-provider-logo--zai_coding_cn {
   --logo-rgb: 56, 89, 255;
 }

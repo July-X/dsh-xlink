@@ -920,7 +920,10 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
           return this.accountsStore.relay?.providers?.[key]
             || { catalogOk: true, catalogReason: '' };
         },
-        relayLogo() { return ''; },
+        relayLogo(key) {
+          const id = { chatgpt: 'openai', opencode: 'opencode', minimaxCn: 'minimax', opendesign: 'opendesign' }[key];
+          return id ? `/${id}-logo.svg` : '';
+        },
         relayCardClass() { return ''; },
         relayRoute(key) {
           return { chatgpt: 'xlink-openai-chatgpt', opencode: 'opencode-go', minimaxCn: 'minimax-cn', opendesign: 'xlink-opendesign' }[key] || '';
@@ -951,11 +954,10 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
           return defaultEffort && defaultEffort === effort?.id ? `${base}（默认）` : base;
         },
         onRelayToggle() {},
-        onRelayDragStart() {},
-        onRelayDragOver() {},
-        onRelayDragLeave() {},
-        onRelayDragEnd() {},
-        onRelayDrop() {},
+        onRelayPointerDown() {},
+        onRelayPointerMove() {},
+        onRelayPointerUp() {},
+        onRelayPointerCancel() {},
         swapRelayOrder() {},
         onRelayModelChange() {},
         onRelayEffortChange() {},
@@ -1140,7 +1142,12 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.ok(relayList.indexOf('ChatGPT') < relayList.indexOf('MiniMax（国内站）'), '接力厂商按 relay.order 渲染');
   assert.doesNotMatch(relayHtml, /可用账号/, '接力卡片不显示账号可用数');
   assert.match(relayHtml, /accounts-relay__flow/);
-  assert.match(relayHtml, /accounts-relay__card[^>]*draggable="true"/);
+  assert.match(relayHtml, /data-provider="opencode"/, '卡片携带厂商 key 供指针拖动命中');
+  assert.doesNotMatch(relayHtml, /draggable="true"/, '不依赖 Tauri WebView 会拦截的 HTML5 drag/drop');
+  assert.match(relayHtml, /accounts-relay__watermark--opencode/);
+  assert.match(relayHtml, /accounts-relay__watermark--chatgpt/);
+  assert.match(relayHtml, /accounts-relay__watermark--opendesign/);
+  assert.doesNotMatch(relayHtml, /accounts-relay__logo-img/, '标志不再挤在卡头，改为半透明水印');
   assert.match(relayHtml, /aria-label="交换 OpenCode 与 ChatGPT的接力顺序"/);
   assert.match(relayHtml, /aria-label="交换 ChatGPT 与 MiniMax（国内站）的接力顺序"/);
   assert.doesNotMatch(relayHtml, /将接力 OpenCode 上移/);
@@ -1182,8 +1189,14 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
     /return `已用 \$\{raw\.replaceAll\(' 已用 ', ' '\)\}`/,
     '行内额度文本应精简重复的「已用」');
   const panelSource = readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8');
-  assert.match(panelSource, /@dragstart=/);
-  assert.match(panelSource, /@drop=/);
+  assert.match(panelSource, /@pointerdown=/);
+  assert.match(panelSource, /window\.addEventListener\('pointermove'/);
+  assert.match(panelSource, /elementFromPoint/);
+  assert.doesNotMatch(panelSource, /draggable="true"|@dragstart=|@drop=/, 'HTML5 拖拽在 WebView2 原生拖动接管下不可用');
+  assert.match(panelSource, /left: 75%/);
+  assert.match(panelSource, /html\.dark \.accounts-relay__watermark/);
+  assert.match(panelSource, /openai-logo-dark\.svg/);
+  assert.match(panelSource, /opencode-logo-dark\.svg/);
   assert.match(panelSource, /swapRelayOrder\(provider/);
   assert.doesNotMatch(panelSource, /placeholder="模型 ID"/, '模型必须来自目录下拉，不再手输');
   assert.doesNotMatch(panelSource, /onRelayFieldChange/, '手输字段处理应删除');

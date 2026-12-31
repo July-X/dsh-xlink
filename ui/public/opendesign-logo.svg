@@ -1,0 +1,7 @@
+<!-- OpenDesign 的本地厂商标识：用于套餐卡与接力卡片的圆形标志及半透明水印。
+     图形为 O 与 D 交叠的几何字母组合，不是外部官网抓取资产；若后续拿到官方
+     品牌标志，保持文件名不变替换本文件即可。图形本身自带品牌蓝，明暗主题下都可见。 -->
+<svg viewBox="0 0 24 24" width="24" height="24" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OpenDesign">
+  <circle cx="9" cy="12" r="5" fill="none" stroke="#4F7DFF" stroke-width="2.2" />
+  <path fill="#4F7DFF" d="M11.5 6.5H15a5.5 5.5 0 0 1 0 11h-3.5V6.5Zm2.6 2.6v5.8h.9a2.9 2.9 0 0 0 0-5.8h-.9Z" />
+</svg>

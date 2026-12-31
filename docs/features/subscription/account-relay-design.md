@@ -157,7 +157,8 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 `ui/src/accounts/AccountsPanel.vue` 策略卡新增一行「跨厂商接力（Beta）」：
 
 - 开关（默认关）；说明文案明确与账号池可用数无关。
-- 四个厂商（ChatGPT / OpenCode / MiniMax 国内站 / OpenDesign）排成一行紧凑小卡片，不显示账号数量；卡片本身 `draggable`，拖到另一张卡片前半/后半即插入其前/后并保存顺序。
+- 四个厂商（ChatGPT / OpenCode / MiniMax 国内站 / OpenDesign）排成一行紧凑小卡片，不显示账号数量；厂商 logo 从卡头移除，改为卡片右侧 3/4 位置的半透明背景水印（透明度与暗色换图分别适配浅色 / 暗色主题），不挡下拉交互。
+- 卡片使用 pointer 事件拖拽（不能用 HTML5 `draggable`：Tauri WebView 默认接管原生拖放，实机上 `dragstart/drop` 会被吞掉），拖到另一张卡片前半/后半即插入其前/后并保存顺序；拖动时生成跟随指针的浮层卡片，源卡片半透明、目标卡片显示插入侧边线。下拉框、输入框与连线按钮保持原生交互。
 - 卡片之间用带箭头的连线连接；点击连线交换相邻两张卡片的顺序（键盘可达，也作为拖拽的无障碍替代）。
 - 每个厂商的接力路由固定（ChatGPT `xlink-openai-chatgpt`、OpenCode 仅 `opencode-go`、MiniMax-CN `minimax-cn`、OpenDesign `xlink-opendesign`），不给路线下拉；旧状态里的 `opencode` Zen 接力目标在读取时自动归一到 `opencode-go`。
 - 每个厂商的模型下拉与档位下拉都来自内核目录；档位必填（模型没有 `efforts` 时留空），默认项标 `defaultEffort`，无默认项时默认选第一个档位；没配模型的厂商显示「未配置，不参与接力」。

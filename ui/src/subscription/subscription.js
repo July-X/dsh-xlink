@@ -436,6 +436,7 @@ export const PROVIDER_LOGOS = {
   minimax_en: '/minimax-logo.svg',
   openai_codex: '/openai-logo.svg',
   opencode_go: '/opencode-logo.svg',
+  opendesign: '/opendesign-logo.svg',
   zai_coding_cn: '/zhipu-logo.svg',
 };
 

@@ -161,6 +161,19 @@ const renameAlias = ref('');
 const relayDragProvider = ref('');
 const relayDropProvider = ref('');
 const relayDropSide = ref('before');
+const relayPointerDrag = {
+  provider: '',
+  pointerId: null,
+  startX: 0,
+  startY: 0,
+  offsetX: 0,
+  offsetY: 0,
+  width: 0,
+  height: 0,
+  active: false,
+  sourceEl: null,
+  ghost: null,
+};
 const odLogin = ref({
   open: false,
   starting: false,
@@ -287,6 +300,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   odDisposed = true;
+  cleanupRelayPointerDrag();
   dispose?.();
   stopOpendesignPolling();
   const flowId = odLogin.value.flowId;
@@ -577,70 +591,142 @@ async function onRelayToggle(enabled) {
   await saveRelay({ enabled: Boolean(enabled) });
 }
 
-function onRelayDragStart(provider, event) {
-  if (accountsStore.busy || relayUnsupported()) {
-    event?.preventDefault?.();
-    return;
-  }
-  // 从下拉框/按钮上按下时保留原生交互，拖拽从卡片空白或拖拽把手开始。
-  const startTarget = event?.target;
-  if (startTarget?.closest?.('.el-select, .el-input, button, input')) {
-    event?.preventDefault?.();
-    return;
-  }
-  relayDragProvider.value = provider;
-  relayDropProvider.value = '';
-  try {
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', provider);
-  } catch {
-    // 某些合成事件没有 dataTransfer；排序状态仍保存在组件里。
-  }
+function createRelayGhost() {
+  const source = relayPointerDrag.sourceEl;
+  if (!source || typeof document === 'undefined' || !document.body) return;
+  const ghost = source.cloneNode(true);
+  ghost.classList.add('accounts-relay__ghost');
+  ghost.classList.remove('is-dragging', 'is-drop-before', 'is-drop-after');
+  ghost.removeAttribute('data-provider');
+  for (const node of ghost.querySelectorAll('[id]')) node.removeAttribute('id');
+  ghost.style.position = 'fixed';
+  ghost.style.left = '0';
+  ghost.style.top = '0';
+  ghost.style.width = `${relayPointerDrag.width}px`;
+  ghost.style.height = `${relayPointerDrag.height}px`;
+  ghost.style.margin = '0';
+  ghost.style.pointerEvents = 'none';
+  ghost.style.zIndex = '1000';
+  ghost.style.transition = 'none';
+  ghost.style.transform = `translate3d(${relayPointerDrag.startX - relayPointerDrag.offsetX}px, ${relayPointerDrag.startY - relayPointerDrag.offsetY}px, 0)`;
+  document.body.appendChild(ghost);
+  relayPointerDrag.ghost = ghost;
 }
 
-function onRelayDragOver(provider, event) {
-  if (!relayDragProvider.value) return;
-  event?.preventDefault?.();
-  if (relayDragProvider.value === provider) {
-    relayDropProvider.value = '';
-    return;
-  }
-  relayDropProvider.value = provider;
-  let side = 'before';
-  try {
-    const rect = event.currentTarget.getBoundingClientRect();
-    side = event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before';
-  } catch {
-    // 没有几何信息时按插到目标前面处理。
-  }
-  relayDropSide.value = side;
-  try {
-    event.dataTransfer.dropEffect = 'move';
-  } catch {
-    // 同上，合成事件兼容。
-  }
+function updateRelayGhost(clientX, clientY) {
+  if (!relayPointerDrag.ghost) return;
+  relayPointerDrag.ghost.style.transform = `translate3d(${clientX - relayPointerDrag.offsetX}px, ${clientY - relayPointerDrag.offsetY}px, 0)`;
 }
 
-function onRelayDragLeave(provider, event) {
-  const related = event?.relatedTarget;
-  if (related && event.currentTarget?.contains?.(related)) return;
-  if (relayDropProvider.value === provider) relayDropProvider.value = '';
-}
-
-function onRelayDragEnd() {
+function cleanupRelayPointerDrag() {
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('pointermove', onRelayPointerMove);
+    window.removeEventListener('pointerup', onRelayPointerUp);
+    window.removeEventListener('pointercancel', onRelayPointerCancel);
+  }
+  relayPointerDrag.ghost?.remove?.();
+  relayPointerDrag.ghost = null;
+  relayPointerDrag.sourceEl = null;
+  relayPointerDrag.provider = '';
+  relayPointerDrag.pointerId = null;
+  relayPointerDrag.active = false;
+  relayPointerDrag.startX = 0;
+  relayPointerDrag.startY = 0;
+  relayPointerDrag.offsetX = 0;
+  relayPointerDrag.offsetY = 0;
+  relayPointerDrag.width = 0;
+  relayPointerDrag.height = 0;
   relayDragProvider.value = '';
   relayDropProvider.value = '';
   relayDropSide.value = 'before';
 }
 
-async function onRelayDrop(provider, event) {
-  event?.preventDefault?.();
-  const source = relayDragProvider.value;
-  const side = relayDropProvider.value === provider ? relayDropSide.value : 'before';
-  onRelayDragEnd();
-  if (!source || source === provider || accountsStore.busy) return;
-  const order = moveRelayProvider(relayOrderList(), source, provider, side);
-  await saveRelay({ order });
+function onRelayPointerDown(provider, event) {
+  if (accountsStore.busy || relayUnsupported()) return;
+  if (typeof event?.button === 'number' && event.button !== 0) return;
+  // 不用 HTML5 draggable：Tauri WebView 默认接管原生拖放，dragstart/drop 在实机上会被吞掉。
+  // 下拉框、输入框与连线按钮保持原生交互；卡片标题/拖拽把手/空白区可拖动。
+  if (event?.target?.closest?.('.el-select, .el-input, button, input, textarea, a')) return;
+  const card = event?.currentTarget;
+  if (
+    !card?.getBoundingClientRect
+    || typeof window === 'undefined'
+    || typeof window.addEventListener !== 'function'
+  ) return;
+  if (relayPointerDrag.pointerId !== null) cleanupRelayPointerDrag();
+  const rect = card.getBoundingClientRect();
+  relayPointerDrag.provider = provider;
+  relayPointerDrag.pointerId = event.pointerId;
+  relayPointerDrag.startX = event.clientX;
+  relayPointerDrag.startY = event.clientY;
+  relayPointerDrag.offsetX = event.clientX - rect.left;
+  relayPointerDrag.offsetY = event.clientY - rect.top;
+  relayPointerDrag.width = rect.width;
+  relayPointerDrag.height = rect.height;
+  relayPointerDrag.sourceEl = card;
+  relayPointerDrag.active = false;
+  relayDragProvider.value = '';
+  relayDropProvider.value = '';
+  window.addEventListener('pointermove', onRelayPointerMove);
+  window.addEventListener('pointerup', onRelayPointerUp);
+  window.addEventListener('pointercancel', onRelayPointerCancel);
+  try { event.pointerId !== undefined && card.setPointerCapture?.(event.pointerId); } catch {}
+  event.preventDefault?.();
+}
+
+function onRelayPointerMove(event) {
+  if (event.pointerId !== relayPointerDrag.pointerId) return;
+  const dx = event.clientX - relayPointerDrag.startX;
+  const dy = event.clientY - relayPointerDrag.startY;
+  if (!relayPointerDrag.active) {
+    if (Math.hypot(dx, dy) < 6) return;
+    relayPointerDrag.active = true;
+    relayDragProvider.value = relayPointerDrag.provider;
+    createRelayGhost();
+  }
+  if (event.cancelable) event.preventDefault?.();
+  updateRelayGhost(event.clientX, event.clientY);
+  updateRelayDropTarget(event.clientX, event.clientY, relayPointerDrag.provider);
+}
+
+function updateRelayDropTarget(clientX, clientY, sourceProvider) {
+  if (typeof document === 'undefined') return;
+  const hit = document.elementFromPoint?.(clientX, clientY)?.closest?.('.accounts-relay__card');
+  if (!hit || hit.dataset.provider === sourceProvider) {
+    relayDropProvider.value = '';
+    return;
+  }
+  const target = hit.dataset.provider || '';
+  if (!target) {
+    relayDropProvider.value = '';
+    return;
+  }
+  const rect = hit.getBoundingClientRect();
+  relayDropProvider.value = target;
+  relayDropSide.value = clientX >= rect.left + rect.width / 2 ? 'after' : 'before';
+}
+
+function finishRelayPointerDrag(event, commit) {
+  if (relayPointerDrag.pointerId === null) return;
+  if (event && event.pointerId !== relayPointerDrag.pointerId) return;
+  const source = relayPointerDrag.provider;
+  const active = relayPointerDrag.active;
+  if (commit && active) {
+    updateRelayDropTarget(event?.clientX ?? relayPointerDrag.startX, event?.clientY ?? relayPointerDrag.startY, source);
+  }
+  const target = relayDropProvider.value;
+  const side = relayDropSide.value;
+  cleanupRelayPointerDrag();
+  if (!commit || !active || !source || !target || source === target || accountsStore.busy) return;
+  void saveRelay({ order: moveRelayProvider(relayOrderList(), source, target, side) });
+}
+
+function onRelayPointerUp(event) {
+  finishRelayPointerDrag(event, true);
+}
+
+function onRelayPointerCancel(event) {
+  finishRelayPointerDrag(event, false);
 }
 
 async function swapRelayOrder(left, right) {
@@ -783,18 +869,19 @@ async function onSubmitAdd({ label, apiKey }) {
             <div
               class="accounts-relay__card"
               :class="relayCardClass(provider)"
-              draggable="true"
-              @dragstart="(event) => onRelayDragStart(provider, event)"
-              @dragover="(event) => onRelayDragOver(provider, event)"
-              @dragleave="(event) => onRelayDragLeave(provider, event)"
-              @drop="(event) => onRelayDrop(provider, event)"
-              @dragend="onRelayDragEnd"
+              :data-provider="provider"
+              @pointerdown="(event) => onRelayPointerDown(provider, event)"
             >
+              <span
+                v-if="relayLogo(provider)"
+                class="accounts-relay__watermark"
+                :class="`accounts-relay__watermark--${provider}`"
+                aria-hidden="true"
+              >
+                <img class="accounts-relay__watermark-img" :src="relayLogo(provider)" alt="" />
+              </span>
               <div class="accounts-relay__card-head">
                 <span class="accounts-relay__grip" aria-hidden="true">⋮⋮</span>
-                <span v-if="relayLogo(provider)" class="accounts-relay__logo" aria-hidden="true">
-                  <img class="accounts-relay__logo-img" :src="relayLogo(provider)" alt="" />
-                </span>
                 <span class="accounts-relay__name">{{ PROVIDER_LABELS[provider] || provider }}</span>
               </div>
               <div class="accounts-relay__config">
@@ -1742,12 +1829,15 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-relay__card {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex: 1 1 132px;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
   padding: 7px 8px;
+  overflow: hidden;
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
@@ -1764,7 +1854,28 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-relay__card.is-dragging {
-  opacity: 0.45;
+  border-color: var(--accent);
+  opacity: 0.38;
+}
+
+.accounts-relay__ghost {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  opacity: 0.96;
+  pointer-events: none;
+  box-shadow: var(--shadow);
+  cursor: grabbing;
+  transition: none;
+}
+
+html.dark .accounts-relay__card {
+  background-color: var(--surface-raised);
+  border-color: var(--border);
+}
+
+html.dark .accounts-relay__card:hover {
+  border-color: var(--accent);
 }
 
 .accounts-relay__card.is-drop-before {
@@ -1778,10 +1889,15 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-relay__card-head {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
 
 .accounts-relay__grip {
@@ -1790,21 +1906,43 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   font-size: var(--fs-2);
   line-height: 1;
   letter-spacing: -2px;
+  cursor: grab;
   user-select: none;
 }
 
-.accounts-relay__logo {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
+.accounts-relay__watermark {
+  position: absolute;
+  top: 50%;
+  left: 75%;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 72%;
+  height: 72%;
+  transform: translate(-50%, -50%);
+  opacity: 0.12;
+  pointer-events: none;
+  user-select: none;
 }
 
-.accounts-relay__logo-img {
+.accounts-relay__watermark-img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+html.dark .accounts-relay__watermark {
+  opacity: 0.17;
+}
+
+html.dark .accounts-relay__watermark--chatgpt .accounts-relay__watermark-img {
+  content: url("/openai-logo-dark.svg");
+}
+
+html.dark .accounts-relay__watermark--opencode .accounts-relay__watermark-img {
+  content: url("/opencode-logo-dark.svg");
 }
 
 .accounts-relay__name {
@@ -1817,6 +1955,8 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 }
 
 .accounts-relay__config {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   gap: 4px;
