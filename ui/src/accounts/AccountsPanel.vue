@@ -83,7 +83,6 @@ const KEY_SECTIONS = [
     key: 'opencode',
     provider: 'opencode',
     subscriptionId: 'opencode_go',
-    watermarkKey: 'opencode',
     title: 'OpenCode',
     hint: '仅 OpenCode Go 订阅',
     addLabel: '添加 Key',
@@ -107,7 +106,6 @@ const KEY_SECTIONS = [
     key: 'minimaxCn',
     provider: 'minimax_cn',
     subscriptionId: 'minimax_cn',
-    watermarkKey: 'minimaxCn',
     title: 'MiniMax（国内站）',
     hint: '',
     addLabel: '添加 Key',
@@ -132,7 +130,6 @@ const KEY_SECTIONS = [
     key: 'opendesign',
     provider: 'opendesign',
     subscriptionId: 'opendesign',
-    watermarkKey: 'opendesign',
     title: 'OpenDesign',
     hint: 'vela 登录',
     addLabel: '连接 OpenDesign',
@@ -980,13 +977,6 @@ async function onSubmitAdd({ label, apiKey }) {
       <div class="accounts-main">
         <!-- ChatGPT 卡 -->
     <div class="card accounts-card">
-      <span
-        v-if="providerLogo('openai_codex')"
-        class="accounts-relay__watermark accounts-relay__watermark--chatgpt"
-        aria-hidden="true"
-      >
-        <img class="accounts-relay__watermark-img" :src="providerLogo('openai_codex')" alt="" />
-      </span>
       <div class="card-head">
         <h2>
           <span v-if="providerLogo('openai_codex')" class="accounts-provider-logo accounts-provider-logo--openai_codex" aria-hidden="true">
@@ -1157,14 +1147,6 @@ async function onSubmitAdd({ label, apiKey }) {
       :key="section.key"
       class="card accounts-card"
     >
-      <span
-        v-if="providerLogo(section.subscriptionId)"
-        class="accounts-relay__watermark"
-        :class="`accounts-relay__watermark--${section.watermarkKey}`"
-        aria-hidden="true"
-      >
-        <img class="accounts-relay__watermark-img" :src="providerLogo(section.subscriptionId)" alt="" />
-      </span>
       <div class="card-head">
         <h2>
           <span v-if="providerLogo(section.subscriptionId)" class="accounts-provider-logo" :class="`accounts-provider-logo--${section.subscriptionId}`" aria-hidden="true">
@@ -1528,17 +1510,9 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-card {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
   padding: 10px 12px;
   gap: 8px;
   transition: border-color 0.16s ease;
-}
-
-.accounts-card > :not(.accounts-relay__watermark) {
-  position: relative;
-  z-index: 1;
 }
 
 .accounts-card:hover {

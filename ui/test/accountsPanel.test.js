@@ -795,11 +795,7 @@ test('账号面板字号层级、语义状态样式与窄窗换行规则保持�
   assert.doesNotMatch(rule('.accounts-panel'), /max-width:/, '全屏时页面必须铺满可用宽度，不能再带固定上限');
   assert.match(rule('.accounts-main'), /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/);
   assert.match(style, /@media\s*\(max-width:\s*1240px\)[\s\S]*?\.accounts-main\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/);
-  assert.match(rule('.accounts-card'), /position:\s*relative;/);
-  assert.match(rule('.accounts-card'), /isolation:\s*isolate;/);
-  assert.match(rule('.accounts-card'), /overflow:\s*hidden;/);
-  assert.match(rule('.accounts-card > :not(.accounts-relay__watermark)'), /z-index:\s*1;/);
-  assert.match(panel, /accounts-relay__watermark--chatgpt/, '账号卡复用接力水印样式与暗色换图');
+  assert.doesNotMatch(rule('.accounts-card'), /position:\s*relative;|isolation:\s*isolate;|overflow:\s*hidden;/, '下方厂商账号卡不放半透明 logo 水印');
   assert.match(rule('.accounts-relay__watermark'), /left:\s*40%;/);
   assert.match(rule('.accounts-relay__watermark'), /opacity:\s*0\.22;/);
   assert.match(rule('.accounts-list'), /background:\s*transparent;/);
@@ -834,7 +830,6 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
       key: 'opencode',
       provider: 'opencode',
       subscriptionId: 'opencode_go',
-      watermarkKey: 'opencode',
       title: 'OpenCode',
       hint: '仅 OpenCode Go 订阅',
       addLabel: '添加 Key',
@@ -857,7 +852,6 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
       key: 'minimaxCn',
       provider: 'minimax_cn',
       subscriptionId: 'minimax_cn',
-      watermarkKey: 'minimaxCn',
       title: 'MiniMax（国内站）',
       hint: 'minimax-cn',
       addLabel: '添加 Key',
@@ -880,7 +874,6 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
       key: 'opendesign',
       provider: 'opendesign',
       subscriptionId: 'opendesign',
-      watermarkKey: 'opendesign',
       title: 'OpenDesign',
       hint: 'vela 登录',
       addLabel: '连接 OpenDesign',
@@ -1121,11 +1114,13 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /class="accounts-layout"/);
   assert.match(html, /class="accounts-main"/);
   assert.match(html, /class="accounts-aside"/);
+  const accountRegion = html.slice(html.indexOf('accounts-layout'));
+  assert.doesNotMatch(accountRegion, /accounts-relay__watermark/, '下方厂商账号卡不放 logo 半透明水印');
   for (const key of ['chatgpt', 'opencode', 'minimaxCn', 'opendesign']) {
     assert.equal(
       (html.match(new RegExp(`accounts-relay__watermark--${key}`, 'g')) || []).length,
-      2,
-      `厂商账号卡与接力卡都应带 ${key} 水印`,
+      1,
+      `仅上方接力卡带 ${key} 水印`,
     );
   }
   assert.match(html, /class="card accounts-history"/);
