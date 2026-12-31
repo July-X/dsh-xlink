@@ -922,7 +922,8 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
               :aria-label="TOP_RANKS[index].label"
               :style="{ color: TOP_RANKS[index].color }"
             >
-              <el-icon :size="14" aria-hidden="true"><Trophy /></el-icon>
+              <el-icon :size="22" aria-hidden="true"><Trophy /></el-icon>
+              <span class="usage-rank__num" aria-hidden="true">{{ index + 1 }}</span>
             </span>
             <span class="usage-model-name" :title="model.key">{{ model.model }}</span>
             <span class="usage-model-bar" aria-hidden="true">
@@ -1283,7 +1284,7 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
 }
 .usage-top-row {
   display: grid;
-  grid-template-columns: 18px minmax(0, 240px) minmax(0, 1fr) 64px 48px;
+  grid-template-columns: 24px minmax(0, 240px) minmax(0, 1fr) 64px 48px;
   align-items: center;
   gap: 8px;
   min-height: 24px;
@@ -1296,11 +1297,25 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
   background: var(--overlay-faint);
 }
 .usage-rank {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
+}
+.usage-rank__num {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: inherit;
+  font-size: var(--fs-2);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
 }
 .usage-model-name {
   overflow: hidden;

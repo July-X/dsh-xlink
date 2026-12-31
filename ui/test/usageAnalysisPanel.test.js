@@ -365,7 +365,7 @@ test('概览页不再有套餐用量卡与「模型用量」入口，今日用�
   }
 });
 
-test('今日模型用量 Top 3 用金 / 银 / 铜奖杯图标表示名次，不再渲染序号徽标', () => {
+test('今日模型用量 Top 3 用带 1/2/3 数字的金 / 银 / 铜奖杯表示名次', () => {
   const overview = read('shell/OverviewPanel.vue');
   const tpl = templateOf(overview);
   const cardAt = tpl.indexOf('class="card usage-today-card"');
@@ -379,11 +379,13 @@ test('今日模型用量 Top 3 用金 / 银 / 铜奖杯图标表示名次，不�
   assert.match(rankTag, /role="img"/);
   assert.match(rankTag, /:aria-label="TOP_RANKS\[index\]\.label"/);
   assert.match(rankTag, /:style="\{ color: TOP_RANKS\[index\]\.color \}"/);
-  assert.match(card, /<el-icon :size="14" aria-hidden="true"><Trophy \/><\/el-icon>/);
-  assert.doesNotMatch(card, /\{\{\s*index\s*\+\s*1\s*\}\}/, '前三名不能再渲染数字徽标');
+  assert.match(card, /<el-icon :size="22" aria-hidden="true"><Trophy \/><\/el-icon>/);
+  assert.match(card, /class="usage-rank__num"[^>]*>\{\{ index \+ 1 \}\}</, '奖杯上应显示 1 / 2 / 3 名次数字');
   // 行样式里旧的圆形底 / 字体徽标已删干净，新图标不会再次被套圆底。
   const style = commentless(overview.slice(overview.indexOf('<style scoped>')));
   assert.doesNotMatch(style, /usage-top-row:first-child \.usage-rank/);
+  assert.match(style, /\.usage-rank__num\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/);
+  assert.match(style, /\.usage-rank__num\s*\{[^}]*pointer-events:\s*none;/);
   const rules = allRulesIncludingVue();
   assert.equal(effectiveDeclaration(['usage-rank'], rules, 'display'), 'inline-flex');
   assert.equal(effectiveDeclaration(['usage-rank'], rules, 'background'), null);
