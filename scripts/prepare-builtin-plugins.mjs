@@ -60,7 +60,7 @@ const BUILTINS = [
     //
     // `i18n` 是中文覆盖层（上游只有英文版），它依据哪一版上游由
     // `i18n/zh-CN/manifest.json` 逐文件记着 sha256；壳物化它，host 启动时按指纹
-    // 覆盖物化目录里那六个 SKILL.md，上游一改就对不上而回落英文。
+    // 覆盖物化目录里那七个 SKILL.md，上游一改就对不上并标记陈旧，仍保留中文。
     entries: ['host', 'adapter', 'i18n', 'package.json', 'LICENSE', '.minimax-plugin', 'minimax', 'icon.png'],
   },
   {

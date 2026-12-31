@@ -2,7 +2,7 @@
 name: ponytail-debt
 description: >
   把所有 `shortcut:` 注释（旧写法是 `ponytail:`）列成一份技术债台账。一次性报告，
-  不改任何代码。用于「ponytail 欠的债」「ponytail 当时推迟了什么」「把标记出来的列一下」，
+  不改任何东西。用于「ponytail 欠的债」「ponytail 当时推迟了什么」「把标记出来的列一下」，
   或 /ponytail-debt。
 ---
 
@@ -12,9 +12,10 @@ description: >
 
 ## 扫描
 
-在仓库里 grep 注释标记，跳过 `node_modules`、`.git` 与构建产物：
+在仓库里 grep 注释标记，跳过 `.git` 以及 `.gitignore` 文件忽略的一切
+（依赖、构建产物、缓存，任何技术栈皆如此）：
 
-`grep -rnE --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build '(#|//|/[*]) ?(shortcut|ponytail):' .`（你的技术栈用别的注释前缀就补上）
+`git grep --no-index --exclude-standard -nE '(#|//|/[*]) ?(shortcut|ponytail):'`  （你的技术栈用别的注释前缀就补上）
 
 用户指定了自己的标记词（`/ponytail-debt TODO`）就 grep 那个词。
 
@@ -25,18 +26,17 @@ description: >
 
 每个标记一行，按文件分组：
 
-`<文件>:<行号>，<简化掉了什么>。上限：<注释里写的上限>。升级：<该回头看的触发条件>。`
+`<file>:<line>, <what was simplified>. ceiling: <the limit named>. upgrade: <the trigger to revisit>.`
 
-约定是 `shortcut: <上限>, <升级路径>`，所以上限与触发条件直接从注释里取。
-每行还要标负责人？加 `git blame -L<行号>,<行号>`。
+约定是 `shortcut: <ceiling>, <upgrade path>`，所以上限与触发条件直接从注释里取。
+每行还要标负责人？加 `git blame -L<line>,<line>`。
 
 把腐坏的风险标出来：任何没写升级路径或触发条件的标记注释都打上 `no-trigger` 标签，
 它们就是会悄悄烂掉的那一批。
 
-结尾写 `<N> 个标记，其中 <M> 个没有触发条件。`
-什么都没找到：`没有捷径债。台账是干净的。`
+结尾写 `<N> markers, <M> with no trigger.` 什么都没找到：`No shortcut debt. Clean ledger.`
 
 ## 边界
 
 只读只报，不改任何东西。要把它固化下来，问过用户再把台账写进文件
-（例如 `PONYTAIL-DEBT.md`）。一次性。说「stop ponytail-debt」或「normal mode」撤销。
+（例如 `PONYTAIL-DEBT.md`）。一次性。

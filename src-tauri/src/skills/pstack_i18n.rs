@@ -7,8 +7,8 @@
 //! - 当前文件等于译文 → 不动（幂等）；
 //! - 当前文件等于上次写下的译文（中文层更新）→ 重写；
 //! - 当前文件等于 manifest 记的上游原件指纹 → 覆盖成中文；
-//! - 都不是 → 上游变了（或用户改过），保持当前文件并回落英文，交给下一次
-//!   更新中文层时再覆盖。
+//! - 都不是 → 上游变了（或用户改过/目录被重物化），仍用现有中文译文覆盖并
+//!   标记陈旧，保证技能更新后中文不丢；之后中文层补上新的上游指纹。
 //!
 //! 不备份英文原件：上游更新会整包替换中央库目录，此时已是新的英文原文，
 //! 还原旧英文只会把更新的内容写回去。
@@ -178,7 +178,7 @@ pub(crate) fn apply_installed(locale_root: &Path) -> LocaleOutcome {
     let outcome = apply_package(&package_dir, locale_root, &state_file());
     if outcome.changed {
         eprintln!(
-            "dsh-xlink: pstack 中文覆盖层已写入 {} 个技能正文（{} 个已是中文，{} 个因上游变更保持原文）",
+            "dsh-xlink: pstack 中文覆盖层已写入 {} 个提示文件（{} 个已是中文，{} 个上游有变更仍保留中文译文）",
             outcome.applied, outcome.skipped, outcome.stale
         );
     }
@@ -224,7 +224,14 @@ pub(crate) fn apply_package(
                 outcome.changed = true;
             }
         } else {
+            // 上游更新或用户改过：仍用现有中文覆盖，保住更新后的中文提示，
+            // 同时记 stale 让维护者知道译文可能落后于上游。
             outcome.stale += 1;
+            if crate::shell::atomic_write::atomic_write(&target, &translated).is_ok() {
+                next.files.insert(rel.clone(), translated_sha);
+                outcome.applied += 1;
+                outcome.changed = true;
+            }
         }
     }
     if !next.files.is_empty() && (outcome.changed || previous.files != next.files) {
@@ -351,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_leaves_new_upstream_english_untouched() {
+    fn overlay_keeps_chinese_when_upstream_changes() {
         let fx = Fixture::new();
         fs::write(
             fx.package().join("skills/demo/SKILL.md"),
@@ -362,13 +369,13 @@ mod tests {
         assert_eq!(
             outcome,
             LocaleOutcome {
-                applied: 0,
+                applied: 1,
                 skipped: 0,
                 stale: 1,
-                changed: false
+                changed: true
             }
         );
-        assert!(fx.skill().contains("New upstream"));
+        assert!(fx.skill().contains("中文正文"));
     }
 
     #[test]

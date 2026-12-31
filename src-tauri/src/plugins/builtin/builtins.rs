@@ -220,7 +220,7 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         id: PONYTAIL,
         row_id: "xlink-ponytail",
         // 现在随包的是适配层（host + adapter + i18n）与许可。上游的技能正文
-        // （六个 SKILL.md）与 hook 脚本**不随包走**（2026-10-12 改）：壳在启用时
+        // （七个 SKILL.md）与 hook 脚本**不随包走**（2026-10-12 改）：壳在启用时
         // 从上游拉最新并物化进实例，host 从物化目录里读。
         //
         // 为什么不再 vendor 进安装包（前一版真的 vendor 了，还为此写过一个逐字
@@ -232,8 +232,9 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         //
         // `i18n` 是**中文覆盖层**：上游只有英文版，而它依据哪一版上游由
         // `i18n/zh-CN/manifest.json` 逐文件记着 sha256。壳把这层物化进去，
-        // host 启动时按指纹覆盖物化目录里那六个 SKILL.md（技能列表、技能正文、
-        // 会话注入的规则集读的是同一批文件）；上游一改，指纹对不上就回落英文。
+        // host 启动时按指纹覆盖物化目录里那七个 SKILL.md（技能列表、技能正文、
+        // 会话注入的规则集读的是同一批文件）；上游一改，指纹对不上就标记陈旧，
+        // 但仍保留中文译文，避免插件更新后提示词变回英文。
         // 不物化它 = 中文层永远到不了实例。
         entries: &["host", "adapter", "i18n", "package.json", "LICENSE", ".minimax-plugin", "minimax", "icon.png"],
         // host/index.js 静态 import 两个包：`dsh-skill`（技能 rank）与
@@ -253,7 +254,7 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         summary: "精简开发规则集：开箱约束 AI 输出最少必要改动，可用 /ponytail 调整严格程度",
         note: "来自 DietrichGebert/ponytail（MIT）的规则与技能包，支持用 /ponytail lite|full|ultra 调整严格度。\
                首次启用需联网下载，之后每天启动时自动检查更新（也可用 /ponytail-update 手动更新）。\
-               规则会自动加入对话提示词，因此默认关闭；如与自装技能同名，优先使用你的版本。规则正文为英文。",
+               规则会自动加入对话提示词，因此默认关闭；如与自装技能同名，优先使用你的版本。规则正文有简体中文覆盖层。",
         has_account_card: false,
         upstream: Some(UpstreamSpec {
             npm_package: "@dietrichgebert/ponytail",

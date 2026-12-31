@@ -32,7 +32,7 @@
 | OpenAI API Key 管理 | [DSH 设置页内管理组织、Key 与用量](../plugins/openai-keys/README.md) |
 | AI 账号自动切换 | [ChatGPT / OpenCode 账号池与限额后重试设计](features/account-switching/design.md)（参考 Orca 的 provider adapter、冷却与手动 floor；首期只做这两个 provider，已实现，待真实 DSH 内核与实机桌面验收） |
 | AI 账号跨厂商接力 | [外齿轮设计](features/subscription/account-relay-design.md)（在账号自动切换之上按厂商顺序接力，默认关闭；中文档位固定，任务结束复位；已实现并通过定向单测，P2 实机验收与真实跨厂商续聊待跑） |
-| pstack 技能镜像仓与内置快照 | [镜像仓与商店接入设计](features/extensions/pstack-skill-mirror-design.md)（镜像仓 `July-X/pstack-mirror`；应用随包内置 pstack `0.15.51` / `aa9d1df` 快照，首次启动与应用升级 seed，面板提供更新与「回退到内置版本」；技能正文有 `zh-CN` 中文覆盖层，上游更新指纹不符时回落英文；已实现并通过隔离实例实机验收，回归与证据边界见文内 §5.2/§7） |
+| pstack 技能镜像仓与内置快照 | [镜像仓与商店接入设计](features/extensions/pstack-skill-mirror-design.md)（镜像仓 `July-X/pstack-mirror`；应用随包内置 pstack `0.15.51` / `aa9d1df` 快照，首次启动与应用升级 seed，面板提供更新与「回退到内置版本」；技能正文有 `zh-CN` 中文覆盖层，上游更新后仍保留中文译文并标记陈旧；已实现并通过隔离实例实机验收，回归与证据边界见文内 §5.2/§7） |
 | 官网登录、浏览器档案与引用链路 | [官网对话开发指南](features/official-chat/official-chat-agent-guide.md) |
 | 定向检查、实跑隔离、证据与反向验证 | [开发验证](operations/development.md) |
 | 版本、tag、流水线、资产与发布后核验 | [发布手册](operations/release.md) |

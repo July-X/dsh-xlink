@@ -45,7 +45,7 @@ function filterSkillBodyForMode(body, mode) {
  *
  * `manifestFrom` 是**清单里记的那份上游**的正文，默认就是磁盘上这份。
  * 「上游更新了」的场景必须把它指向**旧**文本——否则清单与磁盘一致，
- * 覆盖层会正确地认为「这正是我译过的那一版」而覆盖上去，测不到回落分支。
+ * 覆盖层会正确地认为「这正是我译过的那一版」而覆盖上去，测不到上游变更分支。
  */
 function fixture({ upstream, translated, manifestFrom = upstream, withBackup = false }) {
   const root = mkdtempSync(join(tmpdir(), 'ponytail-i18n-'));
@@ -126,7 +126,7 @@ test('上游正文与清单指纹一致时覆盖成中文', () => {
   assert.equal(readFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), 'utf8'), TRANSLATED);
 });
 
-test('覆盖前存下上游原件——没有它回落就是删除上游内容', () => {
+test('覆盖前存下上游原件，供排障对照', () => {
   const root = fixture({ upstream: { ponytail: UPSTREAM }, translated: { ponytail: TRANSLATED } });
   applyLocale(root);
   const backup = join(root, '.xlink-i18n', 'zh-CN', 'upstream', 'ponytailSKILL.md');
@@ -143,7 +143,7 @@ test('重复应用是幂等的：不重复写盘，也不把已覆盖的文件�
   assert.equal(readFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), 'utf8'), TRANSLATED);
 });
 
-test('上游内容变了且有原件时回落英文，并把陈旧如实报出来', () => {
+test('上游内容变了仍保持中文，并把陈旧如实报出来', () => {
   const root = fixture({
     upstream: { ponytail: UPSTREAM },
     translated: { ponytail: TRANSLATED },
@@ -154,14 +154,16 @@ test('上游内容变了且有原件时回落英文，并把陈旧如实报出�
   writeFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), moved, 'utf8');
 
   const result = applyLocale(root);
-  assert.deepEqual(result.restored, ['ponytail']);
+  assert.deepEqual(result.restored, []);
+  assert.deepEqual(result.applied, ['ponytail']);
   assert.deepEqual(result.moved, ['ponytail']);
   assert.equal(result.stale, true);
-  assert.equal(readFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), 'utf8'), UPSTREAM);
+  assert.equal(readFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), 'utf8'), TRANSLATED);
   assert.match(result.reason, /上游内容已更新/);
+  assert.match(result.reason, /继续使用中文译文/);
 });
 
-test('上游变了但没有原件时一个字都不写（当前那份就是新的上游原文）', () => {
+test('插件更新重新物化英文后仍覆盖为中文（没有旧备份也一样）', () => {
   const brandNew = '---\nname: ponytail\ndescription: 全新上游\n---\n\nbrand new body\n';
   const root = fixture({
     upstream: { ponytail: brandNew },
@@ -171,11 +173,12 @@ test('上游变了但没有原件时一个字都不写（当前那份就是新�
   const result = applyLocale(root);
   assert.deepEqual(result.moved, ['ponytail']);
   assert.deepEqual(result.restored, []);
+  assert.deepEqual(result.applied, ['ponytail']);
   assert.equal(result.stale, true);
   assert.equal(
     readFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), 'utf8'),
-    brandNew,
-    '不能拿旧中文盖掉新的上游原文',
+    TRANSLATED,
+    '用户要求插件更新后翻译保持可用',
   );
 });
 
@@ -255,7 +258,7 @@ test('译文里的档位标签保持字面的 lite/full/ultra', () => {
 });
 
 /** 每个技能都要有中文 description——技能列表显示的就是它。 */
-test('六个技能都有中文 description', () => {
+test('所有技能都有中文 description', () => {
   const manifest = readManifest(pluginRoot);
   for (const name of Object.keys(manifest.files)) {
     const raw = readFileSync(join(pluginRoot, 'i18n', 'zh-CN', 'skills', name, 'SKILL.md'), 'utf8');

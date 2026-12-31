@@ -20,18 +20,18 @@ description: >
 用纯 ASCII 条形图渲染。条长表示 ponytail 相对「不带技能」基线的占比，标签带精确数字：
 
 ```
-  ponytail 收益           基准 · 39 任务 × 5 轮 · Opus 5.5
+  ponytail gain           benchmark · 39 tasks × 5 runs · Opus 5.5
 
-  不带技能        ████████████████████  100%
-  代码行数        █████████···········   47%   ▼ 53%
-  输出 token      ███████████·········   55%   ▼ 45%
-  成本            ███████████████·····   74%   ▼ 26%
-  耗时            ████████████········   59%   ▼ 41%
-  隐藏检查通过率   97%  （不带技能 96%）
-  该有测试的逻辑真的测了   98%  （不带技能 68%）
+  no-skill        ████████████████████  100%
+  Lines of code   █████████···········   47%   ▼ 53%
+  Output tokens   ███████████·········   55%   ▼ 45%
+  Cost            ███████████████·····   74%   ▼ 26%
+  Time            ████████████········   59%   ▼ 41%
+  Hidden checks passed   97%  (no-skill 96%)
+  Tests where the logic needs one   98%  (no-skill 68%)
 
-  这个仓库：/ponytail-debt  （你推迟过的捷径）
-            /ponytail-audit（还有哪些能砍）
+  This repo:  /ponytail-debt  (shortcuts you deferred)
+              /ponytail-audit (what's still cuttable)
 ```
 
 ## 诚实边界
@@ -43,5 +43,4 @@ description: >
 
 ## 边界
 
-一次性展示。不改任何文件，不改档位。
-说「stop ponytail」或「normal mode」撤销。
+一次性展示。不改任何东西，不改档位。

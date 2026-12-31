@@ -7,7 +7,7 @@
 
 | | 随应用分发 | 不分发 |
 | --- | --- | --- |
-| 内容 | `host/`（Host 适配器）、`adapter/`（更新脚本 + `ponytail-update` 技能）、`i18n/`（中文层）、`LICENSE` | 六个 `SKILL.md`、`hooks/`（规则注入与档位切换） |
+| 内容 | `host/`（Host 适配器）、`adapter/`（更新脚本 + `ponytail-update` 技能）、`i18n/`（中文层）、`LICENSE` | 七个 `SKILL.md`、`hooks/`（规则注入与档位切换） |
 
 上游内容由**桌面壳**在启用时从 npm 拉取（默认官方 registry，镜像只在传输层
 不可达时兜底），校验 `dist.integrity` 后解包到实例的物化目录。Host 适配器从那里读。
@@ -35,7 +35,7 @@
 | 技能正文 | provider 的 `get()` |
 | 会话开始注入的规则集 | 上游 `hooks/ponytail-instructions.js`，**直接读盘、绕过 provider** |
 
-所以 `host/i18n.js` 在内核启动、**建 provider 之前**把物化目录里那六个文件换成
+所以 `host/i18n.js` 在内核启动、**建 provider 之前**把物化目录里那七个文件换成
 中文。第三处是每轮会话开头进上下文的那份；只在 provider 层拦截的话它仍是英文 ——
 而覆盖文件本身一次就覆盖了三处，**不用改上游任何一行 JS**。
 
@@ -49,7 +49,7 @@
 | 等于现译文的 | 什么都不做（幂等） |
 | 等于上次写下的译文（我们改了中文层） | 重写新译文 |
 | 等于 manifest 记的上游指纹 | **先备份上游原件**再覆盖 |
-| 三者都不是 | 上游已更新：**有原件就回落英文**，没有就一个字不动（当前那份就是新的上游原文） |
+| 三者都不是 | 上游已更新：仍覆盖为现有中文译文，并把「译文可能落后于上游」报进日志（更新后保持中文） |
 
 **陈旧靠指纹，不靠版本号**：物化目录里没有上游版本号可读（`skills/plugin.json`
 是技能清单，根上的 `package.json` 是我们自己的），而指纹还多分辨出一件事 ——
@@ -67,8 +67,8 @@
 ### 这不是「两份内容」
 
 上游正文仍然**只有一份**，随 npm 更新自动跟随。中文层是**我们自己的资产**，
-并且明确记着自己停在哪一版上游 —— 上游一改，指纹对不上就回落英文并把陈旧报进
-日志，而不是拿一份旧中文假装自己是最新的。
+逐文件记着自己依据的那一版上游指纹；上游一改就对不上并把陈旧报进日志，但
+**仍继续使用现有中文译文**，保证插件更新后提示词不会突然变回英文。
 
 ## 上游坐标与许可
 
@@ -185,15 +185,15 @@ plugins/ponytail/
   host/index.js                 Host 适配器：桥凭据落盘 + 应用中文层 + 注册 provider + 原生 hook 接线
   host/hooks.js                 执行上游 hook 脚本（stdin/stdout 契约、超时、fail open；无外部依赖）
   host/skills.js                发现 / 解析 / provider 工厂（无外部依赖，可被测试 import）
-  host/i18n.js                  中文覆盖 / 回落（纯文件操作，可被测试 import）
+  host/i18n.js                  中文覆盖 / 更新保留中文（纯文件操作，可被测试 import）
   host/bridge-credential.js     把内核环境里的桥凭据落到物化根上一级（纯文件操作，可被测试 import）
   adapter/update.mjs            /ponytail-update 的执行体（请求壳同步；env 优先，盘上两处兜底）
   adapter/skills/ponytail-update/SKILL.md
   i18n/zh-CN/manifest.json      逐文件的上游 sha256（陈旧判定的唯一依据）
-  i18n/zh-CN/skills/*/SKILL.md  六个技能的中文副本
+  i18n/zh-CN/skills/*/SKILL.md  七个技能的中文副本（对应上游 5.4.0）
   test/smoke.test.mjs           跑真实 provider，抄内核的 validateCandidate 校验
   test/hooks.test.mjs           解析信封、payload 字段、真跑一遍上游形态的脚本
-  test/i18n.test.mjs            覆盖 / 回落 / 幂等 / 陈旧；拿上游自己的裁剪规则验译文
+  test/i18n.test.mjs            覆盖 / 更新保留 / 幂等 / 陈旧；拿上游自己的裁剪规则验译文
   test/bridge-credential.test.mjs  凭据落在哪一级、0600、不重写、只收走自己那一代
   test/update.test.mjs          脚本与插件之间的契约：起个假桥，真跑一遍那个脚本
   package.json / LICENSE / README.md

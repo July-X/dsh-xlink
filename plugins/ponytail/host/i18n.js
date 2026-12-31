@@ -19,13 +19,13 @@
  *
  * 上游内容本来是**不随应用分发**的，由壳从 npm 拉取并自动跟随更新（见 README）。
  * 中文层是这个决定的**延伸而不是推翻**：中文正文是我们自己的资产，而它**依据哪一版上游**
- * 由 manifest 逐文件记着指纹。上游动了 → 指纹对不上 → 回落英文（下面 §回落），
- * 而不是拿一份旧中文假装自己是最新的。
+ * 由 manifest 逐文件记着指纹。上游动了 → 指纹对不上 → 仍保留中文（下面 §陈旧），
+ * 并把「译文可能落后于上游」报进日志：插件更新不能把已经汉化的提示词变回英文。
  *
- * ## 覆盖前必须备份原件
+ * ## 覆盖前备份原件
  *
- * 回落要能把英文**还原回去**，所以覆盖时先把上游原文存到 `<root>/.xlink-i18n/<locale>/upstream/`。
- * 不备份就等于删掉上游内容，而那时已经没人知道它原本是什么了。
+ * 覆盖时先把上游原文存到 `<root>/.xlink-i18n/<locale>/upstream/`，留着排障与
+ * 人工对照用；不再用旧英文覆盖回来。
  *
  * ## 陈旧靠指纹判定，不靠版本号
  *
@@ -44,7 +44,7 @@
  * · 当前文件是我们上次写的中文 → 什么都不做；
  * · 当前文件是译文的新版本（我们改了中文层）→ 重写；
  * · 当前指纹等于 manifest 记的上游指纹 → 备份后覆盖；
- * · 三者都不是（上游动了，或目录被重物化）→ 回落英文。
+ * · 三者都不是（上游动了，或目录被重物化）→ 仍写中文并标记陈旧。
  *
  * 写盘先写临时文件再 rename：崩溃在中间留下的半截 SKILL.md 会让规则集变成乱码，
  * 而那种失败是静默的（hook 失败不阻断会话）。
@@ -173,20 +173,15 @@ export function applyLocale(root, deps = {}) {
       }
       continue;
     }
-    // 三者都不是：上游已经动了。
+    // 三者都不是：上游已经动了（或插件更新重新物化了英文原文）。
+    // 用户要求插件更新后翻译保持可用：仍用现有中文译文覆盖，并记下陈旧，
+    // 让日志里的人知道这份中文可能落后于上游；不再回落英文。
     result.moved.push(name);
-    // 手上有覆盖前存下的原件 → 还原英文；没有的话当前这份**就是**新的上游原文，
-    // 本来就是对的，不动它。
-    const backup = join(backupDir, `${name}${SKILL_FILE}`);
-    if (existsSync(backup)) {
-      try {
-        writeAtomic(target, readFileSync(backup, "utf8"));
-        result.restored.push(name);
-      } catch (error) {
-        log.warn?.(`ponytail: ${name} 回落英文失败：${String(error?.message ?? error)}`);
-      }
-    } else {
-      result.skipped.push(name);
+    try {
+      writeAtomic(target, translated);
+      result.applied.push(name);
+    } catch (error) {
+      log.warn?.(`ponytail: ${name} 保留中文失败，维持上游原文：${String(error?.message ?? error)}`);
     }
   }
 
@@ -207,7 +202,7 @@ export function applyLocale(root, deps = {}) {
   const base = manifest.upstream?.version ?? "未知版本";
   const installed = result.upstreamVersion;
   result.reason = result.stale
-    ? `上游内容已更新（当前 ${installed ?? "未知版本"}，中文层对应 ${base}），${result.restored.length} 个技能回落英文`
+    ? `上游内容已更新（当前 ${installed ?? "未知版本"}，中文层对应 ${base}），${result.moved.length} 个技能继续使用中文译文（可能落后于上游）`
     : `中文层 ${LOCALE} 对应上游 ${base}`;
   if (result.applied.length > 0 || result.restored.length > 0 || result.stale) {
     const level = result.stale ? "warn" : "info";

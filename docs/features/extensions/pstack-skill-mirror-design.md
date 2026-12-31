@@ -346,7 +346,7 @@ Get-ChildItem "$env:USERPROFILE\.dsh-xlink\skills\packages" -Directory -Filter '
 - 仓库资源 `src-tauri/resources/pstack-i18n/zh-CN/` 放 60 条英文技能的 `SKILL.md` 及配套提示文件（`playbooks/`、`references/`、`worker.md`、`agents/`，共 90 个 Markdown）的中文译本与 `manifest.json`（逐文件记录译文依据的上游原文 sha256）。
 - 壳在启动 seed 之后、以及每次技能命令结束后，把译本覆盖进中央库里已安装的 pstack 包（`skills/packages/github.com__July-X__pstack-mirror/`）。不修改内置快照与镜像仓里的上游原文。
 - `/` 菜单的 description 与会话注入的 `<skill_content>` 读的是同一份文件，所以覆盖文件一处即同时变中文；复制模式的活动根条目随后由 `reconcile` 按新内容修复，链接模式即时生效。
-- 指纹判定：当前文件等于译本 → 不动；等于 manifest 记的上游原文 → 覆盖；等于上次写下的译本（中文层更新）→ 重写；都不是（上游更新或用户改过）→ 保持当前文件回落英文，等中文层按新上游更新 manifest 后再覆盖。
+- 指纹判定：当前文件等于译本 → 不动；等于 manifest 记的上游原文 → 覆盖；等于上次写下的译本（中文层更新）→ 重写；都不是（上游更新或目录被重物化）→ 仍用现有中文译文覆盖并标记陈旧，保证技能更新后中文不丢，等中文层按新上游更新 manifest 后补上新内容。
 - 不翻译 `docs/`（人类阅读的指南与 README）、`statechart/scripts/test/` 测试语料与 `pstack-dsh/`（适配层本来就是中文）；未列入 `manifest.json` 的文件保持上游原文。
 - 资源目录 `resources/pstack-i18n` 在 `tauri.conf.json` 的 `resources` 登记；dev 可用 `PSTACK_I18N_ROOT` 指向中文层目录。维护时改完译本执行 `node scripts/prepare-pstack-i18n.mjs` 重算清单（上游快照需已由 `npm run prep:pstack` 生成）。
 
