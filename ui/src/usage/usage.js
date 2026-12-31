@@ -456,6 +456,13 @@ export function modelColor(index) {
   return MODEL_COLORS[((index % MODEL_COLORS.length) + MODEL_COLORS.length) % MODEL_COLORS.length];
 }
 
+/// Top 3 名次奖杯的展示定义，概览「今日模型用量」与「工作台用量」列表共用。
+export const TOP_RANKS = [
+  { label: '冠军', color: 'var(--medal-gold)' },
+  { label: '亚军', color: 'var(--medal-silver)' },
+  { label: '季军', color: 'var(--medal-bronze)' },
+];
+
 // 热力图 5 档：0 = 无用量；1–4 按非零日的 25/50/75 分位切分（GitHub 风格）。
 // 用分位而不是 tokens/max 的比例，单日尖峰才不会把其余日子全压成最浅色。
 export function heatLevels(days) {

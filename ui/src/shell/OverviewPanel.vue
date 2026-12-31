@@ -82,6 +82,7 @@ import {
   formatTokens,
   formatPercent,
   modelColor,
+  TOP_RANKS,
   todayTopModels,
   todayUsage,
   RETENTION_DAYS,
@@ -133,11 +134,6 @@ const todayRows = computed(() => {
     };
   });
 });
-const TOP_RANKS = [
-  { label: '冠军', color: 'var(--medal-gold)' },
-  { label: '亚军', color: 'var(--medal-silver)' },
-  { label: '季军', color: 'var(--medal-bronze)' },
-];
 const usageDayText = computed(() => (usage.data ? formatTokens(today.value.tokens) + ' tokens' : '—'));
 // 数据是异步到达的：tooltip 也要跟着摘要走。这张卡两个内核共用——读的是壳自己
 // 记的模型用量账，MiniMax 工作台自身的用量还没接入，那句说明只在体验开启时挂到
@@ -1295,27 +1291,6 @@ const PAGE_DESC = '查看工作台运行状态、今日用量与系统健康。'
 }
 .usage-top-row:hover {
   background: var(--overlay-faint);
-}
-.usage-rank {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-}
-.usage-rank__num {
-  position: absolute;
-  top: 38%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  color: inherit;
-  font-size: var(--fs-2);
-  font-weight: 700;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-  user-select: none;
 }
 .usage-model-name {
   overflow: hidden;

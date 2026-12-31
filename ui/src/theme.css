@@ -4242,3 +4242,27 @@ body.pane-dragging .log-tabs {
   font-size: var(--fs-3);
   color: var(--text-secondary);
 }
+
+/* 今日模型用量 / 工作台模型用量 Top 3 共用的带数字奖杯名次标记。 */
+.usage-rank {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 24px;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+.usage-rank__num {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: inherit;
+  font-size: var(--fs-2);
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  user-select: none;
+}

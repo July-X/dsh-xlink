@@ -5,7 +5,7 @@
 // 避免两套模板各写一遍后口径慢慢分叉。数据只走 props，来源切换由父组件
 // 负责；这里不读 store，也不触发扫描。
 import { computed, onUnmounted, ref, watch } from 'vue';
-import { InfoFilled } from '@element-plus/icons-vue';
+import { InfoFilled, Trophy } from '@element-plus/icons-vue';
 import { bindScrollAutoHide } from '../logs/logs.js';
 import {
   donutSlices,
@@ -15,6 +15,7 @@ import {
   heatmapColumns,
   modelColor,
   modelName,
+  TOP_RANKS,
   sliceDays,
   stackTrend,
   summarizeDays,
@@ -409,7 +410,17 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
           </div>
           <div ref="listEl" class="usage-model-list">
             <div v-for="(m, index) in listRows" :key="m.key" class="usage-model-row">
-              <i class="usage-model-chip" :style="{ background: modelColor(index) }"></i>
+              <span
+                v-if="index < 3"
+                class="usage-rank"
+                role="img"
+                :aria-label="TOP_RANKS[index].label"
+                :style="{ color: TOP_RANKS[index].color }"
+              >
+                <el-icon :size="22" aria-hidden="true"><Trophy /></el-icon>
+                <span class="usage-rank__num" aria-hidden="true">{{ index + 1 }}</span>
+              </span>
+              <span v-else class="usage-model-rank" aria-hidden="true">{{ index + 1 }}</span>
               <span class="usage-model-name" :title="`${sourceLabel} · ${m.key}`">{{ m.model || m.key }}</span>
               <span class="usage-model-provider" :title="`服务商：${m.provider}`">
                 {{ m.provider }}
@@ -883,11 +894,13 @@ const heatTipCell = computed(() => heatHover.value && heatHover.value.cell);
 .usage-model-row:last-child {
   border-bottom: none;
 }
-.usage-model-chip {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
-  flex: none;
+.usage-model-rank {
+  flex: 0 0 24px;
+  color: var(--text-muted);
+  font-size: var(--fs-3);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 .usage-model-name {
   flex: 1;

@@ -384,14 +384,15 @@ test('今日模型用量 Top 3 用带 1/2/3 数字的金 / 银 / 铜奖杯表示
   // 行样式里旧的圆形底 / 字体徽标已删干净，新图标不会再次被套圆底。
   const style = commentless(overview.slice(overview.indexOf('<style scoped>')));
   assert.doesNotMatch(style, /usage-top-row:first-child \.usage-rank/);
-  assert.match(style, /\.usage-rank__num\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/);
-  assert.match(style, /\.usage-rank__num\s*\{[^}]*pointer-events:\s*none;/);
+  const themeStyle = commentless(read('theme.css'));
+  assert.match(themeStyle, /\.usage-rank__num\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/);
+  assert.match(themeStyle, /\.usage-rank__num\s*\{[^}]*pointer-events:\s*none;/);
   const rules = allRulesIncludingVue();
   assert.equal(effectiveDeclaration(['usage-rank'], rules, 'display'), 'inline-flex');
   assert.equal(effectiveDeclaration(['usage-rank'], rules, 'background'), null);
   assert.equal(effectiveDeclaration(['usage-rank'], rules, 'border-radius'), null);
-  // 三档颜色必须走语义 token，且两套主题各有定义。
-  const script = commentless(overview.slice(0, overview.indexOf('<template>')));
+  // 三档颜色必须走语义 token，且两套主题各有定义；定义集中在 usage.js 供两处列表共用。
+  const script = commentless(read('usage/usage.js'));
   const theme = read('theme.css');
   const root = theme.match(/:root\s*\{([\s\S]*?)\n\}/m);
   const dark = theme.match(/html\.dark\s*\{([\s\S]*?)\n\}/m);
@@ -623,9 +624,28 @@ test('用量分析页 tooltip 图标与核心术语全页一致，解释性长�
   const cardTpl = templateOf(read('subscription/SubscriptionUsageCard.vue'));
   assert.doesNotMatch(cardTpl, /usage-consent-tip/, '套餐卡登录说明应已收进 ⓘ，不再占整行段落');
   assert.match(cardTpl, /<CodexUsageConsent inline \/>[\s\S]{0,220}:content="CODEX_USAGE_CONSENT_TIP"/);
+  // 工作台模型用量列表：Top 3 奖杯（带 1/2/3 数字），第 4 名起显示普通序号，不再用彩色方块。
+  const stats = read('usage/UsageSourceStats.vue');
+  const statsTpl = templateOf(stats);
+  const listAt = statsTpl.indexOf('class="usage-model-list"');
+  assert.ok(listAt > 0, '找不到模型用量列表');
+  const modelListTpl = statsTpl.slice(listAt, statsTpl.indexOf('</section>', listAt));
+  assert.doesNotMatch(modelListTpl, /usage-model-chip/, '模型列表不再用彩色方块当图例');
+  assert.match(modelListTpl, /v-if="index < 3"/);
+  assert.match(modelListTpl, /class="usage-rank"/);
+  assert.match(modelListTpl, /:aria-label="TOP_RANKS\[index\]\.label"/);
+  assert.match(modelListTpl, /:style="\{ color: TOP_RANKS\[index\]\.color \}"/);
+  assert.match(modelListTpl, /<el-icon :size="22" aria-hidden="true"><Trophy \/><\/el-icon>/);
+  assert.match(modelListTpl, /class="usage-rank__num"[^>]*>\{\{ index \+ 1 \}\}</, '奖杯上应显示 1 / 2 / 3');
+  assert.match(modelListTpl, /class="usage-model-rank"[^>]*>\{\{ index \+ 1 \}\}</, '第 4 名起显示普通序号');
+  const statsScript = commentless(stats.slice(0, stats.indexOf('<template>')));
+  assert.match(statsScript, /TOP_RANKS/);
+  assert.match(statsScript, /Trophy/);
+  const statsStyle = commentless(stats.slice(stats.indexOf('<style scoped>')));
+  assert.doesNotMatch(statsStyle, /\.usage-model-chip\b/);
+  assert.match(statsStyle, /\.usage-model-rank\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/);
   assert.match(cardTpl, /<el-alert\b/, '套餐卡错误横幅必须保持常驻可见');
   // 统计组件：按天趋势说明收进 ⓘ，单位与标签统一为 tokens / 请求次数。
-  const statsTpl = templateOf(read('usage/UsageSourceStats.vue'));
   assert.match(statsTpl, /<h3>按天用量趋势<\/h3>/);
   assert.doesNotMatch(statsTpl, /按天 Token 趋势|Tokens 用量|按模型堆叠；悬停查看当日各模型明细/);
   assert.match(statsTpl, /class="usage-donut-label">tokens<\/text>/);
