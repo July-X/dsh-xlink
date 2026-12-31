@@ -1142,6 +1142,12 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /凭据冲突已暂停自动切换/);
   assert.match(html, /按用量提前切换/);
   assert.match(html, /默认 80%/);
+  assert.match(html, /aria-label="5 小时额度已用百分比阈值"/);
+  assert.equal((html.match(/aria-label="5 小时额度已用百分比阈值"/g) || []).length, 2, '仅已开启用量保护的厂商显示阈值输入');
+  assert.match(html, /aria-label="7 天额度已用百分比阈值"/);
+  assert.match(html, /aria-label="周额度已用百分比阈值"/);
+  assert.doesNotMatch(html, /OpenDesign 5 小时额度已用百分比阈值/, 'OpenDesign 未开启用量保护时不渲染阈值');
+  assert.doesNotMatch(html, /OpenDesign 周额度已用百分比阈值/);
   assert.match(html, /备用号/);
   assert.match(html, /aria-label="修改 备用号 的别名"/);
   assert.match(html, /MiniMax（国内站）/);
@@ -1453,17 +1459,19 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   assert.match(textOf(root), /凭据冲突已暂停自动切换：国内站冲突/);
 
   // 独立用量保护开关与阈值按 minimax_cn 保存
+  const miniThreshold = () => walk(root).filter((node) => node.tag === 'el-input-number'
+    && node.props['aria-label'] === '5 小时额度已用百分比阈值').at(-1);
+  assert.equal(walk(root).filter((node) => node.tag === 'el-input-number').length, 0, '关闭用量保护时默认隐藏阈值输入');
   const miniGuard = walk(root).find((node) => node.tag === 'el-switch'
     && node.props['aria-label'] === '按用量提前切换 MiniMax（国内站）账号');
   await miniGuard.props.onChange(true);
   await settle();
   await Vue.nextTick();
+  assert.ok(miniThreshold(), '开启用量保护后才显示阈值输入');
   assert.ok(calls.some(([cmd, args]) => cmd === 'account_switch_set_usage_guard'
     && args?.provider === 'minimax_cn' && args.enabled === true
     && args.fiveHourPercent === 80 && args.sevenDayPercent === 80));
-  const miniThreshold = walk(root).filter((node) => node.tag === 'el-input-number'
-    && node.props['aria-label'] === '5 小时额度已用百分比阈值').at(-1);
-  await miniThreshold.props.onChange(65);
+  await miniThreshold().props.onChange(65);
   await settle();
   await Vue.nextTick();
   assert.ok(calls.some(([cmd, args]) => cmd === 'account_switch_set_usage_guard'

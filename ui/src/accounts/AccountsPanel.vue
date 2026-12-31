@@ -1194,7 +1194,7 @@ async function onSubmitAdd({ label, apiKey }) {
             <el-tooltip placement="bottom-start" :show-after="80" :content="section.guardHint">
               <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="section.guardHint"><InfoFilled /></el-icon>
             </el-tooltip>
-            <div class="accounts-guard__thresholds" :class="{ 'is-disabled': !accountsStore[section.guardStoreKey].enabled }">
+            <div v-if="accountsStore[section.guardStoreKey].enabled" class="accounts-guard__thresholds">
               <label>
                 <span>{{ section.thresholdLabels[0] }}</span>
                 <el-input-number
@@ -1204,7 +1204,7 @@ async function onSubmitAdd({ label, apiKey }) {
                   :max="100"
                   :step="5"
                   :precision="0"
-                  :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
+                  :disabled="accountsStore.busy"
                   controls-position="right"
                   :aria-label="section.key === 'opendesign' ? 'OpenDesign 5 小时额度已用百分比阈值' : '5 小时额度已用百分比阈值'"
                   @change="value => onThresholdChange(section, 'fiveHourPercent', value)"
@@ -1220,7 +1220,7 @@ async function onSubmitAdd({ label, apiKey }) {
                   :max="100"
                   :step="5"
                   :precision="0"
-                  :disabled="!accountsStore[section.guardStoreKey].enabled || accountsStore.busy"
+                  :disabled="accountsStore.busy"
                   controls-position="right"
                   :aria-label="section.key === 'opendesign' ? 'OpenDesign 周额度已用百分比阈值' : section.key === 'minimaxCn' ? '周额度已用百分比阈值' : '7 天额度已用百分比阈值'"
                   @change="value => onThresholdChange(section, 'sevenDayPercent', value)"
@@ -1788,10 +1788,6 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   font-size: var(--fs-3);
   color: var(--text-secondary);
   transition: opacity 0.14s ease;
-}
-
-.accounts-guard__thresholds.is-disabled {
-  opacity: 0.45;
 }
 
 .accounts-guard__thresholds label {
