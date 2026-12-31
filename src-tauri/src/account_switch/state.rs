@@ -15,6 +15,7 @@ pub(crate) const USAGE_GUARD_DEFAULT_PERCENT: u8 = 80;
 pub(crate) const USAGE_GUARD_5H_MS: u64 = 5 * 60 * 60 * 1000;
 pub(crate) const USAGE_GUARD_7D_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub(crate) const USAGE_GUARD_CACHE_TTL_MS: u64 = 60 * 1000;
+pub(crate) const DEFAULT_RELAY_ORDER: [&str; 3] = ["chatgpt", "opencode", "minimaxCn"];
 
 fn default_usage_guard_percent() -> u8 {
     USAGE_GUARD_DEFAULT_PERCENT
@@ -37,6 +38,64 @@ impl Default for UsageGuard {
             enabled: false,
             five_hour_percent: USAGE_GUARD_DEFAULT_PERCENT,
             seven_day_percent: USAGE_GUARD_DEFAULT_PERCENT,
+        }
+    }
+}
+
+fn default_relay_order() -> Vec<String> {
+    DEFAULT_RELAY_ORDER
+        .iter()
+        .map(|key| (*key).to_string())
+        .collect()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RelayTarget {
+    pub(crate) route: String,
+    pub(crate) model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_effort: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RelayTargets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) chatgpt: Option<RelayTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) opencode: Option<RelayTarget>,
+    #[serde(default, alias = "minimax_cn", skip_serializing_if = "Option::is_none")]
+    pub(crate) minimax_cn: Option<RelayTarget>,
+}
+
+impl RelayTargets {
+    pub(crate) fn target_for(&self, provider: Provider) -> Option<&RelayTarget> {
+        match provider {
+            Provider::Chatgpt => self.chatgpt.as_ref(),
+            Provider::Opencode => self.opencode.as_ref(),
+            Provider::MinimaxCn => self.minimax_cn.as_ref(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RelayConfig {
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    #[serde(default = "default_relay_order")]
+    pub(crate) order: Vec<String>,
+    #[serde(default)]
+    pub(crate) targets: RelayTargets,
+}
+
+impl Default for RelayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            order: default_relay_order(),
+            targets: RelayTargets::default(),
         }
     }
 }
@@ -145,6 +204,8 @@ pub(crate) struct SwitchState {
     pub(crate) last_result: Option<SwitchResult>,
     #[serde(default)]
     pub(crate) history: Vec<SwitchResult>,
+    #[serde(default)]
+    pub(crate) relay: RelayConfig,
 }
 
 impl SwitchState {
@@ -703,5 +764,57 @@ mod tests {
         assert_eq!(st.history.last().unwrap().at, 6);
         assert_eq!(st.last_result.as_ref().unwrap().at, 1);
         assert_eq!(st.last_result.as_ref().unwrap().reason, "quota-switched");
+    }
+
+    #[test]
+    fn relay_defaults_parse_old_state_and_serialize_camel_case() {
+        let old: SwitchState = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(old.enabled);
+        assert!(!old.relay.enabled);
+        assert_eq!(old.relay.order, vec!["chatgpt", "opencode", "minimaxCn"]);
+        assert_eq!(old.relay.targets, RelayTargets::default());
+
+        let mut st = SwitchState::default();
+        st.relay.enabled = true;
+        st.relay.targets.minimax_cn = Some(RelayTarget {
+            route: "minimax-cn".into(),
+            model: "mm-model".into(),
+            reasoning_effort: None,
+        });
+        st.relay.targets.chatgpt = Some(RelayTarget {
+            route: "xlink-openai-chatgpt".into(),
+            model: "gpt-model".into(),
+            reasoning_effort: Some("high".into()),
+        });
+        let json = serde_json::to_value(&st).unwrap();
+        assert_eq!(json["relay"]["enabled"], true);
+        assert_eq!(
+            json["relay"]["order"],
+            serde_json::json!(["chatgpt", "opencode", "minimaxCn"])
+        );
+        assert_eq!(json["relay"]["targets"]["minimaxCn"]["route"], "minimax-cn");
+        assert!(json["relay"]["targets"]["minimaxCn"]
+            .get("reasoningEffort")
+            .is_none());
+        assert_eq!(
+            json["relay"]["targets"]["chatgpt"]["reasoningEffort"],
+            "high"
+        );
+        assert!(json["relay"]["targets"].get("opencode").is_none());
+        assert_eq!(serde_json::from_value::<SwitchState>(json).unwrap(), st);
+
+        let alias: SwitchState = serde_json::from_str(
+            r#"{"relay":{"enabled":true,"order":["minimaxCn"],"targets":{"minimax_cn":{"route":"minimax-cn","model":"mm-model","reasoningEffort":"  "}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            alias.relay.targets.minimax_cn.as_ref().unwrap().model,
+            "mm-model"
+        );
+        assert_eq!(
+            serde_json::to_value(&alias).unwrap()["relay"]["targets"]["minimaxCn"]
+                ["reasoningEffort"],
+            "  "
+        );
     }
 }

@@ -16,7 +16,7 @@
 
 - 不纳管 MiniMax 国际站 `minimax` / `minimax-en` 池，不接管 `minimax-2api` 等中转路由，也不改 mcode 内核；provider 路由只严格精确匹配 `minimax-cn` / `minimax_cn`，绝不按前缀或包含关系匹配 `minimax`。
 - 不读取 Codex CLI 的 `~/.codex`、OpenCode CLI 的 `~/.local/share/opencode/auth.json` 或其他 CLI 凭据。
-- 不跨 provider 回退（ChatGPT / OpenCode / MiniMax 彼此不回退），也不自动改模型。
+- 不跨 provider 回退（ChatGPT / OpenCode / MiniMax 彼此不回退），也不自动改模型。跨厂商接力见独立设计 [account-relay-design](../subscription/account-relay-design.md)（默认关闭，需单独开启并固定目标模型/档位）。
 - 不做余额轮询驱动的“看到用量高就提前换号”；自动切换只响应真实模型请求确认的 `QUOTA` 错误，用量阈值仅在用户显式开启后按预检触发。
 - 不把 Orca 的终端 agent 管理搬进 dsh-xlink；这里管理的是 dsh-xlink / DSH 的模型提供方账号。
 

@@ -25,6 +25,7 @@ import {
   setAccountPaused,
   setAutoSwitchEnabled,
   setProviderOrder,
+  setRelay,
   setUsageGuard,
   switchChatgptAccount,
   switchKeyAccount,
@@ -33,10 +34,22 @@ import {
 const MAX_ACCOUNTS_PER_PROVIDER = 2;
 
 const POLICY_TIP =
-  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站的当前号达到 5h / 7d（周）阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个。不跨厂商、不自动改模型。';
+  '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode 与 MiniMax 国内站的当前号达到 5h / 7d（周）阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个。跨厂商接力默认关闭，开启后按顺序在额度用尽时接力到下一厂商的已配置模型；不自动改模型。';
+
+const RELAY_TIP =
+  '默认关闭。开启后，当前厂商没有可用账号时按顺序接力到下一个已配置模型的厂商，任务结束回到环首第一个可用厂商；手动改模型后不再接力或切回。';
+
+const RELAY_ORDER = ['chatgpt', 'opencode', 'minimaxCn'];
+const RELAY_DEFAULT_ROUTES = {
+  chatgpt: 'xlink-openai-chatgpt',
+  opencode: 'opencode',
+  minimaxCn: 'minimax-cn',
+};
+const relayRouteOptions = ['opencode', 'opencode-go'];
 
 const REASON_LABELS = {
   'quota-switched': '额度用尽，已自动切换',
+  'relay-switched': '额度用尽，已跨厂商接力',
   'no-other-account': '无其他可用账号',
   'all-paused': '其余账号已暂停自动切换',
   'all-cooling-down': '其余账号均在冷却中',
@@ -52,6 +65,7 @@ const PROVIDER_LABELS = {
   chatgpt: 'ChatGPT',
   opencode: 'OpenCode',
   minimax_cn: 'MiniMax（国内站）',
+  minimaxCn: 'MiniMax（国内站）',
 };
 
 const KEY_SECTIONS = [
@@ -112,6 +126,7 @@ const addSection = ref(KEY_SECTIONS[0]);
 const renameOpen = ref(false);
 const renameTarget = ref(null);
 const renameAlias = ref('');
+const relayRouteDrafts = ref({});
 
 let dispose;
 onMounted(() => {
@@ -172,7 +187,7 @@ function historyList() {
 }
 
 function historyTone(reason) {
-  if (reason === 'quota-switched' || reason === 'usage-threshold-switched') return 'is-ok';
+  if (reason === 'quota-switched' || reason === 'usage-threshold-switched' || reason === 'relay-switched') return 'is-ok';
   if (reason === 'manual-switched') return 'is-manual';
   return 'is-warn';
 }
@@ -216,6 +231,9 @@ function resolveAccountDisplay(provider, id) {
 
 function historyRoute(entry) {
   if (!entry) return '';
+  if (entry.reason === 'relay-switched' && PROVIDER_LABELS[entry.from] && PROVIDER_LABELS[entry.to]) {
+    return `${PROVIDER_LABELS[entry.from]} 额度用尽，已接力到 ${PROVIDER_LABELS[entry.to]}`;
+  }
   const fromName = resolveAccountDisplay(entry.provider, entry.from);
   const toName = resolveAccountDisplay(entry.provider, entry.to);
   if (fromName && toName) return `${fromName} → ${toName}`;
@@ -282,6 +300,152 @@ async function moveRow(provider, list, index, delta) {
   const [moved] = ids.splice(index, 1);
   ids.splice(target, 0, moved);
   await setProviderOrder(provider, ids);
+}
+
+function relayUnsupported() {
+  const instances = accountsStore.instances;
+  return Array.isArray(instances)
+    && instances.length > 0
+    && !instances.some((cap) => cap?.relay === true);
+}
+
+function relayOrderList() {
+  const order = accountsStore.relay?.order;
+  return Array.isArray(order) && order.length > 0 ? order : RELAY_ORDER;
+}
+
+function relayTarget(key) {
+  return accountsStore.relay?.targets?.[key] || null;
+}
+
+function relayProviderInfo(key) {
+  return accountsStore.relay?.providers?.[key] || { usableAccounts: 0, catalogOk: true, catalogReason: '' };
+}
+
+function relayRoute(key) {
+  const target = relayTarget(key);
+  if (target?.route) return target.route;
+  return relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
+}
+
+function relayCatalog(route) {
+  const list = accountsStore.relay?.catalogs?.[route];
+  return Array.isArray(list) && list.length > 0 ? list : null;
+}
+
+function relayModels(key) {
+  return relayCatalog(relayRoute(key));
+}
+
+function relayRouteSelect(key) {
+  return key === 'opencode' && Boolean(relayCatalog('opencode') || relayCatalog('opencode-go'));
+}
+
+function relaySelectedModel(key) {
+  const target = relayTarget(key);
+  const models = relayModels(key);
+  if (!target?.model || !models) return null;
+  return models.find((model) => model?.id === target.model) || null;
+}
+
+function relayEfforts(key) {
+  const efforts = relaySelectedModel(key)?.efforts;
+  return Array.isArray(efforts) ? efforts : [];
+}
+
+function relayModelLabel(model) {
+  return model?.name || model?.id || '';
+}
+
+function relayEffortLabel(key, effort) {
+  const base = effort?.name || effort?.id || '';
+  const defaultEffort = relaySelectedModel(key)?.defaultEffort;
+  return defaultEffort && defaultEffort === effort?.id ? `${base}（默认）` : base;
+}
+
+function relayTargetsWith(key, patch) {
+  const targets = { ...(accountsStore.relay?.targets || {}) };
+  const next = { ...(targets[key] || {}), ...patch };
+  if (!next.route) next.route = relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
+  if (!next.model) {
+    delete targets[key];
+    return targets;
+  }
+  const entry = { route: next.route, model: next.model };
+  if (next.reasoningEffort) entry.reasoningEffort = next.reasoningEffort;
+  targets[key] = entry;
+  return targets;
+}
+
+function relayPayload(overrides = {}) {
+  const relay = accountsStore.relay || {};
+  const enabled = overrides.enabled ?? relay.enabled === true;
+  const order = (overrides.order ?? relayOrderList()).slice();
+  const sourceTargets = overrides.targets ?? relay.targets ?? {};
+  const targets = {};
+  for (const key of RELAY_ORDER) {
+    const target = sourceTargets[key];
+    if (!target?.model) continue;
+    const route = target.route || relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
+    if (!route) continue;
+    const entry = { route, model: target.model };
+    if (target.reasoningEffort) entry.reasoningEffort = target.reasoningEffort;
+    targets[key] = entry;
+  }
+  return { enabled, order, targets };
+}
+
+async function saveRelay(overrides = {}) {
+  if (accountsStore.busy) return;
+  const { enabled, order, targets } = relayPayload(overrides);
+  await setRelay(enabled, order, targets);
+}
+
+async function onRelayToggle(enabled) {
+  await saveRelay({ enabled: Boolean(enabled) });
+}
+
+async function moveRelayRow(index, delta) {
+  const target = index + delta;
+  const order = relayOrderList().slice();
+  if (target < 0 || target >= order.length) return;
+  const [moved] = order.splice(index, 1);
+  order.splice(target, 0, moved);
+  await saveRelay({ order });
+}
+
+async function onRelayRouteChange(key, route) {
+  const value = typeof route === 'string' && route.trim() ? route.trim() : RELAY_DEFAULT_ROUTES[key];
+  relayRouteDrafts.value = { ...relayRouteDrafts.value, [key]: value };
+  await saveRelay({ targets: relayTargetsWith(key, { route: value }) });
+}
+
+async function onRelayModelChange(key, modelId) {
+  const id = typeof modelId === 'string' ? modelId.trim() : '';
+  if (!id) {
+    await saveRelay({ targets: relayTargetsWith(key, { model: '', reasoningEffort: '' }) });
+    return;
+  }
+  const model = (relayModels(key) || []).find((entry) => entry?.id === id);
+  const patch = { model: id, reasoningEffort: '' };
+  if (typeof model?.defaultEffort === 'string' && model.defaultEffort) patch.reasoningEffort = model.defaultEffort;
+  await saveRelay({ targets: relayTargetsWith(key, patch) });
+}
+
+async function onRelayEffortChange(key, effortId) {
+  await saveRelay({
+    targets: relayTargetsWith(key, { reasoningEffort: typeof effortId === 'string' ? effortId : '' }),
+  });
+}
+
+async function onRelayFieldChange(key, field, value) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (field === 'route') {
+    relayRouteDrafts.value = { ...relayRouteDrafts.value, [key]: raw || RELAY_DEFAULT_ROUTES[key] };
+  }
+  const patch = { [field]: raw };
+  if (field === 'model' && !raw) patch.reasoningEffort = '';
+  await saveRelay({ targets: relayTargetsWith(key, patch) });
 }
 
 async function onRemoveChatgpt(item) {
@@ -371,6 +535,101 @@ async function onSubmitAdd({ label, apiKey }) {
             @change="setAutoSwitchEnabled"
           />
         </div>
+      </div>
+      <div class="accounts-relay">
+        <div class="accounts-relay__head">
+          <div class="accounts-relay__controls">
+            <el-switch
+              :model-value="accountsStore.relay.enabled"
+              size="small"
+              :disabled="accountsStore.busy || relayUnsupported()"
+              aria-label="跨厂商接力"
+              @change="onRelayToggle"
+            />
+            <span class="accounts-relay__title">跨厂商接力</span>
+            <el-tag size="small" type="info" effect="plain">Beta</el-tag>
+            <el-tooltip placement="bottom-start" :show-after="80" :content="RELAY_TIP">
+              <el-icon class="head-tip-icon" tabindex="0" role="note" :aria-label="RELAY_TIP"><InfoFilled /></el-icon>
+            </el-tooltip>
+          </div>
+          <span v-if="relayUnsupported()" class="accounts-relay__unsupported">
+            当前内核不支持跨厂商接力，请更新内核后再开启
+          </span>
+        </div>
+        <ul class="accounts-relay__list" role="list">
+          <li v-for="(provider, index) in relayOrderList()" :key="provider" class="accounts-relay__row">
+            <div class="accounts-relay__provider">
+              <span class="accounts-relay__name">{{ PROVIDER_LABELS[provider] || provider }}</span>
+              <span class="accounts-relay__meta">可用账号 {{ relayProviderInfo(provider).usableAccounts }}</span>
+              <span v-if="relayProviderInfo(provider).catalogOk === false" class="accounts-relay__warn">
+                目录校验失败：{{ relayProviderInfo(provider).catalogReason || '目标不可用' }}
+              </span>
+            </div>
+            <div class="accounts-relay__config">
+              <el-select
+                v-if="relayRouteSelect(provider)"
+                :model-value="relayRoute(provider)"
+                size="small"
+                :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力路由`"
+                @change="(route) => onRelayRouteChange(provider, route)"
+              >
+                <el-option v-for="route in relayRouteOptions" :key="route" :label="route" :value="route" />
+              </el-select>
+              <template v-if="relayModels(provider)">
+                <el-select
+                  :model-value="relayTarget(provider)?.model || ''"
+                  size="small"
+                  clearable
+                  filterable
+                  placeholder="选择模型"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
+                  @change="(model) => onRelayModelChange(provider, model)"
+                >
+                  <el-option v-for="model in relayModels(provider)" :key="model.id" :label="relayModelLabel(model)" :value="model.id" />
+                </el-select>
+                <el-select
+                  v-if="relayEfforts(provider).length > 0"
+                  :model-value="relayTarget(provider)?.reasoningEffort || ''"
+                  size="small"
+                  placeholder="档位"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
+                  @change="(effort) => onRelayEffortChange(provider, effort)"
+                >
+                  <el-option v-for="effort in relayEfforts(provider)" :key="effort.id" :label="relayEffortLabel(provider, effort)" :value="effort.id" />
+                </el-select>
+              </template>
+              <template v-else>
+                <el-input
+                  v-if="provider === 'opencode' && !relayRouteSelect(provider)"
+                  :model-value="relayRoute(provider)"
+                  size="small"
+                  placeholder="route"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力路由`"
+                  @change="(value) => onRelayFieldChange(provider, 'route', value)"
+                />
+                <el-input
+                  :model-value="relayTarget(provider)?.model || ''"
+                  size="small"
+                  placeholder="模型 ID"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
+                  @change="(value) => onRelayFieldChange(provider, 'model', value)"
+                />
+                <el-input
+                  :model-value="relayTarget(provider)?.reasoningEffort || ''"
+                  size="small"
+                  placeholder="档位（可选）"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
+                  @change="(value) => onRelayFieldChange(provider, 'reasoningEffort', value)"
+                />
+              </template>
+              <span v-if="!relayTarget(provider)?.model" class="accounts-relay__empty">未配置，不参与接力</span>
+            </div>
+            <span class="accounts-relay__reorder">
+              <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将接力 ${PROVIDER_LABELS[provider] || provider} 上移`" @click="moveRelayRow(index, -1)" />
+              <el-button size="small" text :icon="ArrowDown" :disabled="index === relayOrderList().length - 1 || accountsStore.busy" title="下移" :aria-label="`将接力 ${PROVIDER_LABELS[provider] || provider} 下移`" @click="moveRelayRow(index, 1)" />
+            </span>
+          </li>
+        </ul>
       </div>
       <el-alert
         v-if="accountsStore.readError || accountsStore.error || accountsStore.lastError"
@@ -1155,6 +1414,126 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 
 .accounts-guard :deep(.el-input-number) {
   width: 68px;
+}
+
+.accounts-relay {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  background: var(--overlay-faint);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  min-width: 0;
+}
+
+.accounts-relay__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.accounts-relay__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.accounts-relay__title {
+  font-size: var(--fs-4);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.accounts-relay__unsupported,
+.accounts-relay__warn {
+  font-size: var(--fs-3);
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+
+.accounts-relay__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+
+.accounts-relay__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border-soft);
+  min-width: 0;
+}
+
+.accounts-relay__row:first-child {
+  border-top: none;
+}
+
+.accounts-relay__provider {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 150px;
+  flex: 0 1 auto;
+}
+
+.accounts-relay__name {
+  font-size: var(--fs-4);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.accounts-relay__meta {
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.accounts-relay__config {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.accounts-relay__config :deep(.el-select),
+.accounts-relay__config :deep(.el-input) {
+  width: 132px;
+}
+
+.accounts-relay__empty {
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.accounts-relay__reorder {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  opacity: 0.62;
+}
+
+.accounts-relay__reorder :deep(.el-button) {
+  padding: 4px;
 }
 
 .accounts-instances {

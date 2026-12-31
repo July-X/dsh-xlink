@@ -35,6 +35,104 @@ function isManaged(provider) {
   return MANAGED_CHATGPT.has(provider) || POOL_BY_ROUTE.has(provider);
 }
 
+const RELAY_CATALOG_ROUTES = ['xlink-openai-chatgpt', 'opencode', 'opencode-go', 'minimax-cn'];
+const RELAY_PROVIDER_KEYS = {
+  chatgpt: 'chatgpt',
+  opencode: 'opencode',
+  minimax_cn: 'minimax_cn',
+  minimaxCn: 'minimax_cn',
+};
+const RELAY_TRIGGER_REASONS = new Set([
+  'no-other-account',
+  'all-paused',
+  'all-cooling-down',
+  'all-reauth-required',
+  'disabled',
+]);
+
+function normalizeProviderKey(value) {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(RELAY_PROVIDER_KEYS, value)
+    ? RELAY_PROVIDER_KEYS[value]
+    : null;
+}
+
+function providerKeyForRoute(route) {
+  if (MANAGED_CHATGPT.has(route)) return 'chatgpt';
+  const pool = POOL_BY_ROUTE.get(route);
+  return pool ? pool.poolKey : null;
+}
+
+function hasCatalogCapability(llm) {
+  return typeof llm?.listModels === 'function'
+    && typeof llm?.resolveModelInfo === 'function'
+    && typeof llm?.isModelInCatalog === 'function';
+}
+
+function sameSelection(a, b) {
+  return Boolean(a && b)
+    && a.provider === b.provider
+    && a.model === b.model
+    && (a.reasoningEffort || undefined) === (b.reasoningEffort || undefined);
+}
+
+function normalizeRelayTarget(next) {
+  if (!next || typeof next !== 'object') return null;
+  const providerKey = normalizeProviderKey(next.provider);
+  const route = typeof next.route === 'string' ? next.route.trim() : '';
+  const model = typeof next.model === 'string' ? next.model.trim() : '';
+  if (!providerKey || !route || !model) return null;
+  const reasoningEffort = typeof next.reasoningEffort === 'string' && next.reasoningEffort.trim()
+    ? next.reasoningEffort.trim()
+    : undefined;
+  return {
+    providerKey,
+    selection: { provider: route, model, ...(reasoningEffort ? { reasoningEffort } : {}) },
+  };
+}
+
+async function collectCatalogs(llm) {
+  const catalogs = {};
+  for (const route of RELAY_CATALOG_ROUTES) {
+    let models;
+    try {
+      models = await llm.listModels(route);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(models)) continue;
+    const entries = [];
+    for (const model of models) {
+      const id = typeof model?.id === 'string' ? model.id : '';
+      if (!id) continue;
+      let info;
+      try {
+        info = await llm.resolveModelInfo(route, id);
+      } catch {
+        continue;
+      }
+      const efforts = Array.isArray(info?.reasoning?.efforts)
+        ? info.reasoning.efforts
+            .filter((effort) => effort && typeof effort.id === 'string')
+            .map((effort) => ({
+              id: effort.id,
+              name: typeof effort.name === 'string' && effort.name ? effort.name : effort.id,
+            }))
+        : [];
+      const defaultEffort = typeof info?.reasoning?.defaultEffort === 'string' && info.reasoning.defaultEffort
+        ? info.reasoning.defaultEffort
+        : undefined;
+      entries.push({
+        id,
+        name: typeof model.name === 'string' && model.name ? model.name : id,
+        efforts,
+        ...(defaultEffort ? { defaultEffort } : {}),
+      });
+    }
+    catalogs[route] = entries;
+  }
+  return catalogs;
+}
+
 const BRIDGE_TIMEOUT_MS = 10_000;
 
 function readBridgeConfig(env = process.env) {
@@ -137,27 +235,259 @@ export function createAccountSwitchPlugin(deps = {}) {
     const appliedRevision = new Map();
     const knownAccountCounts = new Map();
     const stepRetries = new Map();
+    const agentStates = new WeakMap();
 
     const getCredentials = () => getService(ctx, 'credentials');
+
+    function stateFor(agent) {
+      if (!agent || typeof agent !== 'object') return null;
+      let state = agentStates.get(agent);
+      if (!state) {
+        state = {
+          visited: new Set(),
+          relaySet: null,
+          pendingResend: null,
+          resendOnIdle: false,
+          firstUser: new Map(),
+        };
+        agentStates.set(agent, state);
+      }
+      return state;
+    }
+
+    function readCurrentSelection(agent) {
+      try {
+        const current = agent?.model?.current;
+        if (typeof current !== 'function') return undefined;
+        const selection = current.call(agent.model);
+        return selection && typeof selection === 'object' ? selection : undefined;
+      } catch {
+        return undefined;
+      }
+    }
+
+    function logRelay(level, detail) {
+      try {
+        const logger = ctx.logger;
+        const line = `account-switch: ${detail}`;
+        if (level === 'info' && typeof logger?.info === 'function') logger.info(line);
+        else if (typeof logger?.warn === 'function') logger.warn(line);
+      } catch {
+        // 日志不能反过来打断这一轮。
+      }
+    }
+
+    async function validateRelayTarget(target) {
+      const llm = getService(ctx, 'llm');
+      if (!hasCatalogCapability(llm)) return { ok: false, reason: '目录能力不可用' };
+      try {
+        const inCatalog = await llm.isModelInCatalog(target.selection.provider, target.selection.model);
+        if (inCatalog !== true) return { ok: false, reason: '模型不在目录中' };
+      } catch {
+        return { ok: false, reason: '读取模型目录失败' };
+      }
+      if (target.selection.reasoningEffort) {
+        try {
+          const info = await llm.resolveModelInfo(target.selection.provider, target.selection.model);
+          const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts : [];
+          if (!efforts.some((effort) => effort?.id === target.selection.reasoningEffort)) {
+            return { ok: false, reason: `档位 ${target.selection.reasoningEffort} 不在模型目录中` };
+          }
+        } catch {
+          return { ok: false, reason: '读取模型档位失败' };
+        }
+      }
+      return { ok: true, selection: target.selection };
+    }
+
+    async function tryRelayAfterQuota({ agent, turn, currentProvider, reason, state }) {
+      if (!state || typeof agent?.model?.select !== 'function') return false;
+      if (!hasCatalogCapability(getService(ctx, 'llm'))) return false;
+      const currentKey = providerKeyForRoute(currentProvider);
+      if (!currentKey) return false;
+      const current = readCurrentSelection(agent);
+      if (state.relaySet && current && !sameSelection(current, state.relaySet)) {
+        // 用户手动改过模型：不再接力。
+        state.relaySet = null;
+        state.visited.clear();
+        return false;
+      }
+      const skipped = new Set();
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        let response;
+        try {
+          response = await postBridge(fetchImpl, bridge, '/v1/account-switch/relay', {
+            instance: bridge.instance,
+            current: currentKey,
+            visited: [...new Set([...state.visited, ...skipped])],
+          });
+        } catch {
+          return false;
+        }
+        const target = normalizeRelayTarget(response?.next);
+        if (!target) return false;
+        const check = await validateRelayTarget(target);
+        if (!check.ok) {
+          skipped.add(target.providerKey);
+          logRelay('warn', `跳过接力目标 ${target.providerKey}：${check.reason}`);
+          continue;
+        }
+        const latest = readCurrentSelection(agent);
+        if (state.relaySet && latest && !sameSelection(latest, state.relaySet)) {
+          state.relaySet = null;
+          state.visited.clear();
+          return false;
+        }
+        try {
+          agent.model.select(check.selection);
+        } catch {
+          return false;
+        }
+        state.relaySet = check.selection;
+        state.visited.add(currentKey);
+        state.visited.add(target.providerKey);
+        for (const key of skipped) state.visited.add(key);
+        const firstUser = state.firstUser.get(turn);
+        if (firstUser) state.pendingResend = { turn, message: firstUser };
+        logRelay(
+          'info',
+          `接力 ${currentKey} → ${target.providerKey} · ${check.selection.provider}/${check.selection.model} · 档位 ${check.selection.reasoningEffort ?? '默认'} · 原因 ${reason}`,
+        );
+        return true;
+      }
+      return false;
+    }
+
+    async function resetRelay(agent, state) {
+      const relaySet = state.relaySet;
+      if (!relaySet) return;
+      const finish = () => {
+        if (state.relaySet !== relaySet) return;
+        state.relaySet = null;
+        state.visited.clear();
+        state.pendingResend = null;
+      };
+      try {
+        const current = readCurrentSelection(agent);
+        if (!sameSelection(current, relaySet)) {
+          finish();
+          return;
+        }
+        if (!hasCatalogCapability(getService(ctx, 'llm')) || typeof agent?.model?.select !== 'function') {
+          finish();
+          return;
+        }
+        const fromKey = providerKeyForRoute(current.provider);
+        if (!fromKey) {
+          finish();
+          return;
+        }
+        const skipped = new Set();
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          let response;
+          try {
+            response = await postBridge(fetchImpl, bridge, '/v1/account-switch/relay', {
+              instance: bridge.instance,
+              current: fromKey,
+              visited: [...skipped],
+              reset: true,
+            });
+          } catch {
+            break;
+          }
+          const target = normalizeRelayTarget(response?.next);
+          if (!target) break;
+          const check = await validateRelayTarget(target);
+          if (!check.ok) {
+            skipped.add(target.providerKey);
+            logRelay('warn', `跳过复位目标 ${target.providerKey}：${check.reason}`);
+            continue;
+          }
+          if (agent.status !== 'idle') {
+            if (!sameSelection(readCurrentSelection(agent), relaySet)) finish();
+            return;
+          }
+          if (!sameSelection(readCurrentSelection(agent), relaySet)) {
+            finish();
+            return;
+          }
+          try {
+            agent.model.select(check.selection);
+          } catch {
+            finish();
+            return;
+          }
+          finish();
+          logRelay(
+            'info',
+            `任务结束复位 ${fromKey} → ${target.providerKey} · ${check.selection.provider}/${check.selection.model} · 档位 ${check.selection.reasoningEffort ?? '默认'}`,
+          );
+          return;
+        }
+        finish();
+      } catch {
+        // fail-open：复位不能影响任务状态。
+      }
+    }
 
     function hasCredentials(creds) {
       return ['describe', 'set', 'resolve', 'unset'].every(key => typeof creds?.[key] === 'function');
     }
 
+    let catalogsReported = false;
+    let catalogReport = null;
+
+    function handshakePayload(relay, catalogs = {}) {
+      const creds = getCredentials();
+      return {
+        protocol: 1,
+        instance: bridge.instance,
+        hooks: { preStep: true, relay },
+        credentials: {
+          describe: typeof creds?.describe === 'function',
+          set: typeof creds?.set === 'function',
+          resolve: typeof creds?.resolve === 'function',
+          unset: typeof creds?.unset === 'function',
+        },
+        catalogs,
+      };
+    }
+
+    // 目录可能触发模型服务拉取目录，不能挡住基础握手；成功后补发一次握手上报目录。
+    function reportCatalogs() {
+      if (catalogsReported || catalogReport) return;
+      const llm = getService(ctx, 'llm');
+      if (!hasCatalogCapability(llm)) return;
+      catalogReport = (async () => {
+        try {
+          const catalogs = await collectCatalogs(llm);
+          if (Object.keys(catalogs).length === 0) return;
+          const response = await postBridge(
+            fetchImpl,
+            bridge,
+            '/v1/account-switch/handshake',
+            handshakePayload(true, catalogs),
+          );
+          if (response?.ok) catalogsReported = true;
+        } catch {
+          // 目录上报失败不影响基础握手；下次握手重试。
+        } finally {
+          catalogReport = null;
+        }
+      })();
+    }
+
     async function reportHandshake() {
       try {
-        const creds = getCredentials();
-        return await postBridge(fetchImpl, bridge, '/v1/account-switch/handshake', {
-          protocol: 1,
-          instance: bridge.instance,
-          hooks: { preStep: true },
-          credentials: {
-            describe: typeof creds?.describe === 'function',
-            set: typeof creds?.set === 'function',
-            resolve: typeof creds?.resolve === 'function',
-            unset: typeof creds?.unset === 'function',
-          },
-        });
+        const relay = hasCatalogCapability(getService(ctx, 'llm'));
+        const response = await postBridge(
+          fetchImpl,
+          bridge,
+          '/v1/account-switch/handshake',
+          handshakePayload(relay),
+        );
+        if (response?.ok && relay) reportCatalogs();
+        return response;
       } catch {
         // fail-open：桥不可用不影响工作台正常启动。
       }
@@ -444,6 +774,14 @@ export function createAccountSwitchPlugin(deps = {}) {
     }
 
     ctx.on('agent/pre-step', async (payload, next) => {
+      const state = stateFor(payload?.agent);
+      if (state && payload?.step === 1 && payload?.turn !== undefined && Array.isArray(payload.messages)) {
+        const firstUser = payload.messages.find((message) => message?.source?.kind === 'user');
+        if (firstUser) {
+          state.firstUser.set(payload.turn, firstUser);
+          if (state.firstUser.size > 16) state.firstUser.delete(state.firstUser.keys().next().value);
+        }
+      }
       const provider = payload?.modelSelection?.provider;
       const pool = POOL_BY_ROUTE.get(provider);
       if (pool) {
@@ -513,6 +851,20 @@ export function createAccountSwitchPlugin(deps = {}) {
         return skip('限额事件未切换：broker 不可达');
       }
       if (!decision?.retry) {
+        if (RELAY_TRIGGER_REASONS.has(decision?.reason)) {
+          try {
+            const relayed = await tryRelayAfterQuota({
+              agent: payload?.agent,
+              turn: payload?.turn,
+              currentProvider: provider,
+              reason: decision?.reason,
+              state: stateFor(payload?.agent),
+            });
+            if (relayed) return pass();
+          } catch {
+            // fail-open：接力异常保留原错误。
+          }
+        }
         return skip(`限额事件未切换：${decision?.reason ?? 'broker 无响应'}`);
       }
       if (typeof decision.accountCount === 'number' && decision.accountCount > 0) {
@@ -536,6 +888,68 @@ export function createAccountSwitchPlugin(deps = {}) {
         };
       }
       return { kind: 'retry' };
+    });
+
+    ctx.on('agent/error', (payload) => {
+      try {
+        const state = payload?.agent ? agentStates.get(payload.agent) : null;
+        const pending = state?.pendingResend;
+        if (!pending || pending.turn !== payload?.turn) return;
+        const error = payload?.error;
+        const code = error?.failure?.code ?? error?.code;
+        if (code === 'QUOTA' || code === 'RATE_LIMIT') {
+          state.resendOnIdle = true;
+        } else {
+          state.pendingResend = null;
+        }
+      } catch {
+        // fail-open
+      }
+    });
+
+    ctx.on('agent/status', (payload) => {
+      try {
+        if (payload?.status !== 'idle') return;
+        const agent = payload.agent;
+        const state = agent ? agentStates.get(agent) : null;
+        if (!state) return;
+        if (state.resendOnIdle) {
+          const pending = state.pendingResend;
+          state.pendingResend = null;
+          state.resendOnIdle = false;
+          if (pending?.message && typeof agent?.send === 'function') {
+            const relaySet = state.relaySet;
+            queueMicrotask(() => {
+              try {
+                if (agent.status !== 'idle') return;
+                if (!relaySet || !sameSelection(readCurrentSelection(agent), relaySet)) {
+                  if (state.relaySet === relaySet) {
+                    state.relaySet = null;
+                    state.visited.clear();
+                    state.pendingResend = null;
+                  }
+                  return;
+                }
+                agent.send(pending.message, 'next-turn', true);
+              } catch {
+                // fail-open
+              }
+            });
+            return;
+          }
+        }
+        if (state.relaySet) {
+          if (sameSelection(readCurrentSelection(agent), state.relaySet)) {
+            void resetRelay(agent, state);
+          } else {
+            state.relaySet = null;
+            state.visited.clear();
+            state.pendingResend = null;
+          }
+        }
+      } catch {
+        // fail-open
+      }
     });
   };
 }

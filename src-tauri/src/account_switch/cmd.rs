@@ -1,5 +1,6 @@
 //! AI 账号自动切换的 Tauri 命令层。
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::MutexGuard;
 
@@ -8,7 +9,10 @@ use tauri::{AppHandle, Emitter};
 
 use super::broker::{self, InstanceCapability, Provider, EVENT_CHANGED};
 use super::opencode_vault;
-use super::state::{self, effective_order, now_ms, SwitchResult, SwitchState, UsageGuard};
+use super::state::{
+    self, effective_order, now_ms, RelayConfig, RelayTarget, RelayTargets, SwitchResult,
+    SwitchState, UsageGuard,
+};
 use crate::openai::cmd::mask_email;
 use crate::openai::flow::{self, ProductionTransport};
 use crate::openai::vault;
@@ -58,6 +62,32 @@ pub struct OpencodeSection {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
+pub struct RelayProviderStatus {
+    pub usable_accounts: usize,
+    pub catalog_ok: bool,
+    pub catalog_reason: Option<&'static str>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayProvidersStatus {
+    pub chatgpt: RelayProviderStatus,
+    pub opencode: RelayProviderStatus,
+    pub minimax_cn: RelayProviderStatus,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayDashboard {
+    pub enabled: bool,
+    pub order: Vec<String>,
+    pub targets: RelayTargets,
+    pub providers: RelayProvidersStatus,
+    pub catalogs: HashMap<String, Vec<broker::RelayCatalogModel>>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountSwitchDashboard {
     pub enabled: bool,
     pub usage_guard: UsageGuard,
@@ -68,6 +98,7 @@ pub struct AccountSwitchDashboard {
     pub chatgpt: ChatgptSection,
     pub opencode: OpencodeSection,
     pub minimax_cn: OpencodeSection,
+    pub relay: RelayDashboard,
 }
 
 fn key_pool_provider(provider: &str) -> Result<Provider, String> {
@@ -200,6 +231,89 @@ fn key_pool_section(
     }
 }
 
+fn relay_catalog_status(
+    target: Option<&RelayTarget>,
+    catalogs: &HashMap<String, Vec<broker::RelayCatalogModel>>,
+) -> (bool, Option<&'static str>) {
+    let Some(target) = target else {
+        return (true, None);
+    };
+    let Some(models) = catalogs.get(&target.route) else {
+        return (false, Some("catalog-unavailable"));
+    };
+    let Some(model) = models.iter().find(|model| model.id == target.model) else {
+        return (false, Some("model-not-in-catalog"));
+    };
+    if let Some(effort) = target.reasoning_effort.as_deref() {
+        if !model.efforts.iter().any(|option| option.id == effort) {
+            return (false, Some("effort-not-supported"));
+        }
+    }
+    (true, None)
+}
+
+fn relay_provider_status(
+    st: &SwitchState,
+    provider: Provider,
+    candidates: &[broker::CandidateInfo],
+    catalogs: &HashMap<String, Vec<broker::RelayCatalogModel>>,
+    now: u64,
+) -> RelayProviderStatus {
+    let (catalog_ok, catalog_reason) =
+        relay_catalog_status(st.relay.targets.target_for(provider), catalogs);
+    RelayProviderStatus {
+        usable_accounts: broker::usable_account_count(st, provider, candidates, now),
+        catalog_ok,
+        catalog_reason,
+    }
+}
+
+fn relay_dashboard(
+    st: &SwitchState,
+    chatgpt: &Result<flow::AccountsSnapshot, String>,
+    opencode: &Result<opencode_vault::OpencodeAccounts, String>,
+    minimax_cn: &Result<opencode_vault::OpencodeAccounts, String>,
+    now: u64,
+) -> RelayDashboard {
+    let catalogs = broker::catalogs_snapshot();
+    let chatgpt_candidates = chatgpt
+        .as_ref()
+        .map(broker::chatgpt_candidates)
+        .unwrap_or_default();
+    let opencode_candidates = opencode
+        .as_ref()
+        .map(broker::vault_candidates)
+        .unwrap_or_default();
+    let minimax_candidates = minimax_cn
+        .as_ref()
+        .map(broker::vault_candidates)
+        .unwrap_or_default();
+    let providers = RelayProvidersStatus {
+        chatgpt: relay_provider_status(st, Provider::Chatgpt, &chatgpt_candidates, &catalogs, now),
+        opencode: relay_provider_status(
+            st,
+            Provider::Opencode,
+            &opencode_candidates,
+            &catalogs,
+            now,
+        ),
+        minimax_cn: relay_provider_status(
+            st,
+            Provider::MinimaxCn,
+            &minimax_candidates,
+            &catalogs,
+            now,
+        ),
+    };
+    RelayDashboard {
+        enabled: st.relay.enabled,
+        order: st.relay.order.clone(),
+        targets: st.relay.targets.clone(),
+        providers,
+        catalogs,
+    }
+}
+
 fn dashboard_from_vaults(
     st: SwitchState,
     chatgpt: Result<flow::AccountsSnapshot, String>,
@@ -207,6 +321,7 @@ fn dashboard_from_vaults(
     minimax_cn: Result<opencode_vault::OpencodeAccounts, String>,
 ) -> AccountSwitchDashboard {
     let now = now_ms();
+    let relay = relay_dashboard(&st, &chatgpt, &opencode, &minimax_cn, now);
     let (cg_snap, cg_error) = match chatgpt {
         Ok(snapshot) => (snapshot, None),
         Err(error) => (
@@ -263,6 +378,7 @@ fn dashboard_from_vaults(
         },
         opencode: opencode_section,
         minimax_cn: minimax_section,
+        relay,
     }
 }
 
@@ -459,6 +575,108 @@ pub async fn account_switch_set_usage_guard(
                 st.set_usage_guard_hold_for(p, None);
             }
         })
+    })
+    .await
+}
+
+fn relay_provider_for_token(token: &str) -> Option<Provider> {
+    match token {
+        "chatgpt" => Some(Provider::Chatgpt),
+        "opencode" => Some(Provider::Opencode),
+        "minimaxCn" | "minimax_cn" => Some(Provider::MinimaxCn),
+        _ => None,
+    }
+}
+
+fn normalize_relay_target(
+    provider: Provider,
+    target: Option<RelayTarget>,
+) -> Result<Option<RelayTarget>, String> {
+    let Some(mut target) = target else {
+        return Ok(None);
+    };
+    let (valid_route, allowed) = match provider {
+        Provider::Chatgpt => (
+            target.route == "xlink-openai-chatgpt",
+            "xlink-openai-chatgpt",
+        ),
+        Provider::Opencode => (
+            matches!(target.route.as_str(), "opencode" | "opencode-go"),
+            "opencode 或 opencode-go",
+        ),
+        Provider::MinimaxCn => (target.route == "minimax-cn", "minimax-cn"),
+    };
+    if !valid_route {
+        return Err(format!(
+            "{} 的接力路由无效：仅支持 {allowed}",
+            provider.label()
+        ));
+    }
+    let model = target.model.trim();
+    if model.is_empty() {
+        return Err(format!("{} 的接力模型不能为空", provider.label()));
+    }
+    target.model = model.to_string();
+    target.reasoning_effort = target
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map(str::to_string);
+    Ok(Some(target))
+}
+
+fn normalize_relay_config(
+    enabled: bool,
+    order: Vec<String>,
+    targets: RelayTargets,
+) -> Result<RelayConfig, String> {
+    let mut providers: Vec<Provider> = Vec::new();
+    for token in order {
+        let Some(provider) = relay_provider_for_token(&token) else {
+            return Err(format!("接力顺序包含未知厂商：{token}"));
+        };
+        if providers.contains(&provider) {
+            return Err(format!("接力顺序包含重复厂商：{}", provider.label()));
+        }
+        providers.push(provider);
+    }
+    for provider in [Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn] {
+        if !providers.contains(&provider) {
+            providers.push(provider);
+        }
+    }
+    Ok(RelayConfig {
+        enabled,
+        order: providers
+            .into_iter()
+            .map(|provider| provider.config_key().to_string())
+            .collect(),
+        targets: RelayTargets {
+            chatgpt: normalize_relay_target(Provider::Chatgpt, targets.chatgpt)?,
+            opencode: normalize_relay_target(Provider::Opencode, targets.opencode)?,
+            minimax_cn: normalize_relay_target(Provider::MinimaxCn, targets.minimax_cn)?,
+        },
+    })
+}
+
+#[tauri::command]
+pub async fn account_switch_set_relay(
+    app: AppHandle,
+    enabled: bool,
+    order: Vec<String>,
+    targets: RelayTargets,
+) -> Result<AccountSwitchDashboard, String> {
+    let relay = normalize_relay_config(enabled, order, targets)?;
+    crate::commands::blocking(move || {
+        mutate_state(
+            &app,
+            &[Provider::Chatgpt, Provider::Opencode, Provider::MinimaxCn],
+            |st| {
+                st.relay = relay;
+                st.revision = st.revision.wrapping_add(1);
+            },
+        )
     })
     .await
 }
@@ -1101,5 +1319,215 @@ mod dashboard_tests {
         assert_eq!(json["history"].as_array().unwrap().len(), 1);
         assert_eq!(json["history"][0]["at"], 42);
         assert_eq!(json["history"][0]["reason"], "usage-threshold-switched");
+    }
+
+    fn relay_target(route: &str, model: &str) -> RelayTarget {
+        RelayTarget {
+            route: route.into(),
+            model: model.into(),
+            reasoning_effort: None,
+        }
+    }
+
+    #[test]
+    fn set_relay_normalizes_order_targets_and_rejects_invalid_input() {
+        let cfg = normalize_relay_config(
+            true,
+            vec!["minimax_cn".into(), "chatgpt".into()],
+            RelayTargets {
+                chatgpt: None,
+                opencode: Some(RelayTarget {
+                    route: "opencode-go".into(),
+                    model: "  oc model  ".into(),
+                    reasoning_effort: Some("  high  ".into()),
+                }),
+                minimax_cn: Some(RelayTarget {
+                    route: "minimax-cn".into(),
+                    model: " mm ".into(),
+                    reasoning_effort: Some("   ".into()),
+                }),
+            },
+        )
+        .unwrap();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.order, vec!["minimaxCn", "chatgpt", "opencode"]);
+        let opencode = cfg.targets.opencode.unwrap();
+        assert_eq!(opencode.model, "oc model");
+        assert_eq!(opencode.reasoning_effort.as_deref(), Some("high"));
+        let minimax = cfg.targets.minimax_cn.unwrap();
+        assert_eq!(minimax.model, "mm");
+        assert_eq!(minimax.reasoning_effort, None);
+
+        let filled =
+            normalize_relay_config(false, vec!["opencode".into()], RelayTargets::default())
+                .unwrap();
+        assert_eq!(filled.order, vec!["opencode", "chatgpt", "minimaxCn"]);
+
+        let err = normalize_relay_config(true, vec!["gemini".into()], RelayTargets::default())
+            .unwrap_err();
+        assert!(err.contains("未知厂商"), "{err}");
+        let err = normalize_relay_config(
+            true,
+            vec!["chatgpt".into(), "chatgpt".into()],
+            RelayTargets::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("重复厂商"), "{err}");
+        let err = normalize_relay_config(
+            true,
+            vec!["minimaxCn".into(), "minimax_cn".into()],
+            RelayTargets::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("重复厂商"), "{err}");
+
+        for (targets, needle) in [
+            (
+                RelayTargets {
+                    chatgpt: Some(relay_target("opencode", "m")),
+                    ..Default::default()
+                },
+                "xlink-openai-chatgpt",
+            ),
+            (
+                RelayTargets {
+                    opencode: Some(relay_target("minimax-cn", "m")),
+                    ..Default::default()
+                },
+                "opencode-go",
+            ),
+            (
+                RelayTargets {
+                    minimax_cn: Some(relay_target("opencode", "m")),
+                    ..Default::default()
+                },
+                "minimax-cn",
+            ),
+            (
+                RelayTargets {
+                    chatgpt: Some(relay_target("xlink-openai-chatgpt", "   ")),
+                    ..Default::default()
+                },
+                "不能为空",
+            ),
+        ] {
+            let err = normalize_relay_config(true, vec![], targets).unwrap_err();
+            assert!(err.contains(needle), "{err}");
+        }
+    }
+
+    #[test]
+    fn relay_catalog_status_checks_route_model_and_effort() {
+        let catalogs = HashMap::from([(
+            "opencode".to_string(),
+            vec![broker::RelayCatalogModel {
+                id: "model-a".into(),
+                name: "Model A".into(),
+                efforts: vec![broker::RelayCatalogEffort {
+                    id: "high".into(),
+                    name: "High".into(),
+                }],
+                default_effort: Some("high".into()),
+            }],
+        )]);
+        assert_eq!(relay_catalog_status(None, &catalogs), (true, None));
+        let ok = RelayTarget {
+            route: "opencode".into(),
+            model: "model-a".into(),
+            reasoning_effort: Some("high".into()),
+        };
+        assert_eq!(relay_catalog_status(Some(&ok), &catalogs), (true, None));
+        let mut missing_route = ok.clone();
+        missing_route.route = "missing".into();
+        assert_eq!(
+            relay_catalog_status(Some(&missing_route), &catalogs),
+            (false, Some("catalog-unavailable"))
+        );
+        let mut missing_model = ok.clone();
+        missing_model.model = "missing".into();
+        assert_eq!(
+            relay_catalog_status(Some(&missing_model), &catalogs),
+            (false, Some("model-not-in-catalog"))
+        );
+        let mut bad_effort = ok.clone();
+        bad_effort.reasoning_effort = Some("low".into());
+        assert_eq!(
+            relay_catalog_status(Some(&bad_effort), &catalogs),
+            (false, Some("effort-not-supported"))
+        );
+        let mut no_effort = ok;
+        no_effort.reasoning_effort = None;
+        assert_eq!(
+            relay_catalog_status(Some(&no_effort), &catalogs),
+            (true, None)
+        );
+    }
+
+    #[test]
+    fn dashboard_relay_reports_usable_counts_and_target_validation() {
+        let mut st = SwitchState::default();
+        st.relay.enabled = true;
+        st.relay.targets.opencode = Some(relay_target(
+            "unavailable-route-for-dashboard-test",
+            "model-a",
+        ));
+        st.paused.chatgpt = vec!["sub-2".into()];
+        let chatgpt = Ok(flow::AccountsSnapshot {
+            active: Some("sub-1".into()),
+            accounts: vec![
+                flow::AccountView {
+                    sub: "sub-1".into(),
+                    email: None,
+                    reauth_required: false,
+                },
+                flow::AccountView {
+                    sub: "sub-2".into(),
+                    email: None,
+                    reauth_required: false,
+                },
+                flow::AccountView {
+                    sub: "sub-3".into(),
+                    email: None,
+                    reauth_required: true,
+                },
+            ],
+        });
+        let mut opencode_accounts = opencode_vault::OpencodeAccounts::default();
+        for (id, key) in [("oc-1", "sk-valid"), ("oc-2", "   ")] {
+            let entry = opencode_vault::OpencodeAccount {
+                id: id.into(),
+                label: id.into(),
+                api_key: key.into(),
+                added_at: 1,
+            };
+            opencode_accounts.entries.insert(entry.id.clone(), entry);
+        }
+        let dashboard = dashboard_from_vaults(
+            st,
+            chatgpt,
+            Ok(opencode_accounts),
+            Err("国内站不可用".into()),
+        );
+        let json = serde_json::to_value(dashboard).unwrap();
+        assert_eq!(json["relay"]["enabled"], true);
+        assert_eq!(
+            json["relay"]["order"],
+            serde_json::json!(["chatgpt", "opencode", "minimaxCn"])
+        );
+        assert_eq!(
+            json["relay"]["targets"]["opencode"]["route"],
+            "unavailable-route-for-dashboard-test"
+        );
+        assert_eq!(json["relay"]["providers"]["chatgpt"]["usableAccounts"], 1);
+        assert_eq!(json["relay"]["providers"]["opencode"]["usableAccounts"], 1);
+        assert_eq!(json["relay"]["providers"]["minimaxCn"]["usableAccounts"], 0);
+        assert_eq!(json["relay"]["providers"]["chatgpt"]["catalogOk"], true);
+        assert!(json["relay"]["providers"]["chatgpt"]["catalogReason"].is_null());
+        assert_eq!(json["relay"]["providers"]["opencode"]["catalogOk"], false);
+        assert_eq!(
+            json["relay"]["providers"]["opencode"]["catalogReason"],
+            "catalog-unavailable"
+        );
+        assert!(json["relay"]["catalogs"].is_object());
     }
 }

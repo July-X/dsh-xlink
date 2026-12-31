@@ -708,6 +708,7 @@ pub fn run() {
             account_switch::cmd::account_switch_set_enabled,
             account_switch::cmd::account_switch_set_alias,
             account_switch::cmd::account_switch_set_usage_guard,
+            account_switch::cmd::account_switch_set_relay,
             account_switch::cmd::account_switch_set_order,
             account_switch::cmd::account_switch_set_paused,
             account_switch::cmd::account_switch_clear_cooldown,

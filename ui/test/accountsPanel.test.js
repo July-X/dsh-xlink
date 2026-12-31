@@ -49,6 +49,9 @@ const {
   clearKeyConflict,
   setAccountAlias,
   setUsageGuard,
+  setRelay,
+  normalizeRelay,
+  defaultRelay,
   logoutAllChatgpt,
   switchChatgptAccount,
   removeChatgptAccount,
@@ -194,6 +197,111 @@ test('accountsStore 加载 dashboard、切换自动开关及 OpenCode / MiniMax-
       && args?.provider === 'chatgpt' && args.id === 'u1' && args.alias === '工作号'));
   assert.match(readFileSync('ui/src/accounts/AccountsPanel.vue', 'utf8'),
     /const count = accountsStore\.chatgpt\.accounts\.length[\s\S]*logoutAllChatgpt\(count\)/);
+});
+
+test('accountsStore 归一 relay 配置，setRelay 提交完整 enabled/order/targets', async () => {
+  const calls = [];
+  const targets = {
+    chatgpt: { route: 'xlink-openai-chatgpt', model: 'gpt-5', reasoningEffort: 'high' },
+    opencode: { route: 'opencode-go', model: 'kimi-k2' },
+    minimaxCn: { route: 'minimax-cn', model: 'minimax-m2' },
+  };
+  invoke = async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    if (command === 'account_switch_set_relay') {
+      return {
+        ...emptyDashboard(),
+        relay: {
+          enabled: args.enabled,
+          order: args.order,
+          targets: args.targets,
+          providers: {
+            chatgpt: { usableAccounts: 1, catalogOk: true, catalogReason: '' },
+            opencode: { usableAccounts: 0, catalogOk: false, catalogReason: '模型不在目录' },
+            minimaxCn: { usableAccounts: 2, catalogOk: true, catalogReason: '' },
+          },
+          catalogs: {
+            opencode: [{ id: 'm1', name: 'Model 1', efforts: [{ id: 'low', name: '低' }], defaultEffort: 'low' }],
+          },
+        },
+      };
+    }
+    return {
+      ...emptyDashboard(),
+      relay: {
+        enabled: true,
+        order: ['minimaxCn', 'opencode'],
+        targets,
+        providers: {
+          chatgpt: { usableAccounts: 2, catalogOk: true, catalogReason: '' },
+          opencode: { usableAccounts: 0, catalogOk: false, catalogReason: '模型不在目录' },
+          minimaxCn: { usableAccounts: 1, catalogOk: true },
+        },
+        catalogs: {
+          'minimax-cn': [],
+          opencode: [{
+            id: 'kimi-k2',
+            name: 'Kimi K2',
+            efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+            defaultEffort: 'high',
+          }],
+        },
+      },
+    };
+  };
+
+  await loadAccounts();
+  assert.equal(accountsStore.relay.enabled, true);
+  assert.deepEqual(accountsStore.relay.order, ['minimaxCn', 'opencode', 'chatgpt']);
+  assert.deepEqual(accountsStore.relay.targets, targets);
+  assert.equal(accountsStore.relay.providers.opencode.usableAccounts, 0);
+  assert.equal(accountsStore.relay.providers.opencode.catalogOk, false);
+  assert.equal(accountsStore.relay.providers.opencode.catalogReason, '模型不在目录');
+  assert.equal(accountsStore.relay.providers.minimaxCn.catalogOk, true);
+  assert.deepEqual(accountsStore.relay.catalogs.opencode[0].efforts, [
+    { id: 'low', name: '低' }, { id: 'high', name: '高' },
+  ]);
+  assert.equal(accountsStore.relay.catalogs.opencode[0].defaultEffort, 'high');
+  assert.deepEqual(accountsStore.relay.catalogs['minimax-cn'], []);
+
+  const order = ['opencode', 'minimaxCn', 'chatgpt'];
+  const savedTargets = {
+    opencode: { route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
+    minimaxCn: { route: 'minimax-cn', model: 'minimax-m2' },
+  };
+  await setRelay(true, order, savedTargets);
+  const relayCall = calls.find(([command]) => command === 'account_switch_set_relay');
+  assert.deepEqual(relayCall[1], { enabled: true, order, targets: savedTargets });
+  assert.deepEqual(accountsStore.relay.targets, savedTargets);
+
+  invoke = async (command) => {
+    if (command === 'openai_account_status') {
+      return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+    }
+    return emptyDashboard();
+  };
+  await loadAccounts();
+  assert.deepEqual(accountsStore.relay, defaultRelay());
+  assert.equal(accountsStore.relay.enabled, false);
+  assert.deepEqual(accountsStore.relay.order, ['chatgpt', 'opencode', 'minimaxCn']);
+  assert.deepEqual(accountsStore.relay.targets, {});
+  assert.equal(accountsStore.relay.providers.chatgpt.usableAccounts, 0);
+  assert.equal(accountsStore.relay.providers.chatgpt.catalogOk, true);
+  assert.deepEqual(accountsStore.relay.catalogs, {});
+
+  const normalized = normalizeRelay({
+    enabled: true,
+    order: ['bad', 'opencode', 'opencode'],
+    targets: { chatgpt: { model: 'x' }, opencode: { route: '', model: '  ' } },
+    providers: { chatgpt: { usableAccounts: 3, catalogOk: false, catalogReason: '失效' } },
+  });
+  assert.deepEqual(normalized.order, ['opencode', 'chatgpt', 'minimaxCn']);
+  assert.deepEqual(normalized.targets, { chatgpt: { route: 'xlink-openai-chatgpt', model: 'x' } });
+  assert.deepEqual(normalized.providers.chatgpt, { usableAccounts: 3, catalogOk: false, catalogReason: '失效' });
+  assert.deepEqual(normalized.providers.opencode, { usableAccounts: 0, catalogOk: true, catalogReason: '' });
 });
 
 test('动作中卸载并重新挂载，成功和失败都释放忙碌状态且能再次操作', async () => {
@@ -366,6 +474,10 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
     (node) => node.tag === 'el-button' && textOf(node).includes(label),
   );
   const dialogOpen = () => walk(root).some((node) => node.tag === 'el-dialog');
+  const dialogInputs = () => {
+    const dialog = walk(root).find((node) => node.tag === 'el-dialog');
+    return dialog ? walk(dialog).filter((node) => node.tag === 'el-input') : [];
+  };
 
   const successDashboard = {
     ...emptyDashboard(),
@@ -404,7 +516,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   buttonWith('添加 Key').props.onClick();
   await Vue.nextTick();
   assert.ok(dialogOpen(), '点击添加 Key 应打开弹窗');
-  const inputs = walk(root).filter((node) => node.tag === 'el-input');
+  const inputs = dialogInputs();
   assert.equal(inputs.length, 2);
   inputs[0].props['onUpdate:modelValue']('备用');
   inputs[1].props['onUpdate:modelValue']('sk-secret-2222');
@@ -414,7 +526,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   assert.equal(accountsStore.busy, true);
   await Vue.nextTick();
   assert.equal(buttonWith('保存').props.disabled, true, 'busy 时保存按钮必须禁用');
-  const apiInput = walk(root).filter((node) => node.tag === 'el-input')[1];
+  const apiInput = dialogInputs()[1];
   apiInput.props.onKeydown({ key: 'Enter', isComposing: false, preventDefault() {} });
   await settle();
   assert.equal(addCalls, 1, 'busy 时回车不得重复提交');
@@ -426,7 +538,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   await Vue.nextTick();
   assert.equal(accountsStore.busy, false);
   assert.ok(dialogOpen(), '新增失败时必须保持弹窗打开');
-  assert.equal(walk(root).filter((node) => node.tag === 'el-input')[1].props.modelValue, 'sk-secret-2222');
+  assert.equal(dialogInputs()[1].props.modelValue, 'sk-secret-2222');
   assert.match(accountsStore.error, /disk full/);
 
   addMode = 'success';
@@ -437,7 +549,7 @@ test('添加 OpenCode Key：busy 回车不提交、失败保留弹窗输入、�
   assert.equal(dialogOpen(), false, '新增成功后关闭弹窗');
   buttonWith('添加 Key').props.onClick();
   await Vue.nextTick();
-  const reopened = walk(root).filter((node) => node.tag === 'el-input');
+  const reopened = dialogInputs();
   assert.equal(reopened[0].props.modelValue, '', '关闭后清空备注');
   assert.equal(reopened[1].props.modelValue, '', '关闭后清空 API Key');
   listen = async () => () => {};
@@ -617,6 +729,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
       render,
       data: () => ({
         POLICY_TIP: 'tip',
+        RELAY_TIP: 'tip',
+        relayRouteOptions: ['opencode', 'opencode-go'],
         MAX_ACCOUNTS_PER_PROVIDER: 2,
         Refresh: 'Refresh',
         Plus: 'Plus',
@@ -656,6 +770,17 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
             unmanagedKeyPresent: true,
             accounts: [{ id: 'mmcn-1', label: '国内主号', maskedKey: 'sk-…mm99', active: true, paused: false, cooldownUntil: null }],
           },
+          relay: {
+            enabled: false,
+            order: ['chatgpt', 'opencode', 'minimaxCn'],
+            targets: {},
+            providers: {
+              chatgpt: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+              opencode: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+              minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+            },
+            catalogs: {},
+          },
           ...sections,
         },
         instanceReady: (cap) => Boolean(cap.kernelRequestFinish && cap.pluginHandshake),
@@ -673,6 +798,62 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         onRemoveChatgpt() {},
         clearAccountCooldown() {},
         moveRow() {},
+        relayUnsupported() {
+          const instances = this.accountsStore.instances;
+          return Array.isArray(instances)
+            && instances.length > 0
+            && !instances.some((cap) => cap?.relay === true);
+        },
+        relayOrderList() {
+          const order = this.accountsStore.relay?.order;
+          return Array.isArray(order) && order.length > 0 ? order : ['chatgpt', 'opencode', 'minimaxCn'];
+        },
+        relayTarget(key) {
+          return this.accountsStore.relay?.targets?.[key] || null;
+        },
+        relayProviderInfo(key) {
+          return this.accountsStore.relay?.providers?.[key]
+            || { usableAccounts: 0, catalogOk: true, catalogReason: '' };
+        },
+        relayRoute(key) {
+          const target = this.relayTarget(key);
+          if (target?.route) return target.route;
+          return { chatgpt: 'xlink-openai-chatgpt', opencode: 'opencode', minimaxCn: 'minimax-cn' }[key] || '';
+        },
+        relayCatalog(route) {
+          const list = this.accountsStore.relay?.catalogs?.[route];
+          return Array.isArray(list) && list.length > 0 ? list : null;
+        },
+        relayModels(key) {
+          return this.relayCatalog(this.relayRoute(key));
+        },
+        relayRouteSelect(key) {
+          return key === 'opencode' && Boolean(this.relayCatalog('opencode') || this.relayCatalog('opencode-go'));
+        },
+        relaySelectedModel(key) {
+          const target = this.relayTarget(key);
+          const models = this.relayModels(key);
+          if (!target?.model || !models) return null;
+          return models.find((model) => model?.id === target.model) || null;
+        },
+        relayEfforts(key) {
+          const efforts = this.relaySelectedModel(key)?.efforts;
+          return Array.isArray(efforts) ? efforts : [];
+        },
+        relayModelLabel(model) {
+          return model?.name || model?.id || '';
+        },
+        relayEffortLabel(key, effort) {
+          const base = effort?.name || effort?.id || '';
+          const defaultEffort = this.relaySelectedModel(key)?.defaultEffort;
+          return defaultEffort && defaultEffort === effort?.id ? `${base}（默认）` : base;
+        },
+        onRelayToggle() {},
+        moveRelayRow() {},
+        onRelayRouteChange() {},
+        onRelayModelChange() {},
+        onRelayEffortChange() {},
+        onRelayFieldChange() {},
         setAccountPaused() {},
         importCurrentKey() {},
         openHarnessWindow() {},
@@ -697,9 +878,11 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
           chatgpt: 'ChatGPT',
           opencode: 'OpenCode',
           minimax_cn: 'MiniMax（国内站）',
+          minimaxCn: 'MiniMax（国内站）',
         },
         REASON_LABELS: {
           'quota-switched': '额度用尽，已自动切换',
+          'relay-switched': '额度用尽，已跨厂商接力',
           'usage-threshold-switched': '用量达到阈值，已提前切换',
           'manual-switched': '手动切换账号',
         },
@@ -710,7 +893,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
           return this.accountsStore.lastResult ? [this.accountsStore.lastResult] : [];
         },
         historyTone: (reason) => (
-          reason === 'quota-switched' || reason === 'usage-threshold-switched'
+          reason === 'quota-switched' || reason === 'usage-threshold-switched' || reason === 'relay-switched'
             ? 'is-ok'
             : reason === 'manual-switched'
               ? 'is-manual'
@@ -718,7 +901,14 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         ),
         formatHistoryTime: () => '14:32:38',
         formatHistoryFullTime: () => '2026/12/26 14:32:38',
-        historyRoute: (entry) => (entry?.from && entry?.to ? `${entry.from} → ${entry.to}` : ''),
+        historyRoute(entry) {
+          if (entry?.reason === 'relay-switched'
+            && this.PROVIDER_LABELS[entry.from]
+            && this.PROVIDER_LABELS[entry.to]) {
+            return `${this.PROVIDER_LABELS[entry.from]} 额度用尽，已接力到 ${this.PROVIDER_LABELS[entry.to]}`;
+          }
+          return entry?.from && entry?.to ? `${entry.from} → ${entry.to}` : '';
+        },
         chatLabel: (item) => item.alias || item.email || 'ChatGPT 账号',
         providerLogo: (id) => (id ? `/${id}.svg` : null),
         accountQuotaText: (_id, item) => (item.active ? '5h 已用 33%' : ''),
@@ -768,6 +958,64 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(html, /2\/2 个账号/);
   assert.match(html, /1\/2 个账号/);
   assert.match(html, /title="每个厂商最多配置 2 个账号，请先移除现有账号后再添加"/);
+  assert.match(html, /跨厂商接力/);
+  assert.match(html, /aria-label="跨厂商接力"/);
+  assert.match(html, /当前内核不支持跨厂商接力，请更新内核后再开启/);
+  assert.equal((html.match(/未配置，不参与接力/g) || []).length, 3, '默认三个厂商都未配置模型');
+  const unsupportedRelaySwitch = html.match(/<el-switch(?=[^>]*aria-label="跨厂商接力")[^>]*>/)?.[0] ?? '';
+  assert.match(unsupportedRelaySwitch, /\sdisabled/, '当前内核缺少 relay 能力时应禁用接力开关');
+
+  const relayHtml = await renderPanel({
+    instances: [{ instance: 'dsh/default', kernelRequestFinish: true, pluginHandshake: true, relay: true }],
+    relay: {
+      enabled: true,
+      order: ['opencode', 'chatgpt', 'minimaxCn'],
+      targets: {
+        opencode: { route: 'opencode', model: 'm1', reasoningEffort: 'high' },
+        chatgpt: { route: 'xlink-openai-chatgpt', model: 'gpt-5', reasoningEffort: 'high' },
+      },
+      providers: {
+        chatgpt: { usableAccounts: 2, catalogOk: true, catalogReason: '' },
+        opencode: { usableAccounts: 1, catalogOk: false, catalogReason: '模型不在目录' },
+        minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+      },
+      catalogs: {
+        opencode: [{
+          id: 'm1',
+          name: '模型一',
+          efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
+          defaultEffort: 'high',
+        }],
+        'xlink-openai-chatgpt': [{
+          id: 'gpt-5',
+          name: 'GPT-5',
+          efforts: [{ id: 'high', name: '高' }],
+          defaultEffort: 'high',
+        }],
+      },
+    },
+    history: [{ at: Date.now(), provider: 'chatgpt', from: 'chatgpt', to: 'opencode', reason: 'relay-switched' }],
+  });
+  const relaySwitch = relayHtml.match(/<el-switch(?=[^>]*aria-label="跨厂商接力")[^>]*>/)?.[0] ?? '';
+  assert.match(relaySwitch, /model-value="true"/);
+  assert.doesNotMatch(relaySwitch, /\sdisabled/);
+  assert.doesNotMatch(relayHtml, /当前内核不支持跨厂商接力/);
+  const relayList = /<ul[^>]*accounts-relay__list[^>]*>([\s\S]*?)<\/ul>/.exec(relayHtml)?.[1] ?? '';
+  assert.ok(relayList.includes('OpenCode'));
+  assert.ok(relayList.indexOf('OpenCode') < relayList.indexOf('ChatGPT'));
+  assert.ok(relayList.indexOf('ChatGPT') < relayList.indexOf('MiniMax（国内站）'), '接力厂商按 relay.order 渲染');
+  assert.match(relayHtml, /可用账号 1/);
+  assert.match(relayHtml, /目录校验失败：模型不在目录/);
+  assert.match(relayHtml, /aria-label="OpenCode 接力路由"/);
+  assert.match(relayHtml, /label="opencode-go"/);
+  assert.match(relayHtml, /label="模型一"/);
+  assert.match(relayHtml, /label="GPT-5"/);
+  assert.match(relayHtml, /label="低"/);
+  assert.equal((relayHtml.match(/label="高（默认）"/g) || []).length, 2, '默认档位应标记 defaultEffort');
+  assert.equal((relayHtml.match(/未配置，不参与接力/g) || []).length, 1, '已配置厂商不再显示未配置提示');
+  assert.match(relayHtml, /额度用尽，已跨厂商接力/);
+  assert.match(relayHtml, /ChatGPT 额度用尽，已接力到 OpenCode/);
+  assert.match(relayHtml, /accounts-history-dot is-ok/);
 
   const emptyHistoryHtml = await renderPanel({ history: [], lastResult: null, readError: '', error: '', lastError: '' });
   assert.match(emptyHistoryHtml, /accounts-banner is-compact/, '无结果与告警时策略栏应进入紧凑单行模式');
@@ -980,7 +1228,8 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
     && node.props['aria-label'] === '修改 国内主号 的别名');
   await renameButton.props.onClick();
   await Vue.nextTick();
-  const renameInputs = walk(root).filter((node) => node.tag === 'el-input');
+  const renameDialog = walk(root).find((node) => node.tag === 'el-dialog');
+  const renameInputs = walk(renameDialog).filter((node) => node.tag === 'el-input');
   renameInputs.at(-1).props['onUpdate:modelValue']('国内主号改名');
   await Vue.nextTick();
   await buttonWith('保存').props.onClick();
@@ -995,7 +1244,7 @@ test('MiniMax-CN 卡片独立用量保护、添加、切换、移除、重命名
   const addDialog = walk(root).find((node) => node.tag === 'el-dialog');
   assert.equal(addDialog?.props.title, '添加 MiniMax（国内站）API Key');
   assert.match(textOf(root), /支持 MiniMax 国内站套餐（5h \/ 周限额）或按量 API Key/);
-  const addInputs = walk(root).filter((node) => node.tag === 'el-input');
+  const addInputs = walk(addDialog).filter((node) => node.tag === 'el-input');
   addInputs[0].props['onUpdate:modelValue']('国内新号');
   addInputs[1].props['onUpdate:modelValue']('sk-mm-new-7777');
   await Vue.nextTick();

@@ -1,0 +1,209 @@
+# AI 账号跨厂商接力设计（外齿轮）
+
+日期：2026-12-31。状态：**已实现（P0/P1/P2，定向单测通过；P2 实机验收未跑，见 §11）**。前置：[AI 账号自动切换设计](../account-switching/design.md)（内齿轮，已实现）。
+核对基线：DSH 内核 `0.4.1-alpha.1`。本文引用的内核行为都来自该版本源码，升级内核时按 §2 复核。
+
+## 1. 目标与已定结论
+
+把用户已配置的 AI 账号按厂商顺序 A→B→C→D 接力完成一个任务；每个厂商内部沿用现有的账号切换逻辑。两个齿轮咬合：内齿轮（厂商内换号）卡住时，带动外齿轮（换到下一个厂商）。
+
+| 项 | 决定 |
+|---|---|
+| 接力粒度 | 步与步之间。内核每步开始时固定厂商，步内重试不能换厂商 |
+| 接力模型 | 环里按厂商固定，必填；没配的厂商不参与接力 |
+| 思考档位 | 与模型一起固定，必填（模型没有档位列表时留空） |
+| 会话 | 继续同一会话，不新开 |
+| 环 | 不回绕；任务进行中只前进，任务结束回到环首第一个可用厂商 |
+| 触发原因 | 只在额度类原因接力；凭据冲突、状态写失败、切换失败不接力 |
+| 开关 | 全局「跨厂商接力」，默认关闭，与内齿轮的自动切换开关相互独立 |
+
+## 2. 内核约束（改内核版本时必须复核）
+
+| 约束 | 源码位置 | 影响 |
+|---|---|---|
+| 每步开始时捕获模型选择 | `dsh-agent-loop/src/agent.ts:296` | `agent/pre-step` 里改模型只影响下一步 |
+| 步内重试沿用同一厂商 | `dsh-agent-loop/src/agent.ts:437,640` | `agent/request` 改 provider/model 会抛错；`retry` 不能换厂商 |
+| `agent.model.select({ provider, model, reasoningEffort? })` 作用于下一步 | `dsh-agent/src/runtime-types.ts:75` | 外齿轮的唯一切换入口 |
+| 省略 `reasoningEffort` 跟随适配器默认 | 同上 | 档位 id 是各厂商私有值，不能跨厂商沿用 |
+| `agent/error` 是 emit 事件 | `dsh-agent/src/runtime-types.ts:499` | 步失败后驱动转 idle，可在这里兜底 |
+| `agent/status` 是 emit 事件，载荷 `{ agent, status }` | `dsh-agent/src/runtime-types.ts:353` | 任务结束（`idle`）时把模型切回环首 |
+| `agent.send(message, 'next-turn', true)` 重新投递并唤醒 | `dsh-agent/src/runtime-types.ts:288` | 步失败后自动继续的入口 |
+| 跨厂商历史自动剥掉别的适配器的 `replayState` | `dsh-llm/src/index.ts:1029-1043`（`forAdapter`） | 同一会话续聊安全，不需要新开会话 |
+| `llm.isModelInCatalog(provider, model)` | `dsh-llm/src/index.ts:749` | 目录里没有的模型界面无法提交 |
+| `llm.resolveModelInfo(provider, model).reasoning.efforts` | `dsh-llm/src/index.ts:763` | 档位必须在这个列表里 |
+| 不支持的档位在发请求前直接拒绝，不钳制、不别名 | `dsh-llm/src/index.ts:894`（内核注释，未实跑） | 失效档位必须跳过该厂商，不能静默降级 |
+
+## 3. 机制
+
+### 3.1 两个齿轮
+
+```text
+外齿轮（新增）：厂商接力环   A ──▶ B ──▶ C ──▶ D   （不回绕）
+内齿轮（已有）：厂商内账号池  A1 ⇄ A2               （额度用尽换号 / 用量阈值提前换）
+```
+
+### 3.2 触发点
+
+| 时机 | 钩子 | 动作 |
+|---|---|---|
+| 步间（主动） | `agent/request-finish` 每次尝试结束后 | 内齿轮卡住（该厂商没有可用账号）时，`agent.model.select(下一个厂商)`，下一步生效 |
+| 步失败（兜底，P2） | `agent/error` | 切到下一个厂商，并把本轮首步捕获的用户消息 `agent.send(msg, 'next-turn', true)` 重新投递 |
+| 任务结束 | `agent/status` 变为 `idle` | 若当前选择是接力自己设的，切回环首第一个可用厂商并清空 visited |
+
+步间触发让下一步直接跑在下一个厂商上，避免一次失败请求。步失败兜底是必须的：某一步里把 A 的号全试完仍失败，这一步会失败、这一轮就结束；不兜底任务会停在错误上等用户重发。
+
+### 3.3 接力判定
+
+broker 侧纯函数，不读 vault、不发网络：
+
+```rust
+fn next_relay_target(
+    state: &SwitchState,
+    current: Provider,
+    visited: &[Provider],
+    usable: &dyn Fn(Provider) -> bool,
+) -> Result<RelayTarget, &'static str>
+```
+
+- `usable(provider)`：该厂商至少有一个账号满足 `available && !reauth_required && !paused && 未冷却`（沿用 `next_switch_candidate` 的判据）。
+- 当前厂商 `usable` 为真 → 返回 `current-usable`，不接力。
+- 否则从环里 `current` 之后（不回绕）取第一个：不在 `visited`、已配接力模型、`usable` 为真。
+- 当前厂商有凭据冲突或状态写失败记录 → `state-untrusted`，不接力。
+
+### 3.4 规则
+
+- 只在额度类原因接力：`QUOTA` / `RATE_LIMIT`、`no-other-account`、`all-paused`、`all-cooling-down`、`all-reauth-required`。
+- 不接力：`credential-conflict`、`switch-failed`、`state-save-failed`、`rate-limit-not-exhausted`、`rate-limit-unverified`、`usage-unavailable`。
+- 每个厂商在一个任务里最多进入一次（按 agent 记 visited）。
+- 用户手动选过模型（`agent.model.current()` 与接力上次设的值不一致）时不接力、不切回。
+- 模型或档位不在目录里 → 该厂商视为配置失效，跳过并记一行内核日志。
+
+## 4. 状态模型
+
+`SwitchState`（`src-tauri/src/account_switch/state.rs`）新增一个字段，camelCase 序列化，带 `serde(default)`，旧状态文件零迁移：
+
+```text
+relay: {
+  enabled: boolean,
+  order: ["chatgpt", "opencode", "minimaxCn"],
+  targets: {
+    chatgpt?:   { route: "xlink-openai-chatgpt", model: string, reasoningEffort?: string },
+    opencode?:  { route: "opencode" | "opencode-go", model: string, reasoningEffort?: string },
+    minimaxCn?: { route: "minimax-cn", model: string, reasoningEffort?: string }
+  }
+}
+```
+
+- `route` 是内核认识的 provider 路由；`model` 与 `reasoningEffort` 一起固定。
+- 没有 `targets` 项的厂商不参与接力。
+- 不新增任何账号级状态：暂停、冷却、floor、active 全部复用现有字段。
+- 接力记录写进现有 `history` / `lastResult`，`reason = "relay-switched"`，`from` / `to` 填厂商键。
+
+## 5. 接口
+
+### 5.1 bridge
+
+`POST /v1/account-switch/relay`（`src-tauri/src/plugins/builtin/bridge.rs`，与现有四条路由并列，handler 同样校验 `req.instance == scope`）：
+
+```text
+入参 { instance, current: "chatgpt"|"opencode"|"minimax_cn", visited: string[], reset?: boolean }
+返回 { next?: { provider, route, model, reasoningEffort? }, reason }
+```
+
+原因码：`ok`、`relay-disabled`、`instance-mismatch`、`unmanaged-provider`、`current-usable`、`state-untrusted`、`no-target`、`all-visited`、`no-usable-account`。
+
+- `current`、`visited` 同时接受 `minimax_cn` 与 `minimaxCn`；返回的 `next.provider` 用配置键（`chatgpt` / `opencode` / `minimaxCn`）。
+- `reset: true` 是任务结束复位用的向后兼容扩展：忽略 current 之后的游标，从环首取第一个可用目标；环首就是当前厂商时返回 `current-usable` 且不写切换历史。
+
+### 5.2 Tauri 命令
+
+- `account_switch_set_relay(enabled, order, targets)` → 返回 `AccountSwitchDashboard`。
+- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn: { usableAccounts, catalogOk, catalogReason } }, catalogs }`（当前配置 + 各厂商可用账号数 + 目录校验结果 + 最近一次握手目录）。
+- 命令注册到 `src-tauri/src/lib.rs` 与 capability 白名单。
+
+### 5.3 握手扩展
+
+插件在 `POST /v1/account-switch/handshake` 请求体上报各受管 route 的目录，桥存进 RuntimeState 并经 dashboard 提供给面板下拉：
+
+```text
+catalogs: { "opencode": [{ id, name, efforts: [{ id, name }], defaultEffort? }], ... }
+```
+
+插件用 `llm.listModels(route)` 与 `llm.resolveModelInfo(route, model)` 拼出这份数据；基础握手先发，目录在后台收集后补发一次握手，不阻塞自动切换就绪；桥不可用或目录缺失时面板退化为文本输入。
+
+## 6. 插件改动
+
+`plugins/account-switch/host/index.js`：
+
+1. `agent/request-finish`：内齿轮返回 `retry=false` 且原因在 §3.4 的接力集合里，或当前厂商按状态已无可用账号时，调 `relay`；有 `next` 就 `payload.agent.model.select({ provider: next.route, model: next.model, reasoningEffort: next.reasoningEffort })`，并记 `relaySet[agent.id]` 与 visited。
+2. 接力前校验 `llm.isModelInCatalog(route, model)` 与 `resolveModelInfo(route, model).reasoning.efforts`；不通过则跳过该厂商并 `ctx.logger.warn` 一行。
+3. `agent/status` 变 `idle`：若 `agent.model.current()` 等于 `relaySet[agent.id]`，选环首第一个可用厂商，清空 visited；否则不动。
+4. P2：`agent/error` 标记待续跑（只认命中本轮且错误码为 `QUOTA`/`RATE_LIMIT`），`agent/status` 变 `idle` 后通过 `queueMicrotask` 复查状态并用 `agent.send(本轮首步用户消息, 'next-turn', true)` 重新投递；不在 `agent/error` 同步重投，因为内核此时仍在 running，`send` 会只入队不唤醒。
+5. 任务结束复位通过 `relay` 的 `reset: true` 取环首可用目标，并同样做目录校验；用户手动改过模型时不复位。
+6. 每次接力写一行内核日志：厂商 from → to、模型、档位、原因。
+
+内齿轮的 `agent/pre-step` 不用改：下一步的 `modelSelection.provider` 已经是新厂商，现有逻辑会同步它的 Key。
+
+## 7. 面板改动
+
+`ui/src/accounts/AccountsPanel.vue` 策略卡新增一行「跨厂商接力（Beta）」：
+
+- 开关（默认关）。
+- 三个厂商的上下箭头排序（复用现有 `setProviderOrder` 的交互）。
+- 每个厂商的模型下拉与档位下拉；档位只列所选模型的 `efforts`，默认项标 `defaultEffort`；没配模型的厂商显示「未配置，不参与接力」。
+- 切换记录里显示 `relay-switched`：「A 额度用尽，已接力到 B」。
+
+## 8. 实施顺序
+
+三个可独立发版的阶段：
+
+1. **P0 broker 与配置**（无行为变化）：`relay` 状态字段、`next_relay_target` 纯函数、`handle_relay`、bridge 路由、`account_switch_set_relay`、单测。*验收*：纯函数穷举通过；现有自动切换行为不变。
+2. **P1 步间接力**：插件 `request-finish` 接力分支与 `agent/status` 复位、握手目录、面板配置。*验收*：厂商 A 全部冷却后，下一步跑在 B 上，任务不中断。
+3. **P2 步失败自动继续**：`agent/error` 兜底 + 实机验收。*验收*：A 在一步内耗尽时任务自动继续，不停在错误上。
+
+## 9. 验收合同
+
+- 环与判定：`current-usable` 不接力；A 卡住 → B；B 也卡住 → C；D 之后 `all-visited`，不再回绕。
+- 未配接力模型的厂商被跳过并记日志。
+- 模型不在目录、档位不在列表 → 跳过该厂商，不发请求，不静默降级。
+- 凭据冲突 / 状态写失败 → `state-untrusted`，不接力，保留原错误。
+- 非额度错误（超时、5xx、401/403、用户取消）不接力。
+- 每个厂商一个任务只进入一次；同一 agent 的两个并发 turn 不互相覆盖 `relaySet`。
+- 用户手动选模型后不接力；任务结束时不切回。
+- 任务结束（`idle`）且模型是接力设的 → 回到环首第一个可用厂商。
+- 接力后同一会话继续，历史里别的厂商的 `replayState` 不导致 B 报错。
+- 内齿轮行为不变：接力关闭时与现在完全一致。
+- 桥不可用、握手未就绪、broker 不可达 → fail-open，保留原错误。
+- 旧内核没有 `agent/status` 或目录 API → 接力不可用，UI 显示原因。
+- 测试只用隔离 HOME / 实例与桩桥，不碰真实账号数据。
+
+## 10. 不做
+
+- 不做任务切分或并行，接力是串行的。
+- 不自动挑模型，不做能力探测（接力目标要支持工具调用由配置者保证）。
+- 不改内核（步内换厂商需要内核支持 `retry` 携带新 selection）。
+- 不回绕，不跨厂商换号（内齿轮不跨 provider）。
+
+## 11. 风险与待定
+
+- **P2 自动继续会重复一次用户消息**：会话里会再出现一条相同的用户消息。源码核对发现内核在 `agent/error` 时仍是 running，同步 `send` 不会唤醒驱动；已改为 `idle` 后微任务重投。真实内核的跨厂商续聊与重投仍待实机验收，若重复触发或丢消息则回退到 P1（步失败后由用户手动继续）。
+- **接力通知**：已定为切换历史加 `relay-switched` 一行（「A 额度用尽，已接力到 B」）+ 内核日志；不做系统通知。
+- **未实跑**：跨厂商续聊、`agent.send` 重新投递、目录 API 的行为只读了源码。
+- **上下文窗口差异**：接力目标的窗口更小时由内核压缩处理，接力不介入；若压缩放不下，请求会失败并按 §3.4 归为非额度错误，不接力。
+- **长会话**：任务结束复位依赖 `agent/status`；内核若改事件语义，按 §2 复核。
+
+## 12. 落点清单
+
+| 文件 | 改动 |
+|---|---|
+| `src-tauri/src/account_switch/state.rs` | `RelayConfig` / `RelayTarget` 结构 + `SwitchState.relay` |
+| `src-tauri/src/account_switch/broker.rs` | `next_relay_target` 纯函数、`handle_relay`、`relay-switched` 记录 |
+| `src-tauri/src/account_switch/cmd.rs` | `account_switch_set_relay`、`AccountSwitchDashboard.relay` |
+| `src-tauri/src/plugins/builtin/bridge.rs` | `POST /v1/account-switch/relay` 路由 |
+| `src-tauri/src/lib.rs` | 命令注册与 capability 白名单 |
+| `src-tauri/permissions/app-commands.json` | `account_switch_set_relay` 白名单 |
+| `plugins/account-switch/host/index.js` | 接力分支、目录校验、`agent/status` 复位、`agent/error` 兜底 |
+| `plugins/account-switch/test/host.test.mjs` | 接力分支与 fail-open 的桩桥测试 |
+| `ui/src/accounts/accounts.js` | `relay` 状态与 `setRelay` |
+| `ui/src/accounts/AccountsPanel.vue` | 接力配置行、切换记录文案 |
+| `ui/test/accountsPanel.test.js` | 接力配置与文案的断言 |

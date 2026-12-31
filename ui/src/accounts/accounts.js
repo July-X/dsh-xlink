@@ -19,6 +19,82 @@ const defaultKeySection = () => ({
 
 const defaultUsageGuard = () => ({ enabled: false, fiveHourPercent: 80, sevenDayPercent: 80 });
 
+const RELAY_PROVIDERS = ['chatgpt', 'opencode', 'minimaxCn'];
+const RELAY_DEFAULT_ROUTES = {
+  chatgpt: 'xlink-openai-chatgpt',
+  opencode: 'opencode',
+  minimaxCn: 'minimax-cn',
+};
+
+export const defaultRelay = () => ({
+  enabled: false,
+  order: [...RELAY_PROVIDERS],
+  targets: {},
+  providers: {
+    chatgpt: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+    opencode: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+    minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+  },
+  catalogs: {},
+});
+
+function normalizeRelayOrder(order) {
+  const result = [];
+  if (Array.isArray(order)) {
+    for (const key of order) {
+      if (RELAY_PROVIDERS.includes(key) && !result.includes(key)) result.push(key);
+    }
+  }
+  for (const key of RELAY_PROVIDERS) {
+    if (!result.includes(key)) result.push(key);
+  }
+  return result;
+}
+
+function normalizeRelayTarget(key, target) {
+  if (!target || typeof target !== 'object') return null;
+  const model = typeof target.model === 'string' ? target.model.trim() : '';
+  const route = typeof target.route === 'string' && target.route.trim()
+    ? target.route.trim()
+    : RELAY_DEFAULT_ROUTES[key];
+  if (!model || !route) return null;
+  const reasoningEffort = typeof target.reasoningEffort === 'string' && target.reasoningEffort.trim()
+    ? target.reasoningEffort.trim()
+    : undefined;
+  return { route, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
+}
+
+function normalizeRelayProvider(info) {
+  return {
+    usableAccounts: Number.isInteger(info?.usableAccounts) ? info.usableAccounts : 0,
+    catalogOk: info?.catalogOk !== false,
+    catalogReason: typeof info?.catalogReason === 'string' ? info.catalogReason : '',
+  };
+}
+
+export function normalizeRelay(relay) {
+  const targets = {};
+  const providers = {};
+  for (const key of RELAY_PROVIDERS) {
+    const target = normalizeRelayTarget(key, relay?.targets?.[key]);
+    if (target) targets[key] = target;
+    providers[key] = normalizeRelayProvider(relay?.providers?.[key]);
+  }
+  const catalogs = {};
+  if (relay?.catalogs && typeof relay.catalogs === 'object') {
+    for (const [route, models] of Object.entries(relay.catalogs)) {
+      if (Array.isArray(models)) catalogs[route] = models;
+    }
+  }
+  return {
+    enabled: relay?.enabled === true,
+    order: normalizeRelayOrder(relay?.order),
+    targets,
+    providers,
+    catalogs,
+  };
+}
+
 export const accountsStore = reactive({
   loading: false,
   busy: false,
@@ -32,6 +108,7 @@ export const accountsStore = reactive({
   lastError: '',
   usageGuard: defaultUsageGuard(),
   minimaxCnUsageGuard: defaultUsageGuard(),
+  relay: defaultRelay(),
   chatgpt: { readError: null, activeId: null, accounts: [] },
   opencode: defaultKeySection(),
   minimaxCn: defaultKeySection(),
@@ -84,6 +161,7 @@ function applyDashboard(data) {
     : (data?.lastResult ? [data.lastResult] : []);
   accountsStore.usageGuard = normalizeUsageGuard(data?.usageGuard);
   accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
+  accountsStore.relay = normalizeRelay(data?.relay);
   accountsStore.chatgpt = {
     readError: data?.chatgpt?.readError ?? null,
     activeId: data?.chatgpt?.activeId ?? null,
@@ -171,6 +249,10 @@ export const clearOpencodeConflict = () => clearKeyConflict('opencode');
 export const setUsageGuard = (provider, enabled, fiveHourPercent, sevenDayPercent) =>
   runDashboardAction('更新用量切换阈值', () =>
     invoke('account_switch_set_usage_guard', { provider, enabled, fiveHourPercent, sevenDayPercent }));
+
+export const setRelay = (enabled, order, targets) =>
+  runDashboardAction('更新跨厂商接力', () =>
+    invoke('account_switch_set_relay', { enabled, order, targets }));
 
 export const setAccountAlias = (provider, id, alias) =>
   runDashboardAction('修改别名', () => invoke('account_switch_set_alias', { provider, id, alias }));
