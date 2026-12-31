@@ -83,6 +83,7 @@ const KEY_SECTIONS = [
     key: 'opencode',
     provider: 'opencode',
     subscriptionId: 'opencode_go',
+    watermarkKey: 'opencode',
     title: 'OpenCode',
     hint: '仅 OpenCode Go 订阅',
     addLabel: '添加 Key',
@@ -106,6 +107,7 @@ const KEY_SECTIONS = [
     key: 'minimaxCn',
     provider: 'minimax_cn',
     subscriptionId: 'minimax_cn',
+    watermarkKey: 'minimaxCn',
     title: 'MiniMax（国内站）',
     hint: '',
     addLabel: '添加 Key',
@@ -130,6 +132,7 @@ const KEY_SECTIONS = [
     key: 'opendesign',
     provider: 'opendesign',
     subscriptionId: 'opendesign',
+    watermarkKey: 'opendesign',
     title: 'OpenDesign',
     hint: 'vela 登录',
     addLabel: '连接 OpenDesign',
@@ -977,6 +980,13 @@ async function onSubmitAdd({ label, apiKey }) {
       <div class="accounts-main">
         <!-- ChatGPT 卡 -->
     <div class="card accounts-card">
+      <span
+        v-if="providerLogo('openai_codex')"
+        class="accounts-relay__watermark accounts-relay__watermark--chatgpt"
+        aria-hidden="true"
+      >
+        <img class="accounts-relay__watermark-img" :src="providerLogo('openai_codex')" alt="" />
+      </span>
       <div class="card-head">
         <h2>
           <span v-if="providerLogo('openai_codex')" class="accounts-provider-logo accounts-provider-logo--openai_codex" aria-hidden="true">
@@ -1147,6 +1157,14 @@ async function onSubmitAdd({ label, apiKey }) {
       :key="section.key"
       class="card accounts-card"
     >
+      <span
+        v-if="providerLogo(section.subscriptionId)"
+        class="accounts-relay__watermark"
+        :class="`accounts-relay__watermark--${section.watermarkKey}`"
+        aria-hidden="true"
+      >
+        <img class="accounts-relay__watermark-img" :src="providerLogo(section.subscriptionId)" alt="" />
+      </span>
       <div class="card-head">
         <h2>
           <span v-if="providerLogo(section.subscriptionId)" class="accounts-provider-logo" :class="`accounts-provider-logo--${section.subscriptionId}`" aria-hidden="true">
@@ -1476,12 +1494,18 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-main {
-  /* 宽屏把厂商卡并排铺满：列数随可用宽度自动取 1–3，卡片不窄于 640px。 */
+  /* 厂商卡按小卡片两列铺满，窗口较窄时退回单列。 */
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 640px), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   align-items: start;
   min-width: 0;
+}
+
+@media (max-width: 1240px) {
+  .accounts-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .accounts-aside {
@@ -1504,13 +1528,27 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-card {
-  padding: 10px 14px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 10px 12px;
   gap: 8px;
   transition: border-color 0.16s ease;
 }
 
+.accounts-card > :not(.accounts-relay__watermark) {
+  position: relative;
+  z-index: 1;
+}
+
 .accounts-card:hover {
   border-color: var(--border);
+}
+
+.accounts-card .card-head h2 {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
 }
 
 .accounts-history {
@@ -2201,11 +2239,11 @@ html.dark .accounts-relay__watermark--opencode .accounts-relay__watermark-img {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  overflow: hidden;
+  gap: 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 
 .accounts-row {
@@ -2213,30 +2251,24 @@ html.dark .accounts-relay__watermark--opencode .accounts-relay__watermark-img {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 7px 12px;
-  border-top: 1px solid var(--border-soft);
-  border-radius: 0;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--surface);
   min-width: 0;
-  transition: background-color 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .accounts-row:hover {
   background: var(--overlay-faint);
-}
-
-.accounts-row:first-child {
-  border-top: none;
+  border-color: var(--border);
 }
 
 .accounts-row.is-active {
   background: var(--accent-soft);
-  border-top-color: var(--accent-line);
+  border-color: var(--accent-line);
   box-shadow: inset 3px 0 0 var(--accent);
-}
-
-.accounts-row.is-active + .accounts-row {
-  border-top-color: var(--border-soft);
 }
 
 .accounts-row.is-active .accounts-row__label {
