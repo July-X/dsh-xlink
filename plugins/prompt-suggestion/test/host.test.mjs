@@ -1,0 +1,233 @@
+import assert from 'node:assert/strict'
+import test, { after } from 'node:test'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const baseDir = mkdtempSync(join(tmpdir(), 'xps-host-'))
+let dirSeq = 0
+after(() => { rmSync(baseDir, { recursive: true, force: true }) })
+
+async function loadPlugin(tag) {
+  return import(`../host/index.js?test=${tag}`)
+}
+
+function makeCtx({
+  officialPlugin = '',
+  version = '0.4.1-alpha.1',
+  runtimeVersion = '',
+  streamText = '继续跑一下测试',
+  failLlm = false,
+  customRouteFails = false,
+  initialConfig = {},
+  catalog = null,
+  profileDir: providedProfileDir,
+} = {}) {
+  const profileDir = providedProfileDir ?? join(baseDir, `profile-${++dirSeq}`)
+  mkdirSync(profileDir, { recursive: true })
+  const state = { routes: new Map(), streamOptions: [], calls: 0, profileDir, initialConfig }
+  const entry = { options: { id: 'xlink-prompt-suggestion', name: 'xlink-prompt-suggestion', config: { ...initialConfig } } }
+  const ctx = {
+    fiber: { entry },
+    effect(fn) { fn(); return () => {} },
+    get(name) {
+      if (name === 'connection') return { fetch: { register(route) { state.routes.set(route.path, route); return () => { state.routes.delete(route.path) } } } }
+      if (name === 'profileContext') return { dir: profileDir, ...(runtimeVersion ? { runtimeVersion } : {}) }
+      if (name === 'pluginManager') return {
+        async listPlugins() {
+          const rows = [{ entryId: 'include:xlink-prompt-suggestion', moduleName: 'xlink-prompt-suggestion', enabled: true, fiberPhase: 'active' }]
+          if (officialPlugin) rows.push({ entryId: 'include:official', moduleName: officialPlugin, enabled: true, fiberPhase: 'active' })
+          return rows
+        },
+        async listBundles() { return [{ name: '@deepseek-ai/dsh-base', version }] },
+      }
+      if (name === 'modelController') return {
+        async catalog() {
+          return catalog ?? { groups: [
+            { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }] },
+            { id: 'custom', name: 'Custom', models: [{ id: 'fast', name: 'Fast' }, { id: 'big', name: 'Big' }] },
+          ] }
+        },
+      }
+      if (name === 'sessionQuery') return {
+        async readSurface() {
+          return {
+            events: [
+              { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我修一下登录' }] } },
+              { type: 'user/message', data: { source: { kind: 'skill' }, content: [{ type: 'text', text: 'SYNTHETIC CONTEXT SHOULD NOT BE SENT' }] } },
+              { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '改好了，测试也过了。' }] } } },
+            ],
+          }
+        },
+        async readSession() {
+          return { events: [{ type: 'request/header', data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } } } }] }
+        },
+      }
+      if (name === 'llm') return {
+        async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } } },
+        async prepareCall(config) {
+          if (customRouteFails && config.provider === 'custom') throw new Error('custom unavailable')
+          return {
+            config,
+            async *stream(options) {
+              state.calls += 1
+              state.streamOptions.push(options)
+              if (failLlm) throw new Error('boom')
+              yield { type: 'text-delta', index: 0, text: streamText }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        },
+      }
+      return undefined
+    },
+  }
+  return { ctx, state }
+}
+
+function route(state, path) {
+  const found = state.routes.get(path)
+  assert.ok(found, `route ${path} must be registered`)
+  return found
+}
+
+const suggestionPost = (state, id = 's1') => route(state, '/api/xlink-prompt-suggestion').fetch(new Request('http://x/api/xlink-prompt-suggestion', {
+  method: 'POST',
+  body: JSON.stringify({ sessionId: id }),
+}))
+
+test('POST defaults to the conversation model and sends only real user messages', async () => {
+  const { apply } = await loadPlugin('normal')
+  const { ctx, state } = makeCtx({ streamText: '```\n建议：继续跑一下测试\n```' })
+  apply(ctx, {})
+  const main = route(state, '/api/xlink-prompt-suggestion')
+  assert.deepEqual(main.methods, ['GET', 'POST'])
+  const response = await suggestionPost(state)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { suggestion: '继续跑一下测试', yielded: false })
+  assert.equal(state.calls, 1)
+  const options = state.streamOptions[0]
+  assert.equal(options.provider, 'deepseek-official')
+  assert.equal(options.model, 'deepseek-flash')
+  assert.equal(options.reasoningEffort, 'low')
+  assert.equal(options.maxTokens, 160)
+  const prompt = options.messages[0].content[0].text
+  assert.match(prompt, /帮我修一下登录/)
+  assert.match(prompt, /改好了/)
+  assert.doesNotMatch(prompt, /SYNTHETIC CONTEXT/)
+})
+
+test('a configured model overrides the conversation model, and falls back when unavailable', async () => {
+  const { apply } = await loadPlugin('custom')
+  const { ctx, state } = makeCtx({ initialConfig: { model: { provider: 'custom', model: 'fast' } } })
+  apply(ctx, { model: { provider: 'custom', model: 'fast' } })
+  const response = await suggestionPost(state)
+  assert.deepEqual(await response.json(), { suggestion: '继续跑一下测试', yielded: false })
+  assert.equal(state.streamOptions[0].provider, 'custom')
+  assert.equal(state.streamOptions[0].model, 'fast')
+
+  const broken = makeCtx({ initialConfig: { model: { provider: 'custom', model: 'fast' } }, customRouteFails: true })
+  const plugin = await loadPlugin('custom-fallback')
+  plugin.apply(broken.ctx, { model: { provider: 'custom', model: 'fast' } })
+  const fallback = await suggestionPost(broken.state)
+  assert.deepEqual(await fallback.json(), { suggestion: '继续跑一下测试', yielded: false })
+  assert.equal(broken.state.streamOptions[0].provider, 'deepseek-official')
+  assert.equal(broken.state.streamOptions[0].model, 'deepseek-flash')
+})
+
+test('settings endpoints read the catalog and persist the chosen model in the profile file', async () => {
+  const { apply } = await loadPlugin('settings')
+  const { ctx, state } = makeCtx()
+  apply(ctx, {})
+  const settings = route(state, '/api/xlink-prompt-suggestion/settings')
+  const initial = await (await settings.fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', { method: 'GET' }))).json()
+  assert.equal(initial.model, null)
+  assert.equal(initial.groups.length, 2)
+  assert.deepEqual(initial.groups[1], { id: 'custom', name: 'Custom', models: [{ id: 'fast', name: 'Fast' }, { id: 'big', name: 'Big' }] })
+
+  const saved = await (await settings.fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', {
+    method: 'POST',
+    body: JSON.stringify({ model: { provider: 'custom', model: 'big' } }),
+  }))).json()
+  assert.equal(saved.ok, true)
+  assert.deepEqual(saved.model, { provider: 'custom', model: 'big' })
+  const onDisk = JSON.parse(readFileSync(join(state.profileDir, 'xlink-prompt-suggestion.json'), 'utf8'))
+  assert.deepEqual(onDisk.model, { provider: 'custom', model: 'big' })
+
+  const refreshed = await (await settings.fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', { method: 'GET' }))).json()
+  assert.deepEqual(refreshed.model, { provider: 'custom', model: 'big' })
+  const second = await suggestionPost(state)
+  assert.equal((await second.json()).suggestion, '继续跑一下测试')
+  assert.equal(state.streamOptions[0].provider, 'custom')
+  assert.equal(state.streamOptions[0].model, 'big')
+
+  const cleared = await (await settings.fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', { method: 'POST', body: JSON.stringify({ model: null }) }))).json()
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.model, null)
+  assert.equal(JSON.parse(readFileSync(join(state.profileDir, 'xlink-prompt-suggestion.json'), 'utf8')).model, null)
+
+  const rejected = await settings.fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', {
+    method: 'POST',
+    body: JSON.stringify({ model: { provider: 'missing', model: 'none' } }),
+  }))
+  assert.equal(rejected.status, 400)
+  assert.equal((await rejected.json()).error, 'model-not-configured')
+})
+
+test('a new plugin instance reads the persisted selection after a restart', async () => {
+  const first = makeCtx()
+  const pluginA = await loadPlugin('persist-a')
+  pluginA.apply(first.ctx, {})
+  await route(first.state, '/api/xlink-prompt-suggestion/settings').fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', {
+    method: 'POST',
+    body: JSON.stringify({ model: { provider: 'custom', model: 'fast' } }),
+  }))
+  const second = makeCtx({ profileDir: first.state.profileDir })
+  const pluginB = await loadPlugin('persist-b')
+  pluginB.apply(second.ctx, {})
+  const status = await (await route(second.state, '/api/xlink-prompt-suggestion/settings').fetch(new Request('http://x/api/xlink-prompt-suggestion/settings', { method: 'GET' }))).json()
+  assert.deepEqual(status.model, { provider: 'custom', model: 'fast' })
+})
+
+test('GET and POST yield when an official suggestion plugin is active', async () => {
+  const { apply } = await loadPlugin('official')
+  const { ctx, state } = makeCtx({ officialPlugin: '@deepseek-ai/dsh-client-ui-prompt-suggestions' })
+  apply(ctx, {})
+  const main = route(state, '/api/xlink-prompt-suggestion')
+  const body = await (await main.fetch(new Request('http://x/api/xlink-prompt-suggestion', { method: 'GET' }))).json()
+  assert.equal(body.yielded, true)
+  assert.match(body.reason, /official plugin/)
+  const result = await (await suggestionPost(state)).json()
+  assert.equal(result.yielded, true)
+  assert.equal(result.suggestion, '')
+  assert.equal(state.calls, 0)
+})
+
+test('yields on an unverified DSH runtime version and prefers profileContext version', async () => {
+  const { apply } = await loadPlugin('version')
+  const { ctx, state } = makeCtx({ version: '0.5.0' })
+  apply(ctx, {})
+  const main = route(state, '/api/xlink-prompt-suggestion')
+  const body = await (await main.fetch(new Request('http://x/api/xlink-prompt-suggestion', { method: 'GET' }))).json()
+  assert.equal(body.yielded, true)
+  assert.match(body.reason, /0\.5\.0/)
+  const result = await (await suggestionPost(state)).json()
+  assert.equal(result.yielded, true)
+  assert.equal(state.calls, 0)
+
+  const declared = await loadPlugin('declared-version')
+  const declaredCtx = makeCtx({ version: '0.5.0', runtimeVersion: '0.4.1-alpha.1' })
+  declared.apply(declaredCtx.ctx, {})
+  const status = await (await route(declaredCtx.state, '/api/xlink-prompt-suggestion').fetch(new Request('http://x/api/xlink-prompt-suggestion', { method: 'GET' }))).json()
+  assert.equal(status.yielded, false)
+})
+
+test('LLM failure is fail-open and returns an empty suggestion', async () => {
+  const { apply } = await loadPlugin('failure')
+  const { ctx, state } = makeCtx({ failLlm: true })
+  apply(ctx, {})
+  const response = await suggestionPost(state)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { suggestion: '', yielded: false })
+  assert.equal(state.calls, 1)
+})

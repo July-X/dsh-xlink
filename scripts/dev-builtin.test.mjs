@@ -144,9 +144,9 @@ test('每个内置插件都有源码目录，且 package.json 的 name 与 id �
   }
 });
 
-test('内置插件恰好六个可选 + 四个内部模块（再新增时这条要一起改）', () => {
+test('内置插件恰好七个可选 + 五个内部模块（再新增时这条要一起改）', () => {
   // 与 Rust 侧 `builtins.rs` 的
-  // `assert_eq!(BUILTINS.len(), 6, "改了登记表就在这里说一句为什么")` **对称**：
+  // `assert_eq!(BUILTINS.len(), 7, "改了登记表就在这里说一句为什么")` **对称**：
   // 两侧各钉一次。只改一侧会留下一份「打包了但没物化」或「物化了但没打包」的
   // 插件，而症状要到真机装一次才看得见——所以计数这件事两边都要有人拦。
   //
@@ -159,6 +159,8 @@ test('内置插件恰好六个可选 + 四个内部模块（再新增时这条�
   // 含零 peer host 与右栏客户端模块。
   // 第六条是 `openai-keys`（2026-12-09 加）：本地 OpenAI API Key 管理（默认关闭、
   // 仅 DSH 工作台），host 零 peer，client 是设置页。
+  // 第七条是 `prompt-suggestion`（2026-12-31 加）：输入框对话建议（默认关闭、仅 DSH），
+  // host 零 peer，client 提供幽灵建议、Tab 接受与插件页模型选择卡片。
   //
   // 第二个内部模块是 `hook-analysis`（2026-11-18 加）：壳内部 Hook 分析交接，
   // 无用户开关，与 shell-navigation 同一类——host 是客户端模块的加载锚点。
@@ -168,13 +170,13 @@ test('内置插件恰好六个可选 + 四个内部模块（再新增时这条�
   const js = jsRegistry();
   assert.equal(
     rust.length,
-    11,
-    '应交付六个可选内置插件和五个内部模块',
+    12,
+    '应交付七个可选内置插件和五个内部模块',
   );
   assert.equal(
     js.length,
-    11,
-    'prep 必须包含六个可选内置插件和五个内部模块',
+    12,
+    'prep 必须包含七个可选内置插件和五个内部模块',
   );
   assert.ok(
     js.some((entry) => entry.id === 'account-switch') && rust.some((entry) => entry.id === 'account-switch'),
@@ -191,6 +193,10 @@ test('内置插件恰好六个可选 + 四个内部模块（再新增时这条�
   assert.ok(
     js.some((entry) => entry.id === 'openai-keys') && rust.some((entry) => entry.id === 'openai-keys'),
     'openai-keys 必须同时登记进 prep 与 Rust 登记表',
+  );
+  assert.ok(
+    js.some((entry) => entry.id === 'prompt-suggestion') && rust.some((entry) => entry.id === 'prompt-suggestion'),
+    'prompt-suggestion 必须同时登记进 prep 与 Rust 登记表',
   );
   assert.ok(
     rust.some((entry) => entry.id === 'official-chat'),

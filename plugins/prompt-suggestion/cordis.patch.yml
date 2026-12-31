@@ -1,0 +1,4 @@
+- insert:
+    - id: xlink-prompt-suggestion
+      name: xlink-prompt-suggestion
+      config: {}

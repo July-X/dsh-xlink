@@ -99,6 +99,13 @@ const BUILTINS = [
     // 标题、图标、详情和可安装的完整包。默认关闭，由用户在壳插件页决定启用。
     entries: ['host', 'client', 'locale', 'package.json', 'icon.svg', 'README.md', 'cordis.patch.yml'],
   },
+  {
+    id: 'prompt-suggestion',
+    // 对话建议：host 生成下一条消息建议并读写模型选择，client 显示输入框幽灵建议、
+    // Tab 填入与 DSH 插件页的模型选择卡片。默认关闭，仅 DeepSeek 工作台；
+    // 外部插件页的内置插件区开关按实例持久化，多内核切换时由启动前刷新维护接线。
+    entries: ['host', 'client', 'locale', 'package.json', 'icon.svg', 'README.md', 'cordis.patch.yml'],
+  },
 ];
 
 function fail(message) {

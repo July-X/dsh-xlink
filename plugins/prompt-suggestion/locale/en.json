@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Prompt suggestions",
+    "description": "After each completed reply, shows a faint suggestion for your next message inside the empty input (ghost text); press Tab to put it into the draft, then edit or send it yourself. By default suggestions use the conversation's current model; in the Plugins page you can pick any configured model instead. Each suggestion makes one extra model request, billed like any other request, and never sends a message for you. Smart yield: the plugin stays dormant when an official suggestion capability is detected in DSH, or when the DSH runtime differs from the verified 0.4.1-alpha.1 version."
+  }
+}

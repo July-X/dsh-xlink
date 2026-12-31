@@ -101,6 +101,8 @@ pub(crate) const OFFICIAL_CHAT: &str = "official-chat";
 pub(crate) const SIDE_CHAT: &str = "side-chat";
 /// 内置 OpenAI API Key 管理的 id 常量（默认关闭，仅 DSH 工作台）。
 pub(crate) const OPENAI_KEYS: &str = "openai-keys";
+/// 内置对话建议（输入框幽灵建议）的 id 常量（默认关闭，仅 DSH 工作台）。
+pub(crate) const PROMPT_SUGGESTION: &str = "prompt-suggestion";
 
 pub(crate) const ANTIGRAVITY_NATIVE: BuiltinSpec = BuiltinSpec {
     id: "antigravity-native",
@@ -378,6 +380,30 @@ pub(crate) const BUILTINS: &[BuiltinSpec] = &[
         has_account_card: false,
         upstream: None,
     },
+    BuiltinSpec {
+        id: PROMPT_SUGGESTION,
+        row_id: "xlink-prompt-suggestion",
+        // host + client + package.json：没有上游内容；host 只经 Cordis ctx 访问内核能力，
+        // 零 @deepseek-ai 静态 import（peers 为空）；client 靠 dsh.client 声明进浏览器模块图。
+        entries: &[
+            "host",
+            "client",
+            "locale",
+            "package.json",
+            "icon.svg",
+            "README.md",
+            "cordis.patch.yml",
+        ],
+        peers: &[],
+        entry: "host/index.js",
+        display_name: "对话建议",
+        summary: "每轮回复后在输入框以浅色幽灵文字给出下一条消息建议，Tab 填入草稿；可跟随当前对话模型或指定已配置模型",
+        note: "默认关闭，仅支持 DeepSeek 工作台（0.4.1-alpha.1 已验证）。启用后，每轮回复完成会在空输入框里显示一条下一条消息的建议，\
+               按 Tab 填入草稿由你修改或发送，不会自动发送；每条建议会用当前对话模型（或你在 DSH「插件 → 对话建议」里指定的已配置模型）额外发一次小请求。\
+               检测到官方同类能力或内核版本变化时插件会自动退避让位。",
+        has_account_card: false,
+        upstream: None,
+    },
 ];
 
 /// 按 id 取 spec。`None` 表示「这个 id 不是本版本的内置插件」——命令层据此
@@ -488,8 +514,8 @@ mod tests {
         );
     }
 
-    /// 六个内置插件是 OpenAI OAuth、Ponytail、本地记忆、官网对话引用、侧边对话与
-    /// OpenAI API Key 管理——新增第七个时
+    /// 七个内置插件是 OpenAI OAuth、Ponytail、本地记忆、官网对话引用、侧边对话、
+    /// OpenAI API Key 管理与对话建议——新增第八个时
     /// 这条要一起改，它逼着下一个加内置插件的人把话说清楚（而不是悄悄多一个）。
     ///
     /// 2026-10-14 加第三个（`memory`）：它与前两个不是一类——**没有上游内容**
@@ -509,13 +535,14 @@ mod tests {
     /// 默认关闭，由用户在壳插件页决定是否启用。
     #[test]
     fn the_registry_carries_the_shipped_builtins() {
-        assert_eq!(BUILTINS.len(), 6, "改了登记表就在这里说一句为什么");
+        assert_eq!(BUILTINS.len(), 7, "改了登记表就在这里说一句为什么");
         assert!(find(OPENAI_OAUTH).is_some());
         assert!(find(PONYTAIL).is_some());
         assert!(find(MEMORY).is_some());
         assert!(find(OFFICIAL_CHAT).is_some());
         assert!(find(SIDE_CHAT).is_some());
         assert!(find(OPENAI_KEYS).is_some());
+        assert!(find(PROMPT_SUGGESTION).is_some());
         assert!(find("not-a-builtin").is_none());
     }
 

@@ -42,6 +42,7 @@ const BUILTIN_PLUGIN_IDS_FALLBACK = [
   'official-chat',
   'side-chat',
   'openai-keys',
+  'prompt-suggestion',
 ];
 
 const PREP_FRONTEND_DIST = 'scripts/prepare-frontend-dist.mjs';
