@@ -2,19 +2,16 @@
 //! 剩余百分比与重置时刻。
 //!
 //! 端点 `GET https://opencode.ai/zen/go/v1/usage`（Bearer = 这个 workspace 的
-//! Key）。密钥走本仓既有的内核凭据链——模型设置里厂商 opencode 那两行取源
-//! （`opencode` / `opencode-go`）各自写的 `apiKeyEnv`，默认派生名分别是
-//! `OPENCODE_API_KEY` / `OPENCODE_GO_API_KEY`，见 [`crate::usage::credentials`]。
+//! Key）。密钥走本仓既有的内核凭据链——模型设置里 OpenCode 只对接
+//! `opencode-go` 订阅路线，取其声明的 `apiKeyEnv`（默认派生名
+//! `OPENCODE_GO_API_KEY`），见 [`crate::usage::credentials`]。Zen 路线
+//! （`opencode` / `OPENCODE_API_KEY`）不纳入本功能。
 //! **不读 opencode 自己的 `~/.local/share/opencode/auth.json`**：那是另一个应用
 //! 的凭据库，读它等于给本功能开一条用户没同意过的凭据来源（与 Codex 额度那条
 //! 「显式许可」的纪律同源，见 `subscription-usage-design.md` 的凭据设计一节）。
 //!
-//! 厂商 opencode 在内核目录里有**两行取源**（`opencode` = Zen 目录、`opencode-go`
-//! = Go 目录）。**两行都能查这个端点**（2026-10-13 实测：配了 `opencode` 那行、
-//! 用 `OPENCODE_API_KEY` 打 `/zen/go/v1/usage` 得到 200 与三窗口——端点认的是
-//! workspace 的那把 Key，与那一行叫什么无关），所以 `classify_route` 两行都认，
-//! 凭据取那一行自己写的 `apiKeyEnv`。**但别改成「route 名含 opencode」**：
-//! `opencode-ox` / `opencode-zen` 这类自建名会跟着被认成同一家，等于替用户猜账号。
+//! **不按前缀猜 route**：`opencode`、`opencode-ox`、`opencode-zen` 这类路线都
+//! 不认，只认精确的 `opencode-go`。
 //!
 //! 没配 Go 订阅的 workspace 打这个端点会拿到什么状态码**未经核实**（手上没有那种
 //! 账号）；已知的三条失败路径（401/403 凭据被拒、结构不认识、网络）都不补数据，

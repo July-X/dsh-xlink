@@ -13,7 +13,7 @@ const KEY_POOLS = {
   opencode: {
     poolKey: 'opencode',
     handshakeKey: 'opencode',
-    routes: ['opencode', 'opencode-go'],
+    routes: ['opencode-go'],
     label: 'OpenCode',
   },
   minimax_cn: {
@@ -41,13 +41,19 @@ function isManaged(provider) {
   return MANAGED_CHATGPT.has(provider) || POOL_BY_ROUTE.has(provider);
 }
 
-const RELAY_CATALOG_ROUTES = ['xlink-openai-chatgpt', 'opencode', 'opencode-go', 'minimax-cn', 'xlink-opendesign'];
+const RELAY_CATALOG_ROUTES = ['xlink-openai-chatgpt', 'opencode-go', 'minimax-cn', 'xlink-opendesign'];
 const RELAY_PROVIDER_KEYS = {
   chatgpt: 'chatgpt',
   opencode: 'opencode',
   minimax_cn: 'minimax_cn',
   minimaxCn: 'minimax_cn',
   opendesign: 'opendesign',
+};
+const RELAY_ALLOWED_ROUTES = {
+  chatgpt: 'xlink-openai-chatgpt',
+  opencode: 'opencode-go',
+  minimax_cn: 'minimax-cn',
+  opendesign: 'xlink-opendesign',
 };
 const RELAY_TRIGGER_REASONS = new Set([
   'no-other-account',
@@ -88,6 +94,7 @@ function normalizeRelayTarget(next) {
   const route = typeof next.route === 'string' ? next.route.trim() : '';
   const model = typeof next.model === 'string' ? next.model.trim() : '';
   if (!providerKey || !route || !model) return null;
+  if (route !== RELAY_ALLOWED_ROUTES[providerKey]) return null;
   const reasoningEffort = typeof next.reasoningEffort === 'string' && next.reasoningEffort.trim()
     ? next.reasoningEffort.trim()
     : undefined;

@@ -22,7 +22,7 @@ const defaultUsageGuard = () => ({ enabled: false, fiveHourPercent: 80, sevenDay
 export const RELAY_PROVIDERS = ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
 export const RELAY_DEFAULT_ROUTES = {
   chatgpt: 'xlink-openai-chatgpt',
-  opencode: 'opencode',
+  opencode: 'opencode-go',
   minimaxCn: 'minimax-cn',
   opendesign: 'xlink-opendesign',
 };
@@ -64,9 +64,9 @@ function normalizeRelayOrder(order) {
 function normalizeRelayTarget(key, target) {
   if (!target || typeof target !== 'object') return null;
   const model = typeof target.model === 'string' ? target.model.trim() : '';
-  const route = typeof target.route === 'string' && target.route.trim()
-    ? target.route.trim()
-    : RELAY_DEFAULT_ROUTES[key];
+  // 每个厂商的接力路由固定（OpenCode 只接 opencode-go 订阅）；旧状态里的
+  // opencode Zen 路由在这里归一到 opencode-go。
+  const route = RELAY_DEFAULT_ROUTES[key] || '';
   if (!model || !route) return null;
   const reasoningEffort = typeof target.reasoningEffort === 'string' && target.reasoningEffort.trim()
     ? target.reasoningEffort.trim()

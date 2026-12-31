@@ -296,7 +296,11 @@ fn relay_dashboard(
     opendesign: &Result<opencode_vault::OpencodeAccounts, String>,
     now: u64,
 ) -> RelayDashboard {
-    let catalogs = broker::catalogs_snapshot();
+    let chatgpt_sub = chatgpt
+        .as_ref()
+        .ok()
+        .and_then(|snapshot| snapshot.active.as_deref());
+    let catalogs = super::catalogs::merged_catalogs(broker::catalogs_snapshot(), chatgpt_sub);
     let chatgpt_candidates = chatgpt
         .as_ref()
         .map(broker::chatgpt_candidates)
@@ -675,10 +679,7 @@ fn normalize_relay_target(
             target.route == "xlink-openai-chatgpt",
             "xlink-openai-chatgpt",
         ),
-        Provider::Opencode => (
-            matches!(target.route.as_str(), "opencode" | "opencode-go"),
-            "opencode 或 opencode-go",
-        ),
+        Provider::Opencode => (target.route == "opencode-go", "opencode-go"),
         Provider::MinimaxCn => (target.route == "minimax-cn", "minimax-cn"),
         Provider::Opendesign => (target.route == "xlink-opendesign", "xlink-opendesign"),
     };
@@ -1676,12 +1677,22 @@ mod dashboard_tests {
             let err = normalize_relay_config(true, vec![], targets).unwrap_err();
             assert!(err.contains(needle), "{err}");
         }
+        let err = normalize_relay_config(
+            true,
+            vec![],
+            RelayTargets {
+                opencode: Some(relay_target("opencode", "m")),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("仅支持 opencode-go"), "{err}");
     }
 
     #[test]
     fn relay_catalog_status_checks_route_model_and_effort() {
         let catalogs = HashMap::from([(
-            "opencode".to_string(),
+            "opencode-go".to_string(),
             vec![broker::RelayCatalogModel {
                 id: "model-a".into(),
                 name: "Model A".into(),
@@ -1694,7 +1705,7 @@ mod dashboard_tests {
         )]);
         assert_eq!(relay_catalog_status(None, &catalogs), (true, None));
         let ok = RelayTarget {
-            route: "opencode".into(),
+            route: "opencode-go".into(),
             model: "model-a".into(),
             reasoning_effort: Some("high".into()),
         };
@@ -1724,13 +1735,13 @@ mod dashboard_tests {
             (false, Some("effort-required"))
         );
         let plain = RelayTarget {
-            route: "opencode".into(),
+            route: "opencode-go".into(),
             model: "model-b".into(),
             reasoning_effort: None,
         };
         let mut plain_catalogs = catalogs;
         plain_catalogs
-            .get_mut("opencode")
+            .get_mut("opencode-go")
             .unwrap()
             .push(broker::RelayCatalogModel {
                 id: "model-b".into(),

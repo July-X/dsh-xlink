@@ -3,12 +3,14 @@
 //! `@deepseek-ai/dsh-llm-pi-ai/provider` 是内核自带的声明式入口，因此不需要改内核。
 //!
 //! 模型清单是 2026-12-31 从 `amr-api.open-design.ai/api/v1/public/model-prices` 取的
-//! 静态快照（只取 id；上下文/输出上限走 pi-ai 默认 1M/128k）。
+//! 静态快照（上下文/输出上限走 pi-ai 默认 1M/128k）。每模型声明 `reasoningEfforts`，
+//! 让内核 `resolveModelInfo` 给出可下拉的思考档位；离线接力目录也从同一份定义生成。
 //! shortcut: 模型清单是静态快照，OpenDesign 上新模型时需更新本表；或在后续版本改为
 //! 读取 `/v1/models` 失败回退。
 
 use std::path::Path;
 
+use crate::account_switch::broker::{RelayCatalogEffort, RelayCatalogModel};
 use crate::kernel::patch_file::{append_row, looks_like_patch_list};
 
 pub(crate) const OPENDESIGN_ROUTE: &str = "xlink-opendesign";
@@ -83,16 +85,103 @@ const MODEL_IDS: [&str; 64] = [
     "seed-2.2-turbo",
 ];
 
-fn opendesign_wiring_block() -> String {
-    let mut block = format!(
+const EFFORT_FULL: [(&str, &str); 7] = [
+    ("off", "none"),
+    ("minimal", "minimal"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("max", "max"),
+];
+const EFFORT_NO_OFF: [(&str, &str); 6] = [
+    ("minimal", "minimal"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("max", "max"),
+];
+const EFFORT_GLM: [(&str, &str); 3] = [("low", "low"), ("high", "high"), ("max", "max")];
+
+fn effort_levels(id: &str) -> &'static [(&'static str, &'static str)] {
+    let lower = id.to_ascii_lowercase();
+    if lower.starts_with("glm-") {
+        &EFFORT_GLM
+    } else if lower == "minimax-m3.1-flash" {
+        &EFFORT_NO_OFF
+    } else {
+        &EFFORT_FULL
+    }
+}
+
+fn capitalize(level: &str) -> String {
+    let mut chars = level.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+fn wiring_header() -> String {
+    format!(
         "- insert:\n    - id: {OPENDESIGN_ROW_ID}\n      name: '@deepseek-ai/dsh-llm-pi-ai/provider'\n      config:\n        provider: {OPENDESIGN_ROUTE}\n        displayName: OpenDesign\n        apiKeyEnv: {OPENDESIGN_API_KEY_ENV}\n        api: openai-completions\n        baseURL: {OPENDESIGN_MODEL_BASE_URL}\n        models:\n"
-    );
+    )
+}
+
+fn opendesign_wiring_block() -> String {
+    let mut block = wiring_header();
+    for id in MODEL_IDS {
+        block.push_str("          - id: ");
+        block.push_str(id);
+        block.push_str("\n            reasoningEfforts:\n");
+        for (level, wire) in effort_levels(id) {
+            block.push_str("              \"");
+            block.push_str(level);
+            block.push_str("\": \"");
+            block.push_str(wire);
+            block.push_str("\"\n");
+        }
+    }
+    block
+}
+
+/// 上一版壳写进用户 profile 的受管行（无 reasoningEfforts），用于升级时原子替换。
+fn legacy_wiring_block() -> String {
+    let mut block = wiring_header();
     for id in MODEL_IDS {
         block.push_str("          - id: ");
         block.push_str(id);
         block.push('\n');
     }
     block
+}
+
+/// 离线接力目录：与 provider 行共用同一份模型与档位定义。
+pub(crate) fn relay_catalog_models() -> Vec<RelayCatalogModel> {
+    MODEL_IDS
+        .iter()
+        .map(|id| {
+            let levels = effort_levels(id);
+            let efforts = levels
+                .iter()
+                .map(|(level, _)| RelayCatalogEffort {
+                    id: (*level).to_string(),
+                    name: capitalize(level),
+                })
+                .collect();
+            let default_effort = levels
+                .iter()
+                .any(|(level, _)| *level == "off")
+                .then(|| "off".to_string());
+            RelayCatalogModel {
+                id: (*id).to_string(),
+                name: (*id).to_string(),
+                efforts,
+                default_effort,
+            }
+        })
+        .collect()
 }
 
 /// 已安装内核是否带 `@deepseek-ai/dsh-llm-pi-ai/provider` 声明式子路径。
@@ -112,13 +201,22 @@ pub(crate) fn kernel_supports_provider_row(kernel_root: &Path) -> bool {
 /// 返回补上 OpenDesign provider 行之后的 patch 文本；已经就位时原样返回。
 /// 只追加壳自己 id 的行；顶层不是 patch 列表时不碰，避免让内核启动失败。
 pub(crate) fn ensure_opendesign_wiring(existing: &str) -> Result<String, String> {
+    let block = opendesign_wiring_block();
     if existing.contains(OPENDESIGN_ROW_ID) {
+        if existing.contains(&block) {
+            return Ok(existing.to_string());
+        }
+        // 只升级上一版壳生成的受管行；用户改过的行保持原样。
+        let legacy = legacy_wiring_block();
+        if existing.contains(&legacy) {
+            return Ok(existing.replacen(&legacy, &block, 1));
+        }
         return Ok(existing.to_string());
     }
     if !looks_like_patch_list(existing) {
         return Err("cordis.patch.yml 顶层不是 patch 列表，不追加 OpenDesign 路由".into());
     }
-    Ok(append_row(existing, &opendesign_wiring_block()))
+    Ok(append_row(existing, &block))
 }
 
 #[cfg(test)]
@@ -151,6 +249,55 @@ mod tests {
         .unwrap();
         assert!(kernel_supports_provider_row(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opendesign_catalog_matches_wiring_efforts() {
+        let models = relay_catalog_models();
+        assert_eq!(models.len(), MODEL_IDS.len());
+        let full = models
+            .iter()
+            .find(|model| model.id == "deepseek-v4.1-flash")
+            .unwrap();
+        let full_ids: Vec<_> = full
+            .efforts
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect();
+        assert_eq!(
+            full_ids,
+            ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(full.default_effort.as_deref(), Some("off"));
+        let glm = models
+            .iter()
+            .find(|model| model.id == "glm-5.3-flash")
+            .unwrap();
+        let glm_ids: Vec<_> = glm
+            .efforts
+            .iter()
+            .map(|effort| effort.id.as_str())
+            .collect();
+        assert_eq!(glm_ids, ["low", "high", "max"]);
+        assert_eq!(glm.default_effort, None);
+        let minimax = models
+            .iter()
+            .find(|model| model.id == "minimax-m3.1-flash")
+            .unwrap();
+        assert!(!minimax.efforts.iter().any(|effort| effort.id == "off"));
+        assert!(minimax.efforts.iter().any(|effort| effort.id == "max"));
+    }
+
+    #[test]
+    fn legacy_wiring_row_is_upgraded_with_efforts_but_customized_row_is_kept() {
+        let legacy = format!("# head\n{}", legacy_wiring_block());
+        let upgraded = ensure_opendesign_wiring(&legacy).unwrap();
+        assert!(upgraded.contains("reasoningEfforts:"));
+        assert!(upgraded.contains("\"off\": \"none\""));
+        assert!(upgraded.contains("          - id: seed-2.2-turbo\n            reasoningEfforts:"));
+        assert_eq!(ensure_opendesign_wiring(&upgraded).unwrap(), upgraded);
+        let customized = legacy.replace("displayName: OpenDesign", "displayName: Custom OD");
+        assert_eq!(ensure_opendesign_wiring(&customized).unwrap(), customized);
     }
 
     #[test]

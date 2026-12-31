@@ -45,8 +45,6 @@ const POLICY_TIP =
 const RELAY_TIP =
   '默认关闭。开启后，当前厂商没有可用账号时按顺序接力到下一个已配置模型的厂商，任务结束回到环首第一个可用厂商；手动改模型后不再接力或切回。';
 
-const relayRouteOptions = ['opencode', 'opencode-go'];
-
 const REASON_LABELS = {
   'quota-switched': '额度用尽，已自动切换',
   'relay-switched': '额度用尽，已跨厂商接力',
@@ -75,7 +73,7 @@ const KEY_SECTIONS = [
     provider: 'opencode',
     subscriptionId: 'opencode_go',
     title: 'OpenCode',
-    hint: 'opencode / opencode-go 共用',
+    hint: '仅 OpenCode Go 订阅',
     addLabel: '添加 Key',
     guardStoreKey: 'usageGuard',
     guardScope: '仅 OpenCode · 需开启上方自动切换',
@@ -83,12 +81,12 @@ const KEY_SECTIONS = [
     guardHint:
       '默认 80%。当前号达到阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个；查询失败时保留原账号。',
     thresholdLabels: ['5h ≥', '7d ≥'],
-    emptyText: '尚未添加 OpenCode API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
-    unmanagedText: '检测到工作台正在使用未导入的 OpenCode Key',
-    readErrorPrefix: 'OpenCode 凭据库读取失败，请刷新重试。',
+    emptyText: '尚未添加 OpenCode Go API Key。点击「添加 Key」加密保存，列表仅显示脱敏尾号。',
+    unmanagedText: '检测到工作台正在使用未导入的 OpenCode Go Key',
+    readErrorPrefix: 'OpenCode Go 凭据库读取失败，请刷新重试。',
     conflictPrefix: '凭据冲突已暂停自动切换',
-    removeTitle: '移除 OpenCode Key',
-    dialogTitle: '添加 OpenCode API Key',
+    removeTitle: '移除 OpenCode Go Key',
+    dialogTitle: '添加 OpenCode Go API Key',
     dialogDescription: '',
     labelPlaceholder: '例如：主工作区 / 备用号',
     keyPlaceholder: '输入后加密保存，不会回显明文',
@@ -151,7 +149,6 @@ const addSection = ref(KEY_SECTIONS[0]);
 const renameOpen = ref(false);
 const renameTarget = ref(null);
 const renameAlias = ref('');
-const relayRouteDrafts = ref({});
 const odLogin = ref({
   open: false,
   starting: false,
@@ -474,9 +471,7 @@ function relayProviderInfo(key) {
 }
 
 function relayRoute(key) {
-  const target = relayTarget(key);
-  if (target?.route) return target.route;
-  return relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
+  return RELAY_DEFAULT_ROUTES[key] || '';
 }
 
 function relayCatalog(route) {
@@ -486,10 +481,6 @@ function relayCatalog(route) {
 
 function relayModels(key) {
   return relayCatalog(relayRoute(key));
-}
-
-function relayRouteSelect(key) {
-  return key === 'opencode' && Boolean(relayCatalog('opencode') || relayCatalog('opencode-go'));
 }
 
 function relaySelectedModel(key) {
@@ -517,12 +508,12 @@ function relayEffortLabel(key, effort) {
 function relayTargetsWith(key, patch) {
   const targets = { ...(accountsStore.relay?.targets || {}) };
   const next = { ...(targets[key] || {}), ...patch };
-  if (!next.route) next.route = relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
-  if (!next.model) {
+  const route = RELAY_DEFAULT_ROUTES[key] || '';
+  if (!next.model || !route) {
     delete targets[key];
     return targets;
   }
-  const entry = { route: next.route, model: next.model };
+  const entry = { route, model: next.model };
   if (next.reasoningEffort) entry.reasoningEffort = next.reasoningEffort;
   targets[key] = entry;
   return targets;
@@ -537,7 +528,7 @@ function relayPayload(overrides = {}) {
   for (const key of RELAY_PROVIDERS) {
     const target = sourceTargets[key];
     if (!target?.model) continue;
-    const route = target.route || relayRouteDrafts.value[key] || RELAY_DEFAULT_ROUTES[key] || '';
+    const route = RELAY_DEFAULT_ROUTES[key] || '';
     if (!route) continue;
     const entry = { route, model: target.model };
     if (target.reasoningEffort) entry.reasoningEffort = target.reasoningEffort;
@@ -565,12 +556,6 @@ async function moveRelayRow(index, delta) {
   await saveRelay({ order });
 }
 
-async function onRelayRouteChange(key, route) {
-  const value = typeof route === 'string' && route.trim() ? route.trim() : RELAY_DEFAULT_ROUTES[key];
-  relayRouteDrafts.value = { ...relayRouteDrafts.value, [key]: value };
-  await saveRelay({ targets: relayTargetsWith(key, { route: value }) });
-}
-
 async function onRelayModelChange(key, modelId) {
   const id = typeof modelId === 'string' ? modelId.trim() : '';
   if (!id) {
@@ -585,16 +570,6 @@ async function onRelayEffortChange(key, effortId) {
   await saveRelay({
     targets: relayTargetsWith(key, { reasoningEffort: typeof effortId === 'string' ? effortId : '' }),
   });
-}
-
-async function onRelayFieldChange(key, field, value) {
-  const raw = typeof value === 'string' ? value.trim() : '';
-  if (field === 'route') {
-    relayRouteDrafts.value = { ...relayRouteDrafts.value, [key]: raw || RELAY_DEFAULT_ROUTES[key] };
-  }
-  const patch = { [field]: raw };
-  if (field === 'model' && !raw) patch.reasoningEffort = '';
-  await saveRelay({ targets: relayTargetsWith(key, patch) });
 }
 
 async function onRemoveChatgpt(item) {
@@ -716,61 +691,28 @@ async function onSubmitAdd({ label, apiKey }) {
             </div>
             <div class="accounts-relay__config">
               <el-select
-                v-if="relayRouteSelect(provider)"
-                :model-value="relayRoute(provider)"
+                :model-value="relayTarget(provider)?.model || ''"
                 size="small"
-                :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力路由`"
-                @change="(route) => onRelayRouteChange(provider, route)"
+                clearable
+                filterable
+                :disabled="!relayModels(provider)"
+                :placeholder="relayModels(provider) ? '选择模型' : '模型目录不可用'"
+                :title="!relayModels(provider) ? '模型目录不可用：请启动工作台后重试' : ''"
+                :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
+                @change="(model) => onRelayModelChange(provider, model)"
               >
-                <el-option v-for="route in relayRouteOptions" :key="route" :label="route" :value="route" />
+                <el-option v-for="model in relayModels(provider) || []" :key="model.id" :label="relayModelLabel(model)" :value="model.id" />
               </el-select>
-              <template v-if="relayModels(provider)">
-                <el-select
-                  :model-value="relayTarget(provider)?.model || ''"
-                  size="small"
-                  clearable
-                  filterable
-                  placeholder="选择模型"
-                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
-                  @change="(model) => onRelayModelChange(provider, model)"
-                >
-                  <el-option v-for="model in relayModels(provider)" :key="model.id" :label="relayModelLabel(model)" :value="model.id" />
-                </el-select>
-                <el-select
-                  v-if="relayEfforts(provider).length > 0"
-                  :model-value="relayTarget(provider)?.reasoningEffort || ''"
-                  size="small"
-                  placeholder="档位"
-                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
-                  @change="(effort) => onRelayEffortChange(provider, effort)"
-                >
-                  <el-option v-for="effort in relayEfforts(provider)" :key="effort.id" :label="relayEffortLabel(provider, effort)" :value="effort.id" />
-                </el-select>
-              </template>
-              <template v-else>
-                <el-input
-                  v-if="provider === 'opencode' && !relayRouteSelect(provider)"
-                  :model-value="relayRoute(provider)"
-                  size="small"
-                  placeholder="route"
-                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力路由`"
-                  @change="(value) => onRelayFieldChange(provider, 'route', value)"
-                />
-                <el-input
-                  :model-value="relayTarget(provider)?.model || ''"
-                  size="small"
-                  placeholder="模型 ID"
-                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
-                  @change="(value) => onRelayFieldChange(provider, 'model', value)"
-                />
-                <el-input
-                  :model-value="relayTarget(provider)?.reasoningEffort || ''"
-                  size="small"
-                  placeholder="思考档位"
-                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
-                  @change="(value) => onRelayFieldChange(provider, 'reasoningEffort', value)"
-                />
-              </template>
+              <el-select
+                v-if="relayEfforts(provider).length > 0"
+                :model-value="relayTarget(provider)?.reasoningEffort || ''"
+                size="small"
+                placeholder="思考档位"
+                :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
+                @change="(effort) => onRelayEffortChange(provider, effort)"
+              >
+                <el-option v-for="effort in relayEfforts(provider)" :key="effort.id" :label="relayEffortLabel(provider, effort)" :value="effort.id" />
+              </el-select>
               <span v-if="!relayTarget(provider)?.model" class="accounts-relay__empty">未配置，不参与接力</span>
             </div>
             <span class="accounts-relay__reorder">

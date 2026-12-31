@@ -2601,7 +2601,7 @@ mod tests {
         assert!(!cap.ready(Provider::MinimaxCn));
         cap.kernel_request_finish = false;
         assert!(!cap.ready(Provider::Chatgpt));
-        let body = br#"{"instance":"dsh:a","provider":"opencode","attemptId":"a"}"#;
+        let body = br#"{"instance":"dsh:a","provider":"opencode-go","attemptId":"a"}"#;
         assert_eq!(
             handle_handshake("dsh:b", body)["error"],
             "instance_mismatch"
@@ -3093,7 +3093,7 @@ mod tests {
         initial.revision = 2;
         state::save_state(&path, &initial).unwrap();
         let body = serde_json::json!({
-            "provider": "opencode",
+            "provider": "opencode-go",
             "appliedRevision": 2,
             "refs": ["OPENCODE_GO_API_KEY"],
             "fingerprints": { "OPENCODE_GO_API_KEY": fingerprint("sk-foreign") },
@@ -3161,7 +3161,7 @@ mod tests {
         state::save_state(state_path, st).unwrap();
         let emitted = std::cell::Cell::new(0usize);
         let scope = "dsh:usage-test";
-        let body = serde_json::json!({ "provider": "opencode", "instance": scope }).to_string();
+        let body = serde_json::json!({ "provider": "opencode-go", "instance": scope }).to_string();
         let response = handle_usage_guard_at(
             scope,
             body.as_bytes(),

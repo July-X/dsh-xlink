@@ -456,8 +456,15 @@ pub(crate) fn load_state(path: &Path) -> Result<SwitchState, String> {
             ))
         }
     };
-    serde_json::from_str(&text)
-        .map_err(|error| format!("账号切换状态文件损坏（{}）：{error}", path.display()))
+    let mut state: SwitchState = serde_json::from_str(&text)
+        .map_err(|error| format!("账号切换状态文件损坏（{}）：{error}", path.display()))?;
+    // OpenCode 只对接 opencode-go 订阅：旧版本保存的 Zen 路线自动归一。
+    if let Some(target) = state.relay.targets.opencode.as_mut() {
+        if target.route == "opencode" {
+            target.route = "opencode-go".to_string();
+        }
+    }
+    Ok(state)
 }
 
 pub(crate) fn save_state(path: &Path, state: &SwitchState) -> Result<(), String> {
@@ -807,6 +814,28 @@ mod tests {
         assert_eq!(st.history.last().unwrap().at, 6);
         assert_eq!(st.last_result.as_ref().unwrap().at, 1);
         assert_eq!(st.last_result.as_ref().unwrap().reason, "quota-switched");
+    }
+
+    #[test]
+    fn legacy_opencode_zen_relay_target_migrates_to_go() {
+        let dir = std::env::temp_dir().join(format!(
+            "xlink-acct-relay-migrate-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let path = dir.join("state.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"relay":{"enabled":true,"targets":{"opencode":{"route":"opencode","model":"kimi-k2"}}}}"#,
+        )
+        .unwrap();
+        let loaded = load_state(&path).unwrap();
+        assert_eq!(
+            loaded.relay.targets.opencode.as_ref().unwrap().route,
+            "opencode-go"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

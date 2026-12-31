@@ -9,7 +9,7 @@
 当前支持三个账号池（每个厂商最多配置 2 个账号，`MAX_ACCOUNTS_PER_PROVIDER = 2`）：
 
 - **ChatGPT**：`xlink-openai-chatgpt` OAuth 路线，复用现有 dsh-xlink OpenAI vault。
-- **OpenCode**：DSH 的 `opencode` / `opencode-go` 路线，账号就是 workspace API Key。
+- **OpenCode**：仅 DSH 的 `opencode-go` 路线（OpenCode Go 订阅），账号就是 workspace API Key。
 - **MiniMax 国内站**：仅 DSH 内核的国内站路由 `minimax-cn`（`api.minimaxi.com/anthropic`，默认环境变量 `MINIMAX_CN_API_KEY`）；账号为国内站 Token Plan / 按量 API Key，独立加密 vault 与独立用量阈值配置。
 
 明确不做：
@@ -133,9 +133,9 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 ## 6. 一次自动切换的时序
 
 1. **能力握手**：插件启动时调 `POST /v1/account-switch/handshake`，上报 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`。`requestFinish` 由壳扫描内核包登记；broker 合并两者记录该实例的能力。凭据服务晚于插件激活或重载时，插件通过 `ctx.inject(['credentials'], …)` 重发握手并更新缓存结果；同实例握手串行发送，轮到发送时读取最新能力。握手失败，或 OpenCode / MiniMax 国内站尚未就绪但本地已具备四个凭据方法时，限额事件会触发补握手，兼容缺少 `ctx.inject` 的宿主。缺 `requestFinish`（或 API Key 池缺 `credentials` 能力）时，UI 显示自动切换不可用。
-2. **`agent/pre-step` 同步（OpenCode 与 MiniMax 国内站）**：同实例的预同步和重发前强制同步共用串行队列，每次重新读取当前凭据。插件从配置表 `KEY_POOLS` 管理两个 API Key 池（`opencode`：`opencode` / `opencode-go`；`minimax_cn`：`minimax-cn`），先从 DSH 的 `llm` 与 `settings` 服务读取当前实例该池路由实际声明的 `apiKeyEnv`（内置路由 profile 已配置但未显式写 `apiKeyEnv` 且 `nativeAuth.env` 只有一个唯一默认 env 时才安全回退该默认 env，不猜测自定义路由），再调 `POST /v1/account-switch/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`appliedRevision` 在插件内按账号池隔离保存，防止两池相互覆盖同步版本。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
+2. **`agent/pre-step` 同步（OpenCode 与 MiniMax 国内站）**：同实例的预同步和重发前强制同步共用串行队列，每次重新读取当前凭据。插件从配置表 `KEY_POOLS` 管理两个 API Key 池（`opencode`：仅 `opencode-go`；`minimax_cn`：`minimax-cn`），先从 DSH 的 `llm` 与 `settings` 服务读取当前实例该池路由实际声明的 `apiKeyEnv`（内置路由 profile 已配置但未显式写 `apiKeyEnv` 且 `nativeAuth.env` 只有一个唯一默认 env 时才安全回退该默认 env，不猜测自定义路由），再调 `POST /v1/account-switch/sync`，传 `{ provider, instance, appliedRevision, refs, fingerprints }`。`appliedRevision` 在插件内按账号池隔离保存，防止两池相互覆盖同步版本。`fingerprints` 是各引用当前非空值（trim 后）的 SHA-256，用于校验归属与当前账号。仅当 revision 未变且所有引用都匹配当前账号时跳过写入；其余通过归属校验的情况返回 `{ revision, writes?: [{ ref, key }] }` 或移除后的 `clears`。插件先校验所有 `describe`（必须可写；已配置时来源只能是 `file`）并复核当前值指纹，再逐个 `set`、`resolve`；任一步失败会恢复已写入的引用并上报 `credential-conflict`。
 2b. **用量阈值提前切换（默认关闭，OpenCode 与 MiniMax-CN 各自独立）**：每次 `pre-step` 在同步凭据前循环调 `POST /v1/account-switch/usageGuard`（传当前 provider 路由），每次最多切换一个账号，直到没有命中；随后再同步最终 active 的 Key。只有全局自动切换与**该 provider 自己**的用量阈值开关都开启时生效；OpenCode 使用 `usageGuard`，MiniMax 国内站使用 `minimaxCnUsageGuard`，阈值互不共用。比较各 provider 返回的 5h 与周窗口**已用**百分比（`100 - remaining_percent`；OpenCode 为 `5h` / `7d`，MiniMax 为 `5h` / `weekly`，`unlimited` 周层自动跳过），默认阈值均为 80%，不做 `1mo`。当前号命中阈值后按量选号：读候选号（未暂停、未冷却、有指纹）的用量，换到**最紧窗口剩余最多**且比当前号剩余更多的那个；没有更好的候选就保持当前号且不冷却它。换过去的号记为该 provider 的「用到用完再换」账号（`opencodeUsageGuardHold` / `minimaxCnUsageGuardHold`），不再按阈值提前换，一直用到额度用尽命中 `QUOTA` 再换下一个；手动换号、切换全局开关或该 provider 的用量开关会清空这个标记。OpenCode 复用 `subscription_opencode::fetch`；MiniMax 复用 `subscription::fetch_minimax` 查询国内站 Token Plan 5h / weekly 剩余额度。用量按 Key 指纹在内存缓存 60 秒；查询失败或无可靠读数也在 60 秒内不重复查询、不切换，不拿过期旧读数猜；按量 Key 查询失败走现有 60 秒失败缓存静默降级（不切号、不报错阻塞）。旧账号冷却到命中窗口中较晚的重置时刻（缺失时 5h/周 各自回退）。成功后更新对应 provider 的 `activeChangedAt` / `revision` / `lastResult`（`usage-threshold-switched`）；`QUOTA` 切换与重试兜底不变。
-3. **捕获真实限额错误**：插件在 `agent/request-finish` 处理 `reason.kind === "error"` 且 `failure.code` 为 `QUOTA` 或 `RATE_LIMIT`、`config.provider` 属于受管 provider（`xlink-openai-chatgpt`、`opencode` / `opencode-go`、`minimax-cn`）的情况；其余全部直接 `next()`。`RATE_LIMIT` 也要接管，因为 MiniMax 等把套餐额度用尽报成 429 `rate_limit_error`，DSH 内核只按英文额度措辞与 429 归类，不会给出 `QUOTA`。
+3. **捕获真实限额错误**：插件在 `agent/request-finish` 处理 `reason.kind === "error"` 且 `failure.code` 为 `QUOTA` 或 `RATE_LIMIT`、`config.provider` 属于受管 provider（`xlink-openai-chatgpt`、`opencode-go`、`minimax-cn`）的情况；其余全部直接 `next()`。`RATE_LIMIT` 也要接管，因为 MiniMax 等把套餐额度用尽报成 429 `rate_limit_error`，DSH 内核只按英文额度措辞与 429 归类，不会给出 `QUOTA`。
 4. **上报限额**：插件调 `POST /v1/account-switch/quotaHit`，传 `{ provider, instance, attemptId, startTime, rateLimited? }`。带 `rateLimited` 时 broker 先读当前号用量（仅 API Key 池）：任一可靠窗口已用 ≥98% 才放行换号，并把该窗口的重置时刻作为冷却到期时间；读数不可用、剩余超过 2% 或没有用量读数的池直接返回 `retry=false`（`usage-unavailable` / `rate-limit-not-exhausted` / `rate-limit-unverified`），不冷却、不换号，避免临时限流误冷却账号。
    仅 MiniMax 国内站：429 正文写明「用量上限 / 用量达到上限 / 余额不足」（2067 / 2056 / 1008）时插件带 `quotaExhausted?`，其他账号池不带、仍一律按上面的读数门槛（这条措辞判断只对 MiniMax 成立，不能推广到别的厂商）。用量读数会滞后于限流判定（额度刚用尽时读数常还不到 98%，接口也可能读不到），所以带标记时读数只用来定冷却到期时间，读不到或未达门槛也放行换号（冷却回退默认 5 小时）。插件放弃换号的每个分支（握手未就绪、模型配置不可用、broker 不可达、broker 返回原因）都写一行内核日志，下一次不用再猜。
 5. **broker 在 provider 锁内决策**：
@@ -165,9 +165,9 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 
 ### OpenCode
 
-- 账号 = workspace API Key，存壳侧加密 vault（统一 UI、跨实例共享账号池）。每次同步都从当前实例的 DSH 模型配置读取 `opencode` / `opencode-go` 实际声明的 `apiKeyEnv`；不写死的默认引用，自定义引用同样支持。
+- 账号 = workspace API Key，存壳侧加密 vault（统一 UI、跨实例共享账号池）。只对接 OpenCode Go 订阅：每次同步都从当前实例的 DSH 模型配置读取 `opencode-go` 实际声明的 `apiKeyEnv`；不写死的默认引用，自定义引用同样支持。
 - **首次接管**：升级后首次读取账号状态时，若某个 Key 池的加密 vault 为空，且当前模式任一注册实例的 DSH 当前凭据存在、指纹不在用户已移除记录（`ownedKeyHashes`）中，壳会自动把当前工作台 Key 纳管为首个账号（不覆盖工作台原有凭据），无需再次手动导入。若 vault 已有账号但当前凭据不在池中，或该 Key 曾被用户主动移除，UI 仍提示手动导入，不静默覆盖用户原有 Key；“导入当前 Key”会导入所有尚未纳管的实例 Key。添加首个账号时若已有不同的未纳管 Key，不自动设为 active。
-- 只处理 `opencode` / `opencode-go` 两个已知路由（不按名字前缀猜自定义 route）。两个引用当前指纹不一致时上报 `credential-conflict`，不覆盖任何一边。
+- 只处理 `opencode-go` 这个已知路由（不按名字前缀猜自定义 route）；`opencode`（Zen）不纳管、不同步、不清凭据。
 - 用 `ctx.credentials.describe(ref)` 判断 `source` 与 `writable`：已配置但来源不是 `file`（含环境变量与 `.env`）或不可写时上报 `credential-conflict` 并暂停该 provider 的自动切号。
 - 写入前把当前值的 SHA-256 发给壳；只有空值、池内已有 Key、或历史已管理的 Key 才允许覆盖。写入后用 `resolve(ref)` 校验生效；若写入被覆盖、或当前值已变，报 `credential-conflict`，绝不静默改回去。移除最后一个账号时，壳只对仍匹配历史管理指纹的引用返回 `clears`，插件用 `unset` 清理，不碰未纳管 Key。
 - 用量接口按账号 Key 可查 5h/周/月三窗口。默认只展示；开启 OpenCode 自己的用量阈值后只用 5h/7d 已用百分比做提前切换，查询失败仍保留真实请求返回的 `QUOTA` 兜底。
@@ -192,9 +192,9 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 复用 [plugins/builtin/bridge.rs](../../../src-tauri/src/plugins/builtin/bridge.rs) 的内置插件共享回环桥，不为账号切换单独起桥，也不依赖 openai-oauth 插件是否启用。每个内核实例起一代只监听 `127.0.0.1:0` 的共享桥（作用域键为 `family:instance`）；所有请求先校验 Bearer 令牌，令牌与地址经内核子进程环境变量 `DSH_XLINK_BUILTIN_BRIDGE_URL` / `DSH_XLINK_BUILTIN_BRIDGE_TOKEN` 传入，实例标识经 `XLINK_ACCOUNT_SWITCH_INSTANCE` 传入。壳还会把同一份地址与令牌以 0600 权限写入各已物化插件根目录的 `.xlink-bridge.json`（当前只写给自带 `adapter/update.mjs` 的物化插件），桥换代时按令牌归属清理；令牌不写入 `state.json`。所有账号切换路由的 handler 都会在桥作用域内校验 `req.instance == bridge scope`，不匹配时返回 `instance_mismatch` / `instance-mismatch`。最小接口：
 
 - `POST /v1/account-switch/handshake` — 入参 `{ protocol, instance, hooks: { preStep }, credentials: { describe, set, resolve, unset } }`；返回 `{ ok, protocol, chatgpt, opencode, minimaxCn }`。
-- `POST /v1/account-switch/sync` — 入参 `{ provider, instance, appliedRevision?, refs, fingerprints }`；`provider` 受管值包括 `opencode` / `opencode-go` 与严格匹配的 `minimax-cn` / `minimax_cn`（ChatGPT 返回 `revision: 0`）；返回 `{ revision, accountCount, writes?, clears?, conflict?, conflictDetail? }`。`writes` 仅在版本变化、强制同步或引用指纹不匹配当前 active 并通过归属校验时返回；`clears` 仅用于清理移除后仍属于已管理指纹的引用。两个 Key 池各自读取自己的 vault 与状态字段。
-- `POST /v1/account-switch/quotaHit` — 入参 `{ provider, instance, attemptId, startTime }`；`provider` 可为 `xlink-openai-chatgpt`、`opencode` / `opencode-go`、`minimax-cn` / `minimax_cn`；返回 `{ retry, activeAccountId?, revision?, accountCount?, reason? }`。
-- `POST /v1/account-switch/usageGuard` — 入参 `{ provider: "opencode" | "minimax-cn" | "minimax_cn", instance }`；按 provider 读取各自独立的用量保护配置并调用对应额度查询，每次最多判断并切换一个账号，返回 `{ switched, activeAccountId?, revision?, reason? }`。
+- `POST /v1/account-switch/sync` — 入参 `{ provider, instance, appliedRevision?, refs, fingerprints }`；`provider` 受管值包括 `opencode-go` 与严格匹配的 `minimax-cn` / `minimax_cn`（ChatGPT 返回 `revision: 0`）；返回 `{ revision, accountCount, writes?, clears?, conflict?, conflictDetail? }`。`writes` 仅在版本变化、强制同步或引用指纹不匹配当前 active 并通过归属校验时返回；`clears` 仅用于清理移除后仍属于已管理指纹的引用。两个 Key 池各自读取自己的 vault 与状态字段。
+- `POST /v1/account-switch/quotaHit` — 入参 `{ provider, instance, attemptId, startTime }`；`provider` 可为 `xlink-openai-chatgpt`、`opencode-go`、`minimax-cn` / `minimax_cn`；返回 `{ retry, activeAccountId?, revision?, accountCount?, reason? }`。
+- `POST /v1/account-switch/usageGuard` — 入参 `{ provider: "opencode-go" | "minimax-cn" | "minimax_cn", instance }`；按 provider 读取各自独立的用量保护配置并调用对应额度查询，每次最多判断并切换一个账号，返回 `{ switched, activeAccountId?, revision?, reason? }`。
 
 内置插件目录为 `plugins/account-switch/`，登记名为 `xlink-account-switch`（host）：启动时上报能力，注册 `agent/pre-step` 与 `agent/request-finish`，从上述环境变量读取共享桥地址、令牌与实例标识；无 bridge、hook 不存在或请求格式不合规时直接放行原流程。
 

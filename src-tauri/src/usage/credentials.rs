@@ -27,18 +27,14 @@ pub const PROVIDER_MINIMAX_CN: &str = "minimax_cn";
 pub const PROVIDER_MINIMAX_EN: &str = "minimax_en";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const PROVIDER_ZAI_CODING_CN: &str = "zai_coding_cn";
-/// **厂商 opencode**（opencode.ai）的 Go 套餐容量：内核目录里这家有**两行取源**
-/// （`opencode` = Zen 目录、`opencode-go` = Go 目录，同一个 workspace 一把 Key），
-/// 两行都认，判据与实测见 [`classify_route`]。
-/// 密钥由用户在 DSH 模型设置里配置，引用名取该行自己的 `apiKeyEnv`（默认派生
-/// 规则下分别是 `OPENCODE_GO_API_KEY` / `OPENCODE_API_KEY`）——**与 opencode
-/// 自己的 `auth.json` 无关**：那是另一个应用的凭据库，本功能不读（见
+/// **厂商 opencode**（opencode.ai）只对接 **OpenCode Go 订阅**（官方 route
+/// `opencode-go`）。密钥由用户在 DSH 模型设置里配置，引用名取该行自己的
+/// `apiKeyEnv`（默认派生规则下是 `OPENCODE_GO_API_KEY`）——**与 opencode 自己
+/// 的 `auth.json` 无关**：那是另一个应用的凭据库，本功能不读（见
 /// `subscription_opencode.rs` 的模块头）。
 ///
-/// 残留缺口（如实记）：**两行都没有**、只往环境里 export 了 `OPENCODE_API_KEY`
-/// 的用户，本功能按默认派生名 `OPENCODE_GO_API_KEY` 去找，判成未配置（分区不
-/// 出现）——宁可少一个分区，也不拿猜出来的名字去查别人的账号。走模型设置页
-/// 配置的用户（profile 里会写下 `apiKeyEnv`）不受影响。
+/// Zen 路线（route `opencode`，`OPENCODE_API_KEY`）是另一套预付余额模式，
+/// 不纳入账号池、接力或订阅用量查询。
 pub const PROVIDER_OPENCODE: &str = "opencode_go";
 /// 2api.store（TokenShop）中转：内核模型设置里的**用户自定义 provider**，
 /// 没有官方 route 名。识别与端点推导见 [`classify_route`] 与
@@ -232,23 +228,10 @@ pub fn classify_route(route: &str, base_url: Option<&str>) -> Option<&'static st
             PROVIDER_MINIMAX_EN
         });
     }
-    // 厂商 opencode：内核目录里是**两行取源**——`opencode`（Zen 目录，85 个模型）
-    // 与 `opencode-go`（Go 目录，30 个模型），引用名分别是 `OPENCODE_API_KEY` 与
-    // `OPENCODE_GO_API_KEY`。两行都认（2026-10-13 改）：它们不是两家厂商，只是同
-    // 一个 workspace 的两份模型清单。
-    //
-    // 判据是**实测**：容量端点 `/zen/go/v1/usage` 认的是 workspace 的那把 Key，
-    // 与 route 叫什么无关——只配了 Zen 行（引用名 `OPENCODE_API_KEY`）的账号，
-    // 同一把 Key 打那个端点得到 HTTP 200 与三窗口数据（2026-10-13 真机）。这也
-    // 对得上 opencode 自己的模型：一个 workspace 一把 Key，Go 是 workspace 的
-    // 订阅，Zen 余额是同一个 workspace 的预付余额。
-    //
-    // 旧写法只认 `opencode-go`，于是配了 `opencode` 那一行的账号整条分区不显示
-    // （2026-10-13 用户报的「套餐用量里没有 opencode」就是这条）。
-    //
-    // **仍然不按前缀猜**：`opencode-ox` / `opencode-zen` 这类自建 route 不在内——
-    // 它们既不是 Go 也不是 Zen 的官方 route 名，认了等于替用户猜账号。
-    if route_lower == "opencode-go" || route_lower == "opencode" {
+    // 厂商 opencode 只对接 **OpenCode Go 订阅**（官方 route `opencode-go`，
+    // 引用名派生为 `OPENCODE_GO_API_KEY`）。`opencode`（Zen 目录）是另一套
+    // 预付余额路线，不作为订阅账号/用量来源，也不按前缀猜自建 route。
+    if route_lower == "opencode-go" {
         return Some(PROVIDER_OPENCODE);
     }
     if let Some(url) = base_url {
@@ -598,26 +581,15 @@ mod tests {
         assert_eq!(
             classify_route("opencode-go", None),
             Some(PROVIDER_OPENCODE),
-            "厂商 opencode 的 `opencode-go` 那行要认得出来"
+            "OpenCode 只对接 `opencode-go` 订阅路线"
         );
-        assert_eq!(
-            classify_route("opencode", Some("https://opencode.ai/zen/v1")),
-            Some(PROVIDER_OPENCODE),
-            "Zen 的 route 也要认（2026-10-13 实测：workspace 的那把 Key 打 \
-             /zen/go/v1/usage 得到 200 与三窗口——容量端点认 Key，不认 route 名）。\
-             不认它，只配了 Zen 行的账号整条分区不显示"
-        );
-        assert_eq!(
-            classify_route("opencode-ox", None),
-            None,
-            "自建 route 不认：`opencode-ox` 既不是 Go 也不是 Zen 的官方 route 名，\
-             按前缀猜等于替用户猜账号"
-        );
-        assert_eq!(
-            classify_route("opencode-zen", None),
-            None,
-            "只认 `opencode-go` 与 `opencode` 这两个官方 route 名，不按前缀猜"
-        );
+        for route in ["opencode", "opencode-ox", "opencode-zen"] {
+            assert_eq!(
+                classify_route(route, Some("https://opencode.ai/zen/v1")),
+                None,
+                "只认 opencode-go 精确 route，Zen 与自建 route 不认：{route}"
+            );
+        }
         // 2api.store 是用户自定义 provider：route 名与 baseURL 两个信号都要认。
         assert_eq!(
             classify_route("z-2api", None),
@@ -652,7 +624,7 @@ mod tests {
         assert_eq!(
             classify_route("opencode-2api", None),
             Some(PROVIDER_API2STORE),
-            "opencode 判据只认两个精确 route 名，这条多出来的 2api 信号必须先命中"
+            "opencode 判据只认 opencode-go 精确 route，这条多出来的 2api 信号必须先命中"
         );
         assert_eq!(
             classify_route("deepseek", Some("https://2api.store/v1")),
@@ -727,36 +699,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// **只配了 Zen 行（route `opencode` + `OPENCODE_API_KEY`）的账号也要能查**
-    /// ——2026-10-13 用户报「套餐用量里没有 opencode」时的真实形状。
-    ///
-    /// 关键证据是实测：`OPENCODE_API_KEY` 打 `/zen/go/v1/usage` 得到 HTTP 200 与
-    /// 三窗口（同一个 workspace 一把 Key）。所以 `resolve_provider` 必须从
-    /// `opencode` 那条绑定里取到 `OPENCODE_API_KEY`，而不是回落到派生名。
+    /// OpenCode 只对接 Go 订阅：只有 `opencode-go` 绑定参与解析并读取它自己
+    /// 声明的 `apiKeyEnv`；只有 Zen 路线时按 `OPENCODE_GO_API_KEY` 回落取不到。
     #[test]
-    fn zen_route_binding_resolves_through_its_own_api_key_env() {
-        let dir = tempfile_fresh("opencode-zen-binding");
+    fn opencode_go_binding_resolves_and_zen_only_profile_is_ignored() {
+        let dir = tempfile_fresh("opencode-go-binding");
         std::fs::write(
             dir.join(".credentials.yaml"),
-            "version: 1\nrefs:\n  OPENCODE_API_KEY: workspace-key\n",
+            "version: 1\nrefs:\n  OPENCODE_API_KEY: zen-key\n  CUSTOM_GO_KEY: go-key\n",
         )
         .unwrap();
-        let bindings = vec![ProviderBinding {
-            route: "opencode".into(),
-            reference: "OPENCODE_API_KEY".into(),
-            explicit: true,
-            base_url: None,
-        }];
-        let resolved =
-            resolve_provider(PROVIDER_OPENCODE, &bindings, &dir).expect("Zen 行也要解析出凭据");
-        assert_eq!(
-            resolved.reference, "OPENCODE_API_KEY",
-            "取的是**那一行自己写的** apiKeyEnv，不是派生名"
-        );
-        assert!(resolved.value.is_some());
-        // 同一份绑定表里两行都在时（用户两条 route 都配过），命中哪一条都行——
-        // 两把 Key 属于同一个 workspace，端点认的是账号不是 route 名。
-        let both = vec![
+        let bindings = vec![
             ProviderBinding {
                 route: "opencode".into(),
                 reference: "OPENCODE_API_KEY".into(),
@@ -765,26 +718,36 @@ mod tests {
             },
             ProviderBinding {
                 route: "opencode-go".into(),
-                reference: "OPENCODE_GO_API_KEY".into(),
+                reference: "CUSTOM_GO_KEY".into(),
                 explicit: true,
                 base_url: None,
             },
         ];
-        let resolved =
-            resolve_provider(PROVIDER_OPENCODE, &both, &dir).expect("两行都配时也要解析");
-        assert_eq!(resolved.reference, "OPENCODE_API_KEY", "取第一处命中");
+        let resolved = resolve_provider(PROVIDER_OPENCODE, &bindings, &dir)
+            .expect("opencode-go 行必须解析出凭据");
+        assert_eq!(
+            resolved.reference, "CUSTOM_GO_KEY",
+            "取 opencode-go 那一行自己写的 apiKeyEnv"
+        );
+        assert_eq!(resolved.value.as_deref(), Some("go-key"));
+
+        let only_zen = vec![ProviderBinding {
+            route: "opencode".into(),
+            reference: "OPENCODE_API_KEY".into(),
+            explicit: true,
+            base_url: None,
+        }];
+        assert!(
+            resolve_provider(PROVIDER_OPENCODE, &only_zen, &dir).is_none(),
+            "Zen 路线不作为 OpenCode Go 订阅凭据"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 端到端：**用户真实形状的 patch**（`opencode` 行 + `apiKeyEnv:
-    /// OPENCODE_API_KEY`）必须能解析出凭据——2026-10-13「套餐用量里没有
-    /// opencode」那条的回归判据。
-    ///
-    /// 与上面那条的区别：这条从 **YAML 文本**走完整条链
-    /// （`profile_bindings` → `patch_providers` → `resolve_provider`），手写
-    /// `ProviderBinding` 只能证明后半段。
+    /// 端到端：YAML patch 只有 Zen 行（route `opencode`）时，即便凭据里有
+    /// `OPENCODE_API_KEY`，也不能被当作 Go 订阅凭据。
     #[test]
-    fn zen_shaped_patch_resolves_end_to_end() {
+    fn zen_shaped_patch_is_ignored_for_opencode_go_subscription() {
         let dir = tempfile_fresh("opencode-zen-patch");
         let profile = dir.join("profiles/web");
         std::fs::create_dir_all(&profile).unwrap();
@@ -807,17 +770,12 @@ mod tests {
                 .map(|b| b.route.as_str())
                 .collect::<Vec<_>>(),
             vec!["opencode"],
-            "patch 里的 opencode 行要产出绑定"
+            "patch 里的 opencode 行仍会被解析出来"
         );
-        let resolved = resolve_provider(PROVIDER_OPENCODE, &bindings, &dir)
-            .expect("Zen 形状的 patch 必须解析出凭据：分区就靠这一步出现");
-        assert_eq!(
-            resolved.reference, "OPENCODE_API_KEY",
-            "取那一行自己写的 apiKeyEnv，不是派生名 OPENCODE_GO_API_KEY"
+        assert!(
+            resolve_provider(PROVIDER_OPENCODE, &bindings, &dir).is_none(),
+            "只配 Zen 行不算 OpenCode Go 订阅"
         );
-        // 值只断言「取到了」：解析链环境变量优先，本机恰好 export 过同名变量时
-        // 命中的是那一层，断言具体值会变成一条看运气的测试。
-        assert!(resolved.value.is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 

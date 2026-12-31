@@ -333,6 +333,32 @@ pub(crate) fn cached_catalog(paths: &FlowPaths, sub: &str) -> Option<Catalog> {
     serde_json::from_str(&text).ok()
 }
 
+/// 离线模型目录：优先活跃账号的最后一次成功缓存，没有缓存时回退随应用交付的
+/// 精确模型表。不读网络，供接力面板在 Workbench 未运行时也能提供动态选项。
+pub(crate) fn offline_model_entries(paths: &FlowPaths, sub: Option<&str>) -> Vec<CatalogEntry> {
+    if let Some(catalog) = sub.and_then(|sub| cached_catalog(paths, sub)) {
+        if !catalog.entries.is_empty() {
+            return catalog.entries;
+        }
+    }
+    MODEL_PRESENTATION
+        .iter()
+        .map(|presentation| CatalogEntry {
+            id: presentation.slug.to_string(),
+            name: presentation.display_name.to_string(),
+            context_window: Some(presentation.context_window),
+            efforts: Some(
+                presentation
+                    .efforts
+                    .iter()
+                    .map(|effort| (*effort).to_string())
+                    .collect(),
+            ),
+            capability: "offline".to_string(),
+        })
+        .collect()
+}
+
 struct FetchedModel {
     id: String,
     name: String,

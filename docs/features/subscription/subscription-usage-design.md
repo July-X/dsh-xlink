@@ -376,17 +376,10 @@ HTTP 200 并包含两个额度窗口。因此此前把问题归为「账号 id �
   Cloudflare 后面**，按出口签名拦人时同样是 403（2026-10-12 实测 Python-urllib 的 UA 被
   拦，curl / node 的 UA 都过）；壳发的请求统一带 `dsh-xlink/<版本>` 的 UA。若某天出现
   「密钥明明有效却报凭据无效且 HTTP 403」，先怀疑出口签名，别让用户去重发密钥。
-- **route 归类认 `opencode-go` 与 `opencode` 两个官方 route 名，不按前缀猜**
-  （2026-10-13 修订，此前只认 `opencode-go`）：内核目录里 `opencode-go`（Go）与
-  `opencode`（Zen）是并列两行，引用名分别是 `OPENCODE_GO_API_KEY` /
-  `OPENCODE_API_KEY`。**两行都认的判据是实测**：容量端点认的是 workspace 的那把
-  Key，与 route 名无关——只配了 Zen 行的账号，同一把 Key 打 `/zen/go/v1/usage`
-  得到 HTTP 200 与三窗口（2026-10-13 真机；opencode 自己的模型也是「一个
-  workspace 一把 Key，Go 是 workspace 的订阅」）。旧写法只认 `opencode-go`，于是
-  route 叫 `opencode` 的账号**整条分区不显示**（2026-10-13 用户报的就是这个）。
-  `opencode-ox` / `opencode-zen` 这类自建 route 仍然不认——按前缀猜等于替用户
-  猜账号。取凭据时用的是**那一行自己写的 `apiKeyEnv`**，所以两行同时存在时命中
-  哪一行都能查到同一个账号的容量。
+- **只认 `opencode-go` 这一个精确 route，不按前缀猜**：OpenCode 只对接
+  OpenCode Go 订阅，凭据取 `opencode-go` 那一行声明的 `apiKeyEnv`
+  （默认派生 `OPENCODE_GO_API_KEY`）；`opencode`（Zen 预付余额）以及
+  `opencode-ox` / `opencode-zen` 这类自建 route 都不作为本分区的凭据来源。
 - **官方文档里没有「Go 套餐余额」接口**（2026-10-13 核对 opencode v2 文档）：
   `/v2/docs/console/go` 只给「每模型月度美元上限 + 5h/周/月 = 20%/50%/100% 的
   折算规则」，`/v2/docs/console/billing` 说余额看 Console 的 Credits 卡片，

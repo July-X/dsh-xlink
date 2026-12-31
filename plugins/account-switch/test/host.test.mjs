@@ -207,7 +207,7 @@ test('启动上报 handshake 能力；缺 bridge 时静默 fail-open', async () 
 });
 
 test('握手不支持或缺凭据接口时保留原错误，不提交 quotaHit', async () => {
-  for (const [provider, ready] of [['opencode', true], ['xlink-openai-chatgpt', false]]) {
+  for (const [provider, ready] of [['opencode-go', true], ['xlink-openai-chatgpt', false]]) {
     const { listeners, requests } = makeHarness({
       bridgeHandler: () => ({ ok: true, chatgpt: ready, opencode: ready }),
     });
@@ -261,7 +261,7 @@ test('凭据服务晚到时会重新握手并恢复 OpenCode 自动切换', asyn
     step: 1,
     attemptId: 's:1',
     startTime: 100,
-    config: { provider: 'opencode' },
+    config: { provider: 'opencode-go' },
     reason: { kind: 'error', failure: { code: 'QUOTA' } },
   }, () => 'pass');
   assert.equal(result.kind, 'retry');
@@ -301,7 +301,7 @@ test('宿主没有 inject 时，额度事件会为晚到的凭据补握手', asy
   });
   creds = writableOpenCodeCreds().creds;
   const result = await listeners.get('agent/request-finish')({
-    config: { provider: 'opencode' }, reason: { kind: 'error', failure: { code: 'QUOTA' } },
+    config: { provider: 'opencode-go' }, reason: { kind: 'error', failure: { code: 'QUOTA' } },
   });
   assert.equal(result.kind, 'retry');
   assert.deepEqual(requests.map(r => r.body.credentials?.set), [false, true, undefined]);
@@ -412,7 +412,7 @@ test('RATE_LIMIT 也上报 quotaHit 并标记 rateLimited，由 broker 决定是
 test('只有 MiniMax 国内站的额度用尽措辞才带 quotaExhausted', async () => {
   const quotaBodies = [];
   const { listeners } = makeHarness({
-    routes: { 'minimax-cn': 'MINIMAX_CN_API_KEY', opencode: 'OPENCODE_API_KEY' },
+    routes: { 'minimax-cn': 'MINIMAX_CN_API_KEY', 'opencode-go': 'OPENCODE_GO_API_KEY' },
     creds: {
       describe: async () => ({ configured: false, writable: true }),
       set: async () => {},
@@ -436,17 +436,17 @@ test('只有 MiniMax 国内站的额度用尽措辞才带 quotaExhausted', async
   const transient = '429 {"type":"error","error":{"type":"rate_limit_error","message":"触发限流，请稍后再试 (1002)"}}';
   await finish('minimax-cn', 1, exhausted);
   await finish('minimax-cn', 2, transient);
-  await finish('opencode', 3, exhausted);
+  await finish('opencode-go', 3, exhausted);
   await finish('xlink-openai-chatgpt', 4, exhausted);
   assert.deepEqual(quotaBodies.map((body) => [body.provider, body.quotaExhausted]), [
     ['minimax-cn', true],
     ['minimax-cn', false],
-    ['opencode', false],
+    ['opencode-go', false],
     ['xlink-openai-chatgpt', false],
   ]);
 });
 
-test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key 指纹', async () => {
+test('OpenCode 只读取 opencode-go 的实际 apiKeyEnv，忽略 opencode Zen 路线', async () => {
   const routes = {
     opencode: 'CUSTOM_ZEN_KEY',
     'opencode-go': 'CUSTOM_GO_KEY',
@@ -472,13 +472,10 @@ test('OpenCode 只使用模型设置的实际 apiKeyEnv，并上报当前 Key �
       return { ok: true };
     },
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
-  assert.deepEqual([...syncRequest.refs].sort(), ['CUSTOM_GO_KEY', 'CUSTOM_ZEN_KEY']);
-  assert.deepEqual(syncRequest.fingerprints, {
-    CUSTOM_GO_KEY: sha('sk-old'),
-    CUSTOM_ZEN_KEY: sha('sk-old'),
-  });
-  assert.equal(values.get('CUSTOM_ZEN_KEY'), 'sk-new-2222');
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
+  assert.deepEqual(syncRequest.refs, ['CUSTOM_GO_KEY']);
+  assert.deepEqual(syncRequest.fingerprints, { CUSTOM_GO_KEY: sha('sk-old') });
+  assert.equal(values.get('CUSTOM_ZEN_KEY'), 'sk-old', 'Zen 路线凭据不得被改动');
   assert.equal(values.get('CUSTOM_GO_KEY'), 'sk-new-2222');
 });
 
@@ -489,7 +486,7 @@ for (const clearing of [false, true]) {
     const syncs = [];
     const { listeners } = makeHarness({
       creds,
-      routes: { opencode: ref },
+      routes: { 'opencode-go': ref },
       bridgeHandler: (url, body) => {
         if (!url.endsWith('/sync')) return { ok: true };
         syncs.push(body);
@@ -498,7 +495,7 @@ for (const clearing of [false, true]) {
           ? { clears: [ref] } : { writes: [{ ref, key: 'new' }] }) };
       },
     });
-    const step = () => listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
+    const step = () => listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } });
     await Promise.all([step(), step()]);
     assert.deepEqual(syncs.map(s => s.conflict), [undefined, undefined]);
     assert.deepEqual(syncs.map(s => s.fingerprints), [{ [ref]: sha('old') }, clearing ? {} : { [ref]: sha('new') }]);
@@ -534,7 +531,7 @@ test('外部来源（.env）凭据在写入前被拒绝，不会覆盖', async (
       return { ok: true };
     },
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   assert.equal(setCalls, 0);
   assert.equal(conflicts.length, 1);
   assert.match(conflicts[0].detail, /project-env|不可写/);
@@ -564,35 +561,13 @@ test('broker 的归属冲突不会继续写入', async () => {
     },
   });
   creds.set = async () => { setCalls += 1; };
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   assert.equal(setCalls, 0);
   assert.equal(conflictReports, 0);
 });
 
-test('清理第二个引用前复核指纹，保留清理期间用户换入的 Key', async () => {
-  const first = 'OPENCODE_API_KEY';
-  const second = 'OPENCODE_GO_API_KEY';
-  const { creds, values, unsets } = writableOpenCodeCreds(new Map([[first, 'old'], [second, 'old']]));
-  const unset = creds.unset;
-  creds.unset = async (ref) => {
-    await unset(ref);
-    if (ref === first) values.set(second, 'user-edited');
-  };
-  const { listeners, requests } = makeHarness({
-    creds,
-    bridgeHandler: (_, body) => ({ ok: true, clears: body.refs }),
-  });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
-  assert.deepEqual(unsets, [first]);
-  assert.equal(values.get(second), 'user-edited');
-  assert.equal(requests.at(-1).body.conflict.code, 'credential-conflict');
-});
-
 test('移除最后一个账号后按 clears 清理已管理的引用', async () => {
-  const initial = new Map([
-    ['OPENCODE_API_KEY', 'sk-old'],
-    ['OPENCODE_GO_API_KEY', 'sk-old'],
-  ]);
+  const initial = new Map([['OPENCODE_GO_API_KEY', 'sk-old']]);
   const { creds, values, unsets } = writableOpenCodeCreds(initial);
   const { listeners } = makeHarness({
     creds,
@@ -603,24 +578,18 @@ test('移除最后一个账号后按 clears 清理已管理的引用', async () 
       return { ok: true };
     },
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   assert.equal(values.size, 0);
-  assert.deepEqual([...unsets].sort(), ['OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY']);
+  assert.deepEqual(unsets, ['OPENCODE_GO_API_KEY']);
 });
 
-test('OpenCode 写入前检查全部引用，发现环境来源就拒绝整次写入', async () => {
+test('OpenCode 写入前检查引用来源，发现环境来源就拒绝整次写入', async () => {
   const conflicts = [];
   let unsets = 0;
-  const values = new Map([
-    ['OPENCODE_API_KEY', 'sk-byte-mismatch'],
-    ['OPENCODE_GO_API_KEY', 'sk-old'],
-  ]);
+  const values = new Map([['OPENCODE_GO_API_KEY', 'sk-old']]);
   const creds = {
-    describe: async (ref) => ({ configured: true, source: ref === 'OPENCODE_API_KEY' ? 'env' : 'file', writable: true }),
-    set: async (ref, value) => {
-      if (ref === 'OPENCODE_API_KEY') throw new Error('must not write env');
-      values.set(ref, value);
-    },
+    describe: async () => ({ configured: true, source: 'env', writable: true }),
+    set: async (ref, value) => { throw new Error('must not write env'); },
     unset: async (ref) => { unsets += 1; values.delete(ref); },
     resolve: async (ref) => {
       const value = values.get(ref);
@@ -645,15 +614,15 @@ test('OpenCode 写入前检查全部引用，发现环境来源就拒绝整次�
       return { ok: true };
     },
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-old');
   assert.equal(unsets, 0);
   assert.equal(conflicts.length, 1);
   assert.match(conflicts[0].detail, /env/);
 });
 
-test('第二项写入成功但回读抛错时，两项都恢复原值', async () => {
-  const initial = new Map([['OPENCODE_API_KEY', 'old'], ['OPENCODE_GO_API_KEY', 'old']]);
+test('写入后回读抛错时恢复原值并上报冲突', async () => {
+  const initial = new Map([['OPENCODE_GO_API_KEY', 'old']]);
   const { creds, values } = writableOpenCodeCreds(initial);
   const resolve = creds.resolve;
   let failed = false;
@@ -668,25 +637,19 @@ test('第二项写入成功但回读抛错时，两项都恢复原值', async ()
     creds,
     bridgeHandler: (_, body) => ({ ok: true, writes: body.refs?.map(ref => ({ ref, key: 'new' })) }),
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } });
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } });
   assert.ok(failed);
   assert.deepEqual(values, initial);
   assert.equal(requests.at(-1).body.conflict.code, 'credential-conflict');
 });
 
-test('OpenCode 写入一半失败时恢复已写入的引用并上报冲突', async () => {
+test('OpenCode 写入失败时保留原值并上报冲突', async () => {
   const conflicts = [];
-  const values = new Map([
-    ['OPENCODE_API_KEY', 'sk-old'],
-    ['OPENCODE_GO_API_KEY', 'sk-old'],
-  ]);
-  let setCalls = 0;
+  const values = new Map([['OPENCODE_GO_API_KEY', 'sk-old']]);
   const creds = {
     describe: async () => ({ configured: true, source: 'file', writable: true }),
     set: async (ref, value) => {
-      setCalls += 1;
-      if (setCalls === 2) throw new Error('disk full');
-      values.set(ref, value);
+      throw new Error('disk full');
     },
     unset: async (ref) => { values.delete(ref); },
     resolve: async (ref) => {
@@ -712,8 +675,7 @@ test('OpenCode 写入一半失败时恢复已写入的引用并上报冲突', as
       return { ok: true };
     },
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
-  assert.equal(values.get('OPENCODE_API_KEY'), 'sk-old');
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-old');
   assert.equal(conflicts.length, 1);
   assert.match(conflicts[0].detail, /写入或校验失败/);
@@ -754,14 +716,14 @@ test('OpenCode beforeResend 校验 describe 与 resolve，失败中止重试并�
 
   const finish = listeners.get('agent/request-finish');
   const action = await finish(
-    { agent: { id: 'a2' }, turn: 1, step: 1, attemptId: 's:1', startTime: 100, config: { provider: 'opencode' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } },
+    { agent: { id: 'a2' }, turn: 1, step: 1, attemptId: 's:1', startTime: 100, config: { provider: 'opencode-go' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } },
     async () => undefined,
   );
   assert.equal(action.kind, 'retry');
   assert.equal(typeof action.beforeResend, 'function');
   await action.beforeResend();
-  assert.equal(written.get('OPENCODE_API_KEY'), 'sk-new-2222');
   assert.equal(written.get('OPENCODE_GO_API_KEY'), 'sk-new-2222');
+  assert.equal(written.get('OPENCODE_API_KEY'), undefined, 'Zen 路线不参与同步');
 
   mode = 'env';
   await assert.rejects(() => action.beforeResend(), /来源为 env|不可写/);
@@ -789,7 +751,7 @@ test('OpenCode beforeResend 在接口失败或强制同步无写入时中止重�
     });
     const finish = listeners.get('agent/request-finish');
     const action = await finish(
-      { agent: { id: 'a3' }, turn: 1, step: 1, attemptId: 's:1', startTime: 100, config: { provider: 'opencode' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } },
+      { agent: { id: 'a3' }, turn: 1, step: 1, attemptId: 's:1', startTime: 100, config: { provider: 'opencode-go' }, reason: { kind: 'error', failure: { code: 'QUOTA' } } },
       async () => undefined,
     );
     await assert.rejects(() => action.beforeResend(), pattern);
@@ -798,7 +760,6 @@ test('OpenCode beforeResend 在接口失败或强制同步无写入时中止重�
 
 test('OpenCode pre-step 先循环处理用量阈值切换，再同步最终账号', async () => {
   const { creds, values } = writableOpenCodeCreds(new Map([
-    ['OPENCODE_API_KEY', 'sk-old'],
     ['OPENCODE_GO_API_KEY', 'sk-old'],
   ]));
   let guardCalls = 0;
@@ -822,11 +783,11 @@ test('OpenCode pre-step 先循环处理用量阈值切换，再同步最终账�
       return { ok: true };
     },
   });
-  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await listeners.get('agent/pre-step')({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   assert.equal(guardCalls, 4);
   assert.equal(syncCalls, 1);
-  assert.equal(values.get('OPENCODE_API_KEY'), 'sk-final');
   assert.equal(values.get('OPENCODE_GO_API_KEY'), 'sk-final');
+  assert.equal(values.get('OPENCODE_API_KEY'), undefined);
 });
 
 
@@ -1000,7 +961,7 @@ test('两个账号池的 appliedRevision 相互隔离，不被彼此同步版本
   const { listeners } = makeHarness({
     creds,
     routes: {
-      opencode: 'OPENCODE_API_KEY',
+      'opencode-go': 'OPENCODE_GO_API_KEY',
       'minimax-cn': 'MINIMAX_CN_API_KEY',
     },
     bridgeHandler: (url, body) => {
@@ -1021,14 +982,14 @@ test('两个账号池的 appliedRevision 相互隔离，不被彼此同步版本
     },
   });
   const preStep = listeners.get('agent/pre-step');
-  await preStep({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await preStep({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   await preStep({ modelSelection: { provider: 'minimax-cn' } }, async () => {});
-  await preStep({ modelSelection: { provider: 'opencode' } }, async () => {});
+  await preStep({ modelSelection: { provider: 'opencode-go' } }, async () => {});
   await preStep({ modelSelection: { provider: 'minimax-cn' } }, async () => {});
   assert.deepEqual(observed, [
-    { provider: 'opencode', appliedRevision: null },
+    { provider: 'opencode-go', appliedRevision: null },
     { provider: 'minimax-cn', appliedRevision: null },
-    { provider: 'opencode', appliedRevision: 10 },
+    { provider: 'opencode-go', appliedRevision: 10 },
     { provider: 'minimax-cn', appliedRevision: 20 },
   ]);
 });
@@ -1121,7 +1082,7 @@ test('MiniMax-CN 握手 minimaxCn 未就绪时保留原错误', async () => {
 
 test('握手上报 relay 能力与各路由模型目录，单个路由或模型失败不阻断', async () => {
   const llm = catalogLlm({
-    opencode: [
+    'opencode-go': [
       { id: 'good', name: 'Good', efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }], defaultEffort: 'high' },
       { id: 'bad', name: 'Bad' },
     ],
@@ -1134,7 +1095,7 @@ test('握手上报 relay 能力与各路由模型目录，单个路由或模型�
   };
   const baseResolve = llm.resolveModelInfo;
   llm.resolveModelInfo = async (route, id) => {
-    if (route === 'opencode' && id === 'bad') throw new Error('boom');
+    if (route === 'opencode-go' && id === 'bad') throw new Error('boom');
     return baseResolve(route, id);
   };
   const { requests } = makeHarness({ llm });
@@ -1147,7 +1108,7 @@ test('握手上报 relay 能力与各路由模型目录，单个路由或模型�
   const handshake = handshakes.at(-1);
   assert.ok(handshake);
   assert.deepEqual(handshake.body.hooks, { preStep: true, relay: true });
-  assert.deepEqual(handshake.body.catalogs.opencode, [{
+  assert.deepEqual(handshake.body.catalogs['opencode-go'], [{
     id: 'good',
     name: 'Good',
     efforts: [{ id: 'low', name: '低' }, { id: 'high', name: '高' }],
@@ -1158,7 +1119,7 @@ test('握手上报 relay 能力与各路由模型目录，单个路由或模型�
     name: 'GPT-5',
     efforts: [{ id: 'high', name: '高' }],
   }]);
-  assert.deepEqual(handshake.body.catalogs['opencode-go'], []);
+  assert.equal(handshake.body.catalogs.opencode, undefined, 'Zen 路线不在目录采集范围内');
   assert.equal(handshake.body.catalogs['minimax-cn'], undefined);
 });
 
@@ -1168,7 +1129,7 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
   const { listeners, logs, infoLogs } = makeHarness({
     creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi K2', efforts: [{ id: 'high', name: '高' }], defaultEffort: 'high' }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi K2', efforts: [{ id: 'high', name: '高' }], defaultEffort: 'high' }],
     }),
     bridgeHandler: (url, body) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
@@ -1177,7 +1138,7 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
         if (body.current === 'chatgpt') {
           return {
             reason: 'ok',
-            next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+            next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
           };
         }
         return { reason: 'all-visited' };
@@ -1189,7 +1150,7 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
   const finish = listeners.get('agent/request-finish');
   const result = await finish(relayFinishPayload(agent, 'xlink-openai-chatgpt'), () => 'pass');
   assert.equal(result, 'pass');
-  assert.deepEqual(agent.selected, [{ provider: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' }]);
+  assert.deepEqual(agent.selected, [{ provider: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' }]);
   assert.deepEqual(relayBodies[0], {
     instance: 'dsh/default',
     current: 'chatgpt',
@@ -1199,12 +1160,12 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
   assert.equal(logs.length, 0);
   assert.equal(infoLogs.length, 1);
   assert.match(infoLogs[0], /^account-switch: 接力 chatgpt → opencode/);
-  assert.match(infoLogs[0], /opencode\/kimi-k2/);
+  assert.match(infoLogs[0], /opencode-go\/kimi-k2/);
   assert.match(infoLogs[0], /档位 high/);
   assert.match(infoLogs[0], /原因 no-other-account/);
 
   const second = await finish(
-    relayFinishPayload(agent, 'opencode', { turn: 2, code: 'RATE_LIMIT' }),
+    relayFinishPayload(agent, 'opencode-go', { turn: 2, code: 'RATE_LIMIT' }),
     () => 'pass',
   );
   assert.equal(second, 'pass');
@@ -1212,7 +1173,7 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
   assert.equal(relayBodies[1].current, 'opencode');
   assert.deepEqual([...relayBodies[1].visited].sort(), ['chatgpt', 'opencode']);
   assert.equal(agent.selected.length, 1, '未拿到下一个目标时不能改模型');
-  assert.deepEqual(logs, ['account-switch: opencode 限额事件未切换：no-other-account']);
+  assert.deepEqual(logs, ['account-switch: opencode-go 限额事件未切换：no-other-account']);
 });
 
 test('接力目录校验失败跳过厂商并 warn，不静默降级档位', async () => {
@@ -1221,7 +1182,7 @@ test('接力目录校验失败跳过厂商并 warn，不静默降级档位', asy
   const { listeners, logs, infoLogs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi K2', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi K2', efforts: [{ id: 'high', name: '高' }] }],
       'minimax-cn': [{ id: 'm2', name: 'M2', efforts: [{ id: 'high', name: '高' }] }],
     }),
     bridgeHandler: (url, body) => {
@@ -1236,7 +1197,7 @@ test('接力目录校验失败跳过厂商并 warn，不静默降级档位', asy
   const finish = listeners.get('agent/request-finish');
 
   relayReplies = [
-    { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'missing-model' } },
+    { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'missing-model' } },
     { reason: 'ok', next: { provider: 'minimaxCn', route: 'minimax-cn', model: 'm2', reasoningEffort: 'high' } },
   ];
   const agent = fakeAgent();
@@ -1253,7 +1214,7 @@ test('接力目录校验失败跳过厂商并 warn，不静默降级档位', asy
   assert.match(infoLogs[0], /接力 chatgpt → minimax_cn/);
 
   relayReplies = [
-    { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'ultra' } },
+    { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'ultra' } },
     { reason: 'ok', next: { provider: 'minimaxCn', route: 'minimax-cn', model: 'm2', reasoningEffort: 'ultra' } },
     { reason: 'ok', next: { provider: 'minimaxCn', route: 'minimax-cn', model: 'm2', reasoningEffort: 'ultra' } },
   ];
@@ -1272,13 +1233,13 @@ test('接力被禁用、无目标或桥不可达时 fail-open，保留原错误�
     ['disabled', { reason: 'relay-disabled' }, 1],
     ['no-other-account', { reason: 'no-target' }, 1],
     ['all-cooling-down', null, 1],
-    ['credential-conflict', { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } }, 0],
+    ['credential-conflict', { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2' } }, 0],
     ['switch-failed', { reason: 'ok' }, 0],
   ]) {
     const relayBodies = [];
     const { listeners, logs, infoLogs } = makeHarness({
       creds: writableOpenCodeCreds().creds,
-      llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [] }] }),
+      llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [] }] }),
       bridgeHandler: (url, body) => {
         if (url.endsWith('/quotaHit')) return { retry: false, reason: quotaReason };
         if (url.endsWith('/relay')) {
@@ -1310,7 +1271,7 @@ test('P2：agent/error 后 idle 微任务用首步用户消息重新投递，且
   const { listeners } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
       'xlink-openai-chatgpt': [{ id: 'gpt-5', name: 'GPT-5', efforts: [{ id: 'high', name: '高' }] }],
     }),
     bridgeHandler: (url, body) => {
@@ -1326,7 +1287,7 @@ test('P2：agent/error 后 idle 微任务用首步用户消息重新投递，且
         relayBodies.push(body);
         return {
           reason: 'ok',
-          next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+          next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
         };
       }
       return { ok: true };
@@ -1349,7 +1310,7 @@ test('P2：agent/error 后 idle 微任务用首步用户消息重新投递，且
     () => 'pass',
   );
   assert.equal(finishResult, 'pass');
-  assert.deepEqual(agent.selected, [{ provider: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' }]);
+  assert.deepEqual(agent.selected, [{ provider: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' }]);
 
   listeners.get('agent/error')({
     agent,
@@ -1402,7 +1363,7 @@ test('任务结束 idle 且选择仍是 relaySet 时 reset 回环首；无目标
   const { listeners, infoLogs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
       'xlink-openai-chatgpt': [{ id: 'gpt-5', name: 'GPT-5', efforts: [{ id: 'high', name: '高' }] }],
     }),
     bridgeHandler: (url, body) => {
@@ -1414,7 +1375,7 @@ test('任务结束 idle 且选择仍是 relaySet 时 reset 回环首；无目标
         }
         return {
           reason: 'ok',
-          next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+          next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
         };
       }
       return { ok: true };
@@ -1460,7 +1421,7 @@ test('idle 时用户已手动改模型不复位；reset 选中前复查状态与
   const { listeners } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
       'xlink-openai-chatgpt': [{ id: 'gpt-5', name: 'GPT-5', efforts: [{ id: 'high', name: '高' }] }],
     }),
     bridgeHandler: async (url, body) => {
@@ -1476,7 +1437,7 @@ test('idle 时用户已手动改模型不复位；reset 选中前复查状态与
         }
         return {
           reason: 'ok',
-          next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+          next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
         };
       }
       return { ok: true };
@@ -1487,7 +1448,7 @@ test('idle 时用户已手动改模型不复位；reset 选中前复查状态与
 
   const manual = fakeAgent();
   await finish(relayFinishPayload(manual, 'xlink-openai-chatgpt'), () => 'pass');
-  manual.setCurrent({ provider: 'opencode', model: 'manual-model' });
+  manual.setCurrent({ provider: 'opencode-go', model: 'manual-model' });
   manual.status = 'idle';
   status({ agent: manual, status: 'idle' });
   await new Promise((resolve) => setImmediate(resolve));
@@ -1505,7 +1466,7 @@ test('idle 时用户已手动改模型不复位；reset 选中前复查状态与
   status({ agent: during, status: 'idle' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(resetBodies.length, 1);
-  during.setCurrent({ provider: 'opencode', model: 'manual-during-reset' });
+  during.setCurrent({ provider: 'opencode-go', model: 'manual-during-reset' });
   release();
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -1518,7 +1479,7 @@ test('reset 目标目录失效时带 visited 跳过失效厂商再回头', async
   const { listeners, logs, infoLogs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
       'minimax-cn': [{ id: 'm2', name: 'M2' }],
       'xlink-openai-chatgpt': [],
     }),
@@ -1534,7 +1495,7 @@ test('reset 目标目录失效时带 visited 跳过失效厂商再回头', async
         }
         return {
           reason: 'ok',
-          next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+          next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
         };
       }
       return { ok: true };
@@ -1564,7 +1525,7 @@ test('多 agent 与并发 turn 状态隔离：visited 独立、pendingResend 按
   const { listeners } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
       'minimax-cn': [{ id: 'm2', name: 'M2' }],
     }),
     bridgeHandler: (url, body) => {
@@ -1574,7 +1535,7 @@ test('多 agent 与并发 turn 状态隔离：visited 独立、pendingResend 按
         if (body.current === 'chatgpt') {
           return {
             reason: 'ok',
-            next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+            next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
           };
         }
         return { reason: 'all-visited' };
@@ -1593,8 +1554,8 @@ test('多 agent 与并发 turn 状态隔离：visited 独立、pendingResend 按
   await finish(relayFinishPayload(agentB, 'xlink-openai-chatgpt'), () => 'pass');
   assert.deepEqual(relayBodies[0].visited, []);
   assert.deepEqual(relayBodies[1].visited, [], '不同 agent 的 visited 互不影响');
-  assert.deepEqual(agentB.selected, [{ provider: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' }]);
-  await finish(relayFinishPayload(agentA, 'opencode', { turn: 2 }), () => 'pass');
+  assert.deepEqual(agentB.selected, [{ provider: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' }]);
+  await finish(relayFinishPayload(agentA, 'opencode-go', { turn: 2 }), () => 'pass');
   assert.deepEqual([...relayBodies[2].visited].sort(), ['chatgpt', 'opencode']);
   assert.equal(relayBodies.length, 3);
 
@@ -1631,14 +1592,14 @@ test('quotaHit 带 state-save-failed 错误时不接力', async () => {
   const relayBodies = [];
   const { listeners, logs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
-    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [] }] }),
+    llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [] }] }),
     bridgeHandler: (url, body) => {
       if (url.endsWith('/quotaHit')) {
         return { retry: false, reason: 'all-paused', error: 'state-save-failed' };
       }
       if (url.endsWith('/relay')) {
         relayBodies.push(body);
-        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } };
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2' } };
       }
       return { ok: true };
     },
@@ -1657,11 +1618,11 @@ test('quotaHit 带 state-save-failed 错误时不接力', async () => {
 test('模型有档位列表但目标未带档位时跳过并 warn，不回落默认档位', async () => {
   const { listeners, logs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
-    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
     bridgeHandler: (url) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
       if (url.endsWith('/relay')) {
-        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } };
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2' } };
       }
       return { ok: true };
     },
@@ -1680,14 +1641,14 @@ test('模型有档位列表但目标未带档位时跳过并 warn，不回落默
 test('桥返回 skipped 时把未配置厂商写进内核日志', async () => {
   const { listeners, logs, infoLogs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
-    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
     bridgeHandler: (url) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
       if (url.endsWith('/relay')) {
         return {
           reason: 'ok',
           skipped: ['minimaxCn'],
-          next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' },
+          next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
         };
       }
       return { ok: true };
@@ -1699,7 +1660,7 @@ test('桥返回 skipped 时把未配置厂商写进内核日志', async () => {
     () => 'pass',
   );
   assert.equal(result, 'pass');
-  assert.deepEqual(agent.selected, [{ provider: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' }]);
+  assert.deepEqual(agent.selected, [{ provider: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' }]);
   assert.ok(logs.includes('account-switch: 跳过接力目标 minimax_cn：未配置接力模型'));
   assert.equal(infoLogs.length, 1);
 });
@@ -1711,13 +1672,13 @@ test('首次接力等待期间用户手动改模型时不覆盖', async () => {
   const requested = new Promise((resolve) => { relayRequested = resolve; });
   const { listeners, infoLogs } = makeHarness({
     creds: writableOpenCodeCreds().creds,
-    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
     bridgeHandler: async (url) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
       if (url.endsWith('/relay')) {
         relayRequested();
         await gate;
-        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' } };
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' } };
       }
       return { ok: true };
     },
@@ -1740,13 +1701,13 @@ test('自动续跑的新 turn 保留 visited', async () => {
   const relayBodies = [];
   const { listeners } = makeHarness({
     creds: writableOpenCodeCreds().creds,
-    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
+    llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }] }),
     bridgeHandler: (url, body) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
       if (url.endsWith('/relay')) {
         relayBodies.push(body);
         if (body.current === 'chatgpt') {
-          return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' } };
+          return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' } };
         }
         return { reason: 'all-visited' };
       }
@@ -1767,9 +1728,9 @@ test('自动续跑的新 turn 保留 visited', async () => {
   assert.equal(agent.sent.length, 1);
   agent.status = 'running';
   await preStep({
-    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode' },
+    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode-go' },
   }, async () => 'ok');
-  await listeners.get('agent/request-finish')(relayFinishPayload(agent, 'opencode', { turn: 2 }), () => 'pass');
+  await listeners.get('agent/request-finish')(relayFinishPayload(agent, 'opencode-go', { turn: 2 }), () => 'pass');
   assert.equal(relayBodies.length, 2);
   assert.deepEqual([...relayBodies[1].visited].sort(), ['chatgpt', 'opencode']);
 });
@@ -1783,7 +1744,7 @@ test('复位在途时新任务开始：不抢改模型，新任务 visited 清�
   const { listeners } = makeHarness({
     creds: writableOpenCodeCreds().creds,
     llm: catalogLlm({
-      opencode: [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
+      'opencode-go': [{ id: 'kimi-k2', name: 'Kimi', efforts: [{ id: 'high', name: '高' }] }],
       'minimax-cn': [{ id: 'm2', name: 'M2' }],
       'xlink-openai-chatgpt': [{ id: 'gpt-5', name: 'GPT-5' }],
     }),
@@ -1797,7 +1758,7 @@ test('复位在途时新任务开始：不抢改模型，新任务 visited 清�
         }
         relayBodies.push(body);
         if (body.current === 'chatgpt') {
-          return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2', reasoningEffort: 'high' } };
+          return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' } };
         }
         return { reason: 'ok', next: { provider: 'minimaxCn', route: 'minimax-cn', model: 'm2' } };
       }
@@ -1815,13 +1776,13 @@ test('复位在途时新任务开始：不抢改模型，新任务 visited 清�
   agent.status = 'running';
   const msg = { id: 'new', role: 'user', source: { kind: 'user' } };
   await listeners.get('agent/pre-step')({
-    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode' },
+    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode-go' },
   }, async () => 'ok');
   releaseReset();
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(agent.selected.length, 1, '新任务已开始时复位不得改模型');
-  await finish(relayFinishPayload(agent, 'opencode', { turn: 2 }), () => 'pass');
+  await finish(relayFinishPayload(agent, 'opencode-go', { turn: 2 }), () => 'pass');
   assert.equal(relayBodies.length, 2);
   assert.deepEqual(relayBodies[1].visited, [], '新任务清空上一任务 visited');
   assert.deepEqual(agent.selected.at(-1), { provider: 'minimax-cn', model: 'm2' });
@@ -1833,7 +1794,7 @@ test('旧内核缺少目录或 agent API 时接力安全跳过，不崩且不改
     bridgeHandler: (url) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
       if (url.endsWith('/relay')) {
-        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } };
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2' } };
       }
       return { ok: true };
     },
@@ -1850,11 +1811,11 @@ test('旧内核缺少目录或 agent API 时接力安全跳过，不崩且不改
 
   const oldAgent = { id: 'old-kernel', status: 'running' };
   const withCatalog = makeHarness({
-    llm: catalogLlm({ opencode: [{ id: 'kimi-k2', name: 'Kimi' }] }),
+    llm: catalogLlm({ 'opencode-go': [{ id: 'kimi-k2', name: 'Kimi' }] }),
     bridgeHandler: (url) => {
       if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
       if (url.endsWith('/relay')) {
-        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode', model: 'kimi-k2' } };
+        return { reason: 'ok', next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2' } };
       }
       return { ok: true };
     },

@@ -88,7 +88,7 @@ relay: {
   order: ["chatgpt", "opencode", "minimaxCn", "opendesign"],
   targets: {
     chatgpt?:   { route: "xlink-openai-chatgpt", model: string, reasoningEffort?: string },
-    opencode?:  { route: "opencode" | "opencode-go", model: string, reasoningEffort?: string },
+    opencode?:  { route: "opencode-go", model: string, reasoningEffort?: string },
     minimaxCn?: { route: "minimax-cn", model: string, reasoningEffort?: string }
   opendesign?: { route: "xlink-opendesign", model: string, reasoningEffort?: string }
   }
@@ -121,7 +121,7 @@ relay: {
 ### 5.2 Tauri 命令
 
 - `account_switch_set_relay(enabled, order, targets)` → 返回 `AccountSwitchDashboard`。
-- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn, opendesign: { usableAccounts, catalogOk, catalogReason } }, catalogs }`（当前配置 + 各厂商可用账号数 + 目录校验结果 + 最近一次握手目录）。
+- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn, opendesign: { usableAccounts, catalogOk, catalogReason } }, catalogs }`（当前配置 + 各厂商可用账号数 + 目录校验结果 + 合并后的模型目录）。
 - 命令注册到 `src-tauri/src/lib.rs` 与 capability 白名单。
 
 ### 5.3 握手扩展
@@ -129,10 +129,14 @@ relay: {
 插件在 `POST /v1/account-switch/handshake` 请求体上报各受管 route 的目录，桥存进 RuntimeState 并经 dashboard 提供给面板下拉：
 
 ```text
-catalogs: { "opencode": [{ id, name, efforts: [{ id, name }], defaultEffort? }], ... }
+catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? }], ... }
 ```
 
-插件用 `llm.listModels(route)` 与 `llm.resolveModelInfo(route, model)` 拼出这份数据；基础握手先发，目录在后台收集后补发一次握手，不阻塞自动切换就绪；桥不可用或目录缺失时面板退化为文本输入。
+插件用 `llm.listModels(route)` 与 `llm.resolveModelInfo(route, model)` 拼出这份数据；基础握手先发，目录在后台收集后补发一次握手，不阻塞自动切换就绪。面板始终用下拉选择模型与档位，不再提供手输：
+
+- 运行时握手目录非空时优先（包含用户 profile 覆盖与常用模型过滤）。
+- 工作台未运行或某路由目录缺失时，由 `account_switch/catalogs.rs` 用离线目录补齐：已安装内核自带的 `@earendil-works/pi-ai/dist/providers/data/{opencode-go,minimax-cn}.json`（按内核 `thinkingLevelMap` 规则生成档位与默认档位）、Shell 的 OpenAI 账号目录缓存/内置模型表、OpenDesign 路由声明的模型与档位。
+- 目录仍不可用时模型下拉禁用并显示「模型目录不可用」，不退回手输。
 
 握手上报的 relay 能力只有在 shell 探测到内核含 `agent/status` 且插件目录 API 可用时才成立；`credentials` 或 `llm` 服务晚就绪时都会补报握手。
 
@@ -155,7 +159,8 @@ catalogs: { "opencode": [{ id, name, efforts: [{ id, name }], defaultEffort? }],
 
 - 开关（默认关）。
 - 四个厂商（ChatGPT / OpenCode / MiniMax 国内站 / OpenDesign）的上下箭头排序（复用现有 `setProviderOrder` 的交互）。
-- 每个厂商的模型下拉与档位下拉；档位必填（模型没有 `efforts` 时留空），默认项标 `defaultEffort`，无默认项时默认选第一个档位；没配模型的厂商显示「未配置，不参与接力」。
+- 每个厂商的接力路由固定（ChatGPT `xlink-openai-chatgpt`、OpenCode 仅 `opencode-go`、MiniMax-CN `minimax-cn`、OpenDesign `xlink-opendesign`），不给路线下拉；旧状态里的 `opencode` Zen 接力目标在读取时自动归一到 `opencode-go`。
+- 每个厂商的模型下拉与档位下拉都来自内核目录；档位必填（模型没有 `efforts` 时留空），默认项标 `defaultEffort`，无默认项时默认选第一个档位；没配模型的厂商显示「未配置，不参与接力」。
 - 切换记录里显示 `relay-switched`：「A 额度用尽，已接力到 B」；任务结束复位不写切换记录。
 
 ## 8. 实施顺序
