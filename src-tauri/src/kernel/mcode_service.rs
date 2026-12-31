@@ -57,8 +57,13 @@ fn reconcile_previous_launch(config: &Config) {
 /// 启动尚未就绪的同一实例正被启动循环看管时，`status()` 不得抢先对账：
 /// 子进程在记录启动凭据后、下次 `try_wait` 前退出时，账本还没有预期退出
 /// 标记，对账会把它误报成运行期意外崩溃并清掉账本。
-fn should_defer_status_reconcile(active: Option<(&str, bool, bool)>, instance_id: &str) -> bool {
-    active.is_some_and(|(active_id, ready, stopped)| active_id == instance_id && !ready && !stopped)
+fn should_defer_status_reconcile(
+    active: Option<(&str, bool, bool, bool)>,
+    instance_id: &str,
+) -> bool {
+    active.is_some_and(|(active_id, ready, stopped, exited)| {
+        active_id == instance_id && !ready && !stopped && !exited
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -876,13 +881,18 @@ pub fn status() -> Result<McodeStatus, String> {
     if let Ok(Some(config)) = load_config() {
         let active = {
             let guard = crate::lock(running());
-            guard
-                .as_ref()
-                .map(|entry| (entry.config.instance_id.clone(), entry.ready, entry.stopped))
+            guard.as_ref().map(|entry| {
+                (
+                    entry.config.instance_id.clone(),
+                    entry.ready,
+                    entry.stopped,
+                    entry.exited,
+                )
+            })
         };
         let active_ref = active
             .as_ref()
-            .map(|(id, ready, stopped)| (id.as_str(), *ready, *stopped));
+            .map(|(id, ready, stopped, exited)| (id.as_str(), *ready, *stopped, *exited));
         if !should_defer_status_reconcile(active_ref, &config.instance_id) {
             reconcile_previous_launch(&config);
         }
@@ -2723,21 +2733,25 @@ mod tests {
     #[test]
     fn status_reconcile_defers_while_same_instance_is_still_starting() {
         assert!(should_defer_status_reconcile(
-            Some(("mcode-a", false, false)),
+            Some(("mcode-a", false, false, false)),
             "mcode-a"
         ));
         assert!(!should_defer_status_reconcile(
-            Some(("mcode-a", true, false)),
+            Some(("mcode-a", true, false, false)),
             "mcode-a"
         ));
         assert!(!should_defer_status_reconcile(
-            Some(("mcode-a", false, true)),
+            Some(("mcode-a", false, true, false)),
             "mcode-a"
         ));
         assert!(!should_defer_status_reconcile(
-            Some(("mcode-b", false, false)),
+            Some(("mcode-b", false, false, false)),
             "mcode-a"
         ));
+        assert!(
+            !should_defer_status_reconcile(Some(("mcode-a", false, false, true)), "mcode-a"),
+            "根进程已退出（清理残留失败）后不再豁免：残留进程随后崩溃仍要能上报"
+        );
         assert!(!should_defer_status_reconcile(None, "mcode-a"));
     }
 

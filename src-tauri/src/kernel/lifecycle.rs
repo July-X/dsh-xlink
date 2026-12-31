@@ -1689,7 +1689,10 @@ pub(crate) fn latest_log_write_epoch_ms(log_path: &Path) -> Option<u64> {
                 for entry in entries.flatten() {
                     let file_name = entry.file_name();
                     let file_name = file_name.to_string_lossy();
-                    if file_name.starts_with(prefix) && file_name.ends_with(".log") {
+                    // 候选文件自己的前缀必须与本实例完全相同：只按前缀开头匹配
+                    // 会把 id 以本实例名开头的另一个实例（如 `foo` 与 `foo-kernel`）
+                    // 的日志写入算成本实例的进度。
+                    if log_prefix_without_date(&file_name) == Some(prefix) {
                         candidates.push(entry.path());
                     }
                 }
@@ -5438,6 +5441,35 @@ mod restart_probe_tests {
         );
         drop(_guard);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn log_activity_ignores_another_instance_whose_id_extends_the_prefix() {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-log-activity-prefix-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp log dir");
+        let own = dir.join("dev-dsh-foo-kernel-2026-12-30.log");
+        let other = dir.join("dev-dsh-foo-kernel-kernel-2026-12-31.log");
+        std::fs::write(&own, "own day\n").expect("write own log");
+        let before = latest_log_write_epoch_ms(&own).expect("own log activity");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&other, "other instance progress\n").expect("write other log");
+        assert_eq!(
+            latest_log_write_epoch_ms(&own),
+            Some(before),
+            "另一个实例（id 以本实例名开头）的日志写入不能算作本实例的进度"
+        );
+        let same = dir.join("dev-dsh-foo-kernel-2026-12-31.log");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&same, "own next day\n").expect("write own next-day log");
+        assert!(
+            latest_log_write_epoch_ms(&own).is_some_and(|after| after > before),
+            "同一实例跨日的日志写入仍必须算作进度"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
