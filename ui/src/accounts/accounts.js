@@ -32,10 +32,10 @@ export const defaultRelay = () => ({
   order: [...RELAY_PROVIDERS],
   targets: {},
   providers: {
-    chatgpt: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
-    opencode: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
-    minimaxCn: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
-    opendesign: { usableAccounts: 0, catalogOk: true, catalogReason: '' },
+    chatgpt: { catalogOk: true, catalogReason: '' },
+    opencode: { catalogOk: true, catalogReason: '' },
+    minimaxCn: { catalogOk: true, catalogReason: '' },
+    opendesign: { catalogOk: true, catalogReason: '' },
   },
   catalogs: {},
 });
@@ -76,10 +76,32 @@ function normalizeRelayTarget(key, target) {
 
 function normalizeRelayProvider(info) {
   return {
-    usableAccounts: Number.isInteger(info?.usableAccounts) ? info.usableAccounts : 0,
     catalogOk: info?.catalogOk !== false,
     catalogReason: typeof info?.catalogReason === 'string' ? info.catalogReason : '',
   };
+}
+
+/// 把接力顺序里的 `source` 移到 `target` 前/后；与账号状态无关。
+export function moveRelayProvider(order, source, target, side = 'before') {
+  const next = Array.isArray(order) ? order.slice() : [];
+  if (!source || !target || source === target) return next;
+  const from = next.indexOf(source);
+  const to = next.indexOf(target);
+  if (from < 0 || to < 0) return next;
+  next.splice(from, 1);
+  const anchor = next.indexOf(target);
+  next.splice(anchor + (side === 'after' ? 1 : 0), 0, source);
+  return next;
+}
+
+/// 点击两张卡片之间的连线：交换相邻厂商的顺序。
+export function swapRelayProviders(order, left, right) {
+  const next = Array.isArray(order) ? order.slice() : [];
+  const i = next.indexOf(left);
+  const j = next.indexOf(right);
+  if (i < 0 || j < 0 || i === j) return next;
+  [next[i], next[j]] = [next[j], next[i]];
+  return next;
 }
 
 export function normalizeRelay(relay) {

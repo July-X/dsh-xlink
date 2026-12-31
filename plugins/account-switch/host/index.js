@@ -351,7 +351,6 @@ export function createAccountSwitchPlugin(deps = {}) {
             instance: bridge.instance,
             current: currentKey,
             visited: [...new Set([...state.visited, ...skipped])],
-            currentExhausted: true,
           });
         } catch {
           return false;

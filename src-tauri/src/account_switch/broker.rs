@@ -1,6 +1,5 @@
 //! AI 账号自动切换 broker：能力登记、同步 OpenCode Key、处理真实 `QUOTA` 切换。
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -813,45 +812,6 @@ fn next_switch_candidate(
     })
 }
 
-fn candidate_usable(
-    state: &SwitchState,
-    provider: Provider,
-    candidate: &CandidateInfo,
-    now: u64,
-) -> bool {
-    candidate.available
-        && !candidate.reauth_required
-        && !state
-            .paused_for(provider)
-            .iter()
-            .any(|id| id == &candidate.id)
-        && !state
-            .cooldowns_for(provider)
-            .get(&candidate.id)
-            .is_some_and(|until| *until > now)
-}
-
-pub(crate) fn usable_account_count(
-    state: &SwitchState,
-    provider: Provider,
-    candidates: &[CandidateInfo],
-    now: u64,
-) -> usize {
-    candidates
-        .iter()
-        .filter(|candidate| candidate_usable(state, provider, candidate, now))
-        .count()
-}
-
-fn has_usable_account(
-    state: &SwitchState,
-    provider: Provider,
-    candidates: &[CandidateInfo],
-    now: u64,
-) -> bool {
-    usable_account_count(state, provider, candidates, now) > 0
-}
-
 fn relay_order(state: &SwitchState) -> Vec<Provider> {
     let mut order = Vec::new();
     for token in &state.relay.order {
@@ -875,12 +835,10 @@ fn relay_order(state: &SwitchState) -> Vec<Provider> {
     order
 }
 
-fn relay_preflight(state: &SwitchState, current: Provider) -> Result<(), &'static str> {
+fn relay_preflight(state: &SwitchState) -> Result<(), &'static str> {
+    // 接力只看配置顺序与目标模型，不依赖任何账号池状态（可用数、暂停、冷却、冲突）。
     if !state.relay.enabled {
         return Err("relay-disabled");
-    }
-    if state.conflict_for(current).is_some() {
-        return Err("state-untrusted");
     }
     Ok(())
 }
@@ -889,10 +847,8 @@ fn scan_relay_targets(
     state: &SwitchState,
     sequence: &[Provider],
     visited: &[Provider],
-    usable: &dyn Fn(Provider) -> bool,
 ) -> (Result<(Provider, RelayTarget), &'static str>, Vec<Provider>) {
     let mut saw_unconfigured = false;
-    let mut saw_configured_unusable = false;
     let mut skipped_unconfigured = Vec::new();
     for &provider in sequence {
         if visited.contains(&provider) {
@@ -903,15 +859,9 @@ fn scan_relay_targets(
             skipped_unconfigured.push(provider);
             continue;
         };
-        if !usable(provider) {
-            saw_configured_unusable = true;
-            continue;
-        }
         return (Ok((provider, target.clone())), skipped_unconfigured);
     }
-    let reason = if saw_configured_unusable {
-        "no-usable-account"
-    } else if saw_unconfigured {
+    let reason = if saw_unconfigured {
         "no-target"
     } else {
         "all-visited"
@@ -919,49 +869,41 @@ fn scan_relay_targets(
     (Err(reason), skipped_unconfigured)
 }
 
-/// 任务结束回到环首：忽略 current 之后的游标，仍先检查开关与状态可信度。
+/// 任务结束回到环首：忽略 current 之后的游标，仍先检查开关。
 fn first_relay_scan(
     state: &SwitchState,
-    current: Provider,
     visited: &[Provider],
-    usable: &dyn Fn(Provider) -> bool,
 ) -> (Result<(Provider, RelayTarget), &'static str>, Vec<Provider>) {
-    if let Err(reason) = relay_preflight(state, current) {
+    if let Err(reason) = relay_preflight(state) {
         return (Err(reason), Vec::new());
     }
     let order = relay_order(state);
-    scan_relay_targets(state, &order, visited, usable)
+    scan_relay_targets(state, &order, visited)
 }
 
 #[allow(dead_code, reason = "接力纯判定，供单测直接验证环与 visited 语义")]
 pub(crate) fn first_relay_target(
     state: &SwitchState,
-    current: Provider,
     visited: &[Provider],
-    usable: &dyn Fn(Provider) -> bool,
 ) -> Result<(Provider, RelayTarget), &'static str> {
-    first_relay_scan(state, current, visited, usable).0
+    first_relay_scan(state, visited).0
 }
 
-/// 接力纯判定：当前厂商可用则不动，否则只向后找，不回绕。
+/// 接力纯判定：只向后找下一个已配模型的厂商，不回绕。
 fn next_relay_scan(
     state: &SwitchState,
     current: Provider,
     visited: &[Provider],
-    usable: &dyn Fn(Provider) -> bool,
 ) -> (Result<(Provider, RelayTarget), &'static str>, Vec<Provider>) {
-    if let Err(reason) = relay_preflight(state, current) {
+    if let Err(reason) = relay_preflight(state) {
         return (Err(reason), Vec::new());
-    }
-    if usable(current) {
-        return (Err("current-usable"), Vec::new());
     }
     let order = relay_order(state);
     let start = order
         .iter()
         .position(|provider| *provider == current)
         .map_or(order.len(), |index| index + 1);
-    scan_relay_targets(state, &order[start..], visited, usable)
+    scan_relay_targets(state, &order[start..], visited)
 }
 
 #[allow(dead_code, reason = "接力纯判定，供单测直接验证环与 visited 语义")]
@@ -969,9 +911,8 @@ pub(crate) fn next_relay_target(
     state: &SwitchState,
     current: Provider,
     visited: &[Provider],
-    usable: &dyn Fn(Provider) -> bool,
 ) -> Result<(Provider, RelayTarget), &'static str> {
-    next_relay_scan(state, current, visited, usable).0
+    next_relay_scan(state, current, visited).0
 }
 
 #[derive(Deserialize)]
@@ -984,8 +925,6 @@ struct RelayRequest {
     visited: Vec<String>,
     #[serde(default)]
     reset: bool,
-    #[serde(default)]
-    current_exhausted: bool,
 }
 
 fn relay_next_json(provider: Provider, target: &RelayTarget) -> serde_json::Value {
@@ -1015,7 +954,6 @@ fn relay_at(
     scope: &str,
     body: &[u8],
     state_path: &Path,
-    usable: &dyn Fn(&SwitchState, Provider) -> bool,
     now: u64,
     save: &dyn Fn(&Path, &SwitchState) -> Result<(), String>,
 ) -> (serde_json::Value, Option<Provider>) {
@@ -1042,16 +980,10 @@ fn relay_at(
     let Ok(mut st) = state::load_state(state_path) else {
         return (serde_json::json!({ "reason": "state-untrusted" }), None);
     };
-    let selection = {
-        let current_exhausted = req.current_exhausted && !req.reset;
-        let usable_provider = |provider: Provider| {
-            !(current_exhausted && provider == current) && usable(&st, provider)
-        };
-        if req.reset {
-            first_relay_scan(&st, current, &visited, &usable_provider)
-        } else {
-            next_relay_scan(&st, current, &visited, &usable_provider)
-        }
+    let selection = if req.reset {
+        first_relay_scan(&st, &visited)
+    } else {
+        next_relay_scan(&st, current, &visited)
     };
     let (selection, skipped) = selection;
     let (next_provider, target) = match selection {
@@ -1085,67 +1017,9 @@ fn relay_at(
     (response, Some(next_provider))
 }
 
-fn relay_candidates(provider: Provider, mode: &str) -> Vec<CandidateInfo> {
-    match provider {
-        Provider::Chatgpt => flow::SwitchVault::load(
-            &flow::shell_flow_paths(),
-            mode,
-            crate::openai::vault::keyring_get,
-        )
-        .ok()
-        .flatten()
-        .map(|vault| chatgpt_candidates(&vault.snapshot()))
-        .unwrap_or_default(),
-        Provider::Opencode | Provider::MinimaxCn | Provider::Opendesign => {
-            let kind = provider.vault_kind().expect("API Key 池必须有 vault");
-            opencode_vault::load_accounts_with_kind(
-                kind,
-                &opencode_vault::vault_file_for(kind),
-                mode,
-                &crate::shell::paths::xlink_home(),
-                crate::openai::vault::keyring_get,
-            )
-            .map(|accounts| vault_candidates(&accounts))
-            .unwrap_or_default()
-        }
-    }
-}
-
 pub(crate) fn handle_relay(scope: &str, body: &[u8]) -> serde_json::Value {
-    let (response, next) = {
-        // 固定 provider → state 的全局锁序，避免与命令层/其他 broker 路由互锁。
-        let _guards: Vec<_> = [
-            Provider::Chatgpt,
-            Provider::Opencode,
-            Provider::MinimaxCn,
-            Provider::Opendesign,
-        ]
-        .into_iter()
-        .map(|provider| {
-            provider_lock(provider)
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-        })
-        .collect();
-        let mode = crate::shell::settings::current_mode().as_str().to_string();
-        let now = now_ms();
-        let cache = RefCell::new(HashMap::<Provider, Vec<CandidateInfo>>::new());
-        let usable = |st: &SwitchState, provider: Provider| {
-            let mut cache = cache.borrow_mut();
-            let candidates = cache
-                .entry(provider)
-                .or_insert_with(|| relay_candidates(provider, &mode));
-            has_usable_account(st, provider, candidates, now)
-        };
-        relay_at(
-            scope,
-            body,
-            &state::state_file(),
-            &usable,
-            now,
-            &state::save_state,
-        )
-    };
+    let now = now_ms();
+    let (response, next) = relay_at(scope, body, &state::state_file(), now, &state::save_state);
     if let Some(provider) = next {
         emit_changed(Some(provider));
     }
@@ -4057,21 +3931,16 @@ mod tests {
     fn relay_ring_moves_from_minimax_to_opendesign_and_stops_at_tail() {
         let mut st = full_relay_state();
         st.relay.targets.opendesign = Some(relay_target("xlink-opendesign", "od-model"));
-        let (next, target) = next_relay_target(&st, Provider::MinimaxCn, &[], &|p| {
-            p == Provider::Opendesign
-        })
-        .unwrap();
+        let (next, target) = next_relay_target(&st, Provider::MinimaxCn, &[]).unwrap();
         assert_eq!(next, Provider::Opendesign);
         assert_eq!(next.config_key(), "opendesign");
         assert_eq!(target.route, "xlink-opendesign");
         assert_eq!(target.model, "od-model");
         assert_eq!(
-            next_relay_target(&st, Provider::Opendesign, &[], &|_| false).unwrap_err(),
+            next_relay_target(&st, Provider::Opendesign, &[]).unwrap_err(),
             "all-visited"
         );
-        let (first, _) =
-            first_relay_target(&st, Provider::Opendesign, &[], &|p| p == Provider::Chatgpt)
-                .unwrap();
+        let (first, _) = first_relay_target(&st, &[]).unwrap();
         assert_eq!(first, Provider::Chatgpt);
     }
 
@@ -4080,33 +3949,23 @@ mod tests {
         let mut st = full_relay_state();
         st.relay.enabled = false;
         assert_eq!(
-            next_relay_target(&st, Provider::Chatgpt, &[], &|_| true).unwrap_err(),
+            next_relay_target(&st, Provider::Chatgpt, &[]).unwrap_err(),
             "relay-disabled"
         );
-        assert_eq!(
-            first_relay_target(&st, Provider::Chatgpt, &[], &|_| true).unwrap_err(),
-            "relay-disabled"
-        );
+        assert_eq!(first_relay_target(&st, &[]).unwrap_err(), "relay-disabled");
 
         let st = full_relay_state();
-        assert_eq!(
-            next_relay_target(&st, Provider::Chatgpt, &[], &|p| p == Provider::Chatgpt)
-                .unwrap_err(),
-            "current-usable"
-        );
-        let (next, target) =
-            next_relay_target(&st, Provider::Chatgpt, &[], &|p| p == Provider::Opencode).unwrap();
+        let (next, target) = next_relay_target(&st, Provider::Chatgpt, &[]).unwrap();
         assert_eq!(next, Provider::Opencode);
         assert_eq!(target.route, "opencode-go");
         assert_eq!(target.model, "oc-model");
 
-        let (next, target) =
-            next_relay_target(&st, Provider::Opencode, &[], &|p| p == Provider::MinimaxCn).unwrap();
+        let (next, target) = next_relay_target(&st, Provider::Opencode, &[]).unwrap();
         assert_eq!(next, Provider::MinimaxCn);
         assert_eq!(next.config_key(), "minimaxCn");
         assert_eq!(target.route, "minimax-cn");
         assert_eq!(
-            next_relay_target(&st, Provider::MinimaxCn, &[], &|_| false).unwrap_err(),
+            next_relay_target(&st, Provider::MinimaxCn, &[]).unwrap_err(),
             "no-target",
             "尾部的 OpenDesign 未配置 target，跳过它后按未配置目标分类"
         );
@@ -4115,7 +3974,6 @@ mod tests {
                 &st,
                 Provider::Chatgpt,
                 &[Provider::Opencode, Provider::MinimaxCn],
-                &|_| false,
             )
             .unwrap_err(),
             "no-target"
@@ -4125,56 +3983,51 @@ mod tests {
         partial.relay.targets.opencode = None;
         partial.relay.targets.minimax_cn = None;
         assert_eq!(
-            next_relay_target(&partial, Provider::Chatgpt, &[], &|p| p
-                != Provider::Chatgpt)
-            .unwrap_err(),
+            next_relay_target(&partial, Provider::Chatgpt, &[]).unwrap_err(),
             "no-target"
         );
         partial.relay.targets.minimax_cn = Some(relay_target("minimax-cn", "mm-model"));
-        let (next, _) = next_relay_target(&partial, Provider::Chatgpt, &[], &|p| {
-            p == Provider::MinimaxCn
-        })
-        .unwrap();
+        let (next, _) = next_relay_target(&partial, Provider::Chatgpt, &[]).unwrap();
         assert_eq!(
             next,
             Provider::MinimaxCn,
             "未配置 target 的 OpenCode 应跳过"
         );
-        assert_eq!(
-            next_relay_target(&st, Provider::Chatgpt, &[], &|_| false).unwrap_err(),
-            "no-usable-account"
-        );
+
+        let mut accounts_off = full_relay_state();
+        accounts_off.paused.opencode = vec!["oc-paused".into()];
+        accounts_off
+            .cooldowns
+            .opencode
+            .insert("oc-cool".into(), u64::MAX);
+        accounts_off.opencode_conflict = Some("conflict".into());
+        let (next, target) = next_relay_target(&accounts_off, Provider::Chatgpt, &[]).unwrap();
+        assert_eq!(next, Provider::Opencode);
+        assert_eq!(target.model, "oc-model", "接力不受账号池状态影响");
     }
 
     #[test]
-    fn relay_refuses_untrusted_state_and_reset_restarts_at_head() {
+    fn relay_ignores_account_state_and_reset_restarts_at_head() {
         let mut st = full_relay_state();
         st.opencode_conflict = Some("conflict".into());
-        assert_eq!(
-            next_relay_target(&st, Provider::Opencode, &[], &|_| true).unwrap_err(),
-            "state-untrusted"
-        );
+        let (next, _) = next_relay_target(&st, Provider::Opencode, &[]).unwrap();
+        assert_eq!(next, Provider::MinimaxCn);
         let reset = full_relay_state();
-        let (next, _) = first_relay_target(&reset, Provider::MinimaxCn, &[], &|_| true).unwrap();
+        let (next, _) = first_relay_target(&reset, &[]).unwrap();
         assert_eq!(next, Provider::Chatgpt);
         assert_eq!(
-            first_relay_target(&reset, Provider::MinimaxCn, &[Provider::Chatgpt], &|_| true)
-                .unwrap()
-                .0,
+            first_relay_target(&reset, &[Provider::Chatgpt]).unwrap().0,
             Provider::Opencode
         );
         let mut disabled = reset.clone();
         disabled.relay.enabled = false;
         assert_eq!(
-            first_relay_target(&disabled, Provider::MinimaxCn, &[], &|_| true).unwrap_err(),
+            first_relay_target(&disabled, &[]).unwrap_err(),
             "relay-disabled"
         );
         assert_eq!(
-            first_relay_target(&reset, Provider::Chatgpt, &[], &|_| true)
-                .map(|(p, _)| p)
-                .unwrap(),
-            Provider::Chatgpt,
-            "reset 忽略 current-usable，直接回到环首"
+            first_relay_target(&reset, &[]).map(|(p, _)| p).unwrap(),
+            Provider::Chatgpt
         );
     }
 
@@ -4193,15 +4046,7 @@ mod tests {
         })
         .to_string();
         let now = 4242u64;
-        let usable = |_: &SwitchState, provider: Provider| provider == Provider::Opencode;
-        let (response, next) = relay_at(
-            scope,
-            body.as_bytes(),
-            &path,
-            &usable,
-            now,
-            &state::save_state,
-        );
+        let (response, next) = relay_at(scope, body.as_bytes(), &path, now, &state::save_state);
         assert_eq!(response["reason"], "ok");
         assert_eq!(response["next"]["provider"], "opencode");
         assert_eq!(response["next"]["route"], "opencode-go");
@@ -4219,7 +4064,7 @@ mod tests {
         assert_eq!(saved.history[0], record);
 
         let before = std::fs::read(&path).unwrap();
-        let (failed, emitted) = relay_at(scope, body.as_bytes(), &path, &usable, 5000, &|_, _| {
+        let (failed, emitted) = relay_at(scope, body.as_bytes(), &path, 5000, &|_, _| {
             Err("disk full".into())
         });
         assert_eq!(failed["reason"], "state-untrusted");
@@ -4243,14 +4088,7 @@ mod tests {
             "reset": true
         })
         .to_string();
-        let (response, next) = relay_at(
-            scope,
-            body.as_bytes(),
-            &path,
-            &|_, _| true,
-            77,
-            &state::save_state,
-        );
+        let (response, next) = relay_at(scope, body.as_bytes(), &path, 77, &state::save_state);
         assert_eq!(response["reason"], "ok");
         assert_eq!(response["next"]["provider"], "opencode");
         assert_eq!(next, Some(Provider::Opencode));
@@ -4266,14 +4104,7 @@ mod tests {
             "reset": true
         })
         .to_string();
-        let (response, next) = relay_at(
-            scope,
-            same_head.as_bytes(),
-            &path,
-            &|_, _| true,
-            78,
-            &state::save_state,
-        );
+        let (response, next) = relay_at(scope, same_head.as_bytes(), &path, 78, &state::save_state);
         assert_eq!(response["reason"], "current-usable");
         assert!(response.get("next").is_none());
         assert_eq!(next, None);
@@ -4301,7 +4132,6 @@ mod tests {
                 scope,
                 body.to_string().as_bytes(),
                 &path,
-                &|_, _| true,
                 1,
                 &state::save_state,
             );
@@ -4311,44 +4141,28 @@ mod tests {
         let broken = dir.join("broken.json");
         std::fs::write(&broken, "{broken").unwrap();
         let body = serde_json::json!({"instance":scope,"current":"chatgpt"}).to_string();
-        let (response, next) = relay_at(
-            scope,
-            body.as_bytes(),
-            &broken,
-            &|_, _| true,
-            1,
-            &state::save_state,
-        );
+        let (response, next) = relay_at(scope, body.as_bytes(), &broken, 1, &state::save_state);
         assert_eq!(response["reason"], "state-untrusted");
         assert_eq!(next, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn relay_at_treats_exhausted_current_and_reports_unconfigured_skips() {
+    fn relay_at_reports_unconfigured_skips_without_account_gate() {
         let dir = crate::shell::paths::test_helpers::temp_dir("relay-exhausted");
         let path = dir.join("state.json");
         let mut st = full_relay_state();
         st.relay.targets.opencode = None;
+        st.paused.chatgpt = vec!["sub-1".into()];
+        st.cooldowns.minimax_cn.insert("mm-1".into(), u64::MAX);
         state::save_state(&path, &st).unwrap();
         let scope = "dsh:relay-exhausted";
-        let usable = |_: &SwitchState, provider: Provider| {
-            matches!(provider, Provider::Chatgpt | Provider::MinimaxCn)
-        };
         let body = serde_json::json!({
             "instance": scope,
             "current": "chatgpt",
-            "currentExhausted": true
         })
         .to_string();
-        let (response, next) = relay_at(
-            scope,
-            body.as_bytes(),
-            &path,
-            &usable,
-            9,
-            &state::save_state,
-        );
+        let (response, next) = relay_at(scope, body.as_bytes(), &path, 9, &state::save_state);
         assert_eq!(response["reason"], "ok");
         assert_eq!(response["next"]["provider"], "minimaxCn");
         assert_eq!(response["skipped"], serde_json::json!(["opencode"]));
@@ -4356,66 +4170,17 @@ mod tests {
 
         let mut st = full_relay_state();
         st.relay.targets.opencode = None;
+        st.relay.targets.minimax_cn = None;
         state::save_state(&path, &st).unwrap();
         let body = serde_json::json!({ "instance": scope, "current": "chatgpt" }).to_string();
-        let unusable = |_: &SwitchState, _: Provider| false;
-        let (response, next) = relay_at(
-            scope,
-            body.as_bytes(),
-            &path,
-            &unusable,
-            10,
-            &state::save_state,
-        );
-        assert_eq!(response["reason"], "no-usable-account");
+        let (response, next) = relay_at(scope, body.as_bytes(), &path, 10, &state::save_state);
+        assert_eq!(response["reason"], "no-target");
         assert_eq!(
             response["skipped"],
-            serde_json::json!(["opencode", "opendesign"])
+            serde_json::json!(["opencode", "minimaxCn", "opendesign"])
         );
         assert_eq!(next, None);
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn usable_account_count_applies_pause_cooldown_reauth_and_availability() {
-        let mut st = SwitchState::default();
-        st.paused.chatgpt = vec!["paused".into()];
-        st.cooldowns.chatgpt.insert("cooling".into(), 101);
-        let candidates = vec![
-            CandidateInfo {
-                id: "ok".into(),
-                available: true,
-                reauth_required: false,
-            },
-            CandidateInfo {
-                id: "paused".into(),
-                available: true,
-                reauth_required: false,
-            },
-            CandidateInfo {
-                id: "reauth".into(),
-                available: true,
-                reauth_required: true,
-            },
-            CandidateInfo {
-                id: "cooling".into(),
-                available: true,
-                reauth_required: false,
-            },
-            CandidateInfo {
-                id: "missing".into(),
-                available: false,
-                reauth_required: false,
-            },
-        ];
-        assert_eq!(
-            usable_account_count(&st, Provider::Chatgpt, &candidates, 100),
-            1
-        );
-        assert_eq!(
-            usable_account_count(&st, Provider::Chatgpt, &candidates, 101),
-            2
-        );
     }
 
     #[test]

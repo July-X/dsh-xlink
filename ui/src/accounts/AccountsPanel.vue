@@ -17,6 +17,7 @@ import {
   importCurrentKey,
   loadAccounts,
   logoutAllChatgpt,
+  moveRelayProvider,
   reauthChatgptAccount,
   refreshChatgptCatalog,
   removeChatgptAccount,
@@ -30,6 +31,7 @@ import {
   setProviderOrder,
   setRelay,
   setUsageGuard,
+  swapRelayProviders,
   switchChatgptAccount,
   switchKeyAccount,
   startOpendesignLogin,
@@ -43,7 +45,7 @@ const POLICY_TIP =
   '每个厂商最多配置 2 个账号。默认在请求遇到额度用尽时自动切换；开启「按用量提前切换」后，OpenCode、MiniMax 国内站与 OpenDesign 的当前号达到 5h / 7d（周）阈值就换到剩余额度最多的号，换过去的号用到额度用尽再换下一个。跨厂商接力默认关闭，开启后按顺序在额度用尽时接力到下一厂商的已配置模型；不自动改模型。';
 
 const RELAY_TIP =
-  '默认关闭。开启后，当前厂商没有可用账号时按顺序接力到下一个已配置模型的厂商，任务结束回到环首第一个可用厂商；手动改模型后不再接力或切回。';
+  '默认关闭。开启后，当前厂商模型额度用尽时按顺序接力到下一个已配置模型的厂商，任务结束回到环首第一个已配置模型的厂商；与账号池可用数无关，手动改模型后不再接力或切回。';
 
 const REASON_LABELS = {
   'quota-switched': '额度用尽，已自动切换',
@@ -65,6 +67,13 @@ const PROVIDER_LABELS = {
   minimax_cn: 'MiniMax（国内站）',
   minimaxCn: 'MiniMax（国内站）',
   opendesign: 'OpenDesign',
+};
+
+const RELAY_LOGO_IDS = {
+  chatgpt: 'openai_codex',
+  opencode: 'opencode_go',
+  minimaxCn: 'minimax_cn',
+  opendesign: 'opendesign',
 };
 
 const KEY_SECTIONS = [
@@ -149,6 +158,9 @@ const addSection = ref(KEY_SECTIONS[0]);
 const renameOpen = ref(false);
 const renameTarget = ref(null);
 const renameAlias = ref('');
+const relayDragProvider = ref('');
+const relayDropProvider = ref('');
+const relayDropSide = ref('before');
 const odLogin = ref({
   open: false,
   starting: false,
@@ -467,7 +479,25 @@ function relayTarget(key) {
 }
 
 function relayProviderInfo(key) {
-  return accountsStore.relay?.providers?.[key] || { usableAccounts: 0, catalogOk: true, catalogReason: '' };
+  return accountsStore.relay?.providers?.[key] || { catalogOk: true, catalogReason: '' };
+}
+
+function relayLogo(key) {
+  const id = RELAY_LOGO_IDS[key];
+  return id ? providerLogo(id) : '';
+}
+
+function relayCardClass(provider) {
+  const classes = [];
+  if (relayDragProvider.value === provider) classes.push('is-dragging');
+  if (
+    relayDropProvider.value === provider
+    && relayDragProvider.value
+    && relayDragProvider.value !== provider
+  ) {
+    classes.push(relayDropSide.value === 'after' ? 'is-drop-after' : 'is-drop-before');
+  }
+  return classes;
 }
 
 function relayRoute(key) {
@@ -547,13 +577,75 @@ async function onRelayToggle(enabled) {
   await saveRelay({ enabled: Boolean(enabled) });
 }
 
-async function moveRelayRow(index, delta) {
-  const target = index + delta;
-  const order = relayOrderList().slice();
-  if (target < 0 || target >= order.length) return;
-  const [moved] = order.splice(index, 1);
-  order.splice(target, 0, moved);
+function onRelayDragStart(provider, event) {
+  if (accountsStore.busy || relayUnsupported()) {
+    event?.preventDefault?.();
+    return;
+  }
+  // 从下拉框/按钮上按下时保留原生交互，拖拽从卡片空白或拖拽把手开始。
+  const startTarget = event?.target;
+  if (startTarget?.closest?.('.el-select, .el-input, button, input')) {
+    event?.preventDefault?.();
+    return;
+  }
+  relayDragProvider.value = provider;
+  relayDropProvider.value = '';
+  try {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', provider);
+  } catch {
+    // 某些合成事件没有 dataTransfer；排序状态仍保存在组件里。
+  }
+}
+
+function onRelayDragOver(provider, event) {
+  if (!relayDragProvider.value) return;
+  event?.preventDefault?.();
+  if (relayDragProvider.value === provider) {
+    relayDropProvider.value = '';
+    return;
+  }
+  relayDropProvider.value = provider;
+  let side = 'before';
+  try {
+    const rect = event.currentTarget.getBoundingClientRect();
+    side = event.clientX >= rect.left + rect.width / 2 ? 'after' : 'before';
+  } catch {
+    // 没有几何信息时按插到目标前面处理。
+  }
+  relayDropSide.value = side;
+  try {
+    event.dataTransfer.dropEffect = 'move';
+  } catch {
+    // 同上，合成事件兼容。
+  }
+}
+
+function onRelayDragLeave(provider, event) {
+  const related = event?.relatedTarget;
+  if (related && event.currentTarget?.contains?.(related)) return;
+  if (relayDropProvider.value === provider) relayDropProvider.value = '';
+}
+
+function onRelayDragEnd() {
+  relayDragProvider.value = '';
+  relayDropProvider.value = '';
+  relayDropSide.value = 'before';
+}
+
+async function onRelayDrop(provider, event) {
+  event?.preventDefault?.();
+  const source = relayDragProvider.value;
+  const side = relayDropProvider.value === provider ? relayDropSide.value : 'before';
+  onRelayDragEnd();
+  if (!source || source === provider || accountsStore.busy) return;
+  const order = moveRelayProvider(relayOrderList(), source, provider, side);
   await saveRelay({ order });
+}
+
+async function swapRelayOrder(left, right) {
+  if (accountsStore.busy) return;
+  await saveRelay({ order: swapRelayProviders(relayOrderList(), left, right) });
 }
 
 async function onRelayModelChange(key, modelId) {
@@ -679,48 +771,82 @@ async function onSubmitAdd({ label, apiKey }) {
           <span v-if="relayUnsupported()" class="accounts-relay__unsupported">
             当前内核不支持跨厂商接力，请更新内核后再开启
           </span>
+          <span v-else class="accounts-relay__hint">拖拽卡片调整顺序 · 点击连线交换相邻</span>
         </div>
-        <ul class="accounts-relay__list" role="list">
-          <li v-for="(provider, index) in relayOrderList()" :key="provider" class="accounts-relay__row">
-            <div class="accounts-relay__provider">
-              <span class="accounts-relay__name">{{ PROVIDER_LABELS[provider] || provider }}</span>
-              <span class="accounts-relay__meta">可用账号 {{ relayProviderInfo(provider).usableAccounts }}</span>
-              <span v-if="relayProviderInfo(provider).catalogOk === false" class="accounts-relay__warn">
-                目录校验失败：{{ relayProviderInfo(provider).catalogReason || '目标不可用' }}
-              </span>
+        <div class="accounts-relay__flow" role="list" aria-label="跨厂商接力顺序">
+          <div
+            v-for="(provider, index) in relayOrderList()"
+            :key="provider"
+            class="accounts-relay__node"
+            role="listitem"
+          >
+            <div
+              class="accounts-relay__card"
+              :class="relayCardClass(provider)"
+              draggable="true"
+              @dragstart="(event) => onRelayDragStart(provider, event)"
+              @dragover="(event) => onRelayDragOver(provider, event)"
+              @dragleave="(event) => onRelayDragLeave(provider, event)"
+              @drop="(event) => onRelayDrop(provider, event)"
+              @dragend="onRelayDragEnd"
+            >
+              <div class="accounts-relay__card-head">
+                <span class="accounts-relay__grip" aria-hidden="true">⋮⋮</span>
+                <span v-if="relayLogo(provider)" class="accounts-relay__logo" aria-hidden="true">
+                  <img class="accounts-relay__logo-img" :src="relayLogo(provider)" alt="" />
+                </span>
+                <span class="accounts-relay__name">{{ PROVIDER_LABELS[provider] || provider }}</span>
+              </div>
+              <div class="accounts-relay__config">
+                <el-select
+                  :model-value="relayTarget(provider)?.model || ''"
+                  size="small"
+                  clearable
+                  filterable
+                  :disabled="!relayModels(provider)"
+                  :placeholder="relayModels(provider) ? '选择模型' : '模型目录不可用'"
+                  :title="!relayModels(provider) ? '模型目录不可用：请启动工作台后重试' : ''"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
+                  @change="(model) => onRelayModelChange(provider, model)"
+                >
+                  <el-option v-for="model in relayModels(provider) || []" :key="model.id" :label="relayModelLabel(model)" :value="model.id" />
+                </el-select>
+                <el-select
+                  v-if="relayEfforts(provider).length > 0"
+                  :model-value="relayTarget(provider)?.reasoningEffort || ''"
+                  size="small"
+                  placeholder="思考档位"
+                  :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
+                  @change="(effort) => onRelayEffortChange(provider, effort)"
+                >
+                  <el-option v-for="effort in relayEfforts(provider)" :key="effort.id" :label="relayEffortLabel(provider, effort)" :value="effort.id" />
+                </el-select>
+                <span
+                  v-if="relayProviderInfo(provider).catalogOk === false"
+                  class="accounts-relay__warn"
+                  :title="relayProviderInfo(provider).catalogReason || '目标不可用'"
+                >
+                  目录校验失败
+                </span>
+                <span v-else-if="!relayTarget(provider)?.model" class="accounts-relay__empty">未配置，不参与接力</span>
+              </div>
             </div>
-            <div class="accounts-relay__config">
-              <el-select
-                :model-value="relayTarget(provider)?.model || ''"
-                size="small"
-                clearable
-                filterable
-                :disabled="!relayModels(provider)"
-                :placeholder="relayModels(provider) ? '选择模型' : '模型目录不可用'"
-                :title="!relayModels(provider) ? '模型目录不可用：请启动工作台后重试' : ''"
-                :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
-                @change="(model) => onRelayModelChange(provider, model)"
-              >
-                <el-option v-for="model in relayModels(provider) || []" :key="model.id" :label="relayModelLabel(model)" :value="model.id" />
-              </el-select>
-              <el-select
-                v-if="relayEfforts(provider).length > 0"
-                :model-value="relayTarget(provider)?.reasoningEffort || ''"
-                size="small"
-                placeholder="思考档位"
-                :aria-label="`${PROVIDER_LABELS[provider] || provider} 思考档位`"
-                @change="(effort) => onRelayEffortChange(provider, effort)"
-              >
-                <el-option v-for="effort in relayEfforts(provider)" :key="effort.id" :label="relayEffortLabel(provider, effort)" :value="effort.id" />
-              </el-select>
-              <span v-if="!relayTarget(provider)?.model" class="accounts-relay__empty">未配置，不参与接力</span>
-            </div>
-            <span class="accounts-relay__reorder">
-              <el-button size="small" text :icon="ArrowUp" :disabled="index === 0 || accountsStore.busy" title="上移" :aria-label="`将接力 ${PROVIDER_LABELS[provider] || provider} 上移`" @click="moveRelayRow(index, -1)" />
-              <el-button size="small" text :icon="ArrowDown" :disabled="index === relayOrderList().length - 1 || accountsStore.busy" title="下移" :aria-label="`将接力 ${PROVIDER_LABELS[provider] || provider} 下移`" @click="moveRelayRow(index, 1)" />
-            </span>
-          </li>
-        </ul>
+            <button
+              v-if="index < relayOrderList().length - 1"
+              type="button"
+              class="accounts-relay__link"
+              :disabled="accountsStore.busy"
+              :title="`点击交换 ${PROVIDER_LABELS[provider] || provider} 与 ${PROVIDER_LABELS[relayOrderList()[index + 1]] || relayOrderList()[index + 1]}的顺序`"
+              :aria-label="`交换 ${PROVIDER_LABELS[provider] || provider} 与 ${PROVIDER_LABELS[relayOrderList()[index + 1]] || relayOrderList()[index + 1]}的接力顺序`"
+              @click="swapRelayOrder(provider, relayOrderList()[index + 1])"
+            >
+              <svg class="accounts-relay__link-svg" viewBox="0 0 34 12" aria-hidden="true">
+                <path class="accounts-relay__link-line" d="M1 6 H29" />
+                <path class="accounts-relay__link-head" d="M25 1.5 L31.5 6 L25 10.5" />
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
       <el-alert
         v-if="accountsStore.readError || accountsStore.error || accountsStore.lastError"
@@ -1593,83 +1719,195 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   overflow-wrap: anywhere;
 }
 
-.accounts-relay__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.accounts-relay__hint {
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.accounts-relay__flow {
   display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 2px;
+}
+
+.accounts-relay__node {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 220px;
+}
+
+.accounts-relay__card {
+  display: flex;
+  flex: 1 1 132px;
   flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 8px;
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-control);
-  overflow: hidden;
+  cursor: grab;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
 }
 
-.accounts-relay__row {
+.accounts-relay__card:hover {
+  border-color: var(--border);
+}
+
+.accounts-relay__card:active {
+  cursor: grabbing;
+}
+
+.accounts-relay__card.is-dragging {
+  opacity: 0.45;
+}
+
+.accounts-relay__card.is-drop-before {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.accounts-relay__card.is-drop-after {
+  border-color: var(--accent);
+  box-shadow: inset -3px 0 0 var(--accent);
+}
+
+.accounts-relay__card-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 5px 10px;
-  border-top: 1px solid var(--border-soft);
+  gap: 5px;
   min-width: 0;
 }
 
-.accounts-relay__row:first-child {
-  border-top: none;
+.accounts-relay__grip {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--fs-2);
+  line-height: 1;
+  letter-spacing: -2px;
+  user-select: none;
 }
 
-.accounts-relay__provider {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  min-width: 150px;
-  flex: 0 1 auto;
+.accounts-relay__logo {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.accounts-relay__logo-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
 }
 
 .accounts-relay__name {
+  min-width: 0;
+  overflow: hidden;
   font-size: var(--fs-4);
   font-weight: 500;
   white-space: nowrap;
-}
-
-.accounts-relay__meta {
-  font-size: var(--fs-2);
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .accounts-relay__config {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
 .accounts-relay__config :deep(.el-select),
 .accounts-relay__config :deep(.el-input) {
-  width: 132px;
+  width: 100%;
+}
+
+.accounts-relay__config .accounts-relay__warn,
+.accounts-relay__empty {
+  overflow: hidden;
+  font-size: var(--fs-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .accounts-relay__empty {
-  font-size: var(--fs-2);
   color: var(--text-muted);
-  white-space: nowrap;
 }
 
-.accounts-relay__reorder {
+.accounts-relay__link {
   display: inline-flex;
   align-items: center;
-  margin-left: auto;
-  opacity: 0.62;
+  justify-content: center;
+  align-self: center;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 24px;
+  padding: 0 3px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.16s ease, transform 0.16s ease;
 }
 
-.accounts-relay__reorder :deep(.el-button) {
-  padding: 4px;
+.accounts-relay__link:hover:not(:disabled),
+.accounts-relay__link:focus-visible {
+  color: var(--accent);
+}
+
+.accounts-relay__link:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.accounts-relay__link-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.accounts-relay__link-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.accounts-relay__link-head {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (max-width: 640px) {
+  .accounts-relay__flow {
+    flex-direction: column;
+  }
+
+  .accounts-relay__node {
+    flex-direction: column;
+    width: 100%;
+    max-width: none;
+  }
+
+  .accounts-relay__card {
+    width: 100%;
+  }
+
+  .accounts-relay__link {
+    width: 24px;
+    height: 22px;
+    margin: 2px 0;
+    transform: rotate(90deg);
+  }
 }
 
 .accounts-instances {
@@ -1965,6 +2203,8 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
   .accounts-row__reorder,
   .accounts-row__remove,
   .accounts-guard__thresholds,
+  .accounts-relay__card,
+  .accounts-relay__link,
   .accounts-action-danger {
     transition: none;
   }

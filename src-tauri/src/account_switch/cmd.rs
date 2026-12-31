@@ -64,7 +64,6 @@ pub struct OpencodeSection {
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RelayProviderStatus {
-    pub usable_accounts: usize,
     pub catalog_ok: bool,
     pub catalog_reason: Option<&'static str>,
 }
@@ -273,16 +272,11 @@ fn relay_catalog_status(
 }
 
 fn relay_provider_status(
-    st: &SwitchState,
-    provider: Provider,
-    candidates: &[broker::CandidateInfo],
+    target: Option<&RelayTarget>,
     catalogs: &HashMap<String, Vec<broker::RelayCatalogModel>>,
-    now: u64,
 ) -> RelayProviderStatus {
-    let (catalog_ok, catalog_reason) =
-        relay_catalog_status(st.relay.targets.target_for(provider), catalogs);
+    let (catalog_ok, catalog_reason) = relay_catalog_status(target, catalogs);
     RelayProviderStatus {
-        usable_accounts: broker::usable_account_count(st, provider, candidates, now),
         catalog_ok,
         catalog_reason,
     }
@@ -291,55 +285,17 @@ fn relay_provider_status(
 fn relay_dashboard(
     st: &SwitchState,
     chatgpt: &Result<flow::AccountsSnapshot, String>,
-    opencode: &Result<opencode_vault::OpencodeAccounts, String>,
-    minimax_cn: &Result<opencode_vault::OpencodeAccounts, String>,
-    opendesign: &Result<opencode_vault::OpencodeAccounts, String>,
-    now: u64,
 ) -> RelayDashboard {
     let chatgpt_sub = chatgpt
         .as_ref()
         .ok()
         .and_then(|snapshot| snapshot.active.as_deref());
     let catalogs = super::catalogs::merged_catalogs(broker::catalogs_snapshot(), chatgpt_sub);
-    let chatgpt_candidates = chatgpt
-        .as_ref()
-        .map(broker::chatgpt_candidates)
-        .unwrap_or_default();
-    let opencode_candidates = opencode
-        .as_ref()
-        .map(broker::vault_candidates)
-        .unwrap_or_default();
-    let minimax_candidates = minimax_cn
-        .as_ref()
-        .map(broker::vault_candidates)
-        .unwrap_or_default();
-    let opendesign_candidates = opendesign
-        .as_ref()
-        .map(broker::vault_candidates)
-        .unwrap_or_default();
     let providers = RelayProvidersStatus {
-        chatgpt: relay_provider_status(st, Provider::Chatgpt, &chatgpt_candidates, &catalogs, now),
-        opencode: relay_provider_status(
-            st,
-            Provider::Opencode,
-            &opencode_candidates,
-            &catalogs,
-            now,
-        ),
-        minimax_cn: relay_provider_status(
-            st,
-            Provider::MinimaxCn,
-            &minimax_candidates,
-            &catalogs,
-            now,
-        ),
-        opendesign: relay_provider_status(
-            st,
-            Provider::Opendesign,
-            &opendesign_candidates,
-            &catalogs,
-            now,
-        ),
+        chatgpt: relay_provider_status(st.relay.targets.chatgpt.as_ref(), &catalogs),
+        opencode: relay_provider_status(st.relay.targets.opencode.as_ref(), &catalogs),
+        minimax_cn: relay_provider_status(st.relay.targets.minimax_cn.as_ref(), &catalogs),
+        opendesign: relay_provider_status(st.relay.targets.opendesign.as_ref(), &catalogs),
     };
     RelayDashboard {
         enabled: st.relay.enabled,
@@ -358,7 +314,7 @@ fn dashboard_from_vaults(
     opendesign: Result<opencode_vault::OpencodeAccounts, String>,
 ) -> AccountSwitchDashboard {
     let now = now_ms();
-    let relay = relay_dashboard(&st, &chatgpt, &opencode, &minimax_cn, &opendesign, now);
+    let relay = relay_dashboard(&st, &chatgpt);
     let (cg_snap, cg_error) = match chatgpt {
         Ok(snapshot) => (snapshot, None),
         Err(error) => (
@@ -1756,7 +1712,7 @@ mod dashboard_tests {
     }
 
     #[test]
-    fn dashboard_relay_reports_usable_counts_and_target_validation() {
+    fn dashboard_relay_reports_catalog_status_without_account_counts() {
         let mut st = SwitchState::default();
         st.relay.enabled = true;
         st.relay.targets.opencode = Some(relay_target(
@@ -1813,9 +1769,15 @@ mod dashboard_tests {
             json["relay"]["targets"]["opencode"]["route"],
             "unavailable-route-for-dashboard-test"
         );
-        assert_eq!(json["relay"]["providers"]["chatgpt"]["usableAccounts"], 1);
-        assert_eq!(json["relay"]["providers"]["opencode"]["usableAccounts"], 1);
-        assert_eq!(json["relay"]["providers"]["minimaxCn"]["usableAccounts"], 0);
+        assert!(
+            json["relay"]["providers"]["chatgpt"]
+                .get("usableAccounts")
+                .is_none(),
+            "接力面板与账号可用数无关"
+        );
+        assert!(json["relay"]["providers"]["opencode"]
+            .get("usableAccounts")
+            .is_none());
         assert_eq!(json["relay"]["providers"]["chatgpt"]["catalogOk"], true);
         assert!(json["relay"]["providers"]["chatgpt"]["catalogReason"].is_null());
         assert_eq!(json["relay"]["providers"]["opencode"]["catalogOk"], false);
@@ -1861,10 +1823,9 @@ mod dashboard_tests {
         assert_eq!(json["opendesign"]["accounts"][0]["label"], "OD 主号");
         assert_eq!(json["opendesign"]["accounts"][0]["maskedKey"], "sk-…1234");
         assert_eq!(json["opendesignUsageGuard"]["sevenDayPercent"], 75);
-        assert_eq!(
-            json["relay"]["providers"]["opendesign"]["usableAccounts"],
-            1
-        );
+        assert!(json["relay"]["providers"]["opendesign"]
+            .get("usableAccounts")
+            .is_none());
         assert_eq!(
             json["relay"]["order"],
             serde_json::json!(["opendesign", "chatgpt", "opencode", "minimaxCn"])

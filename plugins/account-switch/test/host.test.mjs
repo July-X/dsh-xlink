@@ -1155,7 +1155,6 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
     instance: 'dsh/default',
     current: 'chatgpt',
     visited: [],
-    currentExhausted: true,
   });
   assert.equal(logs.length, 0);
   assert.equal(infoLogs.length, 1);

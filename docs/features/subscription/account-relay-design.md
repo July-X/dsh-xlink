@@ -13,7 +13,7 @@
 | 接力模型 | 环里按厂商固定，必填；没配的厂商不参与接力 |
 | 思考档位 | 与模型一起固定，必填（模型没有档位列表时留空） |
 | 会话 | 继续同一会话，不新开 |
-| 环 | 不回绕；任务进行中只前进，任务结束回到环首第一个可用厂商 |
+| 环 | 不回绕；任务进行中只前进，任务结束回到环首第一个已配置模型的厂商 |
 | 触发原因 | 只在额度类原因接力；凭据冲突、状态写失败、切换失败不接力 |
 | 开关 | 全局「跨厂商接力」，默认关闭，与内齿轮的自动切换开关相互独立 |
 
@@ -48,27 +48,25 @@
 |---|---|---|
 | 步间（主动） | `agent/request-finish` 每次尝试结束后 | 内齿轮卡住（该厂商没有可用账号）时，`agent.model.select(下一个厂商)`，下一步生效 |
 | 步失败（兜底，P2） | `agent/error` | 切到下一个厂商，并把本轮首步捕获的用户消息 `agent.send(msg, 'next-turn', true)` 重新投递 |
-| 任务结束 | `agent/status` 变为 `idle` | 若当前选择是接力自己设的，切回环首第一个可用厂商并清空 visited |
+| 任务结束 | `agent/status` 变为 `idle` | 若当前选择是接力自己设的，切回环首第一个已配置模型的厂商并清空 visited |
 
 步间触发让下一步直接跑在下一个厂商上，避免一次失败请求。步失败兜底是必须的：某一步里把 A 的号全试完仍失败，这一步会失败、这一轮就结束；不兜底任务会停在错误上等用户重发。
 
 ### 3.3 接力判定
 
-broker 侧纯函数，不读 vault、不发网络：
+broker 侧纯函数，不读 vault、不读账号池、不发网络；**接力只与厂商、模型和顺序有关，与账号池无关**：
 
 ```rust
 fn next_relay_target(
     state: &SwitchState,
     current: Provider,
     visited: &[Provider],
-    usable: &dyn Fn(Provider) -> bool,
 ) -> Result<RelayTarget, &'static str>
 ```
 
-- `usable(provider)`：该厂商至少有一个账号满足 `available && !reauth_required && !paused && 未冷却`（沿用 `next_switch_candidate` 的判据）。
-- 当前厂商 `usable` 为真 → 返回 `current-usable`，不接力。
-- 否则从环里 `current` 之后（不回绕）取第一个：不在 `visited`、已配接力模型、`usable` 为真。
-- 当前厂商有凭据冲突或状态写失败记录 → `state-untrusted`，不接力。
+- 从环里 `current` 之后（不回绕）取第一个不在 `visited`、且已配置接力模型的目标。
+- 不检查账号可用数、暂停、冷却、凭据冲突；账号池内能否换号完全由内齿轮决定。
+- 未配置模型的厂商被跳过并记入 `skipped`；没有已配置目标返回 `no-target`，全部访问过返回 `all-visited`。
 
 ### 3.4 规则
 
@@ -76,6 +74,7 @@ fn next_relay_target(
 - 不接力：`credential-conflict`、`switch-failed`、`state-save-failed`、`rate-limit-not-exhausted`、`rate-limit-unverified`、`usage-unavailable`。
 - 每个厂商在一个任务里最多进入一次（按 agent 记 visited）。
 - 用户手动选过模型（`agent.model.current()` 与接力上次设的值不一致）时不接力、不切回。
+- 接力触发由插件按内齿轮结果决定；broker 的目标选择与 `reset` 均不依赖账号池状态。
 - 模型或档位不在目录里 → 该厂商视为配置失效，跳过并记一行内核日志。
 
 ## 4. 状态模型
@@ -97,7 +96,7 @@ relay: {
 
 - `route` 是内核认识的 provider 路由；`model` 与 `reasoningEffort` 一起固定。
 - 没有 `targets` 项的厂商不参与接力。
-- 不新增任何账号级状态：暂停、冷却、floor、active 全部复用现有字段。
+- 不新增任何账号级状态，也不在接力判定中读取暂停、冷却、floor、active；这些字段只服务账号池内切换。
 - 额度接力记录写进现有 `history` / `lastResult`，`reason = "relay-switched"`，`from` / `to` 填厂商键；任务结束复位的 `reset: true` 只返回目标，不写切换历史（插件写内核日志）。
 
 ## 5. 接口
@@ -107,21 +106,21 @@ relay: {
 `POST /v1/account-switch/relay`（`src-tauri/src/plugins/builtin/bridge.rs`，与现有四条路由并列，handler 同样校验 `req.instance == scope`）：
 
 ```text
-入参 { instance, current: "chatgpt"|"opencode"|"minimax_cn"|"opendesign", visited: string[], reset?: boolean, currentExhausted?: boolean }
+入参 { instance, current: "chatgpt"|"opencode"|"minimax_cn"|"opendesign", visited: string[], reset?: boolean }
 返回 { next?: { provider, route, model, reasoningEffort? }, reason, skipped?: string[] }
 ```
 
-原因码：`ok`、`relay-disabled`、`instance-mismatch`、`unmanaged-provider`、`current-usable`、`state-untrusted`、`no-target`、`all-visited`、`no-usable-account`。
+原因码：`ok`、`relay-disabled`、`instance-mismatch`、`unmanaged-provider`、`current-usable`（仅 reset 且环首就是当前厂商）、`state-untrusted`（仅状态读取/保存失败）、`no-target`、`all-visited`。
 
 - `current`、`visited` 同时接受 `minimax_cn` 与 `minimaxCn`；返回的 `next.provider` 用配置键（`chatgpt` / `opencode` / `minimaxCn` / `opendesign`）。OpenDesign 路由固定 `xlink-opendesign`。
-- `currentExhausted: true` 由插件在额度失败触发接力时上报：内齿轮关闭时当前账号不会被记冷却，broker 据此跳过 `usable(current)` 检查，保证两个开关独立；reset 忽略该字段。
-- `reset: true` 是任务结束复位用的向后兼容扩展：忽略 current 之后的游标，从环首取第一个可用目标；环首就是当前厂商时返回 `current-usable`。复位不写切换历史。
+- `current` 之后的第一个已配置目标直接返回，不再检查该厂商有没有可用账号，也不再返回 `no-usable-account`。
+- `reset: true` 是任务结束复位用的向后兼容扩展：忽略 current 之后的游标，从环首取第一个已配置目标；环首就是当前厂商时返回 `current-usable`。复位不写切换历史。
 - `skipped` 列出扫描时因未配置接力模型而跳过的厂商（配置键），供插件写内核日志。
 
 ### 5.2 Tauri 命令
 
 - `account_switch_set_relay(enabled, order, targets)` → 返回 `AccountSwitchDashboard`。
-- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn, opendesign: { usableAccounts, catalogOk, catalogReason } }, catalogs }`（当前配置 + 各厂商可用账号数 + 目录校验结果 + 合并后的模型目录）。
+- `AccountSwitchDashboard` 新增 `relay` 字段：`{ enabled, order, targets, providers: { chatgpt, opencode, minimaxCn, opendesign: { catalogOk, catalogReason } }, catalogs }`（当前配置 + 目录校验结果 + 合并后的模型目录；不含账号可用数）。
 - 命令注册到 `src-tauri/src/lib.rs` 与 capability 白名单。
 
 ### 5.3 握手扩展
@@ -135,7 +134,7 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 插件用 `llm.listModels(route)` 与 `llm.resolveModelInfo(route, model)` 拼出这份数据；基础握手先发，目录在后台收集后补发一次握手，不阻塞自动切换就绪。面板始终用下拉选择模型与档位，不再提供手输：
 
 - 运行时握手目录非空时优先（包含用户 profile 覆盖与常用模型过滤）。
-- 工作台未运行或某路由目录缺失时，由 `account_switch/catalogs.rs` 用离线目录补齐：已安装内核自带的 `@earendil-works/pi-ai/dist/providers/data/{opencode-go,minimax-cn}.json`（按内核 `thinkingLevelMap` 规则生成档位与默认档位）、Shell 的 OpenAI 账号目录缓存/内置模型表、OpenDesign 路由声明的模型与档位。
+- 工作台未运行或某路由目录缺失时，由 `account_switch/catalogs.rs` 用离线目录补齐：已安装内核自带的 `@earendil-works/pi-ai/dist/providers/data/{opencode-go,minimax-cn}.json`（按内核 `thinkingLevelMap` 规则生成档位与默认档位）、Shell 的 OpenAI 账号目录缓存/内置模型表、OpenDesign 路由声明的模型与档位。内核目录按当前壳模式的实例数据目录解析：**优先 `active.txt`**，其次注册表 `kernel_version`，最后已安装版本列表；每个候选都必须真的有 pi-ai data，避免注册表滞后（如 dev 记录 0.1.7-rc.1 而实际 active 为 0.4.0-rc.1）导致 OpenCode Go / MiniMax 目录消失。
 - 目录仍不可用时模型下拉禁用并显示「模型目录不可用」，不退回手输。
 
 握手上报的 relay 能力只有在 shell 探测到内核含 `agent/status` 且插件目录 API 可用时才成立；`credentials` 或 `llm` 服务晚就绪时都会补报握手。
@@ -144,11 +143,11 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 
 `plugins/account-switch/host/index.js`：
 
-1. `agent/request-finish`：内齿轮返回 `retry=false`、没有 `error`（状态写失败不接力）且原因在 §3.4 的接力集合里，或当前厂商按状态已无可用账号时，带 `currentExhausted: true` 调 `relay`；有 `next` 就 `payload.agent.model.select({ provider: next.route, model: next.model, reasoningEffort: next.reasoningEffort })`，并记 `relaySet[agent.id]` 与 visited。首次接力等待期间用户手动改模型则不覆盖。
+1. `agent/request-finish`：内齿轮返回 `retry=false`、没有 `error`（状态写失败不接力）且原因在 §3.4 的接力集合里，或当前厂商按状态已无可用账号时，调 `relay`；有 `next` 就 `payload.agent.model.select({ provider: next.route, model: next.model, reasoningEffort: next.reasoningEffort })`，并记 `relaySet[agent.id]` 与 visited。首次接力等待期间用户手动改模型则不覆盖。
 2. 接力前校验 `llm.isModelInCatalog(route, model)` 与 `resolveModelInfo(route, model).reasoning.efforts`；模型有档位列表但目标档位为空、或档位不在列表时跳过该厂商并 `ctx.logger.warn` 一行；未配置模型被 broker 跳过的厂商也按 `skipped` 写 warn 日志。
-3. `agent/status` 变 `idle`：若 `agent.model.current()` 等于 `relaySet[agent.id]`，选环首第一个可用厂商，清空 visited；否则不动。新任务的首步清空上一任务 visited，自动续跑的新 turn 保留 visited。
+3. `agent/status` 变 `idle`：若 `agent.model.current()` 等于 `relaySet[agent.id]`，选环首第一个已配置模型的厂商，清空 visited；否则不动。新任务的首步清空上一任务 visited，自动续跑的新 turn 保留 visited。
 4. P2：`agent/error` 标记待续跑（只认命中本轮且错误码为 `QUOTA`/`RATE_LIMIT`），`agent/status` 变 `idle` 后通过 `queueMicrotask` 复查状态并用 `agent.send(本轮首步用户消息, 'next-turn', true)` 重新投递；不在 `agent/error` 同步重投，因为内核此时仍在 running，`send` 会只入队不唤醒。
-5. 任务结束复位通过 `relay` 的 `reset: true` 取环首可用目标，并同样做目录校验；用户手动改过模型时不复位；复位返回前若新任务已开始则不改模型，等该任务结束再复位。
+5. 任务结束复位通过 `relay` 的 `reset: true` 取环首已配置目标，并同样做目录校验；用户手动改过模型时不复位；复位返回前若新任务已开始则不改模型，等该任务结束再复位。
 6. 每次接力写一行内核日志：厂商 from → to、模型、档位、原因；未配置被跳过的厂商写 warn。
 
 内齿轮的 `agent/pre-step` 不用改：下一步的 `modelSelection.provider` 已经是新厂商，现有逻辑会同步它的 Key。
@@ -157,10 +156,12 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 
 `ui/src/accounts/AccountsPanel.vue` 策略卡新增一行「跨厂商接力（Beta）」：
 
-- 开关（默认关）。
-- 四个厂商（ChatGPT / OpenCode / MiniMax 国内站 / OpenDesign）的上下箭头排序（复用现有 `setProviderOrder` 的交互）。
+- 开关（默认关）；说明文案明确与账号池可用数无关。
+- 四个厂商（ChatGPT / OpenCode / MiniMax 国内站 / OpenDesign）排成一行紧凑小卡片，不显示账号数量；卡片本身 `draggable`，拖到另一张卡片前半/后半即插入其前/后并保存顺序。
+- 卡片之间用带箭头的连线连接；点击连线交换相邻两张卡片的顺序（键盘可达，也作为拖拽的无障碍替代）。
 - 每个厂商的接力路由固定（ChatGPT `xlink-openai-chatgpt`、OpenCode 仅 `opencode-go`、MiniMax-CN `minimax-cn`、OpenDesign `xlink-opendesign`），不给路线下拉；旧状态里的 `opencode` Zen 接力目标在读取时自动归一到 `opencode-go`。
 - 每个厂商的模型下拉与档位下拉都来自内核目录；档位必填（模型没有 `efforts` 时留空），默认项标 `defaultEffort`，无默认项时默认选第一个档位；没配模型的厂商显示「未配置，不参与接力」。
+- 窄屏（≤640px）卡片改为纵向排列，连线旋转 90°，不制造内层滚动条。
 - 切换记录里显示 `relay-switched`：「A 额度用尽，已接力到 B」；任务结束复位不写切换记录。
 
 ## 8. 实施顺序
@@ -173,14 +174,14 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 
 ## 9. 验收合同
 
-- 环与判定：`current-usable` 不接力；A 卡住 → B；B 也卡住 → C；D 之后 `all-visited`，不再回绕。
+- 环与判定：按 `order` 从当前之后取第一个已配置目标（不回绕）；D 之后 `all-visited`；与账号池暂停/冷却/冲突/可用数无关。
 - 未配接力模型的厂商被跳过并记日志。
 - 模型不在目录、档位不在列表、模型有档位列表但目标档位为空 → 跳过该厂商，不发请求，不静默降级。
-- 凭据冲突 / 状态写失败 → `state-untrusted`，不接力，保留原错误。
+- 账号池凭据冲突不影响接力；仅接力历史保存失败时返回 `state-untrusted`，保留原错误。
 - 非额度错误（超时、5xx、401/403、用户取消）不接力。
 - 每个厂商一个任务只进入一次；同一 agent 的两个并发 turn 不互相覆盖 `relaySet`。
 - 用户手动选模型后不接力；任务结束时不切回。
-- 任务结束（`idle`）且模型是接力设的 → 回到环首第一个可用厂商。
+- 任务结束（`idle`）且模型是接力设的 → 回到环首第一个已配置模型的厂商。
 - 接力后同一会话继续，历史里别的厂商的 `replayState` 不导致 B 报错。
 - 内齿轮行为不变：接力关闭时与现在完全一致。
 - 桥不可用、握手未就绪、broker 不可达 → fail-open，保留原错误。
