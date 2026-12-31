@@ -828,7 +828,6 @@ async function onSubmitAdd({ label, apiKey }) {
   flex-direction: column;
   gap: 10px;
   width: 100%;
-  max-width: 1120px;
   min-width: 0;
 }
 
@@ -841,9 +840,11 @@ async function onSubmitAdd({ label, apiKey }) {
 }
 
 .accounts-main {
-  display: flex;
-  flex-direction: column;
+  /* 宽屏把厂商卡并排铺满：列数随可用宽度自动取 1–3，卡片不窄于 640px。 */
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 640px), 1fr));
   gap: 10px;
+  align-items: start;
   min-width: 0;
 }
 

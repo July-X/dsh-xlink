@@ -533,7 +533,8 @@ test('账号面板字号层级、语义状态样式与窄窗换行规则保持�
   assert.match(rule('.accounts-alert-bar.is-info'), /background:\s*var\(--accent-soft\)/);
   assert.match(rule('.accounts-pill.is-unsupported'), /color:\s*var\(--warning\)/);
   assert.match(rule('.accounts-row.is-active'), /background:\s*var\(--accent-soft\)/);
-  assert.match(rule('.accounts-panel'), /max-width:\s*1120px;/);
+  assert.doesNotMatch(rule('.accounts-panel'), /max-width:/, '全屏时页面必须铺满可用宽度，不能再带固定上限');
+  assert.match(rule('.accounts-main'), /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*640px\),\s*1fr\)\);/);
   assert.match(rule('.accounts-layout'), /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*310px;/);
   assert.match(style, /@media\s*\(max-width:\s*920px\)[\s\S]*?\.accounts-layout\s*\{[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\);/);
   assert.match(panel, /providerLogo\('openai_codex'\)/);
