@@ -475,32 +475,80 @@ impl KernelAdapter for DshAdapter {
             crate::kernel::opendesign_wiring::kernel_supports_provider_row(&root)
         });
         if supports_opendesign {
-            let current = match std::fs::read_to_string(&patch_yml) {
-                Ok(text) => text,
-                Err(_) => existing.clone(),
+            let profile_patch = home
+                .join("profiles")
+                .join(&record.profile)
+                .join("cordis.patch.yml");
+            let fail = |line: String| {
+                crate::shell::shell_events::record("opendesign-wiring", &line);
+                eprintln!("{line}");
             };
-            match crate::kernel::opendesign_wiring::ensure_opendesign_wiring(&current) {
-                Ok(next) if next != current => {
-                    if let Err(error) =
-                        crate::shell::atomic_write::atomic_write_preserving_permissions(
-                            &patch_yml,
-                            next.as_bytes(),
-                        )
-                    {
-                        let line = format!(
-                            "OpenDesign 路由接线写入失败（{}）：{error}；模型选择器可能看不到 OpenDesign",
-                            patch_yml.display()
-                        );
-                        crate::shell::shell_events::record("opendesign-wiring", &line);
-                        eprintln!("{line}");
+            let current = match std::fs::read_to_string(&profile_patch) {
+                Ok(text) => Some(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+                Err(error) => {
+                    fail(format!(
+                        "读取 OpenDesign 路由接线失败（{}）：{error}",
+                        profile_patch.display()
+                    ));
+                    None
+                }
+            };
+            let profile_ready = match current {
+                Some(current) => {
+                    match crate::kernel::opendesign_wiring::ensure_opendesign_wiring(&current) {
+                        Ok(next) if next == current => true,
+                        Ok(next) => {
+                            match crate::shell::atomic_write::atomic_write_preserving_permissions(
+                                &profile_patch,
+                                next.as_bytes(),
+                            ) {
+                                Ok(()) => true,
+                                Err(error) => {
+                                    fail(format!(
+                                        "OpenDesign 路由接线写入失败（{}）：{error}；模型选择器可能看不到 OpenDesign",
+                                        profile_patch.display()
+                                    ));
+                                    false
+                                }
+                            }
+                        }
+                        Err(why) => {
+                            fail(format!(
+                                "跳过 OpenDesign 路由接线（{why}）：{}",
+                                profile_patch.display()
+                            ));
+                            false
+                        }
                     }
                 }
-                Ok(_) => {}
-                Err(why) => {
-                    let line =
-                        format!("跳过 OpenDesign 路由接线（{why}）：{}", patch_yml.display());
-                    crate::shell::shell_events::record("opendesign-wiring", &line);
-                    eprintln!("{line}");
+                None => false,
+            };
+            // 迁移旧版壳落在 home patch 的行：home patch 优先级更高，留着会让 profile 里的编辑不生效。
+            if profile_ready {
+                match std::fs::read_to_string(&patch_yml) {
+                    Ok(current) => {
+                        if let Some(next) =
+                            crate::kernel::opendesign_wiring::remove_home_wiring(&current)
+                        {
+                            if let Err(error) =
+                                crate::shell::atomic_write::atomic_write_preserving_permissions(
+                                    &patch_yml,
+                                    next.as_bytes(),
+                                )
+                            {
+                                fail(format!(
+                                    "OpenDesign 路由接线迁移失败（{}）：{error}；home patch 仍会覆盖 profile 里的模型设置",
+                                    patch_yml.display()
+                                ));
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => fail(format!(
+                        "读取 home patch 失败（{}）：{error}；OpenDesign 路由可能仍被旧接线覆盖",
+                        patch_yml.display()
+                    )),
                 }
             }
         }
@@ -1622,6 +1670,57 @@ mod tests {
             std::fs::read_to_string(&patch_yml).unwrap(),
             "重复 prepare 不得改动已经就位的接线文件"
         );
+        std::fs::remove_dir_all(&home).ok();
+    }
+
+    /// OpenDesign 行必须写进 profile patch（DSH 配置编辑器只允许编辑/移除这一层），
+    /// 并把旧版壳落在 home patch 的受管行迁出去；重复 prepare 保持幂等。
+    #[test]
+    fn prepare_instance_writes_opendesign_row_into_profile_patch_and_migrates_home() {
+        let home = temp_dir("opendesign-profile-patch");
+        let _xlink = scoped_xlink_home(&home);
+        let adapter = DshAdapter;
+        let mut record = sample_record();
+        record.kernel_version = Some("9.9.9".into());
+        let kernel = crate::kernel::lifecycle::kernel_dir(
+            &crate::kernel::lifecycle::data_dir(&record.kernel_family),
+            "9.9.9",
+        );
+        let pkg = kernel.join("node_modules/@deepseek-ai/dsh-llm-pi-ai/package.json");
+        std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+        std::fs::write(
+            &pkg,
+            r#"{"exports":{"./provider":"./lib/provider-row.js"}}"#,
+        )
+        .unwrap();
+
+        let dsh_home = DshAdapter::dsh_home_for(&record);
+        let home_patch = dsh_home.join("cordis.patch.yml");
+        let profile_patch = dsh_home
+            .join("profiles")
+            .join(&record.profile)
+            .join("cordis.patch.yml");
+        std::fs::create_dir_all(profile_patch.parent().unwrap()).unwrap();
+        std::fs::write(&profile_patch, "[]\n").unwrap();
+        let old_home = crate::kernel::opendesign_wiring::ensure_opendesign_wiring(
+            "# dsh-xlink managed cordis patch\n",
+        )
+        .unwrap();
+        std::fs::write(&home_patch, old_home).unwrap();
+
+        adapter.prepare_instance(&record).expect("prepare");
+        let profile_text = std::fs::read_to_string(&profile_patch).unwrap();
+        assert!(profile_text.contains("xlink-opendesign-provider"));
+        assert!(profile_text.contains("provider: xlink-opendesign"));
+        let home_text = std::fs::read_to_string(&home_patch).unwrap();
+        assert!(!home_text.contains("xlink-opendesign-provider"));
+        assert!(home_text.contains(crate::kernel::skill_wiring::SKILL_WIRING_ROW_ID));
+        adapter.prepare_instance(&record).expect("prepare again");
+        assert_eq!(
+            profile_text,
+            std::fs::read_to_string(&profile_patch).unwrap()
+        );
+        assert_eq!(home_text, std::fs::read_to_string(&home_patch).unwrap());
         std::fs::remove_dir_all(&home).ok();
     }
 

@@ -1,6 +1,8 @@
 //! OpenDesign 的 pi-ai 自定义 provider 接线：把 `xlink-opendesign` 模型路由写进实例
-//! `cordis.patch.yml` 的壳管理行。内核 0.4.1-alpha.1 没有 OpenDesign 内置路由；
+//! profile 的 `cordis.patch.yml`。内核 0.4.1-alpha.1 没有 OpenDesign 内置路由；
 //! `@deepseek-ai/dsh-llm-pi-ai/provider` 是内核自带的声明式入口，因此不需要改内核。
+//! 行写在 profile patch 而不是 home patch：home patch 优先级更高，且 DSH 的配置编辑
+//! 器不允许编辑/移除 home patch 新增的行，写在那里用户就无法在模型设置里删模型。
 //!
 //! 模型清单是 2026-12-31 从 `amr-api.open-design.ai/api/v1/public/model-prices` 取的
 //! 静态快照（上下文/输出上限走 pi-ai 默认 1M/128k）。每模型声明 `reasoningEfforts`，
@@ -146,7 +148,7 @@ fn opendesign_wiring_block() -> String {
     block
 }
 
-/// 上一版壳写进用户 profile 的受管行（无 reasoningEfforts），用于升级时原子替换。
+/// 上一版壳写进 home patch 的受管行（无 reasoningEfforts），用于升级/迁移时原子替换或摘除。
 fn legacy_wiring_block() -> String {
     let mut block = wiring_header();
     for id in MODEL_IDS {
@@ -217,6 +219,31 @@ pub(crate) fn ensure_opendesign_wiring(existing: &str) -> Result<String, String>
         return Err("cordis.patch.yml 顶层不是 patch 列表，不追加 OpenDesign 路由".into());
     }
     Ok(append_row(existing, &block))
+}
+
+/// 把旧版壳写进 home patch 的受管行迁出：只摘壳自己生成的完整块（当前版或旧版），
+/// 用户改过的行与认不出的结构保持原样。
+pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
+    for block in [opendesign_wiring_block(), legacy_wiring_block()] {
+        let Some(position) = existing.find(&block) else {
+            continue;
+        };
+        let before = existing[..position].trim_end_matches(['\n', '\r']);
+        let after = existing[position + block.len()..].trim_start_matches(['\n', '\r']);
+        let mut next = String::with_capacity(existing.len());
+        next.push_str(before);
+        if !before.is_empty() && !after.is_empty() {
+            next.push('\n');
+        }
+        next.push_str(after);
+        if existing.ends_with('\n') && !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        return serde_yaml::from_str::<serde_yaml::Value>(&next)
+            .ok()
+            .map(|_| next);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -308,5 +335,22 @@ mod tests {
         assert!(next.starts_with(user));
         assert!(next.contains(OPENDESIGN_ROW_ID));
         assert_eq!(ensure_opendesign_wiring(&next).unwrap(), next);
+    }
+
+    #[test]
+    fn home_wiring_removal_takes_generated_rows_and_keeps_customized_rows() {
+        let header = "# dsh-xlink managed cordis patch\n";
+        let skill = "- insert:\n    - id: xlink-skill-filesystem\n      name: '@deepseek-ai/dsh-skill-filesystem'\n";
+        let wired = format!("{header}{skill}\n{}", opendesign_wiring_block());
+        let stripped = remove_home_wiring(&wired).expect("当前版受管行应被迁出");
+        assert_eq!(stripped, format!("{header}{skill}"));
+        let legacy = format!("{header}{skill}\n{}", legacy_wiring_block());
+        assert_eq!(
+            remove_home_wiring(&legacy).expect("旧版受管行应被迁出"),
+            format!("{header}{skill}")
+        );
+        let customized = wired.replace("displayName: OpenDesign", "displayName: Custom OD");
+        assert!(remove_home_wiring(&customized).is_none());
+        assert!(remove_home_wiring(&format!("{header}{skill}")).is_none());
     }
 }

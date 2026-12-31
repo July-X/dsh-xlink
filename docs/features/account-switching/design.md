@@ -183,7 +183,7 @@ SwitchState（state.json，字段按 camelCase 序列化；全部新增字段带
 ### OpenDesign（opendesign，`xlink-opendesign` 路由）
 
 - 账号 = 一个 OpenDesign 订阅工作区；推理 Key（`sk-amr-…`）与 Control Key（`vela_ctrl_…`）+ workspace 一起保存在独立加密 vault `shell/<mode>/account-switch/opendesign-keys.bin`（ID 前缀 `od-`）。添加账号只走「连接 OpenDesign」的 vela 设备码登录：成功后响应顶层同时返回两把 Key，壳解析当前工作区并落盘；同一 workspace 再登录会更新已有账号，不再新增。
-- 只把推理 Key 同步到 DSH 凭据引用 `OPENDESIGN_API_KEY`（模型路由 `xlink-opendesign` 由内核 `dsh-llm-pi-ai/provider` 自定义 provider 行声明，壳在 `prepare_instance` 写入 `cordis.patch.yml`）；Control Key 永不下发到模型凭据层。`key_account_add` / 导入当前 Key 不接受 OpenDesign，避免只有推理 Key 的半配置账号。
+- 只把推理 Key 同步到 DSH 凭据引用 `OPENDESIGN_API_KEY`（模型路由 `xlink-opendesign` 由内核 `dsh-llm-pi-ai/provider` 自定义 provider 行声明，壳在 `prepare_instance` 写入实例 profile 的 `cordis.patch.yml`，这样模型设置页可以编辑/移除模型；旧版落在 home patch 的受管行启动时自动迁出）；Control Key 永不下发到模型凭据层。`key_account_add` / 导入当前 Key 不接受 OpenDesign，避免只有推理 Key 的半配置账号。
 - 额度查询/用量阈值/429 确认走 Control Key + workspace 的控制面只读 GET（preflight），不走模型 Key；control key 缺失或查询失败时保留原账号，仍由真实 `QUOTA` 兜底。Go 有 5h/7d 窗口，Plus 及以上只有 7d，缺席窗口自动跳过。
 - 每厂商最多 2 个账号；切换/暂停/冷却/顺序与 OpenCode 共用同一套状态字段（独立的 `opendesignActive` / `opendesignUsageGuard` 等）。`relay` 配置键为 `opendesign`，默认路由 `xlink-opendesign`。
 
