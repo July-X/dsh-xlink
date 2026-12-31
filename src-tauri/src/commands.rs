@@ -3378,13 +3378,21 @@ pub(crate) async fn run_skill_command(
     on_event: Channel<String>,
     op: impl FnOnce(&mut dyn FnMut(&str)) -> Result<(), AppError> + Send + 'static,
 ) -> Result<(), String> {
+    let locale_root = skills::pstack_i18n::resolve_locale_root(&app);
     blocking(move || -> Result<(), String> {
         let state = app.state::<AppState>();
         let _lifecycle_guard = crate::lock(&state.lifecycle);
         let mut progress = |msg: &str| {
             let _ = on_event.send(msg.to_string());
         };
-        op(&mut progress).map_err(|e| e.to_string())
+        op(&mut progress).map_err(|e| e.to_string())?;
+        if let Some(root) = locale_root.as_deref() {
+            let outcome = skills::pstack_i18n::apply_installed(root);
+            if outcome.changed {
+                skills::manage::reconcile();
+            }
+        }
+        Ok(())
     })
     .await
 }

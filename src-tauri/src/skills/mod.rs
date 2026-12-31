@@ -7,6 +7,7 @@
 pub(crate) mod builtin;
 pub(crate) mod manage;
 pub(crate) mod mcode;
+pub(crate) mod pstack_i18n;
 pub(crate) mod skill_conflict;
 pub(crate) mod skill_frontmatter;
 pub(crate) mod skill_shadow;

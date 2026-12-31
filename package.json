@@ -51,6 +51,7 @@
     "analyze:prompt-cache": "node scripts/analyze-prompt-cache.mjs",
     "prep:builtin": "node scripts/prepare-builtin-plugins.mjs",
     "prep:pstack": "node scripts/prepare-pstack-bundle.mjs",
+    "prep:pstack-i18n": "node scripts/prepare-pstack-i18n.mjs",
     "prep:frontend-dist": "node scripts/prepare-frontend-dist.mjs",
     "build:protocol-fixture": "cargo build --manifest-path src-tauri/protocol-fixture/Cargo.toml --locked --target-dir src-tauri/target --example p1_protocol_fixture",
     "check:builtin": "node scripts/prepare-builtin-plugins.mjs --check",
