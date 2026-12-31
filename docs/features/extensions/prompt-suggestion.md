@@ -31,5 +31,5 @@
 ## 源码与验证
 
 - 源码：`plugins/prompt-suggestion/`（`host/index.js`、`client/client.js`、`locale/`、`icon.svg`、`README.md`、`test/`）。
-- 断言：`node --test plugins/prompt-suggestion/test/*.test.mjs`（宿主 7 + 客户端 6，含自身条目不自判为官方能力的回归）。
+- 断言：`node --test plugins/prompt-suggestion/test/*.test.mjs`（宿主 8 + 客户端 6，含自身条目不自判为官方能力、长回复保留完整结尾的回归）。
 - 登记表一致性：`node --test scripts/dev-builtin.test.mjs`；资源：`node scripts/prepare-builtin-plugins.mjs`。

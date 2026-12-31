@@ -19,6 +19,7 @@ function makeCtx({
   streamText = '继续跑一下测试',
   failLlm = false,
   customRouteFails = false,
+  assistantText = '改好了，测试也过了。',
   initialConfig = {},
   catalog = null,
   profileDir: providedProfileDir,
@@ -55,7 +56,7 @@ function makeCtx({
             events: [
               { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '帮我修一下登录' }] } },
               { type: 'user/message', data: { source: { kind: 'skill' }, content: [{ type: 'text', text: 'SYNTHETIC CONTEXT SHOULD NOT BE SENT' }] } },
-              { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '改好了，测试也过了。' }] } } },
+              { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: assistantText }] } } },
             ],
           }
         },
@@ -115,6 +116,17 @@ test('POST defaults to the conversation model and sends only real user messages'
   assert.match(prompt, /帮我修一下登录/)
   assert.match(prompt, /改好了/)
   assert.doesNotMatch(prompt, /SYNTHETIC CONTEXT/)
+})
+
+test('long assistant replies keep their full ending in the suggestion context', async () => {
+  const { apply } = await loadPlugin('long-reply')
+  const longReply = `${'前面的分析内容。'.repeat(5000)}最后一句完整结尾`
+  const { ctx, state } = makeCtx({ assistantText: longReply })
+  apply(ctx, {})
+  await suggestionPost(state)
+  const prompt = state.streamOptions[0].messages[0].content[0].text
+  assert.match(prompt, /最后一句完整结尾/)
+  assert.doesNotMatch(prompt, /有没有长…/)
 })
 
 test('a configured model overrides the conversation model, and falls back when unavailable', async () => {

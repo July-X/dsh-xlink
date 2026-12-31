@@ -15,7 +15,7 @@ export const inject = ['connection', 'llm', 'sessionQuery']
 const ROUTE = '/api/xlink-prompt-suggestion'
 const SETTINGS_ROUTE = '/api/xlink-prompt-suggestion/settings'
 const HISTORY_MESSAGES = 6
-const MESSAGE_CHARS = 1200
+const MAX_CONTEXT_CHARS = 24000
 const MAX_OUTPUT_TOKENS = 160
 const MAX_SUGGESTION_CHARS = 200
 const TIMEOUT_MS = 15000
@@ -30,6 +30,7 @@ const SYSTEM_PROMPT = [
   'You suggest what the user will type next in an ongoing conversation with an AI coding assistant.',
   'Read the recent messages and write ONE short message the user is most likely to send next, in the same language the user has been using.',
   "Write it from the user's point of view as a direct next request or follow-up. Return only that message text: no quotes, no prefix, no explanation, no code block.",
+  'The latest assistant message is complete at its end; never suggest asking the assistant to finish or restore a truncated answer.',
   'If no sensible suggestion exists, return nothing. Keep it under 30 words or 60 Chinese characters.',
 ].join('\n')
 
@@ -169,10 +170,24 @@ function recentMessages(events) {
       if (text) messages.push({ role: 'assistant', text })
     }
   }
-  return messages.slice(-HISTORY_MESSAGES).map((message) => ({
-    role: message.role,
-    text: message.text.length > MESSAGE_CHARS ? `${message.text.slice(0, MESSAGE_CHARS)}…` : message.text,
-  }))
+  // Never cut a message at the end with an ellipsis: the model would read that as a truncated reply
+  // and suggest asking the assistant to finish it. Keep recent messages whole; drop older ones by budget,
+  // and for an oversized newest reply omit only its beginning while keeping the ending complete.
+  const candidates = messages.slice(-HISTORY_MESSAGES)
+  const selected = []
+  let total = 0
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const message = candidates[index]
+    const isLatest = index === candidates.length - 1
+    let text = message.text
+    if (isLatest && text.length > MAX_CONTEXT_CHARS) {
+      text = `[Earlier part of this assistant reply omitted; its ending below is complete]\n${text.slice(-MAX_CONTEXT_CHARS)}`
+    }
+    if (!isLatest && total + text.length > MAX_CONTEXT_CHARS) break
+    selected.unshift({ role: message.role, text })
+    total += text.length
+  }
+  return selected
 }
 
 function lastRoute(events) {
