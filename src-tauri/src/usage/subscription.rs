@@ -1143,8 +1143,9 @@ pub(crate) const UNRECOGNIZED_STRUCTURE: &str =
 /// 解析 MiniMax `/coding_plan/remains` 响应为 tier 列表。
 ///
 /// 只取 `model_remains[]` 中 `model_name == "general"` 的条目（编程套餐）；
-/// 周层 `current_weekly_status == 1` 时按百分比激活，`status == 3` 表示
-/// **无周限额**——产出 `unlimited` 周层（前端渲染「7d ♾️ 无限周额度」），
+/// 周层 status 语义：`1` 正常计时、`2` 周额度已耗尽、`3` 无周限额。
+/// 1 / 2 都产出周层（status == 2 时剩余按字段或兜底 0%，不能整行消失）；
+/// `status == 3` 产出 `unlimited` 周层（前端渲染「7d ♾️ 无限周额度」），
 /// 避免被当成「有周额度但恰好满格」；空数组 / 字段缺失返回空列表（UI 显示
 /// 「暂无额度数据」），结构类型漂移才报错。
 fn parse_minimax_tiers(body: &str) -> Result<Vec<CacheTier>, String> {
@@ -1188,12 +1189,15 @@ fn parse_minimax_tiers(body: &str) -> Result<Vec<CacheTier>, String> {
             unlimited: false,
         });
     }
-    match item.get("current_weekly_status").and_then(|v| v.as_i64()) {
-        Some(1) => {
-            if let Some(percent) = item
+    let weekly_status = item.get("current_weekly_status").and_then(|v| v.as_i64());
+    match weekly_status {
+        // 1 = 正常计时，2 = 周额度已耗尽：耗尽仍要显示周层（剩余 0%），不能消失。
+        Some(status @ (1 | 2)) => {
+            let percent = item
                 .get("current_weekly_remaining_percent")
                 .and_then(|v| v.as_f64())
-            {
+                .or_else(|| (status == 2).then_some(0.0));
+            if let Some(percent) = percent {
                 tiers.push(CacheTier {
                     name: "weekly".to_string(),
                     remaining_percent: clamp_percent(percent),
@@ -1450,6 +1454,38 @@ mod tests {
         assert_eq!(tiers[1].name, "weekly");
         assert_eq!(tiers[1].remaining_percent, 41.5);
         assert_eq!(tiers[1].resets_at_ms, Some(1_761_900_000_000));
+    }
+
+    #[test]
+    fn minimax_weekly_status_2_keeps_exhausted_week_at_zero() {
+        for body in [
+            r#"{
+                "model_remains": [{
+                    "model_name": "general",
+                    "current_interval_remaining_percent": 100,
+                    "current_weekly_status": 2,
+                    "current_weekly_remaining_percent": 0,
+                    "weekly_end_time": 1761900000000
+                }],
+                "base_resp": { "status_code": 0 }
+            }"#,
+            r#"{
+                "model_remains": [{
+                    "model_name": "general",
+                    "current_interval_remaining_percent": 100,
+                    "current_weekly_status": 2,
+                    "weekly_end_time": 1761900000000
+                }],
+                "base_resp": { "status_code": 0 }
+            }"#,
+        ] {
+            let tiers = parse_minimax_tiers(body).expect("应解析成功");
+            assert_eq!(tiers.len(), 2, "周额度耗尽也必须保留周层");
+            assert_eq!(tiers[1].name, "weekly");
+            assert_eq!(tiers[1].remaining_percent, 0.0);
+            assert!(!tiers[1].unlimited);
+            assert_eq!(tiers[1].resets_at_ms, Some(1_761_900_000_000));
+        }
     }
 
     #[test]

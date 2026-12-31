@@ -150,7 +150,9 @@ usage.rs 窗口承担（2026-10-28 起其内容内嵌在「用量分析」页下
   等其它模型条目跳过。
 - 5h 层：`current_interval_remaining_percent` 是**剩余**百分比，已用 = `100 - 剩余`。
   重置时间取 `end_time`（epoch 毫秒；容错兼容字符串 ISO 8601）。
-- 周层：`current_weekly_status == 1` 时按百分比激活；`status == 3` 表示该套餐
+- 周层：`current_weekly_status` 语义为 1 正常计时 / 2 周额度已耗尽 / 3 无周限额。
+  1 与 2 都产出周层（status == 2 时剩余按字段或兜底 0%，**耗尽不能整行消失**，
+  前端正常显示「剩余 0%（已用 100%）」）；`status == 3` 表示该套餐
   **无周限额**——产出显式的 `unlimited` 周层，前端渲染「7d ♾️ 无限周额度」
   （不渲染进度条，避免被当成「有周额度但恰好满格」）。
 - 业务错误：`base_resp.status_code != 0` 时按确定性失败处理，文案取 `status_msg`。

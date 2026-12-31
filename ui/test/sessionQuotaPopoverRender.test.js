@@ -170,6 +170,35 @@ test('多账号：逐账号额度、冷却、查询失败与动作失败提示�
   assert.match(html, /套餐详情/);
 });
 
+test('周额度耗尽（status=2 剩余 0%）时仍渲染周限额行与 0% 进度条', async () => {
+  const item = multiAccountItem();
+  const accounts = item.accountContext.accounts;
+  item.accountQuotas = [
+    {
+      ...accounts[0],
+      label: 'm1',
+      errorText: null,
+      tiers: [
+        tier(100),
+        {
+          ...tier(0, 20),
+          name: 'weekly',
+          fullName: '周限额',
+          countdown: '6d',
+          countdownTitle: '6 天后重置',
+          resetLabel: '6d 后重置',
+        },
+      ],
+    },
+    { ...accounts[1], label: 'm2', errorText: null, tiers: [tier(40)] },
+  ];
+  const html = await render({ item, refreshing: false, busy: false, error: '' });
+  assert.match(html, /周限额/, '耗尽的周额度不能从账号卡消失');
+  assert.match(html, /剩余 0%/);
+  assert.match(html, /（已用 100%）/);
+  assert.match(html, /6d 后重置/);
+});
+
 test('单账号：状态提示与顶层额度渲染，没有账号池区块', async () => {
   const item = multiAccountItem();
   item.id = 'deepseek';
