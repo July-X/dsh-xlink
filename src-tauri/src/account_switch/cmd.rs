@@ -659,11 +659,7 @@ fn normalize_relay_target(
     Ok(Some(target))
 }
 
-fn normalize_relay_config(
-    enabled: bool,
-    order: Vec<String>,
-    targets: RelayTargets,
-) -> Result<RelayConfig, String> {
+fn normalize_relay_order(order: Vec<String>) -> Result<Vec<String>, String> {
     let mut providers: Vec<Provider> = Vec::new();
     for token in order {
         let Some(provider) = relay_provider_for_token(&token) else {
@@ -684,12 +680,20 @@ fn normalize_relay_config(
             providers.push(provider);
         }
     }
+    Ok(providers
+        .into_iter()
+        .map(|provider| provider.config_key().to_string())
+        .collect())
+}
+
+fn normalize_relay_config(
+    enabled: bool,
+    order: Vec<String>,
+    targets: RelayTargets,
+) -> Result<RelayConfig, String> {
     Ok(RelayConfig {
         enabled,
-        order: providers
-            .into_iter()
-            .map(|provider| provider.config_key().to_string())
-            .collect(),
+        order: normalize_relay_order(order)?,
         targets: RelayTargets {
             chatgpt: normalize_relay_target(Provider::Chatgpt, targets.chatgpt)?,
             opencode: normalize_relay_target(Provider::Opencode, targets.opencode)?,
@@ -721,6 +725,35 @@ pub async fn account_switch_set_relay(
                 st.revision = st.revision.wrapping_add(1);
             },
         )
+    })
+    .await
+}
+
+/// 仅保存接力顺序的轻量命令：不重建完整 dashboard（不读各账号 vault / 钥匙串），
+/// 供拖拽与连线交换快速落盘；前端先更新本地顺序再在后台调用。
+#[tauri::command]
+pub async fn account_switch_set_relay_order(order: Vec<String>) -> Result<Vec<String>, String> {
+    let order = normalize_relay_order(order)?;
+    crate::commands::blocking(move || {
+        let _guards = lock_providers(&[
+            Provider::Chatgpt,
+            Provider::Opencode,
+            Provider::MinimaxCn,
+            Provider::Opendesign,
+        ]);
+        {
+            let _state = state::state_lock()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let path = state::state_file();
+            let mut st = state::load_state(&path)?;
+            st.relay.order = order.clone();
+            st.revision = st.revision.wrapping_add(1);
+            state::save_state(&path, &st)?;
+        }
+        // 仅顺序变更不会影响账号/quota 面板；不广播 dashboard 事件，避免前端再触发
+        // 一次昂贵的完整 dashboard 读取。另一个窗口可下次刷新时同步。
+        Ok::<Vec<String>, String>(order)
     })
     .await
 }

@@ -24,12 +24,14 @@ import {
   removeKeyAccount,
   RELAY_DEFAULT_ROUTES,
   RELAY_PROVIDERS,
+  relayCardWidthFor,
   relayDefaultEffort,
   setAccountAlias,
   setAccountPaused,
   setAutoSwitchEnabled,
   setProviderOrder,
   setRelay,
+  setRelayOrder,
   setUsageGuard,
   swapRelayProviders,
   switchChatgptAccount,
@@ -64,8 +66,8 @@ const REASON_LABELS = {
 const PROVIDER_LABELS = {
   chatgpt: 'ChatGPT',
   opencode: 'OpenCode',
-  minimax_cn: 'MiniMax（国内站）',
-  minimaxCn: 'MiniMax（国内站）',
+  minimax_cn: 'MiniMax-cn',
+  minimaxCn: 'MiniMax-cn',
   opendesign: 'OpenDesign',
 };
 
@@ -543,6 +545,26 @@ function relayModelLabel(model) {
   return model?.name || model?.id || '';
 }
 
+/// 卡片宽度随当前选中的模型/档位文本自适应，避免下拉框把长模型名截成省略号。
+function relayCardWidth(key) {
+  const models = relayModels(key);
+  const target = relayTarget(key);
+  const selected = target?.model && models
+    ? models.find((model) => model?.id === target.model)
+    : null;
+  const modelLabel = models
+    ? (selected ? relayModelLabel(selected) : '选择模型')
+    : '模型目录不可用';
+  const effort = target?.reasoningEffort
+    ? relayEfforts(key).find((item) => item?.id === target.reasoningEffort)
+    : null;
+  return relayCardWidthFor(
+    modelLabel,
+    Boolean(selected),
+    effort ? relayEffortLabel(key, effort) : '',
+  );
+}
+
 function relayEffortLabel(key, effort) {
   const base = effort?.name || effort?.id || '';
   const defaultEffort = relaySelectedModel(key)?.defaultEffort;
@@ -585,6 +607,11 @@ async function saveRelay(overrides = {}) {
   if (accountsStore.busy) return;
   const { enabled, order, targets } = relayPayload(overrides);
   await setRelay(enabled, order, targets);
+}
+
+function saveRelayOrder(order) {
+  if (accountsStore.busy) return Promise.resolve();
+  return setRelayOrder(order);
 }
 
 async function onRelayToggle(enabled) {
@@ -718,7 +745,7 @@ function finishRelayPointerDrag(event, commit) {
   const side = relayDropSide.value;
   cleanupRelayPointerDrag();
   if (!commit || !active || !source || !target || source === target || accountsStore.busy) return;
-  void saveRelay({ order: moveRelayProvider(relayOrderList(), source, target, side) });
+  void saveRelayOrder(moveRelayProvider(relayOrderList(), source, target, side));
 }
 
 function onRelayPointerUp(event) {
@@ -731,7 +758,7 @@ function onRelayPointerCancel(event) {
 
 async function swapRelayOrder(left, right) {
   if (accountsStore.busy) return;
-  await saveRelay({ order: swapRelayProviders(relayOrderList(), left, right) });
+  await saveRelayOrder(swapRelayProviders(relayOrderList(), left, right));
 }
 
 async function onRelayModelChange(key, modelId) {
@@ -869,6 +896,7 @@ async function onSubmitAdd({ label, apiKey }) {
             <div
               class="accounts-relay__card"
               :class="relayCardClass(provider)"
+              :style="{ '--relay-card-width': relayCardWidth(provider) }"
               :data-provider="provider"
               @pointerdown="(event) => onRelayPointerDown(provider, event)"
             >
@@ -892,7 +920,7 @@ async function onSubmitAdd({ label, apiKey }) {
                   filterable
                   :disabled="!relayModels(provider)"
                   :placeholder="relayModels(provider) ? '选择模型' : '模型目录不可用'"
-                  :title="!relayModels(provider) ? '模型目录不可用：请启动工作台后重试' : ''"
+                  :title="!relayModels(provider) ? '模型目录不可用：请启动工作台后重试' : (relaySelectedModel(provider) ? relayModelLabel(relaySelectedModel(provider)) : '')"
                   :aria-label="`${PROVIDER_LABELS[provider] || provider} 接力模型`"
                   @change="(model) => onRelayModelChange(provider, model)"
                 >
@@ -1823,17 +1851,18 @@ html.dark .accounts-provider-logo--opencode_go .accounts-provider-mark {
 .accounts-relay__node {
   display: flex;
   align-items: stretch;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 220px;
 }
 
 .accounts-relay__card {
   position: relative;
   isolation: isolate;
   display: flex;
-  flex: 1 1 132px;
+  flex: 0 0 auto;
   flex-direction: column;
+  width: var(--relay-card-width, 180px);
+  max-width: 100%;
   gap: 5px;
   min-width: 0;
   padding: 7px 8px;
@@ -1912,16 +1941,15 @@ html.dark .accounts-relay__card:hover {
 
 .accounts-relay__watermark {
   position: absolute;
-  top: 50%;
-  left: 75%;
+  top: 7%;
+  left: 40%;
   z-index: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 72%;
-  height: 72%;
-  transform: translate(-50%, -50%);
-  opacity: 0.12;
+  width: 68%;
+  height: 86%;
+  opacity: 0.22;
   pointer-events: none;
   user-select: none;
 }
@@ -1934,7 +1962,7 @@ html.dark .accounts-relay__card:hover {
 }
 
 html.dark .accounts-relay__watermark {
-  opacity: 0.17;
+  opacity: 0.28;
 }
 
 html.dark .accounts-relay__watermark--chatgpt .accounts-relay__watermark-img {
@@ -2027,7 +2055,7 @@ html.dark .accounts-relay__watermark--opencode .accounts-relay__watermark-img {
   stroke-linejoin: round;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .accounts-relay__flow {
     flex-direction: column;
   }

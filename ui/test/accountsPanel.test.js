@@ -52,10 +52,12 @@ const {
   setAccountAlias,
   setUsageGuard,
   setRelay,
+  setRelayOrder,
   normalizeRelay,
   defaultRelay,
   moveRelayProvider,
   swapRelayProviders,
+  relayCardWidthFor,
   relayDefaultEffort,
   logoutAllChatgpt,
   switchChatgptAccount,
@@ -323,6 +325,71 @@ test('accountsStore 归一 relay 配置，setRelay 提交完整 enabled/order/ta
   assert.deepEqual(moveRelayProvider(['a', 'b'], 'a', 'a'), ['a', 'b']);
   assert.deepEqual(moveRelayProvider(['a', 'b'], 'a', 'missing'), ['a', 'b']);
   assert.deepEqual(swapRelayProviders(['chatgpt', 'opencode', 'minimaxCn'], 'chatgpt', 'opencode'), ['opencode', 'chatgpt', 'minimaxCn']);
+});
+
+test('接力卡片宽度随模型文本自适应，长名称不被截断', () => {
+  const compact = parseInt(relayCardWidthFor('选择模型'), 10);
+  const normal = parseInt(relayCardWidthFor('DeepSeek V4.1 Flash 1214', true), 10);
+  const long = parseInt(relayCardWidthFor('deepseek-v4.1-flash-eco-1214', true), 10);
+  assert.equal(compact, 168);
+  assert.ok(normal > compact);
+  assert.ok(long > normal);
+  assert.ok(relayCardWidthFor('x'.repeat(100), true) === '300px', '超长名称封顶避免撑爆布局');
+  assert.ok(long <= 300);
+});
+
+test('接力顺序本地即时生效并串行落盘，连续交换只落盘最后一次，失败会回滚', async () => {
+  const previous = invoke;
+  let release;
+  const calls = [];
+  try {
+    invoke = async (command, args = {}) => {
+      if (command === 'openai_account_status') {
+        return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+      }
+      if (command === 'account_switch_state_get') {
+        return {
+          ...emptyDashboard(),
+          relay: {
+            enabled: true,
+            order: ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'],
+            providers: {},
+            catalogs: {},
+          },
+        };
+      }
+      if (command === 'account_switch_set_relay_order') {
+        calls.push(args.order.slice());
+        if (calls.length === 1) {
+          await new Promise((resolve) => { release = resolve; });
+        }
+        if (args.order[0] === 'fail') throw new Error('磁盘已满');
+        return args.order.slice();
+      }
+      return emptyDashboard();
+    };
+    await loadAccounts();
+    const first = setRelayOrder(['opencode', 'chatgpt', 'minimaxCn', 'opendesign']);
+    assert.deepEqual(
+      accountsStore.relay.order,
+      ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'],
+      '不等待后端即可移动卡片',
+    );
+    const second = setRelayOrder(['minimaxCn', 'chatgpt', 'opencode', 'opendesign']);
+    assert.deepEqual(accountsStore.relay.order, ['minimaxCn', 'chatgpt', 'opencode', 'opendesign']);
+    await new Promise((resolve) => setImmediate(resolve));
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(calls.at(-1), ['minimaxCn', 'chatgpt', 'opencode', 'opendesign'], '只落盘最新顺序');
+
+    await setRelayOrder(['fail', 'chatgpt', 'opencode', 'minimaxCn']);
+    assert.deepEqual(accountsStore.relay.order, ['minimaxCn', 'chatgpt', 'opencode', 'opendesign'], '保存失败回滚');
+    assert.match(accountsStore.error, /更新跨厂商接力失败/);
+    accountsStore.error = '';
+  } finally {
+    invoke = previous;
+    await loadAccounts();
+  }
 });
 
 test('OpenDesign 登录命令透传 flowId，dashboard 归一 OpenDesign 段落与用量保护', async () => {
@@ -924,6 +991,7 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
           const id = { chatgpt: 'openai', opencode: 'opencode', minimaxCn: 'minimax', opendesign: 'opendesign' }[key];
           return id ? `/${id}-logo.svg` : '';
         },
+        relayCardWidth() { return '180px'; },
         relayCardClass() { return ''; },
         relayRoute(key) {
           return { chatgpt: 'xlink-openai-chatgpt', opencode: 'opencode-go', minimaxCn: 'minimax-cn', opendesign: 'xlink-opendesign' }[key] || '';
@@ -988,8 +1056,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
         PROVIDER_LABELS: {
           chatgpt: 'ChatGPT',
           opencode: 'OpenCode',
-          minimax_cn: 'MiniMax（国内站）',
-          minimaxCn: 'MiniMax（国内站）',
+          minimax_cn: 'MiniMax-cn',
+          minimaxCn: 'MiniMax-cn',
           opendesign: 'OpenDesign',
         },
         REASON_LABELS: {
@@ -1139,7 +1207,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   const relayList = relayStart >= 0 ? relayHtml.slice(relayStart, relayEnd > relayStart ? relayEnd : undefined) : '';
   assert.ok(relayList.includes('OpenCode'));
   assert.ok(relayList.indexOf('OpenCode') < relayList.indexOf('ChatGPT'));
-  assert.ok(relayList.indexOf('ChatGPT') < relayList.indexOf('MiniMax（国内站）'), '接力厂商按 relay.order 渲染');
+  assert.ok(relayList.indexOf('ChatGPT') < relayList.indexOf('MiniMax-cn'), '接力厂商按 relay.order 渲染');
+  assert.doesNotMatch(relayList, /MiniMax（国内站）/, '接力区显示 MiniMax-cn');
   assert.doesNotMatch(relayHtml, /可用账号/, '接力卡片不显示账号可用数');
   assert.match(relayHtml, /accounts-relay__flow/);
   assert.match(relayHtml, /data-provider="opencode"/, '卡片携带厂商 key 供指针拖动命中');
@@ -1149,7 +1218,8 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(relayHtml, /accounts-relay__watermark--opendesign/);
   assert.doesNotMatch(relayHtml, /accounts-relay__logo-img/, '标志不再挤在卡头，改为半透明水印');
   assert.match(relayHtml, /aria-label="交换 OpenCode 与 ChatGPT的接力顺序"/);
-  assert.match(relayHtml, /aria-label="交换 ChatGPT 与 MiniMax（国内站）的接力顺序"/);
+  assert.match(relayHtml, /aria-label="交换 ChatGPT 与 MiniMax-cn的接力顺序"/);
+  assert.match(relayHtml, /--relay-card-width/, '卡片宽度由所选模型文本自适应');
   assert.doesNotMatch(relayHtml, /将接力 OpenCode 上移/);
   assert.match(relayHtml, /目录校验失败/);
   assert.match(relayHtml, /title="模型不在目录"/);
@@ -1193,8 +1263,10 @@ test('AccountsPanel 模板渲染策略卡、ChatGPT、OpenCode 与 MiniMax-CN �
   assert.match(panelSource, /window\.addEventListener\('pointermove'/);
   assert.match(panelSource, /elementFromPoint/);
   assert.doesNotMatch(panelSource, /draggable="true"|@dragstart=|@drop=/, 'HTML5 拖拽在 WebView2 原生拖动接管下不可用');
-  assert.match(panelSource, /left: 75%/);
-  assert.match(panelSource, /html\.dark \.accounts-relay__watermark/);
+  assert.match(panelSource, /\.accounts-relay__watermark \{[^}]*left: 40%[^}]*height: 86%[^}]*opacity: 0\.22/);
+  assert.doesNotMatch(panelSource, /\.accounts-relay__watermark \{[^}]*transform:/, '水印不靠 transform 居中，避免 SVG 合成发虚');
+  assert.match(panelSource, /html\.dark \.accounts-relay__watermark \{\s+opacity: 0\.28/);
+  assert.match(panelSource, /relayCardWidthFor\(/);
   assert.match(panelSource, /openai-logo-dark\.svg/);
   assert.match(panelSource, /opencode-logo-dark\.svg/);
   assert.match(panelSource, /swapRelayOrder\(provider/);

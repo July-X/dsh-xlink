@@ -48,6 +48,22 @@ export function relayDefaultEffort(model) {
   return first ? first.id : '';
 }
 
+function relayTextUnits(text) {
+  let units = 0;
+  for (const ch of String(text || '')) {
+    units += (ch.codePointAt(0) ?? 0) > 0xff ? 2 : 1;
+  }
+  return units;
+}
+
+/// 接力卡片的宽度随当前选中文本自适应：长模型名不截断，短名称保持紧凑。
+export function relayCardWidthFor(modelLabel, hasSelection = false, effortLabel = '') {
+  let units = relayTextUnits(modelLabel) + (hasSelection ? 2.5 : 0);
+  if (effortLabel) units = Math.max(units, relayTextUnits(effortLabel) + 2);
+  const width = Math.round(78 + units * 6.6);
+  return `${Math.max(168, Math.min(300, width))}px`;
+}
+
 function normalizeRelayOrder(order) {
   const result = [];
   if (Array.isArray(order)) {
@@ -150,6 +166,9 @@ export const accountsStore = reactive({
 
 let readRevision = 0;
 let pendingAction = null;
+let relayOrderRevision = 0;
+let relayOrderSaveChain = Promise.resolve();
+let relayOrderSaved = null;
 const accountFollowers = new Set();
 
 function flushPendingAccountRefresh() {
@@ -197,6 +216,7 @@ function applyDashboard(data) {
   accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
   accountsStore.opendesignUsageGuard = normalizeUsageGuard(data?.opendesignUsageGuard);
   accountsStore.relay = normalizeRelay(data?.relay);
+  relayOrderSaved = accountsStore.relay.order.slice();
   accountsStore.chatgpt = {
     readError: data?.chatgpt?.readError ?? null,
     activeId: data?.chatgpt?.activeId ?? null,
@@ -289,6 +309,38 @@ export const setUsageGuard = (provider, enabled, fiveHourPercent, sevenDayPercen
 export const setRelay = (enabled, order, targets) =>
   runDashboardAction('更新跨厂商接力', () =>
     invoke('account_switch_set_relay', { enabled, order, targets }));
+
+/// 接力顺序先本地生效，再通过轻量命令后台串行落盘；连续交换只落盘最后一次。
+/// 失败时回滚到最后一次确认保存的顺序，不走会等待完整 dashboard 的 busy 流程。
+export function setRelayOrder(order) {
+  const next = Array.isArray(order) ? order.slice() : [];
+  if (!accountsStore.relay) return Promise.resolve(next);
+  const initialFallback = relayOrderSaved
+    ? relayOrderSaved.slice()
+    : accountsStore.relay.order.slice();
+  accountsStore.relay.order = next;
+  const revision = ++relayOrderRevision;
+  relayOrderSaveChain = relayOrderSaveChain.catch(() => {}).then(async () => {
+    if (revision !== relayOrderRevision) return;
+    try {
+      const saved = await invoke('account_switch_set_relay_order', { order: next });
+      const normalized = Array.isArray(saved) ? saved : next;
+      relayOrderSaved = normalized.slice();
+      if (revision === relayOrderRevision && accountsStore.relay) {
+        accountsStore.relay.order = normalized;
+        accountsStore.error = '';
+      }
+    } catch (error) {
+      if (revision === relayOrderRevision && accountsStore.relay) {
+        accountsStore.relay.order = relayOrderSaved
+          ? relayOrderSaved.slice()
+          : initialFallback;
+        accountsStore.error = `更新跨厂商接力失败：${error}；请重试或查看日志`;
+      }
+    }
+  });
+  return relayOrderSaveChain;
+}
 
 // OpenDesign vela 设备码登录：开始返回 userCode/授权页，轮询成功时后端已落盘账号。
 export const startOpendesignLogin = () => invoke('opendesign_login_start');
