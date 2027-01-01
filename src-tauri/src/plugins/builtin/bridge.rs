@@ -1799,10 +1799,13 @@ mod tests {
         assert!(effect.contains("\"range_days\":30"), "{effect}");
         assert!(effect.contains("\"history_files\":1"), "{effect}");
         assert!(effect.contains("\"latest_history\":\"report-"), "{effect}");
-        assert!(
-            effect.contains("\"generated_at\":\"2026-"),
-            "generated_at 不能丢（缺字段时插件会静默回空串）：{effect}"
-        );
+        let (_, body) = effect.split_once("\r\n\r\n").expect("效果快照 HTTP 响应体");
+        let snapshot: serde_json::Value = serde_json::from_str(body).expect("效果快照 JSON");
+        let generated_at = snapshot["generated_at"]
+            .as_str()
+            .expect("generated_at 不能丢（缺字段时插件会静默回空串）");
+        time::OffsetDateTime::parse(generated_at, &time::format_description::well_known::Rfc3339)
+            .expect("generated_at 应为 RFC 3339 时间戳");
         assert!(effect.contains("\"digest\":\"# 记忆效果快照"), "{effect}");
         // 命名空间夹紧：快照必须落在桥绑定的 effect-e2e 实例目录，而不是默认实例。
         let report_path =

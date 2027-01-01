@@ -1312,7 +1312,7 @@ test('接力被禁用、无目标或桥不可达时 fail-open，保留原错误�
   }
 });
 
-test('P2：agent/error 后 idle 微任务用首步用户消息重新投递，且不触发任务结束复位', async () => {
+test('P2：idle 后只发一条独立接力提示，不重放已入历史的用户消息，不提前复位', async () => {
   const firstUser = { id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '继续' }] };
   const secondUser = { id: 'u2', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '后面的消息' }] };
   const relayBodies = [];
@@ -1372,7 +1372,12 @@ test('P2：agent/error 后 idle 微任务用首步用户消息重新投递，且
   assert.equal(agent.sent.length, 0, '必须等本轮驱动落定后才投递');
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(agent.sent.length, 1);
-  assert.equal(agent.sent[0].message, firstUser, '只重投首步第一条用户消息');
+  const continuation = agent.sent[0].message;
+  assert.notEqual(continuation.id, firstUser.id);
+  assert.equal(continuation.role, 'user');
+  assert.equal(continuation.source.kind, 'xlink-account-relay');
+  assert.match(continuation.content[0].text, /不要重复/);
+  assert.deepEqual(firstUser.content, [{ type: 'text', text: '继续' }]);
   assert.equal(agent.sent[0].target, 'next-turn');
   assert.equal(agent.sent[0].wakeup, true);
   assert.equal(resetBodies.length, 0, '重投任务不得触发环首复位');
@@ -1632,7 +1637,7 @@ test('多 agent 与并发 turn 状态隔离：visited 独立、pendingResend 按
   status({ agent: multi, status: 'idle' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(multi.sent.length, 1);
-  assert.equal(multi.sent[0].message, msg1, '只重投匹配 turn 的首步消息');
+  assert.equal(multi.sent[0].message.source.kind, 'xlink-account-relay');
   assert.equal(multi.sent[0].target, 'next-turn');
   assert.equal(multi.sent[0].wakeup, true);
 });
@@ -1714,6 +1719,23 @@ test('桥返回 skipped 时把未配置厂商写进内核日志', async () => {
   assert.equal(infoLogs.length, 1);
 });
 
+test('额度错误返回前用户手动改档位，不接力也不复位', async () => {
+  const start = { provider: 'xlink-openai-chatgpt', model: 'gpt-5', reasoningEffort: 'high' };
+  const agent = fakeAgent(start);
+  const { listeners, requests } = makeHarness({
+    llm: catalogLlm({}),
+    bridgeHandler: (url) => url.endsWith('/quotaHit') ? { retry: false, reason: 'no-other-account' } : { ok: true },
+  });
+  await listeners.get('agent/pre-step')({
+    agent, turn: 1, step: 1, messages: [{ source: { kind: 'user' } }], modelSelection: start,
+  }, async () => 'ok');
+  agent.setCurrent({ ...start, reasoningEffort: 'max' });
+  await listeners.get('agent/request-finish')(relayFinishPayload(agent, start.provider), () => 'pass');
+  assert.ok(requests.some(({ url }) => url.endsWith('/quotaHit')));
+  assert.ok(!requests.some(({ url }) => url.endsWith('/relay')));
+  assert.equal(agent.model.current().reasoningEffort, 'max');
+});
+
 test('首次接力等待期间用户手动改模型时不覆盖', async () => {
   let releaseRelay;
   let relayRequested;
@@ -1777,7 +1799,7 @@ test('自动续跑的新 turn 保留 visited', async () => {
   assert.equal(agent.sent.length, 1);
   agent.status = 'running';
   await preStep({
-    agent, turn: 2, step: 1, messages: [msg], modelSelection: { provider: 'opencode-go' },
+    agent, turn: 2, step: 1, messages: [structuredClone(agent.sent[0].message)], modelSelection: { provider: 'opencode-go' },
   }, async () => 'ok');
   await listeners.get('agent/request-finish')(relayFinishPayload(agent, 'opencode-go', { turn: 2 }), () => 'pass');
   assert.equal(relayBodies.length, 2);

@@ -496,7 +496,9 @@ impl KernelAdapter for DshAdapter {
             };
             let profile_ready = match current {
                 Some(current) => {
-                    match crate::kernel::opendesign_wiring::ensure_opendesign_wiring(&current) {
+                    match crate::kernel::opendesign_wiring::ensure_opendesign_wiring(
+                        &current, &existing,
+                    ) {
                         Ok(next) if next == current => true,
                         Ok(next) => {
                             match crate::shell::atomic_write::atomic_write_preserving_permissions(
@@ -1714,14 +1716,23 @@ mod tests {
         std::fs::write(&profile_patch, "[]\n").unwrap();
         let old_home = crate::kernel::opendesign_wiring::ensure_opendesign_wiring(
             "# dsh-xlink managed cordis patch\n",
+            "",
         )
         .unwrap();
+        // 旧版用户改过显示名、移除过模型。迁移不能用内置目录覆盖这些修改。
+        let old_home = old_home
+            .replace("displayName: OpenDesign", "displayName: 我的 OpenDesign")
+            .replace("id: claude-fable-5\n", "id: my-custom-model\n")
+            .replace('\n', "\r\n");
         std::fs::write(&home_patch, old_home).unwrap();
 
         adapter.prepare_instance(&record).expect("prepare");
         let profile_text = std::fs::read_to_string(&profile_patch).unwrap();
         assert!(profile_text.contains("xlink-opendesign-provider"));
         assert!(profile_text.contains("provider: xlink-opendesign"));
+        assert!(profile_text.contains("displayName: 我的 OpenDesign"));
+        assert!(profile_text.contains("id: my-custom-model"));
+        assert!(!profile_text.contains("id: claude-fable-5\n"));
         let home_text = std::fs::read_to_string(&home_patch).unwrap();
         assert!(!home_text.contains("xlink-opendesign-provider"));
         assert!(home_text.contains(crate::kernel::skill_wiring::SKILL_WIRING_ROW_ID));
@@ -1731,6 +1742,10 @@ mod tests {
             std::fs::read_to_string(&profile_patch).unwrap()
         );
         assert_eq!(home_text, std::fs::read_to_string(&home_patch).unwrap());
+        let edited = profile_text.replace("my-custom-model", "edited-model");
+        std::fs::write(&profile_patch, &edited).unwrap();
+        adapter.prepare_instance(&record).expect("after model edit");
+        assert_eq!(edited, std::fs::read_to_string(&profile_patch).unwrap());
         std::fs::remove_dir_all(&home).ok();
     }
 

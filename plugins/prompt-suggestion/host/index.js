@@ -230,6 +230,7 @@ async function generateForRoute(llm, route, messages, sessionId, signal) {
   } catch {
     // 档位只为省 token/提速，读不到就用路由默认。
   }
+  signal.throwIfAborted()
   const config = {
     provider: route.provider,
     model: route.model,
@@ -280,6 +281,7 @@ async function suggest(ctx, sessionId, signal, initial, selection) {
     try {
       return await generateForRoute(llm, route, messages, sessionId, signal)
     } catch (error) {
+      if (signal.aborted) return ''
       // 自定义模型不可用/请求失败时退回当前对话模型；都失败才返回空建议。
       logError(ctx, `${route.provider}/${route.model} 调用失败：${String(error?.message ?? error)}`)
     }

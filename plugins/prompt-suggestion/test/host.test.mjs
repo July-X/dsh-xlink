@@ -19,6 +19,7 @@ function makeCtx({
   streamText = '继续跑一下测试',
   failLlm = false,
   customRouteFails = false,
+  onPrepare,
   assistantText = '改好了，测试也过了。',
   initialConfig = {},
   catalog = null,
@@ -73,6 +74,7 @@ function makeCtx({
       if (name === 'llm') return {
         async resolveModelInfo() { return { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } } },
         async prepareCall(config) {
+          onPrepare?.(config)
           if (customRouteFails && config.provider === 'custom') throw new Error('custom unavailable')
           return {
             config,
@@ -151,6 +153,28 @@ test('a configured model overrides the conversation model, and falls back when u
   assert.deepEqual(await fallback.json(), { suggestion: '继续跑一下测试', yielded: false })
   assert.equal(broken.state.streamOptions[0].provider, 'deepseek-official')
   assert.equal(broken.state.streamOptions[0].model, 'deepseek-flash')
+})
+
+test('取消指定模型的建议请求后不再回退调用会话模型', async () => {
+  const { apply } = await loadPlugin('abort-fallback')
+  const controller = new AbortController()
+  const attempts = []
+  const { ctx, state } = makeCtx({
+    initialConfig: { model: { provider: 'custom', model: 'fast' } },
+    onPrepare(config) {
+      attempts.push(config.provider)
+      controller.abort()
+      throw controller.signal.reason
+    },
+  })
+  apply(ctx, state.initialConfig)
+  const response = await route(state, '/api/xlink-prompt-suggestion').fetch(new Request('http://x/api/xlink-prompt-suggestion', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 's1' }),
+    signal: controller.signal,
+  }))
+  assert.equal((await response.json()).suggestion, '')
+  assert.deepEqual(attempts, ['custom'])
 })
 
 test('settings endpoints read the catalog and persist the chosen model in the profile file', async () => {

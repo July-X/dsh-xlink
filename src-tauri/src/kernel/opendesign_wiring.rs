@@ -200,23 +200,50 @@ pub(crate) fn kernel_supports_provider_row(kernel_root: &Path) -> bool {
         })
 }
 
-/// 返回补上 OpenDesign provider 行之后的 patch 文本；已经就位时原样返回。
-/// 只追加壳自己 id 的行；顶层不是 patch 列表时不碰，避免让内核启动失败。
-pub(crate) fn ensure_opendesign_wiring(existing: &str) -> Result<String, String> {
-    let block = opendesign_wiring_block();
-    if existing.contains(OPENDESIGN_ROW_ID) {
-        if existing.contains(&block) {
-            return Ok(existing.to_string());
+/// 只认 insert 直接子项的 id。注释、嵌套模型或其他插件的同名字段不代表路由已经就位。
+fn provider_row(text: &str) -> Result<Option<serde_yaml::Value>, String> {
+    if !text.contains(OPENDESIGN_ROW_ID) {
+        return Ok(None);
+    }
+    let patches: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|_| "无法解析 OpenDesign 路由配置".to_string())?;
+    let Some(items) = patches.as_sequence() else {
+        if patches.is_null() {
+            return Ok(None);
         }
+        return Err("OpenDesign 路由配置顶层不是列表".into());
+    };
+    Ok(items
+        .iter()
+        .filter_map(|item| item["insert"].as_sequence())
+        .flatten()
+        .find(|row| row["id"] == OPENDESIGN_ROW_ID)
+        .cloned())
+}
+
+/// 已有 profile 设置优先；首次迁移保留 home 里用户编辑过的模型和其他配置。
+pub(crate) fn ensure_opendesign_wiring(existing: &str, home: &str) -> Result<String, String> {
+    if provider_row(existing)?.is_some() {
         // 只升级上一版壳生成的受管行；用户改过的行保持原样。
         let legacy = legacy_wiring_block();
         if existing.contains(&legacy) {
-            return Ok(existing.replacen(&legacy, &block, 1));
+            return Ok(existing.replacen(&legacy, &opendesign_wiring_block(), 1));
         }
         return Ok(existing.to_string());
     }
     if !looks_like_patch_list(existing) {
         return Err("cordis.patch.yml 顶层不是 patch 列表，不追加 OpenDesign 路由".into());
+    }
+    let block = opendesign_wiring_block();
+    if let Some(row) = provider_row(home)? {
+        if provider_row(&legacy_wiring_block())?.as_ref() != Some(&row)
+            && provider_row(&block)?.as_ref() != Some(&row)
+        {
+            let block =
+                serde_yaml::to_string(&[std::collections::BTreeMap::from([("insert", [row])])])
+                    .map_err(|_| "无法迁移自定义 OpenDesign 路由".to_string())?;
+            return Ok(append_row(existing, &block));
+        }
     }
     Ok(append_row(existing, &block))
 }
@@ -271,7 +298,6 @@ pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
     }
     let mut removals: Vec<(usize, usize)> = Vec::new();
     for (start, end) in items {
-        let item = &lines[start..end];
         if lines[start].trim_start().starts_with("- insert:") {
             let child_indent = (start + 1..end)
                 .filter(|&index| is_list_item(lines[index]))
@@ -279,9 +305,6 @@ pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
                 .filter(|&indent| indent > 0)
                 .min();
             let Some(child_indent) = child_indent else {
-                if item.iter().any(|line| line_has_row_id(line)) {
-                    removals.push((start, trim_trailing_separators(&lines, start, end)));
-                }
                 continue;
             };
             let row_starts: Vec<usize> = (start + 1..end)
@@ -292,10 +315,10 @@ pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
             let mut rows: Vec<(usize, usize)> = Vec::new();
             for (position, &row_start) in row_starts.iter().enumerate() {
                 let row_end = row_starts.get(position + 1).copied().unwrap_or(end);
-                if lines[row_start..row_end]
-                    .iter()
-                    .any(|line| line_has_row_id(line))
-                {
+                if lines[row_start..row_end].iter().any(|line| {
+                    (indent_width(line) == child_indent || indent_width(line) == child_indent + 2)
+                        && line_has_row_id(line)
+                }) {
                     rows.push((
                         row_start,
                         trim_trailing_separators(&lines, row_start, row_end),
@@ -307,8 +330,6 @@ pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
             } else {
                 removals.extend(rows);
             }
-        } else if item.iter().any(|line| line_has_row_id(line)) {
-            removals.push((start, trim_trailing_separators(&lines, start, end)));
         }
     }
     if removals.is_empty() {
@@ -346,13 +367,13 @@ mod tests {
 
     #[test]
     fn wiring_is_idempotent_and_contains_route_config() {
-        let first = ensure_opendesign_wiring("# head\n").unwrap();
+        let first = ensure_opendesign_wiring("# head\n", "").unwrap();
         assert!(first.contains(OPENDESIGN_ROW_ID));
         assert!(first.contains("provider: xlink-opendesign"));
         assert!(first.contains("apiKeyEnv: OPENDESIGN_API_KEY"));
         assert!(first.contains("baseURL: https://amr-link.open-design.ai/v1"));
         assert!(first.contains("          - id: gpt-6-luna"));
-        assert_eq!(ensure_opendesign_wiring(&first).unwrap(), first);
+        assert_eq!(ensure_opendesign_wiring(&first, "").unwrap(), first);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&first).unwrap();
         assert!(parsed.as_sequence().is_some());
     }
@@ -412,23 +433,49 @@ mod tests {
     #[test]
     fn legacy_wiring_row_is_upgraded_with_efforts_but_customized_row_is_kept() {
         let legacy = format!("# head\n{}", legacy_wiring_block());
-        let upgraded = ensure_opendesign_wiring(&legacy).unwrap();
+        let upgraded = ensure_opendesign_wiring(&legacy, "").unwrap();
         assert!(upgraded.contains("reasoningEfforts:"));
         assert!(upgraded.contains("\"off\": \"none\""));
         assert!(upgraded.contains("          - id: seed-2.2-turbo\n            reasoningEfforts:"));
-        assert_eq!(ensure_opendesign_wiring(&upgraded).unwrap(), upgraded);
+        assert_eq!(ensure_opendesign_wiring(&upgraded, "").unwrap(), upgraded);
         let customized = legacy.replace("displayName: OpenDesign", "displayName: Custom OD");
-        assert_eq!(ensure_opendesign_wiring(&customized).unwrap(), customized);
+        assert_eq!(
+            ensure_opendesign_wiring(&customized, "").unwrap(),
+            customized
+        );
     }
 
     #[test]
     fn wiring_refuses_non_list_files_and_keeps_foreign_rows() {
-        assert!(ensure_opendesign_wiring("schema_version: 1\n").is_err());
+        assert!(ensure_opendesign_wiring("schema_version: 1\n", "").is_err());
         let user = "- id: user-plugin\n  name: custom\n";
-        let next = ensure_opendesign_wiring(user).unwrap();
+        let next = ensure_opendesign_wiring(user, "").unwrap();
         assert!(next.starts_with(user));
         assert!(next.contains(OPENDESIGN_ROW_ID));
-        assert_eq!(ensure_opendesign_wiring(&next).unwrap(), next);
+        assert_eq!(ensure_opendesign_wiring(&next, "").unwrap(), next);
+    }
+
+    #[test]
+    fn opendesign_migration_preserves_profile_edits_and_ignores_unrelated_ids() {
+        let home = opendesign_wiring_block().replace("OpenDesign", "旧配置");
+        let profile = home.replace("旧配置", "实例配置");
+        assert_eq!(ensure_opendesign_wiring(&profile, &home).unwrap(), profile);
+        let unrelated = format!(
+            "# {OPENDESIGN_ROW_ID}\n- insert:\n    - id: other\n      config:\n        models:\n          - id: {OPENDESIGN_ROW_ID}\n"
+        );
+        assert!(remove_home_wiring(&unrelated).is_none());
+        let migrated = ensure_opendesign_wiring(&unrelated, &home).unwrap();
+        assert!(migrated.starts_with(&unrelated));
+        assert!(migrated.contains("旧配置"));
+        let legacy = legacy_wiring_block().replace('\n', "\r\n");
+        assert_eq!(
+            ensure_opendesign_wiring("[]\n", &legacy).unwrap(),
+            opendesign_wiring_block()
+        );
+        assert!(
+            ensure_opendesign_wiring(&format!("- insert: [\n# {OPENDESIGN_ROW_ID}"), &home)
+                .is_err()
+        );
     }
 
     #[test]

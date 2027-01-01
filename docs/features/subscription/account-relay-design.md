@@ -1,6 +1,6 @@
 # AI 账号跨厂商接力设计（外齿轮）
 
-日期：2026-12-31。状态：**已实现（P0/P1/P2，定向单测通过；P2 实机验收未跑，见 §11）**。前置：[AI 账号自动切换设计](../account-switching/design.md)（内齿轮，已实现）。
+更新于 2027-01-01。P0/P1/P2 已实现。Windows 隔离内核已跑通接力和复位，真实厂商账号仍待验收，见 §11。前置：[AI 账号自动切换设计](../account-switching/design.md)（内齿轮，已实现）。
 核对基线：DSH 内核 `0.4.1-alpha.1`。本文引用的内核行为都来自该版本源码，升级内核时按 §2 复核。
 
 ## 1. 目标与已定结论
@@ -47,7 +47,7 @@
 | 时机 | 钩子 | 动作 |
 |---|---|---|
 | 步间（主动） | `agent/request-finish` 每次尝试结束后 | 内齿轮卡住（该厂商没有可用账号）时，`agent.model.select(下一个厂商)`，下一步生效 |
-| 步失败（兜底，P2） | `agent/error` | 切到下一个厂商，并把本轮首步捕获的用户消息 `agent.send(msg, 'next-turn', true)` 重新投递 |
+| 步失败（兜底，P2） | `agent/error` | 切到下一个厂商，等到空闲后通过独立接力提示唤醒下一轮，保留已入历史的用户消息和工具结果 |
 | 任务结束 | `agent/status` 变为 `idle` | 若当前选择是接力自己设的，切回环首第一个已配置模型的厂商并清空 visited |
 
 步间触发让下一步直接跑在下一个厂商上，避免一次失败请求。步失败兜底是必须的：某一步里把 A 的号全试完仍失败，这一步会失败、这一轮就结束；不兜底任务会停在错误上等用户重发。
@@ -149,7 +149,7 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 1. `agent/request-finish`：内齿轮返回 `retry=false`、没有 `error`（状态写失败不接力）且原因在 §3.4 的接力集合里，或当前厂商按状态已无可用账号时，调 `relay`；有 `next` 就 `payload.agent.model.select({ provider: next.route, model: next.model, reasoningEffort: next.reasoningEffort })`，并记 `relaySet[agent.id]` 与 visited。首次接力等待期间用户手动改模型则不覆盖。
 2. 接力前校验 `llm.isModelInCatalog(route, model)` 与 `resolveModelInfo(route, model).reasoning.efforts`；模型有档位列表但目标档位为空、或档位不在列表时跳过该厂商并 `ctx.logger.warn` 一行；未配置模型被 broker 跳过的厂商也按 `skipped` 写 warn 日志。
 3. `agent/status` 变 `idle`：若 `agent.model.current()` 等于 `relaySet[agent.id]`，选环首第一个已配置模型的厂商，清空 visited；否则不动。新任务的首步清空上一任务 visited，自动续跑的新 turn 保留 visited。
-4. P2：`agent/error` 标记待续跑（只认命中本轮且错误码为 `QUOTA`/`RATE_LIMIT`），`agent/status` 变 `idle` 后通过 `queueMicrotask` 复查状态并用 `agent.send(本轮首步用户消息, 'next-turn', true)` 重新投递；不在 `agent/error` 同步重投，因为内核此时仍在 running，`send` 会只入队不唤醒。
+4. P2 只为有用户输入或接力提示的回合记录首步模型选择。若请求期间用户改了模型或档位，保留用户选择。接力成功且本轮 `agent/error` 为 `QUOTA` 或 `RATE_LIMIT` 时，等到 `idle` 后在微任务里复查状态和选择，再用 `agent.send(接力提示, 'next-turn', true)` 唤醒。提示使用独立 ID 和 `xlink-account-relay` 来源。内核会复制消息，下一轮按 ID 识别续跑并保留已尝试厂商。
 5. 任务结束复位通过 `relay` 的 `reset: true` 取环首已配置目标，并同样做目录校验；用户手动改过模型时不复位；复位返回前若新任务已开始则不改模型，等该任务结束再复位。
 6. 每次接力写一行内核日志：厂商 from → to、模型、档位、原因；未配置被跳过的厂商写 warn。
 
@@ -202,9 +202,9 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 
 ## 11. 风险与待定
 
-- **P2 自动继续会重复一次用户消息**：会话里会再出现一条相同的用户消息。源码核对发现内核在 `agent/error` 时仍是 running，同步 `send` 不会唤醒驱动；已改为 `idle` 后微任务重投。真实内核的跨厂商续聊与重投仍待实机验收，若重复触发或丢消息则回退到 P1（步失败后由用户手动继续）。
+- **P2 会新增一个续跑回合**。前一轮的额度错误仍留在工作台历史里。接力提示要求新模型从已有结果继续，插件不会再次提交原文或附件，但无法保证模型一定不会重复执行有副作用的操作。
 - **接力通知**：已定为切换历史加 `relay-switched` 一行（「A 额度用尽，已接力到 B」）+ 内核日志；任务结束复位只写内核日志；不做系统通知。
-- **未实跑**：跨厂商续聊、`agent.send` 重新投递、目录 API 的行为只读了源码。
+- **2027-01-01 隔离验收**。Windows 上使用真实 DSH `0.4.1-alpha.1`、Web 工作台、本地模型端点和模拟账号桥。甲读取中文带空格的样本文件后遇到额度错误，乙收到一份原始指令和对应的工具结果，完成后复位到甲。两家连续耗尽时保留已尝试列表。401 不接力。请求中手动从 high 改为 max 后保留 max。真实厂商限额、真实凭据和桌面壳端到端尚未验收。
 - **上下文窗口差异**：接力目标的窗口更小时由内核压缩处理，接力不介入；若压缩放不下，请求会失败并按 §3.4 归为非额度错误，不接力。
 - **长会话**：任务结束复位依赖 `agent/status`；内核若改事件语义，按 §2 复核。
 

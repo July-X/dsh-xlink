@@ -352,15 +352,13 @@ window.__ModuleLoader__.load({
           const running = useSession((state) => state.running)
           const blank = useSession((state) => state.blank)
           const lastError = useSession((state) => state.lastAgentError)
-          const previous = useRef({ sessionId, running })
+          const previous = useRef({ sessionId, running, lastError })
           useEffect(() => {
             const prev = previous.current
-            previous.current = { sessionId, running }
-            if (lastError) {
-              store.clear(sessionId)
-              return
-            }
-            if (running) {
+            previous.current = { sessionId, running, lastError }
+            // 内核只在浏览器主动发送时清除上次错误。自动接力后的旧错误
+            // 不能盖过新回合，是否成功仍由宿主读取 turn/end 确认。
+            if (running || (lastError && lastError !== prev.lastError)) {
               store.clear(sessionId)
               return
             }

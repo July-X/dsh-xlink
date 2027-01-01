@@ -268,8 +268,8 @@ test('迟到的 lastError 会清掉已生成的建议', async () => {
   harness.unmount()
 })
 
-test('驱动 running 三态：完成发一次请求，取消不落建议，带错不发请求', async () => {
-  async function runCase({ nextState, reply }) {
+test('驱动仅拦截新错误，接力续跑后由宿主确认本轮是否完成', async () => {
+  async function runCase({ nextState, reply, previousError = null }) {
     const plugin = loadFactory()
     const { ctx, calls } = makeCtx()
     const harness = createRenderHarness()
@@ -282,7 +282,7 @@ test('驱动 running 三态：完成发一次请求，取消不落建议，带�
       plugin.apply(ctx)
       await tick()
       const driver = calls.components.find((entry) => entry.options.name === 'conversation.input.dock').component
-      let sessionState = { running: true, blank: false, lastAgentError: null }
+      let sessionState = { running: true, blank: false, lastAgentError: previousError }
       const useSession = (selector) => selector(sessionState)
       harness.render(driver, { sessionId: 's-state', useSession })
       sessionState = nextState
@@ -307,6 +307,12 @@ test('驱动 running 三态：完成发一次请求，取消不落建议，带�
   const errored = await runCase({ nextState: { running: false, blank: false, lastAgentError: new Error('boom') }, reply: '不应出现' })
   assert.equal(errored.posts, 0)
   assert.equal(errored.text, undefined)
+  const resumed = await runCase({
+    previousError: 'QUOTA',
+    nextState: { running: false, blank: false, lastAgentError: 'QUOTA' },
+    reply: '接力完成',
+  })
+  assert.deepEqual(resumed, { posts: 1, text: '接力完成' })
 })
 
 test('GhostPlaceholder 捕获 keydown：仅普通 Tab 接受建议，Shift/isComposing 被忽略', async () => {

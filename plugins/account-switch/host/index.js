@@ -4,7 +4,7 @@
 // 2. OpenCode / MiniMax 国内站版本变化或引用指纹偏离当前账号时同步 API Key 到 ctx.credentials；
 // 3. agent/request-finish：仅接管 QUOTA，问壳侧 broker 后返回 { kind: 'retry', beforeResend }。
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export const name = 'xlink-account-switch';
 
@@ -262,8 +262,8 @@ export function createAccountSwitchPlugin(deps = {}) {
           relaySet: null,
           pendingResend: null,
           resendOnIdle: false,
-          resendMessage: null,
-          firstUser: new Map(),
+          resendId: null,
+          resumableTurns: new Map(),
         };
         agentStates.set(agent, state);
       }
@@ -335,8 +335,9 @@ export function createAccountSwitchPlugin(deps = {}) {
       const currentKey = providerKeyForRoute(currentProvider);
       if (!currentKey) return false;
       const current = readCurrentSelection(agent);
-      if (state.relaySet && current && !sameSelection(current, state.relaySet)) {
-        // 用户手动改过模型：不再接力。
+      const expected = state.relaySet ?? state.resumableTurns.get(turn);
+      if (expected && current && !sameSelection(current, expected)) {
+        // 额度错误返回前用户可能已经切换了模型或档位。
         state.relaySet = null;
         state.visited.clear();
         return false;
@@ -391,8 +392,7 @@ export function createAccountSwitchPlugin(deps = {}) {
         state.visited.add(currentKey);
         state.visited.add(target.providerKey);
         for (const key of skipped) state.visited.add(key);
-        const firstUser = state.firstUser.get(turn);
-        if (firstUser) state.pendingResend = { turn, message: firstUser };
+        if (state.resumableTurns.delete(turn)) state.pendingResend = { turn };
         logRelay(
           'info',
           `接力 ${currentKey} → ${target.providerKey} · ${check.selection.provider}/${check.selection.model} · 档位 ${check.selection.reasoningEffort ?? '默认'} · 原因 ${reason}`,
@@ -410,7 +410,7 @@ export function createAccountSwitchPlugin(deps = {}) {
         state.relaySet = null;
         state.visited.clear();
         state.pendingResend = null;
-        state.resendMessage = null;
+        state.resendId = null;
       };
       try {
         const current = readCurrentSelection(agent);
@@ -828,13 +828,13 @@ export function createAccountSwitchPlugin(deps = {}) {
     ctx.on('agent/pre-step', async (payload, next) => {
       const state = stateFor(payload?.agent);
       if (state && payload?.step === 1 && payload?.turn !== undefined && Array.isArray(payload.messages)) {
-        const resuming = Boolean(state.resendMessage && payload.messages.includes(state.resendMessage));
-        state.resendMessage = null;
+        // 内核从收件箱取回的是消息副本，跨轮只能按稳定 ID 识别。
+        const resuming = state.resendId && payload.messages.some((message) => message?.id === state.resendId);
+        state.resendId = null;
         if (!resuming) state.visited.clear();
-        const firstUser = payload.messages.find((message) => message?.source?.kind === 'user');
-        if (firstUser) {
-          state.firstUser.set(payload.turn, firstUser);
-          if (state.firstUser.size > 16) state.firstUser.delete(state.firstUser.keys().next().value);
+        if (resuming || payload.messages.some((message) => message?.source?.kind === 'user')) {
+          state.resumableTurns.set(payload.turn, payload.modelSelection);
+          if (state.resumableTurns.size > 16) state.resumableTurns.delete(state.resumableTurns.keys().next().value);
         }
       }
       const provider = payload?.modelSelection?.provider;
@@ -973,7 +973,7 @@ export function createAccountSwitchPlugin(deps = {}) {
           const pending = state.pendingResend;
           state.pendingResend = null;
           state.resendOnIdle = false;
-          if (pending?.message && typeof agent?.send === 'function') {
+          if (pending && typeof agent?.send === 'function') {
             const relaySet = state.relaySet;
             queueMicrotask(() => {
               try {
@@ -983,14 +983,21 @@ export function createAccountSwitchPlugin(deps = {}) {
                     state.relaySet = null;
                     state.visited.clear();
                     state.pendingResend = null;
-                    state.resendMessage = null;
+                    state.resendId = null;
                   }
                   return;
                 }
-                state.resendMessage = pending.message;
-                agent.send(pending.message, 'next-turn', true);
+                // 请求发出前内核已经把用户消息写入会话。用独立的提示唤醒下一轮，
+                // 避免重复消息 ID、重复上传附件或让新模型把原指令当作第二次请求。
+                state.resendId = randomUUID();
+                agent.send({
+                  id: state.resendId,
+                  role: 'user',
+                  source: { kind: 'xlink-account-relay', form: 'notice', summary: '额度已用尽，已切换模型继续任务' },
+                  content: [{ type: 'text', text: '已切换模型。请根据会话记录继续未完成的任务，不要重复已执行的操作。' }],
+                }, 'next-turn', true);
               } catch {
-                state.resendMessage = null;
+                state.resendId = null;
               }
             });
             return;
@@ -1003,7 +1010,7 @@ export function createAccountSwitchPlugin(deps = {}) {
             state.relaySet = null;
             state.visited.clear();
             state.pendingResend = null;
-            state.resendMessage = null;
+            state.resendId = null;
           }
         }
       } catch {
