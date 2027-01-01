@@ -375,6 +375,18 @@ export function createAccountSwitchPlugin(deps = {}) {
         } catch {
           return false;
         }
+        try {
+          const confirmed = await postBridge(fetchImpl, bridge, '/v1/account-switch/relayConfirm', {
+            instance: bridge.instance,
+            from: currentKey,
+            to: target.providerKey,
+          });
+          if (!confirmed || (confirmed.reason && confirmed.reason !== 'ok')) {
+            logRelay('warn', `接力已切换但历史记账未确认（${confirmed?.reason ?? '桥不可达'}）`);
+          }
+        } catch {
+          logRelay('warn', '接力已切换但历史记账未确认（桥不可达）');
+        }
         state.relaySet = check.selection;
         state.visited.add(currentKey);
         state.visited.add(target.providerKey);

@@ -359,6 +359,20 @@ pub(crate) fn cancel_login(flow_id: &str) {
     remove_pending(flow_id);
 }
 
+/// 当前是否仍有这次待登录（取消、完成或过期后为 false）。
+pub(crate) fn is_pending(flow_id: &str) -> bool {
+    lock_pending().contains_key(flow_id)
+}
+
+#[cfg(test)]
+pub(crate) fn seed_pending_for_test(flow_id: &str) {
+    let body = format!(
+        r#"{{"deviceId":"{flow_id}","deviceSecret":"secret","userCode":"ABCD","activationUrl":"https://open-design.ai/cloud/cli/activate?deviceId={flow_id}&userCode=ABCD","status":"pending","pollIntervalSeconds":1,"expiresAt":"2099-01-01T00:00:00.000Z"}}"#
+    );
+    let pending = parse_start_response(&body, now_ms()).expect("合法待登录夹具");
+    lock_pending().insert(flow_id.to_string(), pending);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,5 +473,17 @@ mod tests {
         assert!(valid_runtime_key("sk-amr_1234567890"));
         assert!(valid_runtime_key("sk-amr-1234567890"));
         assert!(!valid_runtime_key("bad key"));
+    }
+
+    #[test]
+    fn pending_login_is_cleared_by_cancel_and_complete() {
+        let flow = "test-is-pending-flow";
+        seed_pending_for_test(flow);
+        assert!(is_pending(flow));
+        cancel_login(flow);
+        assert!(!is_pending(flow));
+        seed_pending_for_test(flow);
+        complete_login(flow);
+        assert!(!is_pending(flow));
     }
 }

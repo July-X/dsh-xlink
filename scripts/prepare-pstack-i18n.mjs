@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const bundle = join(root, 'src-tauri', 'resources', 'pstack');
 const localeRoot = join(root, 'src-tauri', 'resources', 'pstack-i18n', 'zh-CN');
+const checkMode = process.argv.includes('--check');
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -40,13 +41,19 @@ const translatedFiles = [
   .sort();
 
 const files = {};
+const missing = [];
 for (const rel of translatedFiles) {
   const upstream = join(bundle, rel);
   if (!existsSync(upstream)) {
-    console.error(`[pstack-i18n] 上游快照里没有 ${rel}；跳过`);
+    missing.push(rel);
     continue;
   }
   files[rel] = sha256(readFileSync(upstream));
+}
+if (missing.length > 0) {
+  console.error(`[pstack-i18n] 上游快照里缺少 ${missing.length} 个译文对应的原文，清单不能生成：`);
+  for (const rel of missing) console.error(`  - ${rel}`);
+  process.exit(1);
 }
 
 const manifest = {
@@ -59,5 +66,16 @@ const manifest = {
   },
   files,
 };
-writeFileSync(join(localeRoot, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-console.log(`[pstack-i18n] 已写入 ${Object.keys(files).length} 个文件的中文层清单`);
+const manifestPath = join(localeRoot, 'manifest.json');
+const next = `${JSON.stringify(manifest, null, 2)}\n`;
+if (checkMode) {
+  const current = existsSync(manifestPath) ? readFileSync(manifestPath, 'utf8') : undefined;
+  if (current !== next) {
+    console.error('[pstack-i18n] 中文层清单与当前译文/上游快照不一致；运行 npm run prep:pstack-i18n 重新生成');
+    process.exit(1);
+  }
+  console.log(`[pstack-i18n] 中文层清单一致（${Object.keys(files).length} 个文件）`);
+} else {
+  writeFileSync(manifestPath, next);
+  console.log(`[pstack-i18n] 已写入 ${Object.keys(files).length} 个文件的中文层清单`);
+}

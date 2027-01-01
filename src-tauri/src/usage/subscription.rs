@@ -1144,7 +1144,7 @@ pub(crate) const UNRECOGNIZED_STRUCTURE: &str =
 ///
 /// 只取 `model_remains[]` 中 `model_name == "general"` 的条目（编程套餐）；
 /// 周层 status 语义：`1` 正常计时、`2` 周额度已耗尽、`3` 无周限额。
-/// 1 / 2 都产出周层（status == 2 时剩余按字段或兜底 0%，不能整行消失）；
+/// 1 / 2 都产出周层（status == 2 时剩余固定 0%，不能整行消失）；
 /// `status == 3` 产出 `unlimited` 周层（前端渲染「7d ♾️ 无限周额度」），
 /// 避免被当成「有周额度但恰好满格」；空数组 / 字段缺失返回空列表（UI 显示
 /// 「暂无额度数据」），结构类型漂移才报错。
@@ -1192,12 +1192,11 @@ fn parse_minimax_tiers(body: &str) -> Result<Vec<CacheTier>, String> {
     let weekly_status = item.get("current_weekly_status").and_then(|v| v.as_i64());
     match weekly_status {
         // 1 = 正常计时，2 = 周额度已耗尽：耗尽仍要显示周层（剩余 0%），不能消失。
-        Some(status @ (1 | 2)) => {
-            let percent = item
+        Some(1) => {
+            if let Some(percent) = item
                 .get("current_weekly_remaining_percent")
                 .and_then(|v| v.as_f64())
-                .or_else(|| (status == 2).then_some(0.0));
-            if let Some(percent) = percent {
+            {
                 tiers.push(CacheTier {
                     name: "weekly".to_string(),
                     remaining_percent: clamp_percent(percent),
@@ -1206,6 +1205,13 @@ fn parse_minimax_tiers(body: &str) -> Result<Vec<CacheTier>, String> {
                 });
             }
         }
+        // 周额度已耗尽：status 才是权威，接口同时带的非零百分比不能让人误以为还有余量。
+        Some(2) => tiers.push(CacheTier {
+            name: "weekly".to_string(),
+            remaining_percent: 0.0,
+            resets_at_ms: item.get("weekly_end_time").and_then(parse_epoch_ms),
+            ..CacheTier::default()
+        }),
         // 无周限额：显式的无限标记，而不是「恒为 100」的满格进度条。
         Some(3) => tiers.push(CacheTier {
             name: "weekly".to_string(),
@@ -1474,6 +1480,16 @@ mod tests {
                     "model_name": "general",
                     "current_interval_remaining_percent": 100,
                     "current_weekly_status": 2,
+                    "weekly_end_time": 1761900000000
+                }],
+                "base_resp": { "status_code": 0 }
+            }"#,
+            r#"{
+                "model_remains": [{
+                    "model_name": "general",
+                    "current_interval_remaining_percent": 100,
+                    "current_weekly_status": 2,
+                    "current_weekly_remaining_percent": 5,
                     "weekly_end_time": 1761900000000
                 }],
                 "base_resp": { "status_code": 0 }

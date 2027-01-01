@@ -1298,6 +1298,25 @@ fn store_opendesign_account(
     Ok(())
 }
 
+fn finish_approved_opendesign_login(
+    flow_id: &str,
+    fetch_workspace: impl FnOnce() -> Result<String, String>,
+    store: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    if !opendesign::is_pending(flow_id) {
+        return Err("OpenDesign 登录已过期或已取消，请重新发起".to_string());
+    }
+    let workspace = fetch_workspace()
+        .map_err(|error| format!("OpenDesign 登录已通过，但读取当前工作区失败：{error}"))?;
+    // 读取工作区期间用户可能点了取消：落盘前再确认一次，避免取消后仍写入账号。
+    if !opendesign::is_pending(flow_id) {
+        return Err("OpenDesign 登录已过期或已取消，请重新发起".to_string());
+    }
+    store(&workspace)?;
+    opendesign::complete_login(flow_id);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn opendesign_login_start(app: AppHandle) -> Result<OpendesignLoginStartView, String> {
     crate::commands::blocking(move || -> Result<OpendesignLoginStartView, String> {
@@ -1324,31 +1343,28 @@ pub async fn opendesign_login_poll(
     app: AppHandle,
     flow_id: String,
 ) -> Result<OpendesignLoginPollView, String> {
-    crate::commands::blocking(move || match opendesign::poll_login(&flow_id)? {
-        LoginOutcome::Pending => Ok(OpendesignLoginPollView {
-            status: "pending".to_string(),
-        }),
-        LoginOutcome::Approved {
-            control_key,
-            runtime_key,
-        } => {
-            let workspace = crate::usage::subscription_opendesign::fetch_workspace(&control_key)
-                .map_err(|error| {
-                    opendesign::cancel_login(&flow_id);
-                    format!("OpenDesign 登录已通过，但读取当前工作区失败：{error}")
-                })?;
-            if let Err(error) =
-                store_opendesign_account(&app, &control_key, &runtime_key, &workspace)
-            {
-                opendesign::cancel_login(&flow_id);
-                return Err(error);
+    crate::commands::blocking(move || -> Result<OpendesignLoginPollView, String> {
+        Ok(match opendesign::poll_login(&flow_id)? {
+            LoginOutcome::Pending => OpendesignLoginPollView {
+                status: "pending".to_string(),
+            },
+            LoginOutcome::Approved {
+                control_key,
+                runtime_key,
+            } => {
+                finish_approved_opendesign_login(
+                    &flow_id,
+                    || crate::usage::subscription_opendesign::fetch_workspace(&control_key),
+                    |workspace| {
+                        store_opendesign_account(&app, &control_key, &runtime_key, workspace)
+                    },
+                )?;
+                emit_dashboard_changed(&app);
+                OpendesignLoginPollView {
+                    status: "success".to_string(),
+                }
             }
-            opendesign::complete_login(&flow_id);
-            emit_dashboard_changed(&app);
-            Ok(OpendesignLoginPollView {
-                status: "success".to_string(),
-            })
-        }
+        })
     })
     .await
 }
@@ -1895,5 +1911,80 @@ mod dashboard_tests {
         )
         .unwrap_err();
         assert!(err.contains("xlink-opendesign"), "{err}");
+    }
+
+    #[test]
+    fn approved_login_retries_after_fetch_or_store_failure_without_cancelling_pending() {
+        let flow = "test-approved-retry-flow";
+        opendesign::seed_pending_for_test(flow);
+        let err = finish_approved_opendesign_login(
+            flow,
+            || Err("network timeout".to_string()),
+            |_| panic!("fetch 失败不应写库"),
+        )
+        .unwrap_err();
+        assert!(err.contains("读取当前工作区失败"), "{err}");
+        assert!(opendesign::is_pending(flow), "网络失败后必须保留待登录态");
+
+        let err = finish_approved_opendesign_login(
+            flow,
+            || Ok("ws-1".to_string()),
+            |workspace| {
+                assert_eq!(workspace, "ws-1");
+                Err("vault busy".to_string())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err, "vault busy");
+        assert!(opendesign::is_pending(flow), "落盘失败后必须保留待登录态");
+
+        let mut stored = String::new();
+        finish_approved_opendesign_login(
+            flow,
+            || Ok("ws-2".to_string()),
+            |workspace| {
+                stored = workspace.to_string();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(stored, "ws-2");
+        assert!(!opendesign::is_pending(flow), "成功后清掉待登录态");
+    }
+
+    #[test]
+    fn cancelled_login_is_never_stored_after_approval_or_during_workspace_fetch() {
+        let flow = "test-cancel-race-flow";
+        opendesign::seed_pending_for_test(flow);
+        opendesign::cancel_login(flow);
+        let mut stored = false;
+        let err = finish_approved_opendesign_login(
+            flow,
+            || panic!("已取消不应再请求工作区"),
+            |_| {
+                stored = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("已取消") || err.contains("过期"), "{err}");
+        assert!(!stored, "已取消后不得写账号");
+
+        opendesign::seed_pending_for_test(flow);
+        let err = finish_approved_opendesign_login(
+            flow,
+            || {
+                opendesign::cancel_login(flow);
+                Ok("ws-race".to_string())
+            },
+            |_| {
+                stored = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("已取消") || err.contains("过期"), "{err}");
+        assert!(!stored, "读取工作区期间被取消后不得写账号");
+        assert!(!opendesign::is_pending(flow));
     }
 }

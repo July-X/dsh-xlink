@@ -528,19 +528,29 @@ impl KernelAdapter for DshAdapter {
             if profile_ready {
                 match std::fs::read_to_string(&patch_yml) {
                     Ok(current) => {
-                        if let Some(next) =
-                            crate::kernel::opendesign_wiring::remove_home_wiring(&current)
-                        {
-                            if let Err(error) =
-                                crate::shell::atomic_write::atomic_write_preserving_permissions(
-                                    &patch_yml,
-                                    next.as_bytes(),
-                                )
-                            {
-                                fail(format!(
-                                    "OpenDesign 路由接线迁移失败（{}）：{error}；home patch 仍会覆盖 profile 里的模型设置",
+                        if current.contains(crate::kernel::opendesign_wiring::OPENDESIGN_ROW_ID) {
+                            match crate::kernel::opendesign_wiring::remove_home_wiring(&current) {
+                                Some(next)
+                                    if !next.contains(
+                                        crate::kernel::opendesign_wiring::OPENDESIGN_ROW_ID,
+                                    ) =>
+                                {
+                                    if let Err(error) =
+                                        crate::shell::atomic_write::atomic_write_preserving_permissions(
+                                            &patch_yml,
+                                            next.as_bytes(),
+                                        )
+                                    {
+                                        fail(format!(
+                                            "OpenDesign 路由接线迁移失败（{}）：{error}；home patch 仍会覆盖 profile 里的模型设置",
+                                            patch_yml.display()
+                                        ));
+                                    }
+                                }
+                                _ => fail(format!(
+                                    "未能清除 home patch 里的 OpenDesign 路由行（{}）；home patch 仍会覆盖 profile 里的模型设置",
                                     patch_yml.display()
-                                ));
+                                )),
                             }
                         }
                     }

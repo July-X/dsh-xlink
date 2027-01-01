@@ -442,6 +442,8 @@ watch(
                   </span>
                 </div>
               </div>
+            </div>
+            <div class="plan-provider-content">
               <div v-if="row.balances.length" class="plan-balance-block">
                 <div
                   v-for="(item, index) in row.balances"

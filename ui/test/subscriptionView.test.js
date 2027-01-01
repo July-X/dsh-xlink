@@ -610,3 +610,51 @@ test('OpenDesign 套餐卡与独立窗口展示档位名和钱包余额', () => 
   assert.match(card, /plan-balance-block/);
   assert.match(win, /sub-balance-list/);
 });
+
+async function renderQuotaCard(row) {
+  const { descriptor } = parse(readFileSync(new URL('../src/subscription/SubscriptionUsageCard.vue', import.meta.url), 'utf8'));
+  function findQuota(node) {
+    const className = node.props?.find((prop) => prop.name === 'class')?.value?.content || '';
+    if (typeof className === 'string' && className.includes('plan-provider--plan')) return node;
+    for (const child of node.children || []) {
+      const found = findQuota(child);
+      if (found) return found;
+    }
+  }
+  const node = findQuota(descriptor.template.ast);
+  assert.ok(node, '用量分析页的套餐额度卡必须存在');
+  const { code } = compile(node.loc.source, {
+    mode: 'function', comments: false, prefixIdentifiers: true, isCustomElement: () => true,
+  });
+  const render = new Function('Vue', code)(Vue);
+  const app = Vue.createSSRApp({
+    data: () => ({
+      quotaRows: [row],
+      providerLogo: () => null,
+      agePillTitle: () => '',
+      isProviderRefreshing: () => false,
+      onRefreshProvider() {},
+      resetText: () => '',
+    }),
+    render,
+  });
+  app.component('PartitionErrorTip', { render: () => null });
+  return renderToString(app);
+}
+
+test('OpenDesign 双账号套餐卡仍显示钱包余额', async () => {
+  const tier = { name: '5h', percent: 80, level: 'ok', tip: '', countdown: '', countdownTitle: '', missing: false, unlimited: false };
+  const html = await renderQuotaCard({
+    provider: { id: 'opendesign', label: 'OpenDesign', plan_name: 'Pro', is_available: true },
+    tiers: [],
+    accounts: [
+      { id: 'od-1', label: '主号', active: true, tiers: [tier], shortState: '', errorText: '' },
+      { id: 'od-2', label: '备号', active: false, tiers: [tier], shortState: '', errorText: '' },
+    ],
+    balances: [{ label: '余额', total: '$12.34', parts: ['赠金 $1.00'], tip: '钱包余额' }],
+    queriedCompact: '刚刚',
+  });
+  assert.ok(html.includes('2 个账号'), html);
+  assert.ok(html.includes('余额'), `双账号卡片应仍渲染钱包余额，实际：${html}`);
+  assert.ok(html.includes('$12.34'), html);
+});

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -23,6 +23,7 @@ function makeCtx({
   initialConfig = {},
   catalog = null,
   profileDir: providedProfileDir,
+  turnEnd = { turn: 1, reason: { kind: 'completed' } },
 } = {}) {
   const profileDir = providedProfileDir ?? join(baseDir, `profile-${++dirSeq}`)
   mkdirSync(profileDir, { recursive: true })
@@ -61,7 +62,12 @@ function makeCtx({
           }
         },
         async readSession() {
-          return { events: [{ type: 'request/header', data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } } } }] }
+          return {
+            events: [
+              { type: 'request/header', data: { header: { config: { provider: 'deepseek-official', model: 'deepseek-flash' } } } },
+              ...(turnEnd ? [{ type: 'turn/end', data: turnEnd }] : []),
+            ],
+          }
         },
       }
       if (name === 'llm') return {
@@ -242,4 +248,29 @@ test('LLM failure is fail-open and returns an empty suggestion', async () => {
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { suggestion: '', yielded: false })
   assert.equal(state.calls, 1)
+  assert.equal(existsSync(join(state.profileDir, 'xlink-prompt-suggestion.log')), false)
+})
+
+test('常规请求与失败都不再往 profile 目录同步写调试日志', async () => {
+  const { apply } = await loadPlugin('no-debug-log')
+  const { ctx, state } = makeCtx()
+  apply(ctx, {})
+  const response = await suggestionPost(state)
+  assert.deepEqual(await response.json(), { suggestion: '继续跑一下测试', yielded: false })
+  assert.equal(existsSync(join(state.profileDir, 'xlink-prompt-suggestion.log')), false)
+})
+
+test('取消、失败或缺少 turn/end 的回合不生成建议也不调模型', async () => {
+  for (const [label, turnEnd] of [
+    ['aborted', { turn: 2, reason: { kind: 'aborted', reason: { kind: 'user' } } }],
+    ['error', { turn: 2, reason: { kind: 'error', error: { message: 'boom' } } }],
+    ['missing', null],
+  ]) {
+    const { apply } = await loadPlugin(`turn-end-${label}`)
+    const { ctx, state } = makeCtx({ turnEnd })
+    apply(ctx, {})
+    const response = await suggestionPost(state)
+    assert.deepEqual(await response.json(), { suggestion: '', yielded: false }, label)
+    assert.equal(state.calls, 0, label)
+  }
 })

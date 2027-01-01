@@ -1175,6 +1175,56 @@ test('额度类失败触发跨厂商接力：校验目录后 select 到 B，visi
   assert.deepEqual(logs, ['account-switch: opencode-go 限额事件未切换：no-other-account']);
 });
 
+test('接力记账只在 model.select 成功后确认：抛错或用户中途改模型都不写历史', async () => {
+  const confirms = [];
+  const catalog = catalogLlm({
+    'opencode-go': [{ id: 'kimi-k2', name: 'Kimi K2', efforts: [{ id: 'high', name: '高' }] }],
+  });
+  let onCatalogCheck = null;
+  const originalInCatalog = catalog.isModelInCatalog;
+  catalog.isModelInCatalog = async (route, id) => {
+    if (onCatalogCheck) {
+      const hook = onCatalogCheck;
+      onCatalogCheck = null;
+      hook();
+    }
+    return originalInCatalog(route, id);
+  };
+  const { listeners } = makeHarness({
+    creds: writableOpenCodeCreds().creds,
+    llm: catalog,
+    bridgeHandler: (url, body) => {
+      if (url.endsWith('/quotaHit')) return { retry: false, reason: 'no-other-account' };
+      if (url.endsWith('/relayConfirm')) { confirms.push(body); return { reason: 'ok' }; }
+      if (url.endsWith('/relay')) {
+        return {
+          reason: 'ok',
+          next: { provider: 'opencode', route: 'opencode-go', model: 'kimi-k2', reasoningEffort: 'high' },
+        };
+      }
+      return { ok: true };
+    },
+  });
+  const finish = listeners.get('agent/request-finish');
+  const agent = fakeAgent();
+  await finish(relayFinishPayload(agent, 'xlink-openai-chatgpt'), () => 'pass');
+  assert.deepEqual(confirms, [{ instance: 'dsh/default', from: 'chatgpt', to: 'opencode' }]);
+
+  confirms.length = 0;
+  const failing = fakeAgent();
+  failing.model.select = () => { throw new Error('select failed'); };
+  await finish(relayFinishPayload(failing, 'xlink-openai-chatgpt', { turn: 2 }), () => 'pass');
+  assert.deepEqual(failing.selected, [], 'select 抛错不得改模型');
+  assert.equal(confirms.length, 0, 'select 抛错不得确认记账');
+
+  confirms.length = 0;
+  const racing = fakeAgent({ provider: 'xlink-openai-chatgpt', model: 'gpt-5' });
+  onCatalogCheck = () => racing.setCurrent({ provider: 'opencode-go', model: 'manual-pick', reasoningEffort: 'high' });
+  await finish(relayFinishPayload(racing, 'xlink-openai-chatgpt', { turn: 3 }), () => 'pass');
+  assert.deepEqual(racing.selected, [], '用户中途改模型后不得再接力');
+  assert.equal(confirms.length, 0, '用户中途改模型不得确认记账');
+});
+
 test('接力目录校验失败跳过厂商并 warn，不静默降级档位', async () => {
   const relayBodies = [];
   let relayReplies = [];

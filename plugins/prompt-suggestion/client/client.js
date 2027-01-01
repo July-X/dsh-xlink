@@ -74,7 +74,6 @@ window.__ModuleLoader__.load({
       '  pointer-events: none !important;',
       '  user-select: none !important;',
       '}',
-      '[data-conversation-content][data-content-phase="blank"] [data-composer-placeholder]:has([data-xlink-prompt-suggestion]) { margin-top: -48px !important; }',
       '[data-xlink-prompt-suggestion] { display: inline; }',
       '[data-xlink-prompt-suggestion] .xps-ghost-tab {',
       '  display: inline-block;',
@@ -357,11 +356,15 @@ window.__ModuleLoader__.load({
           useEffect(() => {
             const prev = previous.current
             previous.current = { sessionId, running }
+            if (lastError) {
+              store.clear(sessionId)
+              return
+            }
             if (running) {
               store.clear(sessionId)
               return
             }
-            if (prev.sessionId === sessionId && prev.running && !blank && !lastError) {
+            if (prev.sessionId === sessionId && prev.running && !blank) {
               store.generate(sessionId).then((result) => {
                 if (result?.yielded === true) setHostYield(true, result.reason)
               })

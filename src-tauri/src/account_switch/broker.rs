@@ -950,13 +950,7 @@ fn relay_reply(reason: &str, skipped: &[Provider]) -> serde_json::Value {
     response
 }
 
-fn relay_at(
-    scope: &str,
-    body: &[u8],
-    state_path: &Path,
-    now: u64,
-    save: &dyn Fn(&Path, &SwitchState) -> Result<(), String>,
-) -> (serde_json::Value, Option<Provider>) {
+fn relay_at(scope: &str, body: &[u8], state_path: &Path) -> (serde_json::Value, Option<Provider>) {
     let Ok(req) = serde_json::from_slice::<RelayRequest>(body) else {
         return (serde_json::json!({ "reason": "invalid-request" }), None);
     };
@@ -977,7 +971,7 @@ fn relay_at(
     let _state = state::state_lock()
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let Ok(mut st) = state::load_state(state_path) else {
+    let Ok(st) = state::load_state(state_path) else {
         return (serde_json::json!({ "reason": "state-untrusted" }), None);
     };
     let selection = if req.reset {
@@ -995,32 +989,73 @@ fn relay_at(
         if next_provider == current {
             return (relay_reply("current-usable", &skipped), None);
         }
-        let next = relay_next_json(next_provider, &target);
-        let mut response = relay_reply("ok", &skipped);
-        response["next"] = next;
-        return (response, Some(next_provider));
     }
+    // 选目标不记账、不广播：插件还要校验目录并真正切换模型，失败或中途手动改模型时
+    // 不能留下一条假的接力历史。确认由 /relayConfirm 在 select 成功后落盘。
     let next = relay_next_json(next_provider, &target);
-    st.record_result(SwitchResult {
-        at: now,
-        provider: current.as_str().to_string(),
-        instance: Some(scope.to_string()),
-        from: Some(current.as_str().to_string()),
-        to: Some(next_provider.as_str().to_string()),
-        reason: "relay-switched".to_string(),
-    });
-    if save(state_path, &st).is_err() {
-        return (relay_reply("state-untrusted", &skipped), None);
-    }
     let mut response = relay_reply("ok", &skipped);
     response["next"] = next;
     (response, Some(next_provider))
 }
 
 pub(crate) fn handle_relay(scope: &str, body: &[u8]) -> serde_json::Value {
-    let now = now_ms();
-    let (response, next) = relay_at(scope, body, &state::state_file(), now, &state::save_state);
-    if let Some(provider) = next {
+    relay_at(scope, body, &state::state_file()).0
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelayConfirmRequest {
+    #[serde(default)]
+    instance: String,
+    from: String,
+    to: String,
+}
+
+fn confirm_relay_at(
+    scope: &str,
+    body: &[u8],
+    state_path: &Path,
+    now: u64,
+) -> (serde_json::Value, Option<Provider>) {
+    let Ok(req) = serde_json::from_slice::<RelayConfirmRequest>(body) else {
+        return (serde_json::json!({ "reason": "invalid-request" }), None);
+    };
+    if req.instance != scope {
+        return (serde_json::json!({ "reason": "instance-mismatch" }), None);
+    }
+    let (Some(from), Some(to)) = (
+        Provider::from_relay_token(&req.from),
+        Provider::from_relay_token(&req.to),
+    ) else {
+        return (serde_json::json!({ "reason": "unmanaged-provider" }), None);
+    };
+    if from == to {
+        return (serde_json::json!({ "reason": "same-provider" }), None);
+    }
+    let _state = state::state_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let Ok(mut st) = state::load_state(state_path) else {
+        return (serde_json::json!({ "reason": "state-untrusted" }), None);
+    };
+    st.record_result(SwitchResult {
+        at: now,
+        provider: from.as_str().to_string(),
+        instance: Some(scope.to_string()),
+        from: Some(from.as_str().to_string()),
+        to: Some(to.as_str().to_string()),
+        reason: "relay-switched".to_string(),
+    });
+    if state::save_state(state_path, &st).is_err() {
+        return (serde_json::json!({ "reason": "state-untrusted" }), None);
+    }
+    (serde_json::json!({ "reason": "ok" }), Some(to))
+}
+
+/// 插件在 model.select 成功后确认接力，才写历史并广播。
+pub(crate) fn handle_relay_confirm(scope: &str, body: &[u8]) -> serde_json::Value {
+    let (response, to) = confirm_relay_at(scope, body, &state::state_file(), now_ms());
+    if let Some(provider) = to {
         emit_changed(Some(provider));
     }
     response
@@ -4032,12 +4067,13 @@ mod tests {
     }
 
     #[test]
-    fn relay_at_writes_history_and_save_failure_returns_state_untrusted() {
+    fn relay_at_selects_without_writing_history() {
         let dir = crate::shell::paths::test_helpers::temp_dir("relay-at");
         let path = dir.join("state.json");
         let mut st = full_relay_state();
         st.relay.targets.chatgpt.as_mut().unwrap().reasoning_effort = Some("high".into());
         state::save_state(&path, &st).unwrap();
+        let before = state::load_state(&path).unwrap();
         let scope = "dsh:relay";
         let body = serde_json::json!({
             "instance": scope,
@@ -4045,8 +4081,7 @@ mod tests {
             "visited": []
         })
         .to_string();
-        let now = 4242u64;
-        let (response, next) = relay_at(scope, body.as_bytes(), &path, now, &state::save_state);
+        let (response, next) = relay_at(scope, body.as_bytes(), &path);
         assert_eq!(response["reason"], "ok");
         assert_eq!(response["next"]["provider"], "opencode");
         assert_eq!(response["next"]["route"], "opencode-go");
@@ -4054,23 +4089,66 @@ mod tests {
         assert!(response["next"].get("reasoningEffort").is_none());
         assert_eq!(next, Some(Provider::Opencode));
         let saved = state::load_state(&path).unwrap();
+        assert_eq!(
+            saved.last_result, before.last_result,
+            "选目标不能写切换历史"
+        );
+        assert_eq!(saved.history, before.history);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relay_confirm_records_history_only_for_different_valid_providers() {
+        let dir = crate::shell::paths::test_helpers::temp_dir("relay-confirm");
+        let path = dir.join("state.json");
+        state::save_state(&path, &full_relay_state()).unwrap();
+        let before = state::load_state(&path).unwrap();
+        let scope = "dsh:relay-confirm";
+        let body = serde_json::json!({
+            "instance": scope,
+            "from": "chatgpt",
+            "to": "opencode",
+        })
+        .to_string();
+        let (response, to) = confirm_relay_at(scope, body.as_bytes(), &path, 4242);
+        assert_eq!(response["reason"], "ok");
+        assert_eq!(to, Some(Provider::Opencode));
+        let saved = state::load_state(&path).unwrap();
         let record = saved.last_result.clone().unwrap();
-        assert_eq!(record.at, now);
+        assert_eq!(record.at, 4242);
         assert_eq!(record.provider, "chatgpt");
         assert_eq!(record.instance.as_deref(), Some(scope));
         assert_eq!(record.from.as_deref(), Some("chatgpt"));
         assert_eq!(record.to.as_deref(), Some("opencode"));
         assert_eq!(record.reason, "relay-switched");
         assert_eq!(saved.history[0], record);
+        assert_eq!(saved.history.len(), before.history.len() + 1);
 
-        let before = std::fs::read(&path).unwrap();
-        let (failed, emitted) = relay_at(scope, body.as_bytes(), &path, 5000, &|_, _| {
-            Err("disk full".into())
-        });
-        assert_eq!(failed["reason"], "state-untrusted");
-        assert!(failed.get("next").is_none());
-        assert_eq!(emitted, None);
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let history_len = saved.history.len();
+        for (body, reason) in [
+            (
+                serde_json::json!({"instance": scope, "from": "opencode", "to": "opencode-go"}),
+                "same-provider",
+            ),
+            (
+                serde_json::json!({"instance": "other", "from": "chatgpt", "to": "opencode"}),
+                "instance-mismatch",
+            ),
+            (
+                serde_json::json!({"instance": scope, "from": "chatgpt", "to": "unknown"}),
+                "unmanaged-provider",
+            ),
+            (
+                serde_json::json!({"instance": scope, "from": "chatgpt"}),
+                "invalid-request",
+            ),
+        ] {
+            let (response, emitted) =
+                confirm_relay_at(scope, body.to_string().as_bytes(), &path, 5000);
+            assert_eq!(response["reason"], reason);
+            assert_eq!(emitted, None);
+        }
+        assert_eq!(state::load_state(&path).unwrap().history.len(), history_len);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -4088,7 +4166,7 @@ mod tests {
             "reset": true
         })
         .to_string();
-        let (response, next) = relay_at(scope, body.as_bytes(), &path, 77, &state::save_state);
+        let (response, next) = relay_at(scope, body.as_bytes(), &path);
         assert_eq!(response["reason"], "ok");
         assert_eq!(response["next"]["provider"], "opencode");
         assert_eq!(next, Some(Provider::Opencode));
@@ -4104,7 +4182,7 @@ mod tests {
             "reset": true
         })
         .to_string();
-        let (response, next) = relay_at(scope, same_head.as_bytes(), &path, 78, &state::save_state);
+        let (response, next) = relay_at(scope, same_head.as_bytes(), &path);
         assert_eq!(response["reason"], "current-usable");
         assert!(response.get("next").is_none());
         assert_eq!(next, None);
@@ -4128,20 +4206,14 @@ mod tests {
             ),
             (serde_json::json!({"instance":scope}), "invalid-request"),
         ] {
-            let (response, next) = relay_at(
-                scope,
-                body.to_string().as_bytes(),
-                &path,
-                1,
-                &state::save_state,
-            );
+            let (response, next) = relay_at(scope, body.to_string().as_bytes(), &path);
             assert_eq!(response["reason"], reason);
             assert_eq!(next, None);
         }
         let broken = dir.join("broken.json");
         std::fs::write(&broken, "{broken").unwrap();
         let body = serde_json::json!({"instance":scope,"current":"chatgpt"}).to_string();
-        let (response, next) = relay_at(scope, body.as_bytes(), &broken, 1, &state::save_state);
+        let (response, next) = relay_at(scope, body.as_bytes(), &broken);
         assert_eq!(response["reason"], "state-untrusted");
         assert_eq!(next, None);
         let _ = std::fs::remove_dir_all(dir);
@@ -4162,7 +4234,7 @@ mod tests {
             "current": "chatgpt",
         })
         .to_string();
-        let (response, next) = relay_at(scope, body.as_bytes(), &path, 9, &state::save_state);
+        let (response, next) = relay_at(scope, body.as_bytes(), &path);
         assert_eq!(response["reason"], "ok");
         assert_eq!(response["next"]["provider"], "minimaxCn");
         assert_eq!(response["skipped"], serde_json::json!(["opencode"]));
@@ -4173,7 +4245,7 @@ mod tests {
         st.relay.targets.minimax_cn = None;
         state::save_state(&path, &st).unwrap();
         let body = serde_json::json!({ "instance": scope, "current": "chatgpt" }).to_string();
-        let (response, next) = relay_at(scope, body.as_bytes(), &path, 10, &state::save_state);
+        let (response, next) = relay_at(scope, body.as_bytes(), &path);
         assert_eq!(response["reason"], "no-target");
         assert_eq!(
             response["skipped"],

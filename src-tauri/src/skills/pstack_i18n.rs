@@ -53,7 +53,7 @@ pub(crate) struct LocaleOutcome {
     pub(crate) applied: usize,
     /// 已经是当前译文、无需写入的文件数。
     pub(crate) skipped: usize,
-    /// 上游指纹对不上、保持原样的文件数。
+    /// 上游指纹对不上、仍覆盖中文并标记可能落后的文件数。
     pub(crate) stale: usize,
     /// 本次是否真的改写了任何文件（调用方据此决定是否对账）。
     pub(crate) changed: bool,
@@ -216,22 +216,16 @@ pub(crate) fn apply_package(
             continue;
         }
         let last_written = previous.files.get(rel).map(String::as_str);
-        // 上游原件，或上一次由本层写下的译文（中文层更新）→ 可以覆盖。
-        if current_sha == upstream_sha.as_str() || last_written == Some(current_sha.as_str()) {
-            if crate::shell::atomic_write::atomic_write(&target, &translated).is_ok() {
-                next.files.insert(rel.clone(), translated_sha);
-                outcome.applied += 1;
-                outcome.changed = true;
-            }
-        } else {
-            // 上游更新或用户改过：仍用现有中文覆盖，保住更新后的中文提示，
-            // 同时记 stale 让维护者知道译文可能落后于上游。
+        // 上游原件，或上一次由本层写下的译文（中文层更新）→ 正常覆盖；
+        // 其余（上游更新或用户改过）仍用现有中文覆盖并记 stale，保住更新后的中文提示，
+        // 让维护者知道译文可能落后于上游。
+        if current_sha != upstream_sha.as_str() && last_written != Some(current_sha.as_str()) {
             outcome.stale += 1;
-            if crate::shell::atomic_write::atomic_write(&target, &translated).is_ok() {
-                next.files.insert(rel.clone(), translated_sha);
-                outcome.applied += 1;
-                outcome.changed = true;
-            }
+        }
+        if crate::shell::atomic_write::atomic_write(&target, &translated).is_ok() {
+            next.files.insert(rel.clone(), translated_sha);
+            outcome.applied += 1;
+            outcome.changed = true;
         }
     }
     if !next.files.is_empty() && (outcome.changed || previous.files != next.files) {

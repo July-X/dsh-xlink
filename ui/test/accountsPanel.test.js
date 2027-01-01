@@ -392,6 +392,74 @@ test('接力顺序本地即时生效并串行落盘，连续交换只落盘最�
   }
 });
 
+test('接力顺序保存前与保存途中返回的旧 dashboard 快照都不覆盖乐观顺序', async () => {
+  const previous = invoke;
+  const oldOrder = ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
+  const newOrder = ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'];
+  const dashboardWithOrder = (order) => ({
+    ...emptyDashboard(),
+    relay: { enabled: true, order: order.slice(), providers: {}, catalogs: {} },
+  });
+  let stateRead = 0;
+  let releaseHeldRead;
+  let heldReadStarted;
+  const heldReadGate = new Promise((resolve) => { heldReadStarted = resolve; });
+  let releaseSave;
+  let saveStarted;
+  let saveGate = new Promise((resolve) => { saveStarted = resolve; });
+  let holdSave = false;
+  try {
+    invoke = async (command, args = {}) => {
+      if (command === 'openai_account_status') {
+        return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+      }
+      if (command === 'account_switch_state_get') {
+        stateRead += 1;
+        if (stateRead === 1) return dashboardWithOrder(oldOrder);
+        if (stateRead === 2) {
+          heldReadStarted();
+          return new Promise((resolve) => { releaseHeldRead = () => resolve(dashboardWithOrder(oldOrder)); });
+        }
+        if (stateRead === 3) return dashboardWithOrder(oldOrder);
+        return dashboardWithOrder(newOrder);
+      }
+      if (command === 'account_switch_set_relay_order') {
+        const saved = args.order.slice();
+        if (holdSave) {
+          await new Promise((resolve) => { saveStarted(); releaseSave = resolve; });
+        }
+        return saved;
+      }
+      return emptyDashboard();
+    };
+    await loadAccounts();
+    assert.deepEqual(accountsStore.relay.order, oldOrder);
+
+    // 旧快照读取先发出，setRelayOrder 保存完成后它才迟到返回。
+    const staleLoad = loadAccounts();
+    await heldReadGate;
+    await setRelayOrder(newOrder);
+    assert.deepEqual(accountsStore.relay.order, newOrder);
+    releaseHeldRead();
+    await staleLoad;
+    assert.deepEqual(accountsStore.relay.order, newOrder, '迟到的旧快照不得回退已保存顺序');
+
+    // 保存链在途时发起的读取拿到旧顺序，也不能覆盖乐观顺序。
+    holdSave = true;
+    saveGate = new Promise((resolve) => { saveStarted = resolve; });
+    const saving = setRelayOrder(newOrder);
+    await saveGate;
+    await loadAccounts();
+    assert.deepEqual(accountsStore.relay.order, newOrder, '保存途中到达的旧快照不得覆盖乐观顺序');
+    releaseSave();
+    await saving;
+    assert.deepEqual(accountsStore.relay.order, newOrder);
+  } finally {
+    invoke = previous;
+    await loadAccounts();
+  }
+});
+
 test('OpenDesign 登录命令透传 flowId，dashboard 归一 OpenDesign 段落与用量保护', async () => {
   const calls = [];
   const previous = invoke;

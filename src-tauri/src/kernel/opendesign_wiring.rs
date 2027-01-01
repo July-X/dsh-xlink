@@ -221,29 +221,123 @@ pub(crate) fn ensure_opendesign_wiring(existing: &str) -> Result<String, String>
     Ok(append_row(existing, &block))
 }
 
-/// 把旧版壳写进 home patch 的受管行迁出：只摘壳自己生成的完整块（当前版或旧版），
-/// 用户改过的行与认不出的结构保持原样。
-pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
-    for block in [opendesign_wiring_block(), legacy_wiring_block()] {
-        let Some(position) = existing.find(&block) else {
-            continue;
-        };
-        let before = existing[..position].trim_end_matches(['\n', '\r']);
-        let after = existing[position + block.len()..].trim_start_matches(['\n', '\r']);
-        let mut next = String::with_capacity(existing.len());
-        next.push_str(before);
-        if !before.is_empty() && !after.is_empty() {
-            next.push('\n');
+fn line_has_row_id(line: &str) -> bool {
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+    let Some(rest) = trimmed.strip_prefix("id:") else {
+        return false;
+    };
+    let value = rest.split('#').next().unwrap_or(rest).trim();
+    value.trim_matches(['\'', '"']) == OPENDESIGN_ROW_ID
+}
+
+fn is_list_item(line: &str) -> bool {
+    let trimmed = line
+        .trim_start_matches([' ', '\t'])
+        .trim_end_matches(['\r', '\n']);
+    trimmed == "-" || trimmed.starts_with("- ") || trimmed.starts_with("-\t")
+}
+
+fn indent_width(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+fn trim_trailing_separators(lines: &[&str], start: usize, end: usize) -> usize {
+    let mut trimmed = end;
+    while trimmed > start + 1 {
+        let line = lines[trimmed - 1].trim();
+        if line.is_empty() || line.starts_with('#') {
+            trimmed -= 1;
+        } else {
+            break;
         }
-        next.push_str(after);
-        if existing.ends_with('\n') && !next.is_empty() && !next.ends_with('\n') {
-            next.push('\n');
-        }
-        return serde_yaml::from_str::<serde_yaml::Value>(&next)
-            .ok()
-            .map(|_| next);
     }
-    None
+    trimmed
+}
+
+/// 摘掉 home patch 里按行 id 认出的 OpenDesign 插入行（兼容 CRLF、用户改过字段与重复残留），
+/// 保留其他 patch 项；删空时返回顶层空列表，不能让内核读到只有注释/空串。
+pub(crate) fn remove_home_wiring(existing: &str) -> Option<String> {
+    let lines: Vec<&str> = existing.split_inclusive('\n').collect();
+    let mut items: Vec<(usize, usize)> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let bare = line.trim_end_matches(['\r', '\n']);
+        if bare.starts_with("- ") || bare == "-" || bare.starts_with("-\t") {
+            if let Some(last) = items.last_mut() {
+                last.1 = index;
+            }
+            items.push((index, lines.len()));
+        }
+    }
+    let mut removals: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in items {
+        let item = &lines[start..end];
+        if lines[start].trim_start().starts_with("- insert:") {
+            let child_indent = (start + 1..end)
+                .filter(|&index| is_list_item(lines[index]))
+                .map(|index| indent_width(lines[index]))
+                .filter(|&indent| indent > 0)
+                .min();
+            let Some(child_indent) = child_indent else {
+                if item.iter().any(|line| line_has_row_id(line)) {
+                    removals.push((start, trim_trailing_separators(&lines, start, end)));
+                }
+                continue;
+            };
+            let row_starts: Vec<usize> = (start + 1..end)
+                .filter(|&index| {
+                    is_list_item(lines[index]) && indent_width(lines[index]) == child_indent
+                })
+                .collect();
+            let mut rows: Vec<(usize, usize)> = Vec::new();
+            for (position, &row_start) in row_starts.iter().enumerate() {
+                let row_end = row_starts.get(position + 1).copied().unwrap_or(end);
+                if lines[row_start..row_end]
+                    .iter()
+                    .any(|line| line_has_row_id(line))
+                {
+                    rows.push((
+                        row_start,
+                        trim_trailing_separators(&lines, row_start, row_end),
+                    ));
+                }
+            }
+            if !rows.is_empty() && rows.len() == row_starts.len() {
+                removals.push((start, trim_trailing_separators(&lines, start, end)));
+            } else {
+                removals.extend(rows);
+            }
+        } else if item.iter().any(|line| line_has_row_id(line)) {
+            removals.push((start, trim_trailing_separators(&lines, start, end)));
+        }
+    }
+    if removals.is_empty() {
+        return None;
+    }
+    removals.sort_unstable();
+    let mut next = String::with_capacity(existing.len());
+    let mut cursor = 0usize;
+    for (start, end) in removals {
+        if start > cursor {
+            for line in &lines[cursor..start] {
+                next.push_str(line);
+            }
+        }
+        cursor = cursor.max(end);
+    }
+    for line in &lines[cursor..] {
+        next.push_str(line);
+    }
+    let meaningful = next
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    if !meaningful {
+        return Some("[]\n".into());
+    }
+    match serde_yaml::from_str::<serde_yaml::Value>(&next) {
+        Ok(serde_yaml::Value::Sequence(_)) => Some(next),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -338,19 +432,69 @@ mod tests {
     }
 
     #[test]
-    fn home_wiring_removal_takes_generated_rows_and_keeps_customized_rows() {
+    fn home_wiring_removal_is_id_by_id_and_handles_crlf_and_duplicates() {
         let header = "# dsh-xlink managed cordis patch\n";
         let skill = "- insert:\n    - id: xlink-skill-filesystem\n      name: '@deepseek-ai/dsh-skill-filesystem'\n";
         let wired = format!("{header}{skill}\n{}", opendesign_wiring_block());
-        let stripped = remove_home_wiring(&wired).expect("当前版受管行应被迁出");
-        assert_eq!(stripped, format!("{header}{skill}"));
-        let legacy = format!("{header}{skill}\n{}", legacy_wiring_block());
+        let stripped = remove_home_wiring(&wired).expect("应迁出");
         assert_eq!(
-            remove_home_wiring(&legacy).expect("旧版受管行应被迁出"),
-            format!("{header}{skill}")
+            stripped.trim_end_matches('\n'),
+            format!("{header}{skill}").trim_end_matches('\n')
         );
-        let customized = wired.replace("displayName: OpenDesign", "displayName: Custom OD");
-        assert!(remove_home_wiring(&customized).is_none());
+        let legacy = format!("{header}{skill}\n{}", legacy_wiring_block());
+        let stripped = remove_home_wiring(&legacy).expect("旧版受管行应被迁出");
+        assert_eq!(
+            stripped.trim_end_matches('\n'),
+            format!("{header}{skill}").trim_end_matches('\n')
+        );
         assert!(remove_home_wiring(&format!("{header}{skill}")).is_none());
+
+        // 只剩注释头和 OpenDesign 行：删完必须是顶层空数组，不能留下纯注释。
+        let only = format!("{header}{}", opendesign_wiring_block());
+        let emptied = remove_home_wiring(&only).expect("只剩行时应迁出");
+        assert_eq!(emptied, "[]\n");
+        assert!(serde_yaml::from_str::<serde_yaml::Value>(&emptied)
+            .unwrap()
+            .is_sequence());
+
+        // CRLF + 用户改过的字段也按 id 删掉；其他行与换行风格保留。
+        let customized = wired
+            .replace('\n', "\r\n")
+            .replace("displayName: OpenDesign", "displayName: Custom OD");
+        let cleaned = remove_home_wiring(&customized).expect("CRLF + 改字段应迁出");
+        assert!(!cleaned.contains(OPENDESIGN_ROW_ID));
+        assert!(cleaned.contains("xlink-skill-filesystem"));
+        assert!(cleaned.contains("\r\n"));
+        assert!(serde_yaml::from_str::<serde_yaml::Value>(&cleaned)
+            .unwrap()
+            .is_sequence());
+
+        // 重复残留全部删干净，别的 insert 项保留。
+        let other = "- insert:\n    - id: xlink-other\n      name: '@deepseek-ai/other'\n";
+        let duplicated = format!(
+            "{header}{skill}\n{}\n{other}\n{}",
+            opendesign_wiring_block(),
+            legacy_wiring_block()
+        );
+        let cleaned = remove_home_wiring(&duplicated).expect("重复块应全删");
+        assert!(!cleaned.contains(OPENDESIGN_ROW_ID));
+        assert!(cleaned.contains("xlink-skill-filesystem"));
+        assert!(cleaned.contains("xlink-other"));
+        assert!(serde_yaml::from_str::<serde_yaml::Value>(&cleaned)
+            .unwrap()
+            .is_sequence());
+
+        // 同一个 insert 块内的其他行不能被连坐。
+        let rows = opendesign_wiring_block();
+        let rows = rows.strip_prefix("- insert:\n").unwrap();
+        let mixed = format!(
+            "{header}- insert:\n    - id: xlink-other\n      name: '@deepseek-ai/other'\n{rows}"
+        );
+        let cleaned = remove_home_wiring(&mixed).expect("同行其他行应保留");
+        assert!(!cleaned.contains(OPENDESIGN_ROW_ID));
+        assert!(cleaned.contains("xlink-other"));
+        assert!(serde_yaml::from_str::<serde_yaml::Value>(&cleaned)
+            .unwrap()
+            .is_sequence());
     }
 }

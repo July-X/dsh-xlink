@@ -121,7 +121,6 @@ test('上游正文与清单指纹一致时覆盖成中文', () => {
   const root = fixture({ upstream: { ponytail: UPSTREAM }, translated: { ponytail: TRANSLATED } });
   const result = applyLocale(root);
   assert.deepEqual(result.applied, ['ponytail']);
-  assert.deepEqual(result.restored, []);
   assert.equal(result.stale, false);
   assert.equal(readFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), 'utf8'), TRANSLATED);
 });
@@ -154,7 +153,6 @@ test('上游内容变了仍保持中文，并把陈旧如实报出来', () => {
   writeFileSync(join(root, 'skills', 'ponytail', 'SKILL.md'), moved, 'utf8');
 
   const result = applyLocale(root);
-  assert.deepEqual(result.restored, []);
   assert.deepEqual(result.applied, ['ponytail']);
   assert.deepEqual(result.moved, ['ponytail']);
   assert.equal(result.stale, true);
@@ -172,7 +170,6 @@ test('插件更新重新物化英文后仍覆盖为中文（没有旧备份也�
   });
   const result = applyLocale(root);
   assert.deepEqual(result.moved, ['ponytail']);
-  assert.deepEqual(result.restored, []);
   assert.deepEqual(result.applied, ['ponytail']);
   assert.equal(result.stale, true);
   assert.equal(

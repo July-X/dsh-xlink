@@ -6,7 +6,7 @@
 // profile's routable catalog can override it (stored as xlink-prompt-suggestion.json in the profile directory,
 // so it survives kernel switches and never restarts this plugin).
 
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const name = 'xlink-prompt-suggestion'
@@ -112,12 +112,8 @@ function settingsFilePath(ctx) {
   }
 }
 
-function debugLog(ctx, entry) {
-  const file = settingsFilePath(ctx)
-  if (!file) return
-  try {
-    appendFileSync(file.replace(/\.json$/, '.log'), `${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`, 'utf8')
-  } catch { /* 诊断日志失败不影响建议 */ }
+function logError(ctx, message) {
+  try { ctx.logger?.warn?.(`xlink-prompt-suggestion: ${message}`) } catch { /* 日志失败不影响建议 */ }
 }
 
 function readSelection(ctx, initial, selection) {
@@ -190,6 +186,15 @@ function recentMessages(events) {
   return selected
 }
 
+function lastTurnCompleted(events) {
+  for (let index = (events?.length ?? 0) - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'turn/end') continue
+    return event.data?.reason?.kind === 'completed'
+  }
+  return false
+}
+
 function lastRoute(events) {
   for (let index = (events?.length ?? 0) - 1; index >= 0; index -= 1) {
     const event = events[index]
@@ -260,6 +265,8 @@ async function suggest(ctx, sessionId, signal, initial, selection) {
     query.readSurface(sessionId),
     query.readSession(sessionId),
   ])
+  // 取消（aborted）、失败（error）或没有回合结束事件的旧会话都不生成建议，避免付费请求。
+  if (!lastTurnCompleted(log?.events)) return ''
   const messages = recentMessages(surface?.events)
   if (messages.length === 0) return ''
   const sessionRoute = lastRoute(log?.events)
@@ -274,7 +281,7 @@ async function suggest(ctx, sessionId, signal, initial, selection) {
       return await generateForRoute(llm, route, messages, sessionId, signal)
     } catch (error) {
       // 自定义模型不可用/请求失败时退回当前对话模型；都失败才返回空建议。
-      debugLog(ctx, { event: 'route-error', provider: route.provider, model: route.model, error: String(error?.message ?? error) })
+      logError(ctx, `${route.provider}/${route.model} 调用失败：${String(error?.message ?? error)}`)
     }
   }
   return ''
@@ -352,18 +359,14 @@ export function apply(ctx, initial = {}) {
         if (!sessionId || sessionId.length > 200) return Response.json({ suggestion: '' }, { status: 400 })
         const reason = await detectOfficialReason(ctx)
         if (reason) {
-          debugLog(ctx, { event: 'yielded', sessionId, reason })
           return Response.json({ suggestion: '', yielded: true, reason })
         }
-        const started = Date.now()
-        debugLog(ctx, { event: 'request', sessionId })
         const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)])
         try {
           const suggestion = await suggest(ctx, sessionId, signal, initial, selection)
-          debugLog(ctx, { event: 'result', sessionId, chars: suggestion.length, ms: Date.now() - started })
           return Response.json({ suggestion, yielded: false })
         } catch (error) {
-          debugLog(ctx, { event: 'error', sessionId, error: String(error?.message ?? error), ms: Date.now() - started })
+          logError(ctx, String(error?.message ?? error))
           // fail-open：建议失败只是没有提示，绝不影响对话。
           return Response.json({ suggestion: '' })
         }

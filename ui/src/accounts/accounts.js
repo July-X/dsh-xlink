@@ -169,6 +169,7 @@ let pendingAction = null;
 let relayOrderRevision = 0;
 let relayOrderSaveChain = Promise.resolve();
 let relayOrderSaved = null;
+let relayOrderInFlight = 0;
 const accountFollowers = new Set();
 
 function flushPendingAccountRefresh() {
@@ -215,8 +216,14 @@ function applyDashboard(data) {
   accountsStore.usageGuard = normalizeUsageGuard(data?.usageGuard);
   accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
   accountsStore.opendesignUsageGuard = normalizeUsageGuard(data?.opendesignUsageGuard);
-  accountsStore.relay = normalizeRelay(data?.relay);
-  relayOrderSaved = accountsStore.relay.order.slice();
+  const relay = normalizeRelay(data?.relay);
+  if (relayOrderInFlight > 0) {
+    // 保存链在途：保留乐观顺序，等 setRelayOrder 落盘后自己收尾，旧快照不得闪回。
+    relay.order = accountsStore.relay ? accountsStore.relay.order.slice() : relay.order;
+  } else {
+    relayOrderSaved = relay.order.slice();
+  }
+  accountsStore.relay = relay;
   accountsStore.chatgpt = {
     readError: data?.chatgpt?.readError ?? null,
     activeId: data?.chatgpt?.activeId ?? null,
@@ -315,28 +322,35 @@ export const setRelay = (enabled, order, targets) =>
 export function setRelayOrder(order) {
   const next = Array.isArray(order) ? order.slice() : [];
   if (!accountsStore.relay) return Promise.resolve(next);
+  ++readRevision;
+  accountsStore.loading = false;
   const initialFallback = relayOrderSaved
     ? relayOrderSaved.slice()
     : accountsStore.relay.order.slice();
   accountsStore.relay.order = next;
   const revision = ++relayOrderRevision;
+  relayOrderInFlight += 1;
   relayOrderSaveChain = relayOrderSaveChain.catch(() => {}).then(async () => {
-    if (revision !== relayOrderRevision) return;
     try {
-      const saved = await invoke('account_switch_set_relay_order', { order: next });
-      const normalized = Array.isArray(saved) ? saved : next;
-      relayOrderSaved = normalized.slice();
-      if (revision === relayOrderRevision && accountsStore.relay) {
-        accountsStore.relay.order = normalized;
-        accountsStore.error = '';
+      if (revision !== relayOrderRevision) return;
+      try {
+        const saved = await invoke('account_switch_set_relay_order', { order: next });
+        const normalized = Array.isArray(saved) ? saved : next;
+        relayOrderSaved = normalized.slice();
+        if (revision === relayOrderRevision && accountsStore.relay) {
+          accountsStore.relay.order = normalized;
+          accountsStore.error = '';
+        }
+      } catch (error) {
+        if (revision === relayOrderRevision && accountsStore.relay) {
+          accountsStore.relay.order = relayOrderSaved
+            ? relayOrderSaved.slice()
+            : initialFallback;
+          accountsStore.error = `更新跨厂商接力失败：${error}；请重试或查看日志`;
+        }
       }
-    } catch (error) {
-      if (revision === relayOrderRevision && accountsStore.relay) {
-        accountsStore.relay.order = relayOrderSaved
-          ? relayOrderSaved.slice()
-          : initialFallback;
-        accountsStore.error = `更新跨厂商接力失败：${error}；请重试或查看日志`;
-      }
+    } finally {
+      relayOrderInFlight -= 1;
     }
   });
   return relayOrderSaveChain;

@@ -97,7 +97,7 @@ relay: {
 - `route` 是内核认识的 provider 路由；`model` 与 `reasoningEffort` 一起固定。
 - 没有 `targets` 项的厂商不参与接力。
 - 不新增任何账号级状态，也不在接力判定中读取暂停、冷却、floor、active；这些字段只服务账号池内切换。
-- 额度接力记录写进现有 `history` / `lastResult`，`reason = "relay-switched"`，`from` / `to` 填厂商键；任务结束复位的 `reset: true` 只返回目标，不写切换历史（插件写内核日志）。
+- 额度接力记录写进现有 `history` / `lastResult`，`reason = "relay-switched"`，`from` / `to` 填厂商键；选目标阶段不写历史也不广播，插件 `model.select` 成功后调 `relayConfirm` 才落盘。目标校验失败、用户中途手动改模型或 `select` 抛错都不记账；任务结束复位的 `reset: true` 只返回目标，不写切换历史（插件写内核日志）。
 
 ## 5. 接口
 
@@ -116,6 +116,8 @@ relay: {
 - `current` 之后的第一个已配置目标直接返回，不再检查该厂商有没有可用账号，也不再返回 `no-usable-account`。
 - `reset: true` 是任务结束复位用的向后兼容扩展：忽略 current 之后的游标，从环首取第一个已配置目标；环首就是当前厂商时返回 `current-usable`。复位不写切换历史。
 - `skipped` 列出扫描时因未配置接力模型而跳过的厂商（配置键），供插件写内核日志。
+
+`POST /v1/account-switch/relayConfirm`：入参 `{ instance, from, to }`（`from` / `to` 用厂商键或路由名），只在插件 `agent.model.select` 成功后调用。返回 `{ reason: "ok" }`，或 `invalid-request` / `instance-mismatch` / `unmanaged-provider` / `same-provider` / `state-untrusted`；成功才写 `relay-switched` 历史并广播，失败不落盘不广播。`POST /v1/account-switch/relay` 本身只返回选中的目标，不写历史也不广播（`reset: true` 同样）。
 
 ### 5.2 Tauri 命令
 

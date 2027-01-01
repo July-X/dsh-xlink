@@ -275,7 +275,7 @@ pub fn run() {
                 crate::skills::builtin::resolve_bundle_root(app.handle()),
             );
             // 内置 pstack 的中文覆盖层：种子/更新后把已安装包里的英文技能正文
-            // 按指纹换成中文译本；上游变了的文件保持原文。只改中央库文件，
+            // 按指纹换成中文译本；上游变了的文件仍覆盖中文并标 stale。只改中央库文件，
             // 链接模式立即生效；复制模式随后由 reconcile 按新内容修复。
             if let Some(locale_root) = crate::skills::pstack_i18n::resolve_locale_root(app.handle())
             {

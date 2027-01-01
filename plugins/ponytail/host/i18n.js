@@ -111,14 +111,13 @@ function writeAtomic(path, content) {
  *
  * @param {string} root 插件根（物化目录）。
  * @param {object} [deps] 注入的 logger 与 dshHome，便于测试。
- * @returns {{applied: string[], restored: string[], skipped: string[], moved: string[],
+ * @returns {{applied: string[], skipped: string[], moved: string[],
  *            stale: boolean, reason: string, upstreamVersion: string|null}}
  */
 export function applyLocale(root, deps = {}) {
   const log = deps.logger ?? { info() {}, warn() {} };
   const result = {
     applied: [],
-    restored: [],
     skipped: [],
     moved: [],
     stale: false,
@@ -204,7 +203,7 @@ export function applyLocale(root, deps = {}) {
   result.reason = result.stale
     ? `上游内容已更新（当前 ${installed ?? "未知版本"}，中文层对应 ${base}），${result.moved.length} 个技能继续使用中文译文（可能落后于上游）`
     : `中文层 ${LOCALE} 对应上游 ${base}`;
-  if (result.applied.length > 0 || result.restored.length > 0 || result.stale) {
+  if (result.applied.length > 0 || result.stale) {
     const level = result.stale ? "warn" : "info";
     log[level]?.(
       `ponytail: ${result.reason}（覆盖 ${result.applied.length} 个，未动 ${result.skipped.length} 个）`,
