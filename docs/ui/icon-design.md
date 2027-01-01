@@ -21,6 +21,7 @@
   | `minimax-logo.svg` | MiniMax 声波（渐变 `#E2167E`→`#FE603C`） | LobeHub Icons 的 `minimax-color.svg`，同上；国内站与国际站共用 |
   | `openai-logo.svg` / `openai-logo-dark.svg` | OpenAI 结 | LobeHub Icons 的 `openai.svg`，同上。**路径未改，只把 `currentColor` 换成写死颜色**（浅色 `#0B1526` / 暗色 `#FFFFFF`）：经 `<img src>` 引用的外部 SVG 里的 `currentColor` 没有任何宿主元素可继承，会解析成黑色。暗色那份由 `OverviewPanel.vue` 的 `html.dark` 规则经 CSS `content` 换图 |
   | `opencode-logo.svg` / `opencode-logo-dark.svg` | opencode 方框标志 | LobeHub Icons 的 `opencode.svg`，同上（该套图标里这一枚只有单色版，没有 `-color` 变体）。与 OpenAI 同款处理：**路径未改，只把 `currentColor` 换成写死颜色**（浅色 `#0B1526` / 暗色 `#FFFFFF`），暗色那份同样由 `html.dark` 规则换图；圆形底色相取中性石板灰（标志本身是黑白，没有第二套品牌色）。标志本身是 opencode 的商标 |
+  | `opendesign-logo.svg` | OpenDesign 的 D + 播放三角标（黑底白标圆角方块） | 取自官方开源仓库 `nexu-io/open-design` 的 `apps/web/public/logo-mark.svg`（Apache-2.0，2026-12-31 取得）：**路径与配色未改**；图形自带黑底，明暗两套主题共用这一份，不另做暗色变体；标志本身是 OpenDesign 的商标，这里只用它指代该厂商 |
   | `zhipu-logo.svg` | 智谱原子（`#3859FF`） | LobeHub Icons 的 `zhipu-color.svg`，同上；标志本身是北京智谱华章的商标 |
   | `2api-logo.svg` | 2api.store（TokenShop）的窗口 + `TS` 字标（青色渐变方底） | **官网没有公开矢量标志**，只有 512×512 PNG：取自 `https://2api.store` 公开设置里的 `site_logo`（`https://s3.2api.store/assets/logo.png`，2026-10-18 取得）。本仓按原图像素测量后重绘为 SVG（几何 / 配色，`TS` 与 `SHOP` 字形由原图轮廓矢量化），源文件与商标声明写在 SVG 头注释里；官网未声明该图形的独立许可，这里只作指示性使用。**不要换成图标库里的通用「窗口 / 商店」图标**——那不是这家的标志 |
   | `antigravity-logo.svg` | Antigravity（Google）的多色渐变 A 标 | 取自官网 `https://antigravity.google/favicon.svg`（2026-12-03）。原文件是 136×136、带白色圆底的 favicon；本仓去掉圆底与 favicon 专用样式，只保留官方多色路径与滤镜，路径与配色未改。官网未声明该图形的独立许可，这里只作指示性使用；Antigravity 是 Google 的商标 |
