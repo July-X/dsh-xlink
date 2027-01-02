@@ -38,6 +38,7 @@ export function apply(ctx) {
   ctx.effect(() => ctx.agentPresets.register({
     id: PRESET_ID,
     name: '侧聊专用',
+    availability: 'hidden',
     description: '临时侧聊使用受会话权限控制的工作区工具',
     order: 999,
     plugins: [

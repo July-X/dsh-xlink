@@ -773,6 +773,7 @@ test('预设只给有权限服务的临时侧聊开放工作区工具，转正�
     },
   });
   assert.equal(definition.id, SIDE_CHAT_PRESET_ID);
+  assert.equal(definition.availability, 'hidden', '历史预设不得作为普通会话选项或默认模式');
   assert.ok(definition.plugins.some(({ name }) => name === '@deepseek-ai/dsh-tool-fs'));
   const create = (agentPreset, origin, permissionEvents = [], cwd = 'workspace') => {
     onCreated({
