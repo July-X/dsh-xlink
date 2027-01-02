@@ -39,6 +39,51 @@ test('目录仅在 404 时回退，拒绝访问和旧路由故障保留请求与
   assert.deepEqual(calls, ['models/catalog', 'session/modelCatalog', 'models/catalog', 'models/catalog', 'session/modelCatalog']);
 });
 
+test('搜索仅在旧接口 404 时切换到流式接口，收齐各批次并拒绝中途断流', async (t) => {
+  let status = 200;
+  const server = createServer(async (req, res) => {
+    if (req.method === 'GET') return res.writeHead(200, { 'set-cookie': 'probe=test' }).end();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { rpcId } = JSON.parse(body);
+    res.writeHead(status).end(JSON.stringify({ type: 'server-response', rpcId, result: { ok: true, value: 'legacy' } }));
+  });
+  t.after(() => server[Symbol.asyncDispose]());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const api = await connect(origin);
+  const args = { request: { query: '测试' } };
+  const search = () => api.call('session/search', args);
+  let closed = 0;
+  const originalSocket = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = originalSocket; });
+  globalThis.WebSocket = class {
+    constructor(url, { headers }) {
+      assert.equal(url.href, origin.replace('http:', 'ws:') + '/api/remote.mux');
+      assert.deepEqual(headers, { cookie: 'probe=test', origin });
+      queueMicrotask(() => this.onopen());
+    }
+    send(data) {
+      const { streamId, endpoint, payload } = JSON.parse(data);
+      assert.equal(endpoint, 'session/searchStream');
+      assert.deepEqual(payload, { args });
+      const item = (value) => this.onmessage({ data: JSON.stringify({ type: 'item', streamId, value }) });
+      for (const sessionId of ['a', 'b']) item({ type: 'matches', items: [{ sessionId }] });
+      if (closed) this.onclose();
+      else item({ type: 'done', available: true, complete: true });
+    }
+    close() { closed++; }
+  };
+  assert.equal(await search(), 'legacy');
+  status = 403;
+  await assert.rejects(search(), /HTTP 403/u);
+  status = 404;
+  assert.deepEqual((await search()).items, [{ sessionId: 'a' }, { sessionId: 'b' }]);
+  await assert.rejects(search(), /提前断开/u);
+  assert.equal(closed, 2);
+});
+
 test('只从内核 stdout 里取带 token 的入口地址', () => {
   assert.equal(parseLaunchUrl('dsh web: http://127.0.0.1:4599/?token=abc\n'), 'http://127.0.0.1:4599/?token=abc');
   assert.equal(parseLaunchUrl('booting...\ndsh web: http://127.0.0.1:1/?token=x'), 'http://127.0.0.1:1/?token=x');

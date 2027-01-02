@@ -387,6 +387,40 @@ export async function startKernel({ kernelDir, home, workspace, port, bridge, ex
   return { url, stop, output: () => output };
 }
 
+// 新内核只提供流式搜索。使用同一次登录的 Cookie，收齐 matches 与 done 后再判断可见性。
+async function searchStream(origin, cookie, payload) {
+  const url = new URL('/api/remote.mux', origin);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(url, { headers: { cookie, origin } });
+  const streamId = randomUUID();
+  const items = [];
+  let timer;
+  try {
+    return await new Promise((resolveSearch, reject) => {
+      timer = setTimeout(() => reject(new Error('session/searchStream 超时')), 15000);
+      socket.onopen = () => socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'session/searchStream', payload }));
+      socket.onerror = () => reject(new Error('session/searchStream 连接失败'));
+      socket.onclose = () => reject(new Error('session/searchStream 提前断开'));
+      socket.onmessage = ({ data }) => {
+        try {
+          const frame = JSON.parse(data);
+          if (frame.streamId !== streamId) return;
+          if (frame.type === 'error') throw new Error(`session/searchStream: ${frame.error.message}`);
+          if (frame.type !== 'item') throw new Error('session/searchStream 缺少 done');
+          if (frame.value.type === 'matches') items.push(...frame.value.items);
+          else if (frame.value.type === 'done') resolveSearch({ ok: true, value: { ...frame.value, items } });
+          else throw new Error('session/searchStream 未知数据帧');
+        } catch (error) {
+          reject(error);
+        }
+      };
+    });
+  } finally {
+    clearTimeout(timer);
+    socket.close();
+  }
+}
+
 /** 用入口 token 换浏览器 Cookie，再按内核的 client-request 信封调 Remote 与 exact route 方法。 */
 export async function connect(baseUrl, getKernelOutput) {
   const exchange = await fetch(baseUrl, {
@@ -439,6 +473,9 @@ export async function connect(baseUrl, getKernelOutput) {
     }
     if (response.status === 404 && method === 'models/catalog') {
       return callEnvelope('/api/session/modelCatalog', 'session/modelCatalog', payload);
+    }
+    if (response.status === 404 && method === 'session/search') {
+      return searchStream(parsed.origin, cookie, payload);
     }
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`${method} (${urlPath}) 失败：HTTP ${response.status}`);
@@ -608,7 +645,7 @@ async function main() {
         content: [{ type: 'text', text: `${parentMarker} 只属于主会话` }],
       },
     });
-    await waitForTurn(api, parent.sessionId, () => turnRequest(fakeA.requests, parentMarker) !== undefined);
+    const parentRow = await waitForTurn(api, parent.sessionId, () => turnRequest(fakeA.requests, parentMarker) !== undefined);
     const parentReq = turnRequest(fakeA.requests, parentMarker);
     requireSetup(parentReq !== undefined, '主会话请求没有到达 fake-a');
     requireSetup(hasToolDefinitions(parentReq), '阳性对照失败：默认 preset 主会话请求未带工具定义');
@@ -755,6 +792,8 @@ async function main() {
 
     // ── P0′-5：观测 S2 origin:'side' 与工作区过滤边界，并测试孤儿恢复与越权拒绝 ──
     const sideListRow = await rowOf(api, sideSessionId);
+    record(1, Boolean(parentRow.cwd) && sideListRow?.cwd === parentRow.cwd,
+      `首问创建侧聊的工作目录与主会话一致：${sideListRow?.cwd}`);
     const searchRes = await api.callSafe('session/search', { request: { query: sideQuoteMarker } });
     observations.s2Visibility = {
       listRow: sideListRow ?? null,
@@ -768,10 +807,16 @@ async function main() {
       sideListRow.parentSessionId === parent.sessionId &&
       sideListRow.projections?.values?.agentPreset === SIDE_CHAT_PRESET_ID,
       `S2 属性核实：origin=${sideListRow?.origin ?? 'none'} parentSessionId=${sideListRow?.parentSessionId ?? 'none'} preset=${sideListRow?.projections?.values?.agentPreset ?? 'none'}`);
-    record(5, true,
-      searchRes.ok
-        ? `session/search 命中数=${searchRes.value?.items?.length ?? 0}（含侧聊=${Boolean(searchRes.value?.items?.some((i) => i.sessionId === sideSessionId))}）`
-        : `session/search 返回 ${searchRes.error?.code}: ${searchRes.error?.message}`);
+    if (!searchRes.ok) {
+      record(5, false, `会话搜索失败：${searchRes.error.code}: ${searchRes.error.message}`);
+    } else if (searchRes.value.available === false) {
+      record(5, true, '当前 profile 未启用搜索，搜索可见性未验证');
+    } else {
+      const { items, complete } = searchRes.value;
+      const sideVisible = items.some((item) => item.sessionId === sideSessionId);
+      record(5, complete !== false && !sideVisible,
+        `会话搜索命中数=${items.length}（含侧聊=${sideVisible}，搜索完成=${complete ?? '未提供'}）`);
+    }
 
     // 登记表丢失时的 S2 孤儿侧聊恢复 + 父会话越权转正拒绝
     const clearedBeforePromote = await api.callSideChat('registry', { action: 'clear' });
@@ -915,6 +960,7 @@ async function main() {
     const preparedSideId = prepared.value.active.sideSessionId;
     const preparedAgain = await api.callSideChat('getForParent', { ...contextThread, workspaceId, preparePermissions: true });
     const preparedRow = await rowOf(api, preparedSideId);
+    record(1, preparedRow?.cwd === parentRow.cwd, `权限预创建的侧聊沿用主会话工作目录：${preparedRow?.cwd}`);
     record(1, preparedAgain.value?.active?.sideSessionId === preparedSideId && preparedRow?.blank === true
       && fakeA.requests.length + fakeB.requests.length === requestCountBeforePermission,
     '首问前打开权限会复用同一原生侧聊，无模型请求');

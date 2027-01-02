@@ -6,7 +6,7 @@
  * @module xlink-side-chat
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { MAX_SEND_BYTES, createSideChatRegistry, resolveRegistryPath } from './registry.js';
 import { captureTextSurface, contextForModel, fitRenderedParentContext, LEGACY_PARENT_QUOTE_ID, PARENT_CONTEXT_SERVICE, previewParentState } from './context.js';
 import { createFetchRouteHandler } from './rpc.js';
@@ -285,26 +285,32 @@ async function findLiveOrphanSideSession(ctx, registry, parentSessionId, allSess
 async function resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd }) {
   const workspaceRegistry = ctx.get('workspaceRegistry');
   const hasExplicitWorkspaceId = typeof workspaceId === 'string' && workspaceId.trim() !== '';
+  const workspace = hasExplicitWorkspaceId
+    ? workspaceRegistry?.get?.(workspaceId)
+    : parentHeader?.id && workspaceRegistry?.list?.().find((ws) => Array.isArray(ws.sessionIds) && ws.sessionIds.includes(parentHeader.id));
   let rawCwd;
-  if (hasExplicitWorkspaceId) {
-    rawCwd = workspaceRegistry?.get?.(workspaceId)?.path;
+  if (workspace || hasExplicitWorkspaceId) {
+    // 新内核与 session/create 一样使用默认环境的主目录，旧内核直接提供 path。
+    if (workspace?.defaultEnvironmentId !== undefined) {
+      try {
+        rawCwd = workspaceRegistry.environments?.mainDirectory?.(workspace.defaultEnvironmentId);
+      } catch (error) {
+        if (error?.code !== 'ENVIRONMENT_UNKNOWN') throw error;
+      }
+    } else {
+      rawCwd = workspace?.path;
+    }
     if (!rawCwd) {
-      const err = new Error(`workspace "${workspaceId}" not found or has no resolvable path`);
+      const id = workspace?.id ?? workspaceId;
+      const err = new Error(`workspace "${id}" not found or has no resolvable path`);
       err.code = 'side-chat/workspace-missing';
-      err.details = { workspaceId };
+      err.details = { workspaceId: id };
       throw err;
     }
-  } else {
-    if (parentHeader?.id && typeof workspaceRegistry?.list === 'function') {
-      const ownerWs = workspaceRegistry.list().find((ws) => Array.isArray(ws?.sessionIds) && ws.sessionIds.includes(parentHeader.id));
-      rawCwd = ownerWs?.path;
-    }
-    if (!rawCwd && typeof parentHeader?.cwd === 'string' && parentHeader.cwd.trim() !== '') {
-      rawCwd = parentHeader.cwd;
-    }
-    if (!rawCwd && typeof cwd === 'string' && cwd.trim() !== '') {
-      rawCwd = cwd.trim();
-    }
+  } else if (typeof parentHeader?.cwd === 'string' && parentHeader.cwd.trim() !== '') {
+    rawCwd = parentHeader.cwd;
+  } else if (typeof cwd === 'string') {
+    rawCwd = cwd.trim();
   }
   if (!rawCwd) {
     // 没有显式 workspace 也没有父 cwd：按 design §3.1 保留原生未归类状态，不猜 process.cwd()。
@@ -313,8 +319,8 @@ async function resolveSideChatCwd(ctx, { parentHeader, workspaceId, cwd }) {
   const fsSvc = ctx.get('fs');
   const resolved = fsSvc && typeof fsSvc.resolve === 'function' ? await fsSvc.resolve(rawCwd) : rawCwd;
   const processed = fsSvc && typeof fsSvc.processPath === 'function' ? fsSvc.processPath(resolved) : resolved;
-  if (!existsSync(processed)) {
-    const err = new Error(`side-chat workspace does not exist: ${processed}`);
+  if (!statSync(processed, { throwIfNoEntry: false })?.isDirectory()) {
+    const err = new Error(`side-chat workspace directory not found: ${processed}`);
     err.code = 'side-chat/workspace-missing';
     err.details = { path: processed };
     throw err;

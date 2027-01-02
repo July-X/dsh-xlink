@@ -982,6 +982,56 @@ test('registry clear 仅在探针/测试开关下开放', async () => {
   });
 });
 
+test('准备侧聊权限按工作区默认环境取主目录，兼容旧路径，失效时不借用父会话目录', async () => {
+  await withTempRoot(async (root) => {
+    const dir = mkdtempSync(join(root, '项目 目录-'));
+    const file = join(root, '文件.txt');
+    writeFileSync(file, '');
+    const created = [];
+    const workspaces = [
+      { id: 'new', defaultEnvironmentId: 'env', sessionIds: ['implicit'] },
+      { id: 'legacy', path: dir },
+      { id: 'lost', defaultEnvironmentId: 'gone', path: root },
+      { id: 'deleted', defaultEnvironmentId: 'removed' },
+      { id: 'file', path: file },
+    ];
+    const h = createHarness({
+      dshHome: root,
+      extraServices: {
+        sessions: { get: (id) => ({ header: { id, cwd: root } }) },
+        permissionPresets: { set() {} },
+        agentPresets: { mount() {} },
+        agents: { create({ meta }) { created.push(meta.cwd); } },
+        workspaceRegistry: {
+          get: (id) => workspaces.find((ws) => ws.id === id),
+          list: () => workspaces,
+          environments: {
+            mainDirectory(id) {
+              if (id === 'gone') throw Object.assign(new Error('missing environment'), { code: 'ENVIRONMENT_UNKNOWN' });
+              return id === 'env' ? dir : join(root, '已删除');
+            },
+          },
+        },
+      },
+    });
+    try {
+      for (const workspaceId of ['new', undefined, 'legacy', 'lost', 'deleted', 'file']) {
+        const result = await h.callRoute('getForParent', {
+          parentSessionId: workspaceId ?? 'implicit', workspaceId, preparePermissions: true,
+        });
+        if (['lost', 'deleted', 'file'].includes(workspaceId)) {
+          assert.equal(result.error?.code, 'side-chat/workspace-missing');
+        } else {
+          assert.equal(result.ok, true, result.error?.message);
+        }
+      }
+      assert.deepEqual(created, [dir, dir, dir]);
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
 test('send 原生创建 S2 origin:side 会话、串行 selectModel+prompt、幂等防重发，并支持 saveDraft 与孤儿恢复', async () => {
   await withTempRoot(async (root) => {
     const sessions = new Map([
