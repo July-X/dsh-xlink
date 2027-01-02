@@ -264,6 +264,34 @@ test('yields on an unverified DSH runtime version and prefers profileContext ver
   assert.equal(status.yielded, false)
 })
 
+test('检测结果缓存 5 秒：已验证版本且无官方同类插件时不重复枚举插件', async () => {
+  const { apply } = await loadPlugin('cache-negative')
+  const { ctx, state } = makeCtx()
+  let listPluginsCalls = 0
+  let listBundlesCalls = 0
+  const originalGet = ctx.get.bind(ctx)
+  ctx.get = (name) => {
+    const service = originalGet(name)
+    if (name !== 'pluginManager' || !service) return service
+    return {
+      ...service,
+      async listPlugins() { listPluginsCalls += 1; return service.listPlugins() },
+      async listBundles() { listBundlesCalls += 1; return service.listBundles() },
+    }
+  }
+  apply(ctx, {})
+  const main = route(state, '/api/xlink-prompt-suggestion')
+  const status = async () => (await main.fetch(new Request('http://x/api/xlink-prompt-suggestion', { method: 'GET' }))).json()
+
+  assert.deepEqual(await status(), { yielded: false, reason: '' })
+  assert.deepEqual(await status(), { yielded: false, reason: '' }, '空 reason 在 TTL 内也应命中缓存')
+  const post = await (await suggestionPost(state)).json()
+  assert.equal(post.yielded, false)
+  assert.equal(post.suggestion, '继续跑一下测试')
+  assert.equal(listPluginsCalls, 1, '5 秒内只应枚举一次插件')
+  assert.equal(listBundlesCalls, 1, '回退读取版本也只应发生一次')
+})
+
 test('LLM failure is fail-open and returns an empty suggestion', async () => {
   const { apply } = await loadPlugin('failure')
   const { ctx, state } = makeCtx({ failLlm: true })

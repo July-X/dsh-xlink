@@ -1360,7 +1360,6 @@ impl KernelAdapter for McodeAdapter {
 ///
 /// 返回 `Ok(install_root)` 表示找到了 `node_modules/@deepseek-ai/dsh/lib/bin.js`；
 /// 返回 `Err(AdapterError::VersionNotInstalled)` 表示两处都没有。
-#[allow(dead_code, reason = "lib.rs 的死代码策略段点名的「第二内核接入入口」…")]
 pub fn resolve_install_root(
     record: &InstanceRecord,
     legacy_install_root: &Path,

@@ -51,7 +51,7 @@ use crate::shell::paths::instance_dir;
 use crate::shell::paths::instance_pid_file;
 use crate::shell::paths::instance_port_file;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -1212,15 +1212,6 @@ pub fn delete_instance_dirs(record: &InstanceRecord) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// 推断实例根路径（不读磁盘）：仅用于 UI 展示「数据目录在哪」。
-#[allow(dead_code, reason = "「推断实例根路径（不读磁盘）」")]
-pub fn instance_root_for_display(family: &str, id: &str) -> PathBuf {
-    instance_dir(family, id)
-}
-
-#[allow(dead_code)]
-fn _path_unused(_: &Path) {}
 
 #[cfg(test)]
 mod tests {

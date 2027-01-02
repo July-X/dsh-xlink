@@ -65,7 +65,7 @@ async function runtimeVersion(ctx) {
 
 async function detectOfficialReason(ctx) {
   const now = Date.now()
-  if (detectionCache.reason && now - detectionCache.at < DETECTION_TTL_MS) {
+  if (detectionCache.at && now - detectionCache.at < DETECTION_TTL_MS) {
     return detectionCache.reason
   }
   let reason = ''

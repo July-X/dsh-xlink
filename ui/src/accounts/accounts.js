@@ -170,6 +170,9 @@ let relayOrderRevision = 0;
 let relayOrderSaveChain = Promise.resolve();
 let relayOrderSaved = null;
 let relayOrderInFlight = 0;
+// 本地改序和保存链每次落定时自增。读取/动作发起时记下它，返回时对不上就说明顺序快照
+// 可能是改序前或保存前的旧值；同时保存链在途期间到达的顺序一律不接受。
+let relayOrderEpoch = 0;
 const accountFollowers = new Set();
 
 function flushPendingAccountRefresh() {
@@ -206,7 +209,7 @@ function normalizeKeySection(section) {
   };
 }
 
-function applyDashboard(data) {
+function applyDashboard(data, relayEpoch = relayOrderEpoch) {
   accountsStore.enabled = Boolean(data?.enabled);
   accountsStore.instances = Array.isArray(data?.instances) ? data.instances : [];
   accountsStore.lastResult = data?.lastResult ?? null;
@@ -217,8 +220,8 @@ function applyDashboard(data) {
   accountsStore.minimaxCnUsageGuard = normalizeUsageGuard(data?.minimaxCnUsageGuard);
   accountsStore.opendesignUsageGuard = normalizeUsageGuard(data?.opendesignUsageGuard);
   const relay = normalizeRelay(data?.relay);
-  if (relayOrderInFlight > 0) {
-    // 保存链在途：保留乐观顺序，等 setRelayOrder 落盘后自己收尾，旧快照不得闪回。
+  if (relayOrderInFlight > 0 || relayEpoch !== relayOrderEpoch) {
+    // 保存链在途，或快照发起后顺序发生过本地改动/保存落定：只保留本地顺序，其余账号数据照常应用。
     relay.order = accountsStore.relay ? accountsStore.relay.order.slice() : relay.order;
   } else {
     relayOrderSaved = relay.order.slice();
@@ -245,6 +248,7 @@ function applyStatus(status) {
 
 export async function loadAccounts() {
   const ticket = ++readRevision;
+  const relayEpoch = relayOrderEpoch;
   accountsStore.loading = true;
   try {
     // 重新挂载时等前一个动作落定，避免读取尚未提交的状态。
@@ -255,7 +259,7 @@ export async function loadAccounts() {
       invoke('openai_account_status').catch(() => null),
     ]);
     if (ticket !== readRevision) return;
-    applyDashboard(dashboard);
+    applyDashboard(dashboard, relayEpoch);
     if (status) applyStatus(status);
     accountsStore.readError = '';
   } catch (error) {
@@ -270,13 +274,14 @@ export async function loadAccounts() {
 function runAction(label, fn, apply) {
   if (accountsStore.busy) return;
   ++readRevision;
+  const relayEpoch = relayOrderEpoch;
   accountsStore.loading = false;
   accountsStore.busy = true;
   accountsStore.error = '';
   pendingAction = (async () => {
     try {
       const data = await fn();
-      if (data) apply(data);
+      if (data) apply(data, relayEpoch);
       return data;
     } catch (error) {
       accountsStore.error = `${label}失败：${error}；请重试或查看日志`;
@@ -319,15 +324,15 @@ export const setRelay = (enabled, order, targets) =>
 
 /// 接力顺序先本地生效，再通过轻量命令后台串行落盘；连续交换只落盘最后一次。
 /// 失败时回滚到最后一次确认保存的顺序，不走会等待完整 dashboard 的 busy 流程。
+/// 不改 readRevision：进行中的读取仍要应用账号等其它数据，只有旧顺序由 relayOrderEpoch 拦下。
 export function setRelayOrder(order) {
   const next = Array.isArray(order) ? order.slice() : [];
   if (!accountsStore.relay) return Promise.resolve(next);
-  ++readRevision;
-  accountsStore.loading = false;
   const initialFallback = relayOrderSaved
     ? relayOrderSaved.slice()
     : accountsStore.relay.order.slice();
   accountsStore.relay.order = next;
+  relayOrderEpoch += 1;
   const revision = ++relayOrderRevision;
   relayOrderInFlight += 1;
   relayOrderSaveChain = relayOrderSaveChain.catch(() => {}).then(async () => {
@@ -351,6 +356,7 @@ export function setRelayOrder(order) {
       }
     } finally {
       relayOrderInFlight -= 1;
+      relayOrderEpoch += 1;
     }
   });
   return relayOrderSaveChain;

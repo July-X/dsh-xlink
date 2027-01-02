@@ -247,15 +247,7 @@ pub(crate) fn catalogs_snapshot() -> HashMap<String, Vec<RelayCatalogModel>> {
 }
 
 /// 手动切换 / 删除 / 登录 / 退出后推进 floor 与 `active_changed_at`，阻止旧事件抢回选择。
-#[allow(dead_code, reason = "供未持有 provider 锁的调用方使用的持锁包装")]
-pub(crate) fn note_manual_change(provider: Provider) -> Result<(), String> {
-    let _serial = provider_lock(provider)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    note_manual_change_locked(provider)
-}
-
-/// [`note_manual_change`] 的持锁版本：调用方必须已持有对应 provider 锁。
+/// 调用方必须已持有对应 provider 锁；不持锁的入口直接走这里。
 pub(crate) fn note_manual_change_locked(provider: Provider) -> Result<(), String> {
     note_manual_change_with_locked(provider, None)
 }

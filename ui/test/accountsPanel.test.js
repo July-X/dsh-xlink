@@ -460,6 +460,172 @@ test('接力顺序保存前与保存途中返回的旧 dashboard 快照都不覆
   }
 });
 
+test('保存途中发起的读取在保存完成后返回：旧顺序不回退，刷新到的账号仍然应用', async () => {
+  const previous = invoke;
+  const oldOrder = ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
+  const newOrder = ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'];
+  const account = (id) => ({ id, label: id, maskedKey: 'sk-…0000', active: false, paused: false, cooldownUntil: null });
+  const dashboardWith = (order, ids) => ({
+    ...emptyDashboard(),
+    relay: { enabled: true, order: order.slice(), providers: {}, catalogs: {} },
+    opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: ids.map(account) },
+  });
+  let stateRead = 0;
+  let releaseHeldRead;
+  let releaseSave;
+  let saveStarted;
+  try {
+    invoke = async (command, args = {}) => {
+      if (command === 'openai_account_status') {
+        return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+      }
+      if (command === 'account_switch_state_get') {
+        stateRead += 1;
+        if (stateRead === 1) return dashboardWith(oldOrder, ['oc-1']);
+        // 第二次读取在保存途中发出：它拿到的是保存前的旧顺序，但已经能看到新账号。
+        if (stateRead === 2) {
+          return new Promise((resolve) => {
+            releaseHeldRead = () => resolve(dashboardWith(oldOrder, ['oc-1', 'oc-2']));
+          });
+        }
+        return dashboardWith(newOrder, ['oc-1', 'oc-2']);
+      }
+      if (command === 'account_switch_set_relay_order') {
+        const saved = args.order.slice();
+        await new Promise((resolve) => { saveStarted(); releaseSave = resolve; });
+        return saved;
+      }
+      return emptyDashboard();
+    };
+    await loadAccounts();
+    assert.deepEqual(accountsStore.opencode.accounts.map((entry) => entry.id), ['oc-1']);
+
+    const saving = setRelayOrder(newOrder);
+    await new Promise((resolve) => { saveStarted = resolve; });
+    const inFlightRead = loadAccounts();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(typeof releaseHeldRead, 'function', '读取应已在途中');
+
+    releaseSave();
+    await saving;
+    releaseHeldRead();
+    await inFlightRead;
+    assert.deepEqual(accountsStore.relay.order, newOrder, '保存完成后才返回的旧顺序快照不得回退顺序');
+    assert.deepEqual(
+      accountsStore.opencode.accounts.map((entry) => entry.id),
+      ['oc-1', 'oc-2'],
+      '这次读取没有被作废，新账号必须出现',
+    );
+    assert.equal(accountsStore.loading, false);
+
+    await loadAccounts();
+    assert.deepEqual(accountsStore.relay.order, newOrder, '保存后新发起的读取仍以服务端顺序为准');
+  } finally {
+    invoke = previous;
+    await loadAccounts();
+  }
+});
+
+test('保存途中发起的 dashboard 动作在保存完成后返回：旧顺序不回退，动作结果仍然应用', async () => {
+  const previous = invoke;
+  const oldOrder = ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
+  const newOrder = ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'];
+  const dashboardWith = (order, enabled) => ({
+    ...emptyDashboard(),
+    enabled,
+    relay: { enabled: true, order: order.slice(), providers: {}, catalogs: {} },
+  });
+  let releaseAction;
+  let releaseSave;
+  let saveStarted;
+  try {
+    invoke = async (command, args = {}) => {
+      if (command === 'openai_account_status') {
+        return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+      }
+      if (command === 'account_switch_state_get') return dashboardWith(oldOrder, false);
+      if (command === 'account_switch_set_relay_order') {
+        const saved = args.order.slice();
+        await new Promise((resolve) => { saveStarted(); releaseSave = resolve; });
+        return saved;
+      }
+      if (command === 'account_switch_set_enabled') {
+        // 动作在保存落盘前取快照，响应故意拖到保存完成之后。
+        return new Promise((resolve) => {
+          releaseAction = () => resolve(dashboardWith(oldOrder, args.enabled));
+        });
+      }
+      return emptyDashboard();
+    };
+    await loadAccounts();
+    const saving = setRelayOrder(newOrder);
+    await new Promise((resolve) => { saveStarted = resolve; });
+    const acting = setAutoSwitchEnabled(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(typeof releaseAction, 'function', '动作应已在途中');
+
+    releaseSave();
+    await saving;
+    releaseAction();
+    await acting;
+    assert.equal(accountsStore.enabled, true, '动作结果仍然应用');
+    assert.deepEqual(accountsStore.relay.order, newOrder, '动作响应里的旧顺序不得回退接力顺序');
+  } finally {
+    invoke = previous;
+    await loadAccounts();
+  }
+});
+
+test('改序前发起的读取在保存完成后返回：旧顺序不回退，但这轮刷新不会被丢掉', async () => {
+  const previous = invoke;
+  const oldOrder = ['chatgpt', 'opencode', 'minimaxCn', 'opendesign'];
+  const newOrder = ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'];
+  const account = (id) => ({ id, label: id, maskedKey: 'sk-…0000', active: false, paused: false, cooldownUntil: null });
+  const dashboardWith = (order, ids) => ({
+    ...emptyDashboard(),
+    relay: { enabled: true, order: order.slice(), providers: {}, catalogs: {} },
+    opencode: { activeId: null, conflict: null, unmanagedKeyPresent: false, accounts: ids.map(account) },
+  });
+  let stateRead = 0;
+  let releaseHeldRead;
+  try {
+    invoke = async (command) => {
+      if (command === 'openai_account_status') {
+        return { phase: 'signed-out', email: null, lastError: null, accountCount: 0 };
+      }
+      if (command === 'account_switch_state_get') {
+        stateRead += 1;
+        if (stateRead === 1) return dashboardWith(oldOrder, ['oc-1']);
+        if (stateRead === 2) {
+          return new Promise((resolve) => {
+            releaseHeldRead = () => resolve(dashboardWith(oldOrder, ['oc-1', 'oc-2']));
+          });
+        }
+        return dashboardWith(newOrder, ['oc-1', 'oc-2']);
+      }
+      if (command === 'account_switch_set_relay_order') return ['opencode', 'chatgpt', 'minimaxCn', 'opendesign'];
+      return emptyDashboard();
+    };
+    await loadAccounts();
+    const inFlightRead = loadAccounts();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(typeof releaseHeldRead, 'function', '读取应已在途中');
+
+    await setRelayOrder(newOrder);
+    releaseHeldRead();
+    await inFlightRead;
+    assert.deepEqual(accountsStore.relay.order, newOrder, '迟到的旧顺序快照不得回退已保存顺序');
+    assert.deepEqual(
+      accountsStore.opencode.accounts.map((entry) => entry.id),
+      ['oc-1', 'oc-2'],
+      '改序不应丢掉正在进行的账号刷新，新账号必须出现',
+    );
+  } finally {
+    invoke = previous;
+    await loadAccounts();
+  }
+});
+
 test('OpenDesign 登录命令透传 flowId，dashboard 归一 OpenDesign 段落与用量保护', async () => {
   const calls = [];
   const previous = invoke;

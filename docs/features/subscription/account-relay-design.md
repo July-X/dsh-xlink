@@ -164,6 +164,7 @@ catalogs: { "opencode-go": [{ id, name, efforts: [{ id, name }], defaultEffort? 
 - 卡片宽度随当前选中模型/档位文本自适应（`relayCardWidthFor`，168–300px），长模型名不被截断；容器不足时按比例收缩，≤720px 改为纵向排列。
 - 卡片使用 pointer 事件拖拽（不能用 HTML5 `draggable`：Tauri WebView 默认接管原生拖放，实机上 `dragstart/drop` 会被吞掉），拖到另一张卡片前半/后半即插入其前/后并保存顺序；拖动时生成跟随指针的浮层卡片，源卡片半透明、目标卡片显示插入侧边线。下拉框、输入框与连线按钮保持原生交互。
 - 拖拽/连线交换先在本地立即更新 `relay.order`（不等后端、不进入全局 busy），再通过轻量命令串行保存最新顺序；保存失败回滚到最后一次确认顺序并显示错误。
+- 改序不提升全局读取代次：进行中的账号刷新仍会应用账号等其它数据；只有改序前或保存落定前发起的旧顺序快照会被独立的 `relayOrderEpoch` 拦下（含保存完成后才返回的读取与 dashboard 动作响应），不会回退已保存顺序。
 - 卡片之间用带箭头的连线连接；点击连线交换相邻两张卡片的顺序（键盘可达，也作为拖拽的无障碍替代）。
 - 每个厂商的接力路由固定（ChatGPT `xlink-openai-chatgpt`、OpenCode 仅 `opencode-go`、MiniMax-CN `minimax-cn`、OpenDesign `xlink-opendesign`），不给路线下拉；旧状态里的 `opencode` Zen 接力目标在读取时自动归一到 `opencode-go`。
 - 每个厂商的模型下拉与档位下拉都来自内核目录；档位必填（模型没有 `efforts` 时留空），默认项标 `defaultEffort`，无默认项时默认选第一个档位；没配模型的厂商显示「未配置，不参与接力」。
